@@ -20,12 +20,17 @@ objc2.workspace = true
 objc2-app-kit = { workspace = true, features = [
     "NSAppearance",
     "NSApplication",
+    "NSButton",
     "NSColor",
+    "NSControl",
     "NSEvent",
     "NSMenu",
     "NSMenuItem",
+    "NSOpenPanel",
+    "NSPanel",
     "NSResponder",
     "NSRunningApplication",
+    "NSSavePanel",
     "NSView",
     "NSWindow",
 ] }
@@ -33,6 +38,7 @@ objc2-foundation = { workspace = true, features = [
     "NSGeometry",
     "NSObject",
     "NSString",
+    "NSURL",
 ] }
 objc2-metal = { workspace = true, features = [
     "MTLBuffer",

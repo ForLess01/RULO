@@ -58,8 +58,43 @@ pub fn unpack_flags(b: u8) -> CellFlags {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactCell(pub char, pub u32, pub u32, pub u8);
+
+mod rle_cells {
+    use super::CompactCell;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct CellRun(u32, char, u32, u32, u8);
+
+    pub fn serialize<S: Serializer>(cells: &[CompactCell], s: S) -> Result<S::Ok, S::Error> {
+        let mut runs: Vec<CellRun> = Vec::with_capacity(cells.len() / 4 + 8);
+        for &c in cells {
+            if let Some(last) = runs.last_mut() {
+                if last.1 == c.0 && last.2 == c.1 && last.3 == c.2 && last.4 == c.3 {
+                    last.0 += 1;
+                    continue;
+                }
+            }
+            runs.push(CellRun(1, c.0, c.1, c.2, c.3));
+        }
+        runs.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<CompactCell>, D::Error> {
+        let runs = Vec::<CellRun>::deserialize(d)?;
+        let total: usize = runs.iter().map(|r| r.0 as usize).sum();
+        let mut cells = Vec::with_capacity(total.min(65536));
+        for r in runs {
+            let cell = CompactCell(r.1, r.2, r.3, r.4);
+            for _ in 0..r.0 {
+                cells.push(cell);
+            }
+        }
+        Ok(cells)
+    }
+}
 
 impl CompactCell {
     pub fn from_cell(c: &RenderCell) -> Self {
@@ -80,6 +115,7 @@ impl CompactCell {
 pub struct CompactPaneSnapshot {
     pub cols: usize,
     pub rows: usize,
+    #[serde(with = "rle_cells")]
     pub cells: Vec<CompactCell>,
     pub cursor_col: usize,
     pub cursor_row: usize,
@@ -128,6 +164,12 @@ pub struct SessionView {
     pub status_detail: String,
     pub elapsed_secs: f64,
     pub archived: bool,
+    #[serde(default)]
+    pub git_branch: Option<String>,
+    #[serde(default)]
+    pub git_added: u32,
+    #[serde(default)]
+    pub git_deleted: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,16 +213,48 @@ impl QuotaView {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ProjectSummary {
+    pub name: String,
+    pub cwd: PathBuf,
+    pub tab_indices: Vec<usize>,
+    pub ai_chat_count: usize,
+    pub has_waiting: bool,
+    pub has_working: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentChatGroup {
+    pub agent: AgentKind,
+    pub pane_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkspaceView {
     pub sessions: Vec<SessionView>,
     pub tabs: Vec<TabView>,
     pub active_tab: usize,
     pub visible_panes: HashMap<String, CompactPaneSnapshot>,
+    #[serde(default)]
+    pub pane_gens: HashMap<String, u64>,
     pub quotas: HashMap<AgentKind, QuotaView>,
 }
 
 impl WorkspaceView {
+    /// Merges cached pane snapshots from the previous view for visible panes whose
+    /// generation did not change (delta IPC avoids re-transmitting unchanged screens).
+    pub fn apply_delta_cache(&mut self, prev: &mut HashMap<String, CompactPaneSnapshot>) {
+        if self.pane_gens.is_empty() {
+            return;
+        }
+        for pid in self.pane_gens.keys() {
+            if !self.visible_panes.contains_key(pid) {
+                if let Some(cached) = prev.remove(pid) {
+                    self.visible_panes.insert(pid.clone(), cached);
+                }
+            }
+        }
+    }
     pub fn active_tab(&self) -> Option<&TabView> {
         self.tabs.get(self.active_tab)
     }
@@ -221,6 +295,170 @@ impl WorkspaceView {
             }
         }
         (all, waiting, working, archived)
+    }
+
+    /// Counts `(all_ai_chats, waiting_ai_chats, working_ai_chats, archived_sessions)`.
+    pub fn ai_chat_counts(&self) -> (usize, usize, usize, usize) {
+        let mut all = 0;
+        let mut waiting = 0;
+        let mut working = 0;
+        let mut archived = 0;
+        for s in &self.sessions {
+            if s.archived {
+                archived += 1;
+                continue;
+            }
+            if !s.agent.is_ai_agent() {
+                continue;
+            }
+            all += 1;
+            if s.status.is_waiting() {
+                waiting += 1;
+            }
+            if s.status.is_working() {
+                working += 1;
+            }
+        }
+        (all, waiting, working, archived)
+    }
+
+    pub fn tab_project(&self, tab_idx: usize) -> Option<String> {
+        let tab = self.tabs.get(tab_idx)?;
+        if let Some(s) = self.session(&tab.focused_pane) {
+            return Some(s.project.clone());
+        }
+        for pid in tab.root.pane_ids() {
+            if let Some(s) = self.session(&pid) {
+                return Some(s.project.clone());
+            }
+        }
+        None
+    }
+
+    /// Returns all active projects derived from open tabs, with their tab indices & AI status.
+    pub fn projects(&self) -> Vec<ProjectSummary> {
+        let mut by_name: BTreeMap<String, ProjectSummary> = BTreeMap::new();
+        for (idx, tab) in self.tabs.iter().enumerate() {
+            let sess = self.session(&tab.focused_pane).or_else(|| {
+                tab.root
+                    .pane_ids()
+                    .into_iter()
+                    .find_map(|pid| self.session(&pid))
+            });
+            let Some(sess) = sess else {
+                continue;
+            };
+            let entry = by_name
+                .entry(sess.project.clone())
+                .or_insert_with(|| ProjectSummary {
+                    name: sess.project.clone(),
+                    cwd: sess.cwd.clone(),
+                    tab_indices: Vec::new(),
+                    ai_chat_count: 0,
+                    has_waiting: false,
+                    has_working: false,
+                });
+            entry.tab_indices.push(idx);
+        }
+
+        for s in &self.sessions {
+            if s.archived {
+                continue;
+            }
+            if let Some(entry) = by_name.get_mut(&s.project) {
+                if s.agent.is_ai_agent() {
+                    entry.ai_chat_count += 1;
+                    if s.status.is_waiting() {
+                        entry.has_waiting = true;
+                    }
+                    if s.status.is_working() {
+                        entry.has_working = true;
+                    }
+                }
+            }
+        }
+
+        by_name.into_values().collect()
+    }
+
+    /// Returns the indices into `self.tabs` that should appear in the top horizontal tab bar.
+    pub fn visible_tab_indices(&self, selected_project: Option<&str>) -> Vec<usize> {
+        if let Some(proj) = selected_project {
+            let filtered: Vec<usize> = (0..self.tabs.len())
+                .filter(|&i| self.tab_project(i).as_deref() == Some(proj))
+                .collect();
+            if !filtered.is_empty() {
+                return filtered;
+            }
+        }
+        (0..self.tabs.len()).collect()
+    }
+
+    /// Groups active AI CLI sessions by CLI agent (Antigravity, Claude Code, Codex, OpenCode, Gemini).
+    /// When `archived_expanded` is true, groups archived sessions by their agent/shell kind.
+    pub fn grouped_ai_chats(
+        &self,
+        filter: SessionFilter,
+        search_query: &str,
+        archived_expanded: bool,
+    ) -> Vec<AgentChatGroup> {
+        let query = search_query.trim().to_ascii_lowercase();
+        const ORDER: [AgentKind; 6] = [
+            AgentKind::Agy,
+            AgentKind::Claude,
+            AgentKind::Codex,
+            AgentKind::OpenCode,
+            AgentKind::Gemini,
+            AgentKind::Shell,
+        ];
+
+        let mut by_agent: HashMap<AgentKind, Vec<String>> = HashMap::new();
+        for s in &self.sessions {
+            if s.archived != archived_expanded {
+                continue;
+            }
+            if !archived_expanded && !s.agent.is_ai_agent() {
+                continue;
+            }
+            if !archived_expanded {
+                match filter {
+                    SessionFilter::All => {}
+                    SessionFilter::Waiting if !s.status.is_waiting() => continue,
+                    SessionFilter::Working if !s.status.is_working() => continue,
+                    _ => {}
+                }
+            }
+            if !query.is_empty() {
+                let hay = format!(
+                    "{} {} {} {}",
+                    s.project,
+                    s.title,
+                    s.agent.display_name(),
+                    s.status_detail
+                )
+                .to_ascii_lowercase();
+                if !hay.contains(&query) {
+                    continue;
+                }
+            }
+            by_agent
+                .entry(s.agent)
+                .or_default()
+                .push(s.pane_id.clone());
+        }
+
+        let mut out = Vec::new();
+        for kind in ORDER {
+            if let Some(pane_ids) = by_agent.remove(&kind) {
+                if !pane_ids.is_empty() {
+                    out.push(AgentChatGroup {
+                        agent: kind,
+                        pane_ids,
+                    });
+                }
+            }
+        }
+        out
     }
 
     pub fn grouped_sessions(
@@ -269,15 +507,29 @@ impl WorkspaceView {
             .collect()
     }
 
-    pub fn tab_display_info(&self, tab: &TabView) -> (AgentKind, String, AgentStatus, bool) {
+    pub fn tab_display_info(
+        &self,
+        tab: &TabView,
+    ) -> (AgentKind, String, AgentStatus, bool, Option<String>, u32, u32) {
         if let Some(s) = self.session(&tab.focused_pane) {
-            return (s.agent, s.title.clone(), s.status, tab.zoomed);
+            return (
+                s.agent,
+                s.title.clone(),
+                s.status,
+                tab.zoomed,
+                s.git_branch.clone(),
+                s.git_added,
+                s.git_deleted,
+            );
         }
         (
             AgentKind::Shell,
             "Zsh".to_string(),
             AgentStatus::Idle,
             tab.zoomed,
+            None,
+            0,
+            0,
         )
     }
 }
@@ -310,6 +562,14 @@ pub enum ClientRequest {
     },
     SelectTab {
         index: usize,
+    },
+    MoveTab {
+        from: usize,
+        to: usize,
+    },
+    MoveSession {
+        pane_id: String,
+        target_pane_id: String,
     },
     SelectTabRelative {
         delta: isize,
@@ -419,4 +679,71 @@ pub fn default_state_dir() -> PathBuf {
 
 pub fn default_socket_path() -> PathBuf {
     default_state_dir().join("ret.sock")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_session(pane_id: &str, tab_id: &str, project: &str, agent: AgentKind, status: AgentStatus) -> SessionView {
+        SessionView {
+            pane_id: pane_id.to_string(),
+            tab_id: tab_id.to_string(),
+            title: project.to_string(),
+            project: project.to_string(),
+            cwd: PathBuf::from(format!("/tmp/{project}")),
+            agent,
+            status,
+            status_detail: String::new(),
+            elapsed_secs: 1.0,
+            archived: false,
+            git_branch: None,
+            git_added: 0,
+            git_deleted: 0,
+        }
+    }
+
+    #[test]
+    fn groups_projects_filters_tabs_and_groups_active_ai_chats_by_cli() {
+        let view = WorkspaceView {
+            sessions: vec![
+                make_session("p1", "t1", "ReT", AgentKind::Shell, AgentStatus::Idle),
+                make_session("p2", "t2", "ReT", AgentKind::Agy, AgentStatus::Working),
+                make_session("p3", "t3", "websistemas", AgentKind::Claude, AgentStatus::Blocked),
+                make_session("p4", "t4", "websistemas", AgentKind::Agy, AgentStatus::Idle),
+            ],
+            tabs: vec![
+                TabView { id: "t1".into(), root: SplitNode::Leaf("p1".into()), focused_pane: "p1".into(), zoomed: false },
+                TabView { id: "t2".into(), root: SplitNode::Leaf("p2".into()), focused_pane: "p2".into(), zoomed: false },
+                TabView { id: "t3".into(), root: SplitNode::Leaf("p3".into()), focused_pane: "p3".into(), zoomed: false },
+                TabView { id: "t4".into(), root: SplitNode::Leaf("p4".into()), focused_pane: "p4".into(), zoomed: false },
+            ],
+            active_tab: 0,
+            visible_panes: HashMap::new(),
+            pane_gens: HashMap::new(),
+            quotas: HashMap::new(),
+        };
+
+        let projects = view.projects();
+        assert_eq!(projects.len(), 2);
+        assert_eq!(projects[0].name, "ReT");
+        assert_eq!(projects[0].tab_indices, vec![0, 1]);
+        assert!(projects[0].has_working);
+        assert_eq!(projects[1].name, "websistemas");
+        assert_eq!(projects[1].tab_indices, vec![2, 3]);
+        assert!(projects[1].has_waiting);
+
+        assert_eq!(view.visible_tab_indices(Some("ReT")), vec![0, 1]);
+        assert_eq!(view.visible_tab_indices(Some("websistemas")), vec![2, 3]);
+        assert_eq!(view.visible_tab_indices(None), vec![0, 1, 2, 3]);
+
+        // Active AI chats excludes plain Shell (p1) and groups by CLI (Agy, Claude)
+        let chats = view.grouped_ai_chats(SessionFilter::All, "", false);
+        assert_eq!(chats.len(), 2);
+        assert_eq!(chats[0].agent, AgentKind::Agy);
+        assert_eq!(chats[0].pane_ids, vec!["p2", "p4"]);
+        assert_eq!(chats[1].agent, AgentKind::Claude);
+        assert_eq!(chats[1].pane_ids, vec!["p3"]);
+        assert_eq!(view.ai_chat_counts(), (3, 1, 1, 0));
+    }
 }

@@ -2,24 +2,37 @@ mod glyphs;
 mod icons;
 mod input;
 mod menu;
+mod path_preview;
 mod platform;
 mod renderer;
 mod ui;
 
-use crate::input::{encode_key_for_pty, match_shortcut, AppShortcut};
+use crate::input::{encode_key_for_pty, AppShortcut, KeybindTable};
 use crate::menu::{MenuAction, NativeMenuBar};
-use crate::platform::{activate_app, configure_macos_window, is_app_frontmost};
+use crate::path_preview::{
+    copy_to_clipboard, extract_selection_from_snapshot, read_file_for_copy, reveal_in_finder,
+    select_line_bounds_in_snapshot, select_word_bounds_in_snapshot, DetectedPath, FilePreviewData,
+    PathPreviewCache,
+};
+use crate::platform::{
+    activate_app, begin_window_drag, configure_macos_window, is_app_frontmost,
+    pick_project_directory,
+};
 use crate::renderer::MetalRenderer;
-use crate::ui::{build_ui_frame, HitRegion, HitTarget, SettingsTab, UiChromeState};
+use crate::ui::{
+    build_ui_frame, HitRegion, HitTarget, HoverPreviewView, SettingsTab, UiChromeState,
+};
 use ret_agents::{
     ActionMode, AgentKind, AgentNotificationEvent, AgentStatus, NotificationAction,
     NotificationTransition, PromptPlan, PromptPlanKind,
 };
 use ret_core::{
-    AppConfig, ClientRequest, DaemonClient, DaemonMessage, QuotaRingMode, Rect, SessionFilter,
-    SplitDirection, Theme, WorkspaceView,
+    parse_hex_color, resolve_project_name, AppConfig, ClientRequest, DaemonClient, DaemonMessage,
+    QuotaRingMode, Rect, Rgba, SessionFilter, SplitDirection, Theme, WorkspaceView,
 };
-use ret_notify::{play_sound_async, NotifyCallbackEvent, RetNotifier};
+use ret_notify::{
+    open_macos_notification_settings, play_sound_async, NotifyCallbackEvent, RetNotifier,
+};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -45,6 +58,29 @@ struct DividerDrag {
     container_rect: Rect,
 }
 
+struct TabDrag {
+    tab_idx: usize,
+    start_x: f32,
+    current_x: f32,
+    active: bool,
+}
+
+struct SessionDrag {
+    pane_id: String,
+    agent: AgentKind,
+    start_y: f32,
+    current_y: f32,
+    active: bool,
+}
+
+struct ActivePathPreview {
+    detected: DetectedPath,
+    anchor_rect: Rect,
+    popover_rect: Option<Rect>,
+    data: FilePreviewData,
+    left_at: Option<Instant>,
+}
+
 struct RetApp {
     proxy: EventLoopProxy<AppEvent>,
     window: Option<Arc<Window>>,
@@ -54,22 +90,38 @@ struct RetApp {
     view: WorkspaceView,
     chrome: UiChromeState,
     config: AppConfig,
+    keybinds: KeybindTable,
     notifier: RetNotifier,
     theme: Theme,
     modifiers: ModifiersState,
     mouse_pos: (f32, f32),
     window_focused: bool,
+    window_occluded: bool,
     settings_open: bool,
     settings_tab: SettingsTab,
     hit_regions: Vec<HitRegion>,
     sidebar_list_rect: Option<Rect>,
+    action_row_rects: Option<(Rect, Rect)>,
+    tab_rects: Vec<(usize, Rect)>,
+    session_row_rects: Vec<(String, AgentKind, Rect)>,
+    filter_anim_interval_ms: Option<u64>,
     main_rect: Rect,
     pane_rects: Vec<(String, Rect)>,
     last_pane_sizes: HashMap<String, (usize, usize)>,
     dragging_divider: Option<DividerDrag>,
     last_divider_click: Option<Instant>,
+    dragging_sidebar: bool,
+    last_sidebar_border_click: Option<Instant>,
+    dragging_tab: Option<TabDrag>,
+    dragging_session: Option<SessionDrag>,
     selection: Option<(String, (usize, usize), (usize, usize))>,
     selecting_pane: bool,
+    last_pane_click: Option<(Instant, String, (usize, usize), u8)>,
+    path_cache: PathPreviewCache,
+    active_preview: Option<ActivePathPreview>,
+    toast: Option<(String, Instant)>,
+    anim_epoch: Instant,
+    last_anim_frame: Instant,
     last_waiting_badge: usize,
 }
 
@@ -90,7 +142,9 @@ impl RetApp {
         }));
 
         let config = AppConfig::load();
+        let keybinds = KeybindTable::from_config(&config.keybinds);
         let chrome = UiChromeState::new(config.sidebar_width);
+        let theme = theme_from_config(&config);
 
         Self {
             proxy,
@@ -101,22 +155,38 @@ impl RetApp {
             view: WorkspaceView::default(),
             chrome,
             config,
+            keybinds,
             notifier,
-            theme: Theme::default(),
+            theme,
             modifiers: ModifiersState::empty(),
             mouse_pos: (0.0, 0.0),
             window_focused: true,
+            window_occluded: false,
             settings_open: false,
             settings_tab: SettingsTab::General,
             hit_regions: Vec::new(),
             sidebar_list_rect: None,
+            action_row_rects: None,
+            tab_rects: Vec::new(),
+            session_row_rects: Vec::new(),
+            filter_anim_interval_ms: None,
             main_rect: Rect::new(260.0, 38.0, 1100.0, 800.0),
             pane_rects: Vec::new(),
             last_pane_sizes: HashMap::new(),
             dragging_divider: None,
             last_divider_click: None,
+            dragging_sidebar: false,
+            last_sidebar_border_click: None,
+            dragging_tab: None,
+            dragging_session: None,
             selection: None,
             selecting_pane: false,
+            last_pane_click: None,
+            path_cache: PathPreviewCache::new(),
+            active_preview: None,
+            toast: None,
+            anim_epoch: Instant::now(),
+            last_anim_frame: Instant::now(),
             last_waiting_badge: 0,
         }
     }
@@ -124,6 +194,8 @@ impl RetApp {
     fn apply_config_and_save(&mut self) {
         self.config.clamp();
         self.chrome.sidebar_width = self.config.sidebar_width;
+        self.keybinds = KeybindTable::from_config(&self.config.keybinds);
+        self.theme = theme_from_config(&self.config);
         if let Some(ref mut r) = self.renderer {
             r.set_font(&self.config.font_family, self.config.font_size);
         }
@@ -134,13 +206,61 @@ impl RetApp {
     fn reload_config(&mut self) {
         self.config = AppConfig::load();
         self.chrome.sidebar_width = self.config.sidebar_width;
+        self.keybinds = KeybindTable::from_config(&self.config.keybinds);
+        self.theme = theme_from_config(&self.config);
         if let Some(ref mut r) = self.renderer {
             r.set_font(&self.config.font_family, self.config.font_size);
         }
+        self.show_toast("Config reloaded");
         self.request_redraw();
     }
 
+    fn cycle_project(&mut self, delta: isize) {
+        let projects = self.view.projects();
+        if projects.is_empty() {
+            return;
+        }
+        let cur_name = self
+            .chrome
+            .selected_project
+            .clone()
+            .or_else(|| self.view.tab_project(self.view.active_tab));
+        let cur_idx = cur_name
+            .as_deref()
+            .and_then(|name| projects.iter().position(|p| p.name == name))
+            .unwrap_or(0) as isize;
+        let next_idx = (cur_idx + delta).rem_euclid(projects.len() as isize) as usize;
+        let target = &projects[next_idx];
+        self.chrome.selected_project = Some(target.name.clone());
+        if let Some(&first_tab) = target.tab_indices.first() {
+            self.client
+                .send(ClientRequest::SelectTab { index: first_tab });
+        }
+    }
+
+    fn cycle_visible_tab(&mut self, delta: isize) {
+        let visible = self
+            .view
+            .visible_tab_indices(self.chrome.selected_project.as_deref());
+        if visible.len() <= 1 {
+            self.client
+                .send(ClientRequest::SelectTabRelative { delta });
+            return;
+        }
+        let pos = visible
+            .iter()
+            .position(|&idx| idx == self.view.active_tab)
+            .unwrap_or(0) as isize;
+        let next_pos = (pos + delta).rem_euclid(visible.len() as isize) as usize;
+        self.client.send(ClientRequest::SelectTab {
+            index: visible[next_pos],
+        });
+    }
+
     fn request_redraw(&self) {
+        if self.window_occluded {
+            return;
+        }
         if let Some(ref w) = self.window {
             w.request_redraw();
         }
@@ -159,15 +279,36 @@ impl RetApp {
         }
     }
 
-    fn request_copy_active_selection(&self) {
-        let Some((ref pid, a, b)) = self.selection else {
+    fn selected_project_cwd(&self) -> Option<PathBuf> {
+        let proj = self.chrome.selected_project.as_deref()?;
+        self.view
+            .projects()
+            .into_iter()
+            .find(|p| p.name == proj)
+            .map(|p| p.cwd)
+    }
+
+    fn show_toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now() + Duration::from_millis(1450)));
+        self.request_redraw();
+    }
+
+    fn request_copy_active_selection(&mut self) {
+        let Some((pid, a, b)) = self.selection.clone() else {
             return;
         };
+        if let Some(snap) = self.view.visible_panes.get(&pid) {
+            let text = extract_selection_from_snapshot(snap, a, b);
+            if !text.trim().is_empty() && copy_to_clipboard(&text) {
+                self.show_toast("Copied");
+            }
+            return;
+        }
         if a == b {
             return;
         }
         self.client.send(ClientRequest::ExtractSelection {
-            pane_id: pid.clone(),
+            pane_id: pid,
             start: a,
             end: b,
         });
@@ -185,31 +326,143 @@ impl RetApp {
         Some((row, col))
     }
 
+    fn span_rect_for_path(&self, detected: &DetectedPath) -> Option<Rect> {
+        let (_, prect) = self
+            .pane_rects
+            .iter()
+            .find(|(id, _)| id == &detected.pane_id)?;
+        let renderer = self.renderer.as_ref()?;
+        let cell_w = renderer.atlas.term_metrics.cell_w;
+        let cell_h = renderer.atlas.term_metrics.cell_h;
+        let pad_x = self.config.pane_padding;
+        let pad_y = (self.config.pane_padding * 0.85).max(6.0);
+        let x = prect.x + pad_x + detected.col_start as f32 * cell_w;
+        let y = prect.y + pad_y + detected.row as f32 * cell_h;
+        let cols = (detected.col_end.saturating_sub(detected.col_start) + 1) as f32;
+        Some(Rect::new(x, y, (cols * cell_w).max(cell_w), cell_h))
+    }
+
+    fn update_hover_preview(&mut self) {
+        if self.settings_open
+            || self.dragging_sidebar
+            || self.dragging_divider.is_some()
+            || self.selecting_pane
+        {
+            self.active_preview = None;
+            return;
+        }
+
+        let (mx, my) = self.mouse_pos;
+
+        // If cursor is currently inside the open popover card, keep it pinned & interactive!
+        if let Some(ref mut preview) = self.active_preview {
+            if let Some(pop) = preview.popover_rect {
+                let padded = Rect::new(pop.x - 4.0, pop.y - 4.0, pop.w + 8.0, pop.h + 8.0);
+                if padded.contains(mx, my) {
+                    preview.left_at = None;
+                    return;
+                }
+            }
+        }
+
+        // Check if hovering a terminal pane cell that contains an existing filesystem path
+        let hovered_pane = self
+            .pane_rects
+            .iter()
+            .find(|(_, r)| r.contains(mx, my))
+            .map(|(id, _)| id.clone());
+
+        if let Some(pane_id) = hovered_pane {
+            if let Some((row, col)) = self.cell_at_point(&pane_id, mx, my) {
+                if let (Some(snap), Some(sess)) = (
+                    self.view.visible_panes.get(&pane_id),
+                    self.view.session(&pane_id),
+                ) {
+                    let cwd = sess.cwd.clone();
+                    if let Some(detected) =
+                        self.path_cache.detect_at(&pane_id, snap, row, col, &cwd)
+                    {
+                        if let Some(anchor_rect) = self.span_rect_for_path(&detected) {
+                            let is_same = self
+                                .active_preview
+                                .as_ref()
+                                .map(|p| p.detected == detected)
+                                .unwrap_or(false);
+                            if is_same {
+                                if let Some(ref mut p) = self.active_preview {
+                                    p.anchor_rect = anchor_rect;
+                                    p.left_at = None;
+                                }
+                            } else {
+                                let data = self
+                                    .path_cache
+                                    .load_preview(&detected.resolved_path, detected.line_number);
+                                self.active_preview = Some(ActivePathPreview {
+                                    detected,
+                                    anchor_rect,
+                                    popover_rect: None,
+                                    data,
+                                    left_at: None,
+                                });
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Cursor is not directly on a path: keep open if inside bridge corridor, else start grace timer
+        if let Some(ref mut preview) = self.active_preview {
+            if point_keeps_preview_open(mx, my, preview.anchor_rect, preview.popover_rect) {
+                preview.left_at = None;
+            } else if preview.left_at.is_none() {
+                preview.left_at = Some(Instant::now());
+            }
+        }
+    }
+
     fn handle_daemon_message(&mut self, msg: DaemonMessage, event_loop: &ActiveEventLoop) {
         match msg {
-            DaemonMessage::State(view) => {
+            DaemonMessage::State(mut view) => {
+                view.apply_delta_cache(&mut self.view.visible_panes);
                 let (_, waiting, _, _) = view.counts();
                 if waiting != self.last_waiting_badge {
                     self.last_waiting_badge = waiting;
                     self.notifier.update_dock_badge(waiting);
                 }
                 self.view = view;
+                if let Some(ref proj) = self.chrome.selected_project {
+                    let still_exists = (0..self.view.tabs.len())
+                        .any(|i| self.view.tab_project(i).as_deref() == Some(proj.as_str()));
+                    if !still_exists {
+                        self.chrome.selected_project = None;
+                    }
+                }
                 self.request_redraw();
             }
             DaemonMessage::Selection { text } => {
-                if !text.is_empty() {
-                    if let Ok(mut cb) = arboard::Clipboard::new() {
-                        let _ = cb.set_text(text);
-                    }
+                if !text.trim().is_empty() && copy_to_clipboard(&text) {
+                    self.show_toast("Copied");
                 }
             }
             DaemonMessage::Notify(event) => {
                 if self.should_notify(event.transition) {
-                    self.notifier.deliver(
-                        &event,
-                        self.config.sound_enabled,
-                        self.config.sound_volume,
-                    );
+                    if event.sound_only {
+                        if self.config.sound_enabled {
+                            play_sound_async(
+                                event.agent,
+                                event.transition,
+                                self.config.sound_volume,
+                            );
+                        }
+                    } else {
+                        self.notifier.deliver(
+                            &event,
+                            self.config.sound_enabled,
+                            self.config.sound_volume,
+                        );
+                    }
                 }
             }
             DaemonMessage::Dismiss(pane_id) => {
@@ -296,7 +549,12 @@ impl RetApp {
         }
     }
 
-    fn send_test_notification(&self) {
+    fn send_test_notification(&mut self) {
+        self.notifier.refresh_authorization_status();
+        if self.notifier.is_permission_denied() {
+            open_macos_notification_settings();
+            self.show_toast("Enable ReT in System Settings → Notifications");
+        }
         let pane_id = self
             .view
             .focused_pane_id()
@@ -346,6 +604,7 @@ impl RetApp {
                 timeout_secs: 180,
             },
             duration_secs: None,
+            sound_only: false,
         };
         self.notifier
             .deliver(&event, self.config.sound_enabled, self.config.sound_volume);
@@ -451,7 +710,7 @@ impl RetApp {
                 self.chrome.search_focused = false;
                 self.selection = None;
                 self.client.send(ClientRequest::SpawnTab {
-                    cwd: None,
+                    cwd: self.selected_project_cwd(),
                     agent: None,
                     cols: 100,
                     rows: 32,
@@ -473,12 +732,10 @@ impl RetApp {
                 });
             }
             AppShortcut::PrevTab => {
-                self.client
-                    .send(ClientRequest::SelectTabRelative { delta: -1 });
+                self.cycle_visible_tab(-1);
             }
             AppShortcut::NextTab => {
-                self.client
-                    .send(ClientRequest::SelectTabRelative { delta: 1 });
+                self.cycle_visible_tab(1);
             }
             AppShortcut::SplitVertical => {
                 self.settings_open = false;
@@ -523,11 +780,39 @@ impl RetApp {
                 self.client.send(ClientRequest::EqualizeSplits);
             }
             AppShortcut::ToggleSidebar => {
-                self.chrome.sidebar_visible = !self.chrome.sidebar_visible;
+                self.chrome.sidebar_expanded = !self.chrome.sidebar_expanded;
+                if !self.chrome.sidebar_expanded {
+                    self.chrome.search_focused = false;
+                }
+            }
+            AppShortcut::NewProject => {
+                self.settings_open = false;
+                self.chrome.search_focused = false;
+                let start_dir = self
+                    .selected_project_cwd()
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                    .unwrap_or_else(initial_working_dir);
+                if let Some(chosen) = pick_project_directory(Some(&start_dir)) {
+                    let proj_name = resolve_project_name(&chosen);
+                    self.chrome.selected_project = Some(proj_name.clone());
+                    self.client.send(ClientRequest::SpawnTab {
+                        cwd: Some(chosen),
+                        agent: None,
+                        cols: 100,
+                        rows: 32,
+                    });
+                    self.show_toast(format!("Project: {proj_name}"));
+                }
+            }
+            AppShortcut::PrevProject => {
+                self.cycle_project(-1);
+            }
+            AppShortcut::NextProject => {
+                self.cycle_project(1);
             }
             AppShortcut::FocusSearch => {
                 self.settings_open = false;
-                self.chrome.sidebar_visible = true;
+                self.chrome.sidebar_expanded = true;
                 self.chrome.search_focused = true;
             }
             AppShortcut::NextAgent => {
@@ -540,8 +825,41 @@ impl RetApp {
             AppShortcut::JumpWaitingAgent => {
                 self.client.send(ClientRequest::FocusNextWaitingAgent);
             }
+            AppShortcut::SelectAgent(idx) => {
+                let groups = self.view.grouped_ai_chats(
+                    SessionFilter::All,
+                    "",
+                    false,
+                );
+                let flat: Vec<String> = groups
+                    .into_iter()
+                    .flat_map(|g| g.pane_ids.into_iter())
+                    .collect();
+                if let Some(pid) = flat.get(idx).cloned() {
+                    if let Some(sess_proj) = self.view.session(&pid).map(|s| s.project.clone()) {
+                        if self.chrome.selected_project.is_some() {
+                            self.chrome.selected_project = Some(sess_proj);
+                        }
+                    }
+                    self.notifier.dismiss_pane(&pid);
+                    self.client.send(ClientRequest::FocusPane { pane_id: pid });
+                }
+            }
+            AppShortcut::SendText(bytes) => {
+                if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+                    self.client.send(ClientRequest::WriteBytes {
+                        pane_id: pid,
+                        bytes,
+                    });
+                }
+            }
             AppShortcut::SelectTab(idx) => {
-                self.client.send(ClientRequest::SelectTab { index: idx });
+                let visible = self
+                    .view
+                    .visible_tab_indices(self.chrome.selected_project.as_deref());
+                if let Some(&real_idx) = visible.get(idx) {
+                    self.client.send(ClientRequest::SelectTab { index: real_idx });
+                }
             }
             AppShortcut::CopySelection => {
                 self.request_copy_active_selection();
@@ -596,6 +914,16 @@ impl RetApp {
         let Some(target) = target else {
             return;
         };
+
+        if !matches!(
+            target,
+            HitTarget::PreviewCard
+                | HitTarget::PreviewCopyContent
+                | HitTarget::PreviewCopyPath
+                | HitTarget::PreviewOpenFinder
+        ) {
+            self.active_preview = None;
+        }
 
         if target != HitTarget::SearchBox {
             self.chrome.search_focused = false;
@@ -718,21 +1046,42 @@ impl RetApp {
             }
             HitTarget::TitlebarDrag => {
                 if let Some(ref w) = self.window {
-                    let _ = w.drag_window();
+                    begin_window_drag(w);
                 }
             }
             HitTarget::SidebarToggle => {
-                self.chrome.sidebar_visible = !self.chrome.sidebar_visible;
+                self.chrome.sidebar_expanded = !self.chrome.sidebar_expanded;
+                if !self.chrome.sidebar_expanded {
+                    self.chrome.search_focused = false;
+                }
+            }
+            HitTarget::SidebarResize => {
+                let now = Instant::now();
+                if let Some(prev) = self.last_sidebar_border_click {
+                    if now.saturating_duration_since(prev) < Duration::from_millis(320) {
+                        self.last_sidebar_border_click = None;
+                        self.dragging_sidebar = false;
+                        self.chrome.sidebar_dragging = false;
+                        self.chrome.sidebar_expanded = true;
+                        self.config.sidebar_width = 260.0;
+                        self.apply_config_and_save();
+                        return;
+                    }
+                }
+                self.last_sidebar_border_click = Some(now);
+                self.dragging_sidebar = true;
+                self.chrome.sidebar_dragging = true;
             }
             HitTarget::NewSessionBtn | HitTarget::NewTabBtn => {
                 self.client.send(ClientRequest::SpawnTab {
-                    cwd: None,
+                    cwd: self.selected_project_cwd(),
                     agent: None,
                     cols: 100,
                     rows: 32,
                 });
             }
             HitTarget::SearchBox => {
+                self.chrome.sidebar_expanded = true;
                 self.chrome.search_focused = true;
             }
             HitTarget::FilterAll => {
@@ -747,10 +1096,54 @@ impl RetApp {
                 self.chrome.archived_expanded = false;
                 self.chrome.filter = SessionFilter::Working;
             }
+            HitTarget::FilterCycle => {
+                self.chrome.archived_expanded = false;
+                self.chrome.filter = match self.chrome.filter {
+                    SessionFilter::All => SessionFilter::Waiting,
+                    SessionFilter::Waiting => SessionFilter::Working,
+                    SessionFilter::Working => SessionFilter::All,
+                };
+            }
+            HitTarget::SelectProject(proj) => {
+                self.chrome.selected_project = proj.clone();
+                if let Some(ref proj_name) = proj {
+                    let active_is_in_proj = self
+                        .view
+                        .tab_project(self.view.active_tab)
+                        .as_deref()
+                        == Some(proj_name.as_str());
+                    if !active_is_in_proj {
+                        if let Some(&first_tab) = self
+                            .view
+                            .visible_tab_indices(Some(proj_name.as_str()))
+                            .first()
+                        {
+                            self.client
+                                .send(ClientRequest::SelectTab { index: first_tab });
+                        }
+                    }
+                }
+            }
             HitTarget::SessionRow(pane_id) => {
                 if self.modifiers.alt_key() {
                     self.client.send(ClientRequest::ArchivePane { pane_id });
                 } else {
+                    if let Some((sess_proj, sess_agent)) = self
+                        .view
+                        .session(&pane_id)
+                        .map(|s| (s.project.clone(), s.agent))
+                    {
+                        if self.chrome.selected_project.is_some() {
+                            self.chrome.selected_project = Some(sess_proj);
+                        }
+                        self.dragging_session = Some(SessionDrag {
+                            pane_id: pane_id.clone(),
+                            agent: sess_agent,
+                            start_y: my,
+                            current_y: my,
+                            active: false,
+                        });
+                    }
                     self.notifier.dismiss_pane(&pane_id);
                     self.client.send(ClientRequest::FocusPane { pane_id });
                 }
@@ -760,9 +1153,12 @@ impl RetApp {
             }
             HitTarget::Tab(idx) => {
                 self.client.send(ClientRequest::SelectTab { index: idx });
-            }
-            HitTarget::TabClose(idx) => {
-                self.client.send(ClientRequest::CloseTab { tab_idx: idx });
+                self.dragging_tab = Some(TabDrag {
+                    tab_idx: idx,
+                    start_x: mx,
+                    current_x: mx,
+                    active: false,
+                });
             }
             HitTarget::SplitVertBtn => {
                 self.client.send(ClientRequest::SplitFocused {
@@ -790,7 +1186,7 @@ impl RetApp {
                     });
                 } else {
                     self.client.send(ClientRequest::SpawnTab {
-                        cwd: None,
+                        cwd: self.selected_project_cwd(),
                         agent: Some(agent),
                         cols: 100,
                         rows: 32,
@@ -826,14 +1222,108 @@ impl RetApp {
                     container_rect,
                 });
             }
+            HitTarget::PreviewCard => {}
+            HitTarget::PreviewCopyContent => {
+                if let Some(path) = self
+                    .active_preview
+                    .as_ref()
+                    .map(|p| (p.detected.resolved_path.clone(), p.detected.is_dir))
+                {
+                    match read_file_for_copy(&path.0) {
+                        Ok(content) => {
+                            if copy_to_clipboard(&content) {
+                                self.show_toast(if path.1 {
+                                    "Copied folder list"
+                                } else {
+                                    "Copied file content"
+                                });
+                            }
+                        }
+                        Err(err) => self.show_toast(err),
+                    }
+                }
+            }
+            HitTarget::PreviewCopyPath => {
+                if let Some(path_str) = self
+                    .active_preview
+                    .as_ref()
+                    .map(|p| p.detected.resolved_path.display().to_string())
+                {
+                    if copy_to_clipboard(&path_str) {
+                        self.show_toast("Copied path");
+                    }
+                }
+            }
+            HitTarget::PreviewOpenFinder => {
+                if let Some(path) = self
+                    .active_preview
+                    .as_ref()
+                    .map(|p| p.detected.resolved_path.clone())
+                {
+                    if reveal_in_finder(&path) {
+                        self.active_preview = None;
+                        self.show_toast("Revealed in Finder");
+                    }
+                }
+            }
             HitTarget::Pane(pane_id) => {
+                self.active_preview = None;
                 self.notifier.dismiss_pane(&pane_id);
                 self.client.send(ClientRequest::FocusPane {
                     pane_id: pane_id.clone(),
                 });
                 if let Some(cell) = self.cell_at_point(&pane_id, mx, my) {
-                    self.selection = Some((pane_id, cell, cell));
-                    self.selecting_pane = true;
+                    let now = Instant::now();
+                    let click_count = match self.last_pane_click.as_ref() {
+                        Some((ts, prev_pid, prev_cell, count))
+                            if *prev_pid == pane_id
+                                && prev_cell.0 == cell.0
+                                && prev_cell.1.abs_diff(cell.1) <= 1
+                                && now.saturating_duration_since(*ts)
+                                    < Duration::from_millis(360) =>
+                        {
+                            (*count % 3) + 1
+                        }
+                        _ => 1,
+                    };
+                    self.last_pane_click = Some((now, pane_id.clone(), cell, click_count));
+
+                    if click_count == 2 {
+                        let bounds = self
+                            .view
+                            .visible_panes
+                            .get(&pane_id)
+                            .and_then(|snap| select_word_bounds_in_snapshot(snap, cell.0, cell.1));
+                        if let Some((a, b)) = bounds {
+                            self.selection = Some((pane_id, a, b));
+                            self.selecting_pane = false;
+                            if self.config.copy_on_select {
+                                self.request_copy_active_selection();
+                            }
+                        } else {
+                            self.selection = Some((pane_id, cell, cell));
+                            self.selecting_pane = true;
+                        }
+                    } else if click_count == 3 {
+                        let bounds = self
+                            .view
+                            .visible_panes
+                            .get(&pane_id)
+                            .and_then(|snap| select_line_bounds_in_snapshot(snap, cell.0));
+                        if let Some((a, b)) = bounds {
+                            self.selection = Some((pane_id, a, b));
+                            self.selecting_pane = false;
+                            if self.config.copy_on_select {
+                                self.request_copy_active_selection();
+                            }
+                        } else {
+                            self.selection = Some((pane_id, cell, cell));
+                            self.selecting_pane = true;
+                        }
+                    } else {
+                        self.selection = Some((pane_id, cell, cell));
+                        self.selecting_pane = true;
+                    }
                 } else {
                     self.selection = None;
                 }
@@ -856,6 +1346,16 @@ impl RetApp {
             w.set_cursor(CursorIcon::Default);
             return;
         }
+        if self.dragging_tab.as_ref().map(|d| d.active).unwrap_or(false)
+            || self.dragging_session.as_ref().map(|d| d.active).unwrap_or(false)
+        {
+            w.set_cursor(CursorIcon::Grabbing);
+            return;
+        }
+        if self.dragging_sidebar {
+            w.set_cursor(CursorIcon::ColResize);
+            return;
+        }
         if let Some(ref drag) = self.dragging_divider {
             w.set_cursor(match drag.direction {
                 SplitDirection::Vertical => CursorIcon::ColResize,
@@ -866,12 +1366,24 @@ impl RetApp {
         let (mx, my) = self.mouse_pos;
         if let Some(hr) = self.hit_regions.iter().rev().find(|h| h.rect.contains(mx, my)) {
             let icon = match hr.target {
+                HitTarget::SidebarResize => CursorIcon::ColResize,
                 HitTarget::Divider { direction, .. } => match direction {
                     SplitDirection::Vertical => CursorIcon::ColResize,
                     SplitDirection::Horizontal => CursorIcon::RowResize,
                 },
-                HitTarget::Pane(_) => CursorIcon::Text,
-                HitTarget::TitlebarDrag => CursorIcon::Default,
+                HitTarget::Pane(_) => {
+                    let over_path = self
+                        .active_preview
+                        .as_ref()
+                        .map(|p| p.anchor_rect.contains(mx, my))
+                        .unwrap_or(false);
+                    if over_path {
+                        CursorIcon::Pointer
+                    } else {
+                        CursorIcon::Text
+                    }
+                }
+                HitTarget::PreviewCard | HitTarget::TitlebarDrag => CursorIcon::Default,
                 _ => CursorIcon::Pointer,
             };
             w.set_cursor(icon);
@@ -930,12 +1442,22 @@ impl ApplicationHandler<AppEvent> for RetApp {
         match event {
             // Closing window detaches GUI cleanly — persistent daemon keeps EVERY PTY & agent running!
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Occluded(occluded) => {
+                self.window_occluded = occluded;
+                if !occluded {
+                    self.request_redraw();
+                }
+            }
             WindowEvent::Focused(focused) => {
                 self.window_focused = focused;
+                if !focused {
+                    self.active_preview = None;
+                }
                 let front = focused && is_app_frontmost();
                 self.client
                     .send(ClientRequest::SetClientFocus { frontmost: front });
                 if focused {
+                    self.notifier.refresh_authorization_status();
                     if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
                         self.notifier.dismiss_pane(&pid);
                     }
@@ -968,6 +1490,140 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 let my = position.y as f32 / scale;
                 self.mouse_pos = (mx, my);
 
+                if let Some(mut drag) = self.dragging_tab.take() {
+                    drag.current_x = mx;
+                    if !drag.active && (mx - drag.start_x).abs() > 6.0 {
+                        drag.active = true;
+                        self.active_preview = None;
+                    }
+                    if drag.active {
+                        let cur_rect_x = self
+                            .tab_rects
+                            .iter()
+                            .find(|(i, _)| *i == drag.tab_idx)
+                            .map(|(_, r)| r.x);
+                        let swap_target = self.tab_rects.iter().find_map(|&(other_idx, other_rect)| {
+                            if other_idx == drag.tab_idx {
+                                return None;
+                            }
+                            let mid = other_rect.x + other_rect.w * 0.5;
+                            if (other_idx > drag.tab_idx && mx > mid)
+                                || (other_idx < drag.tab_idx && mx < mid)
+                            {
+                                Some((other_idx, other_rect.x))
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some((to_idx, target_x)) = swap_target {
+                            let from_idx = drag.tab_idx;
+                            self.client.send(ClientRequest::MoveTab {
+                                from: from_idx,
+                                to: to_idx,
+                            });
+                            if from_idx < self.view.tabs.len() && to_idx < self.view.tabs.len() {
+                                let tab = self.view.tabs.remove(from_idx);
+                                self.view.tabs.insert(to_idx, tab);
+                                if self.view.active_tab == from_idx {
+                                    self.view.active_tab = to_idx;
+                                }
+                            }
+                            if let Some(old_x) = cur_rect_x {
+                                drag.start_x += target_x - old_x;
+                            } else {
+                                drag.start_x = mx;
+                            }
+                            drag.tab_idx = to_idx;
+                        }
+                    }
+                    self.dragging_tab = Some(drag);
+                    self.update_cursor_icon();
+                    self.request_redraw();
+                    return;
+                }
+
+                if let Some(mut sdrag) = self.dragging_session.take() {
+                    sdrag.current_y = my;
+                    if !sdrag.active && (my - sdrag.start_y).abs() > 6.0 {
+                        sdrag.active = true;
+                        self.active_preview = None;
+                    }
+                    if sdrag.active {
+                        let cur_pos = self
+                            .session_row_rects
+                            .iter()
+                            .enumerate()
+                            .find(|(_, (id, _, _))| *id == sdrag.pane_id)
+                            .map(|(i, (_, _, r))| (i, r.y));
+                        if let Some((cur_order, old_y)) = cur_pos {
+                            let target = self
+                                .session_row_rects
+                                .iter()
+                                .enumerate()
+                                .find_map(|(other_order, (other_id, other_agent, other_rect))| {
+                                    if *other_id == sdrag.pane_id || *other_agent != sdrag.agent {
+                                        return None;
+                                    }
+                                    let mid = other_rect.y + other_rect.h * 0.5;
+                                    if (other_order > cur_order && my > mid)
+                                        || (other_order < cur_order && my < mid)
+                                    {
+                                        Some((other_id.clone(), other_rect.y))
+                                    } else {
+                                        None
+                                    }
+                                });
+                            if let Some((target_id, target_y)) = target {
+                                self.client.send(ClientRequest::MoveSession {
+                                    pane_id: sdrag.pane_id.clone(),
+                                    target_pane_id: target_id.clone(),
+                                });
+                                // Optimistic local reorder for instant smooth visual feedback
+                                if let (Some(from_i), Some(to_i)) = (
+                                    self.view
+                                        .sessions
+                                        .iter()
+                                        .position(|s| s.pane_id == sdrag.pane_id),
+                                    self.view
+                                        .sessions
+                                        .iter()
+                                        .position(|s| s.pane_id == target_id),
+                                ) {
+                                    let item = self.view.sessions.remove(from_i);
+                                    let ins = to_i.min(self.view.sessions.len());
+                                    self.view.sessions.insert(ins, item);
+                                }
+                                sdrag.start_y += target_y - old_y;
+                            }
+                        }
+                    }
+                    self.dragging_session = Some(sdrag);
+                    self.update_cursor_icon();
+                    self.request_redraw();
+                    return;
+                }
+
+                if self.dragging_sidebar {
+                    let win_w = self
+                        .renderer
+                        .as_ref()
+                        .map(|r| r.logical_size().0)
+                        .unwrap_or(1360.0);
+                    if mx < 125.0 {
+                        self.chrome.sidebar_expanded = false;
+                        self.chrome.search_focused = false;
+                    } else {
+                        self.chrome.sidebar_expanded = true;
+                        let max_w = (win_w * 0.45).max(200.0).min(440.0);
+                        let new_w = mx.clamp(190.0, max_w);
+                        self.chrome.sidebar_width = new_w;
+                        self.config.sidebar_width = new_w;
+                    }
+                    self.update_cursor_icon();
+                    self.request_redraw();
+                    return;
+                }
+
                 if let Some(ref drag) = self.dragging_divider {
                     let new_ratio = match drag.direction {
                         SplitDirection::Vertical => {
@@ -999,20 +1655,29 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     && !self.chrome.search_focused
                     && self.pane_rects.len() > 1
                 {
-                    if let Some((pid, _)) = self
-                        .pane_rects
-                        .iter()
-                        .find(|(_, r)| r.contains(mx, my))
-                    {
-                        if self.view.focused_pane_id() != Some(pid.as_str()) {
-                            let pid_owned = pid.clone();
-                            self.notifier.dismiss_pane(&pid_owned);
-                            self.client
-                                .send(ClientRequest::FocusPane { pane_id: pid_owned });
+                    let over_popover = self
+                        .active_preview
+                        .as_ref()
+                        .and_then(|p| p.popover_rect)
+                        .map(|r| r.contains(mx, my))
+                        .unwrap_or(false);
+                    if !over_popover {
+                        if let Some((pid, _)) = self
+                            .pane_rects
+                            .iter()
+                            .find(|(_, r)| r.contains(mx, my))
+                        {
+                            if self.view.focused_pane_id() != Some(pid.as_str()) {
+                                let pid_owned = pid.clone();
+                                self.notifier.dismiss_pane(&pid_owned);
+                                self.client
+                                    .send(ClientRequest::FocusPane { pane_id: pid_owned });
+                            }
                         }
                     }
                 }
 
+                self.update_hover_preview();
                 self.update_cursor_icon();
                 self.request_redraw();
             }
@@ -1028,6 +1693,17 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 button: MouseButton::Left,
                 ..
             } => {
+                if self.dragging_tab.is_some() || self.dragging_session.is_some() {
+                    self.dragging_tab = None;
+                    self.dragging_session = None;
+                    self.request_redraw();
+                }
+
+                if self.dragging_sidebar {
+                    self.dragging_sidebar = false;
+                    self.chrome.sidebar_dragging = false;
+                    self.apply_config_and_save();
+                }
                 self.dragging_divider = None;
                 if self.selecting_pane {
                     self.selecting_pane = false;
@@ -1063,6 +1739,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     if let Some((pane_id, _)) =
                         self.pane_rects.iter().find(|(_, r)| r.contains(mx, my))
                     {
+                        self.active_preview = None;
                         self.client.send(ClientRequest::ScrollLines {
                             pane_id: pane_id.clone(),
                             delta: lines,
@@ -1074,7 +1751,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 if event.state != ElementState::Pressed {
                     return;
                 }
-                if let Some(shortcut) = match_shortcut(&event, self.modifiers) {
+                if let Some(shortcut) = self.keybinds.match_event(&event, self.modifiers) {
                     self.handle_shortcut(shortcut, event_loop);
                     return;
                 }
@@ -1111,6 +1788,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
 
                 if let Some(bytes) = encode_key_for_pty(&event, self.modifiers) {
                     self.selection = None;
+                    self.active_preview = None;
                     if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
                         self.client.send(ClientRequest::WriteBytes {
                             pane_id: pid,
@@ -1120,6 +1798,9 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if self.window_occluded {
+                    return;
+                }
                 let Some(renderer) = &mut self.renderer else {
                     return;
                 };
@@ -1128,6 +1809,28 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     .selection
                     .as_ref()
                     .map(|(pid, a, b)| (pid.as_str(), *a, *b));
+                let preview_ref = self.active_preview.as_ref().map(|p| HoverPreviewView {
+                    detected: &p.detected,
+                    data: &p.data,
+                    anchor_rect: p.anchor_rect,
+                });
+                let now = Instant::now();
+                let toast_ref = self
+                    .toast
+                    .as_ref()
+                    .and_then(|(msg, exp)| if now < *exp { Some(msg.as_str()) } else { None });
+                let anim_time = self.anim_epoch.elapsed().as_secs_f32();
+                self.last_anim_frame = now;
+                let dragging_tab_param = self
+                    .dragging_tab
+                    .as_ref()
+                    .filter(|d| d.active)
+                    .map(|d| (d.tab_idx, d.current_x - d.start_x));
+                let dragging_session_param = self
+                    .dragging_session
+                    .as_ref()
+                    .filter(|d| d.active)
+                    .map(|d| (d.pane_id.as_str(), d.current_y - d.start_y));
                 let frame = build_ui_frame(
                     &self.view,
                     &self.chrome,
@@ -1142,11 +1845,23 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     self.settings_open,
                     self.settings_tab,
                     sel_ref,
+                    preview_ref,
+                    toast_ref,
+                    anim_time,
+                    dragging_tab_param,
+                    dragging_session_param,
                 );
                 self.hit_regions = frame.hit_regions;
                 self.sidebar_list_rect = frame.sidebar_list_rect;
+                self.action_row_rects = frame.action_row_rects;
+                self.tab_rects = frame.tab_rects;
+                self.session_row_rects = frame.session_row_rects;
+                self.filter_anim_interval_ms = frame.filter_anim_interval_ms;
                 self.main_rect = frame.main_rect;
                 self.pane_rects = frame.pane_rects;
+                if let Some(ref mut preview) = self.active_preview {
+                    preview.popover_rect = frame.preview_popover_rect;
+                }
 
                 // Notify daemon only when a visible pane's grid (cols, rows) changed
                 for (pid, cols, rows) in frame.pane_sizes {
@@ -1165,6 +1880,161 @@ impl ApplicationHandler<AppEvent> for RetApp {
             _ => {}
         }
     }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let mut next_wakeup: Option<Instant> = None;
+        let mut need_redraw = false;
+
+        if let Some((_, exp)) = self.toast {
+            if now >= exp {
+                self.toast = None;
+                need_redraw = true;
+            } else {
+                next_wakeup = Some(exp);
+            }
+        }
+
+        if let Some(ref preview) = self.active_preview {
+            if let Some(left_at) = preview.left_at {
+                let close_at = left_at + Duration::from_millis(220);
+                if now >= close_at {
+                    self.active_preview = None;
+                    need_redraw = true;
+                } else {
+                    next_wakeup = Some(match next_wakeup {
+                        Some(cur) => cur.min(close_at),
+                        None => close_at,
+                    });
+                }
+            }
+        }
+
+        // Smooth 60fps hover-split animation for the full-width [New session | Search] row
+        let mut animate_action_row = false;
+        if !self.window_occluded && self.chrome.sidebar_expanded && !self.settings_open {
+            let (mx, my) = self.mouse_pos;
+            let (hover_new, hover_search) = match self.action_row_rects {
+                Some((nr, sr)) => (nr.contains(mx, my), sr.contains(mx, my)),
+                None => (false, false),
+            };
+            let target_split: f32 =
+                if self.chrome.search_focused || !self.chrome.search_query.is_empty() || hover_search {
+                    1.0
+                } else if hover_new {
+                    -1.0
+                } else {
+                    0.0
+                };
+
+            let dt = now
+                .saturating_duration_since(self.last_anim_frame)
+                .as_secs_f32()
+                .clamp(0.004, 0.05);
+            let k = (dt * 18.0).min(1.0);
+            let diff = target_split - self.chrome.action_split;
+            if diff.abs() <= 0.008 {
+                if (self.chrome.action_split - target_split).abs() > f32::EPSILON {
+                    self.chrome.action_split = target_split;
+                    need_redraw = true;
+                }
+            } else {
+                self.chrome.action_split += diff * k;
+                need_redraw = true;
+                animate_action_row = true;
+            }
+        }
+
+        // Drive smooth 60fps animation when compact rail has Working AI chat OR action row is easing
+        let animate_compact_loader = !self.window_occluded
+            && self.window_focused
+            && !self.chrome.sidebar_expanded
+            && !self.settings_open
+            && self
+                .view
+                .sessions
+                .iter()
+                .any(|s| !s.archived && s.agent.is_ai_agent() && s.status == AgentStatus::Working);
+        if animate_compact_loader || animate_action_row {
+            let next_frame = self.last_anim_frame + Duration::from_millis(16);
+            let wake_at = if now >= next_frame {
+                self.request_redraw();
+                now + Duration::from_millis(16)
+            } else {
+                next_frame
+            };
+            next_wakeup = Some(match next_wakeup {
+                Some(cur) => cur.min(wake_at),
+                None => wake_at,
+            });
+        } else if !self.window_occluded && self.window_focused && !self.settings_open {
+            if let Some(interval_ms) = self.filter_anim_interval_ms {
+                let step = Duration::from_millis(interval_ms);
+                let next_frame = self.last_anim_frame + step;
+                let wake_at = if now >= next_frame {
+                    self.request_redraw();
+                    now + step
+                } else {
+                    next_frame
+                };
+                next_wakeup = Some(match next_wakeup {
+                    Some(cur) => cur.min(wake_at),
+                    None => wake_at,
+                });
+            }
+        }
+
+        if need_redraw {
+            self.update_cursor_icon();
+            self.request_redraw();
+        }
+
+        if let Some(until) = next_wakeup {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(until));
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+}
+
+fn point_keeps_preview_open(mx: f32, my: f32, anchor: Rect, popover: Option<Rect>) -> bool {
+    let anchor_pad = Rect::new(anchor.x - 4.0, anchor.y - 4.0, anchor.w + 8.0, anchor.h + 8.0);
+    if anchor_pad.contains(mx, my) {
+        return true;
+    }
+    let Some(pop) = popover else {
+        return false;
+    };
+    let pop_pad = Rect::new(pop.x - 6.0, pop.y - 6.0, pop.w + 12.0, pop.h + 12.0);
+    if pop_pad.contains(mx, my) {
+        return true;
+    }
+    // Bridge corridor between anchor and popover so moving straight to the buttons never dismisses it
+    let bridge_left = anchor.x.min(pop.x) - 6.0;
+    let bridge_right = (anchor.x + anchor.w).max(pop.x + pop.w) + 6.0;
+    let (bridge_top, bridge_bot) = if pop.y + pop.h <= anchor.y {
+        (pop.y + pop.h - 2.0, anchor.y + 2.0)
+    } else {
+        (anchor.y + anchor.h - 2.0, pop.y + 2.0)
+    };
+    mx >= bridge_left && mx <= bridge_right && my >= bridge_top && my <= bridge_bot
+}
+
+fn theme_from_config(cfg: &AppConfig) -> Theme {
+    let mut theme = Theme::default();
+    if let Some(bg) = parse_hex_color(&cfg.background) {
+        theme.terminal_bg = Rgba::from_hex(bg);
+    }
+    if let Some(cc) = parse_hex_color(&cfg.cursor_color) {
+        theme.cursor_bg = Rgba::from_hex(cc);
+    }
+    if let Some(ct) = parse_hex_color(&cfg.cursor_text) {
+        theme.cursor_fg = Rgba::from_hex(ct);
+    }
+    if let Some(ac) = parse_hex_color(&cfg.accent_color) {
+        theme.accent_orange = Rgba::from_hex(ac);
+    }
+    theme
 }
 
 fn initial_working_dir() -> PathBuf {

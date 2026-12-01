@@ -40,7 +40,7 @@ fn working_hint_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?im)(?:esc to (?:cancel|interrupt)|ctrl\+c to interrupt|esc interrupt|cogitating|thinking|running \d+ shell|working\.\.\.|streaming)",
+            r"(?im)(?:esc to (?:cancel|interrupt)|ctrl\+c to interrupt|esc interrupt|cogitating|thinking|reasoning|generating|evaluating|running \d+ shell|working\.\.\.|streaming|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+\S+)",
         )
         .expect("valid regex")
     })
@@ -142,7 +142,10 @@ pub fn detect_agent_kind(process_cmdline: &str, title: &str, screen_text: &str) 
 }
 
 pub fn last_n_lines(text: &str, n: usize) -> Vec<&str> {
-    let lines: Vec<&str> = text.lines().collect();
+    let mut lines: Vec<&str> = text.lines().collect();
+    while lines.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
+        lines.pop();
+    }
     if lines.len() <= n {
         lines
     } else {
@@ -158,15 +161,20 @@ pub fn strip_prompt_footer_chrome(text: &str) -> Vec<String> {
             continue;
         }
         // Skip box borders and footer status bars
-        if trimmed.chars().all(|c| "─━═│┃┌┐└┘├┤┬┴┼·• ".contains(c)) {
+        if trimmed.chars().all(|c| "─━═│┃┌┐└┘├┤┬┴┼·• ▀▄█▌▐░▒▓".contains(c)) {
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
         if lower.contains("esc to cancel")
+            || lower.contains("esc to dismiss")
             || lower.contains("ctrl+c to interrupt")
+            || lower.contains("? for shortcuts")
+            || lower.contains("accept-edits")
             || lower.contains("auto mode on")
             || lower.contains("narrator off")
             || lower.contains("shift+tab to cycle")
+            || lower.contains("ctrl+f fullscreen")
+            || lower.starts_with("antigravity cli")
         {
             continue;
         }
@@ -221,13 +229,13 @@ pub fn agent_is_accepting_input(agent: AgentKind, text: &str) -> bool {
 
     match agent {
         AgentKind::Agy => {
-            if Regex::new(r"(?im)^\s*esc to (?:cancel|interrupt)\b")
-                .unwrap()
-                .is_match(&tail)
-            {
+            if working_hint_re().is_match(&tail) {
                 return false;
             }
-            tail_lines.iter().any(|l| l.trim_start().starts_with('>'))
+            tail_lines.iter().any(|l| {
+                let s = l.trim_start_matches(|c: char| c.is_whitespace() || c == '│' || c == '┃');
+                s.starts_with('>') || s.starts_with('❯') || s.starts_with('›')
+            })
         }
         AgentKind::Claude => {
             if Regex::new(r"(?im)\b(?:esc to cancel|ctrl\+c to interrupt)\b")
@@ -295,11 +303,13 @@ pub fn infer_agent_status(
         return AgentStatus::RateLimited;
     }
 
-    if approval_hint_re().is_match(&tail) || extract_tui_numbered_menu(&tail).is_some() {
+    let working_hint = working_hint_re().is_match(&tail);
+
+    if !working_hint && (approval_hint_re().is_match(&tail) || extract_tui_numbered_menu(&tail).is_some()) {
         return AgentStatus::Blocked;
     }
 
-    if working_hint_re().is_match(&tail) || recently_output_active {
+    if working_hint || recently_output_active {
         return AgentStatus::Working;
     }
 

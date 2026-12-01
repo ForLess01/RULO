@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::ptr;
 
-pub const ATLAS_SIZE: usize = 2048;
+pub const ATLAS_SIZE: usize = 1024;
 
 #[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
@@ -187,6 +187,8 @@ pub struct GlyphAtlas {
     pub scale: f32,
     pub term_metrics: CellMetrics,
     pub dirty: bool,
+    dirty_min_y: usize,
+    dirty_max_y: usize,
 }
 
 impl GlyphAtlas {
@@ -265,6 +267,8 @@ impl GlyphAtlas {
                 ascent,
             },
             dirty: true,
+            dirty_min_y: 0,
+            dirty_max_y: ATLAS_SIZE,
         }
     }
 
@@ -272,11 +276,35 @@ impl GlyphAtlas {
         &self.pixels
     }
 
-    pub fn ascent(&self, face: FontFace) -> f32 {
+    /// Returns `(min_y, height)` of the dirty row band to upload to Metal, and clears dirty state.
+    pub fn take_dirty_band(&mut self) -> Option<(usize, usize)> {
+        if !self.dirty {
+            return None;
+        }
+        self.dirty = false;
+        let min_y = self.dirty_min_y.min(ATLAS_SIZE);
+        let max_y = self.dirty_max_y.min(ATLAS_SIZE);
+        self.dirty_min_y = ATLAS_SIZE;
+        self.dirty_max_y = 0;
+        if max_y > min_y {
+            Some((min_y, max_y - min_y))
+        } else {
+            None
+        }
+    }
+
+    pub fn cap_height(&self, face: FontFace) -> f32 {
         self.fonts
             .get(&face)
-            .map(|f| (f.ascent() as f32) / self.scale)
-            .unwrap_or(self.term_metrics.ascent)
+            .map(|f| {
+                let cap = (f.cap_height() as f32) / self.scale;
+                if cap > 2.0 {
+                    cap
+                } else {
+                    (f.ascent() as f32 / self.scale) * 0.72
+                }
+            })
+            .unwrap_or(self.term_metrics.ascent * 0.72)
     }
 
     pub fn measure_text(&mut self, face: FontFace, text: &str) -> f32 {
@@ -461,6 +489,8 @@ impl GlyphAtlas {
             self.cursor_x = 1;
             self.cursor_y = 1;
             self.row_height = 0;
+            self.dirty_min_y = 0;
+            self.dirty_max_y = ATLAS_SIZE;
         }
 
         let ax = self.cursor_x;
@@ -474,6 +504,8 @@ impl GlyphAtlas {
         self.cursor_x += bmp_w + 1;
         self.row_height = self.row_height.max(bmp_h);
         self.dirty = true;
+        self.dirty_min_y = self.dirty_min_y.min(ay);
+        self.dirty_max_y = self.dirty_max_y.max((ay + bmp_h).min(ATLAS_SIZE));
 
         let inv = 1.0 / ATLAS_SIZE as f32;
         CachedGlyph {

@@ -10,7 +10,7 @@ use parking_lot::Mutex;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -70,6 +70,7 @@ struct TermEventProxy {
     pty_writer: Arc<Mutex<Box<dyn Write + Send>>>,
     wake: Arc<dyn Fn() + Send + Sync>,
     exited: Arc<AtomicBool>,
+    dirty_gen: Arc<AtomicU64>,
 }
 
 impl EventListener for TermEventProxy {
@@ -77,10 +78,12 @@ impl EventListener for TermEventProxy {
         match event {
             Event::Title(title) => {
                 *self.title.lock() = title;
+                self.dirty_gen.fetch_add(1, Ordering::Release);
                 (self.wake)();
             }
             Event::ResetTitle => {
                 self.title.lock().clear();
+                self.dirty_gen.fetch_add(1, Ordering::Release);
                 (self.wake)();
             }
             Event::PtyWrite(text) => {
@@ -94,6 +97,7 @@ impl EventListener for TermEventProxy {
             }
             Event::Exit => {
                 self.exited.store(true, Ordering::Relaxed);
+                self.dirty_gen.fetch_add(1, Ordering::Release);
                 (self.wake)();
             }
             _ => {}
@@ -111,6 +115,7 @@ pub struct TerminalPane {
     child_pid: Option<u32>,
     last_output: Arc<Mutex<Instant>>,
     exited: Arc<AtomicBool>,
+    dirty_gen: Arc<AtomicU64>,
     size: Mutex<(usize, usize)>,
 }
 
@@ -175,6 +180,7 @@ impl TerminalPane {
                 .unwrap_or_else(|| "zsh".to_string()),
         ));
         let exited = Arc::new(AtomicBool::new(false));
+        let dirty_gen = Arc::new(AtomicU64::new(1));
         let last_output = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(60)));
 
         let proxy = TermEventProxy {
@@ -182,10 +188,11 @@ impl TerminalPane {
             pty_writer: Arc::clone(&writer),
             wake: Arc::clone(&wake),
             exited: Arc::clone(&exited),
+            dirty_gen: Arc::clone(&dirty_gen),
         };
 
         let mut config = TermConfig::default();
-        config.scrolling_history = 10_000;
+        config.scrolling_history = 4_000;
         let dims = TermDimensions { cols, rows };
         let term = Arc::new(Mutex::new(Term::new(config, &dims, proxy)));
 
@@ -194,6 +201,7 @@ impl TerminalPane {
             let term = Arc::clone(&term);
             let wake = Arc::clone(&wake);
             let exited = Arc::clone(&exited);
+            let dirty_gen = Arc::clone(&dirty_gen);
             let last_output = Arc::clone(&last_output);
             thread::Builder::new()
                 .name("ret-pty-reader".to_string())
@@ -209,6 +217,7 @@ impl TerminalPane {
                                     parser.advance(&mut *guard, &buf[..n]);
                                 }
                                 *last_output.lock() = Instant::now();
+                                dirty_gen.fetch_add(1, Ordering::Release);
                                 (wake)();
                             }
                             Err(_) => break,
@@ -216,6 +225,7 @@ impl TerminalPane {
                     }
                     let _ = child.wait();
                     exited.store(true, Ordering::Relaxed);
+                    dirty_gen.fetch_add(1, Ordering::Release);
                     (wake)();
                 })
                 .map_err(|e| format!("failed to spawn PTY reader thread: {e}"))?;
@@ -231,6 +241,7 @@ impl TerminalPane {
             child_pid,
             last_output,
             exited,
+            dirty_gen,
             size: Mutex::new((cols, rows)),
         })
     }
@@ -295,6 +306,7 @@ impl TerminalPane {
         });
         let dims = TermDimensions { cols, rows };
         self.term.lock().resize(dims);
+        self.dirty_gen.fetch_add(1, Ordering::Release);
     }
 
     pub fn scroll_lines(&self, delta: i32) {
@@ -302,10 +314,16 @@ impl TerminalPane {
             return;
         }
         self.term.lock().scroll_display(Scroll::Delta(delta));
+        self.dirty_gen.fetch_add(1, Ordering::Release);
     }
 
     pub fn scroll_to_bottom(&self) {
         self.term.lock().scroll_display(Scroll::Bottom);
+        self.dirty_gen.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn dirty_gen(&self) -> u64 {
+        self.dirty_gen.load(Ordering::Acquire)
     }
 
     pub fn display_offset(&self) -> usize {

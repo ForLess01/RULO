@@ -1,5 +1,6 @@
 use crate::glyphs::{FontFace, GlyphAtlas};
 use crate::icons::{IconAtlas, IconId};
+use crate::path_preview::{DetectedPath, FilePreviewData};
 use crate::renderer::DrawList;
 use ret_agents::{format_duration, AgentKind, AgentStatus};
 use ret_core::{
@@ -8,14 +9,23 @@ use ret_core::{
 };
 
 pub const TOPBAR_H: f32 = 38.0;
+/// Minimized/compact left sidebar rail width (~18% of 260px — adapts all controls cleanly).
+pub const SIDEBAR_COMPACT_W: f32 = 48.0;
 
 #[derive(Debug, Clone)]
 pub struct UiChromeState {
-    pub sidebar_visible: bool,
+    /// True = full expanded sidebar (`sidebar_width`), False = minimized compact icon rail (`SIDEBAR_COMPACT_W`).
+    pub sidebar_expanded: bool,
     pub sidebar_width: f32,
+    pub sidebar_dragging: bool,
+    /// When `Some(project)`, the top horizontal tab bar shows only tabs belonging to that project.
+    pub selected_project: Option<String>,
     pub filter: SessionFilter,
     pub search_query: String,
     pub search_focused: bool,
+    /// Smooth -1.0..=1.0 split for the full-width single-row [New session | Search] bar:
+    ///   0.0 = 50/50 resting icons, -1.0 = New session expanded, +1.0 = Search expanded.
+    pub action_split: f32,
     pub archived_expanded: bool,
     pub sidebar_scroll: f32,
 }
@@ -23,13 +33,24 @@ pub struct UiChromeState {
 impl UiChromeState {
     pub fn new(sidebar_width: f32) -> Self {
         Self {
-            sidebar_visible: true,
+            sidebar_expanded: true,
             sidebar_width,
+            sidebar_dragging: false,
+            selected_project: None,
             filter: SessionFilter::All,
             search_query: String::new(),
             search_focused: false,
+            action_split: 0.0,
             archived_expanded: false,
             sidebar_scroll: 0.0,
+        }
+    }
+
+    pub fn effective_sidebar_width(&self, window_w: f32) -> f32 {
+        if self.sidebar_expanded {
+            self.sidebar_width.clamp(190.0, (window_w * 0.45).max(200.0))
+        } else {
+            SIDEBAR_COMPACT_W
         }
     }
 }
@@ -46,15 +67,17 @@ pub enum SettingsTab {
 pub enum HitTarget {
     TitlebarDrag,
     SidebarToggle,
+    SidebarResize,
     NewSessionBtn,
     SearchBox,
     FilterAll,
     FilterWaiting,
     FilterWorking,
+    FilterCycle,
+    SelectProject(Option<String>),
     SessionRow(String),
     ArchivedToggle,
     Tab(usize),
-    TabClose(usize),
     NewTabBtn,
     SplitVertBtn,
     SplitHorizBtn,
@@ -96,6 +119,11 @@ pub enum HitTarget {
     SettingsToggleComplete,
     SettingsToggleBlocked,
     SettingsToggleFailed,
+    // Hover File Preview Popover
+    PreviewCard,
+    PreviewCopyContent,
+    PreviewCopyPath,
+    PreviewOpenFinder,
 }
 
 #[derive(Debug, Clone)]
@@ -104,13 +132,24 @@ pub struct HitRegion {
     pub target: HitTarget,
 }
 
+pub struct HoverPreviewView<'a> {
+    pub detected: &'a DetectedPath,
+    pub data: &'a FilePreviewData,
+    pub anchor_rect: Rect,
+}
+
 pub struct UiFrameOutput {
     pub draw_list: DrawList,
     pub hit_regions: Vec<HitRegion>,
     pub sidebar_list_rect: Option<Rect>,
+    pub action_row_rects: Option<(Rect, Rect)>,
+    pub tab_rects: Vec<(usize, Rect)>,
+    pub session_row_rects: Vec<(String, AgentKind, Rect)>,
+    pub filter_anim_interval_ms: Option<u64>,
     pub main_rect: Rect,
     pub pane_rects: Vec<(String, Rect)>,
     pub pane_sizes: Vec<(String, usize, usize)>,
+    pub preview_popover_rect: Option<Rect>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -128,51 +167,78 @@ pub fn build_ui_frame(
     settings_open: bool,
     settings_tab: SettingsTab,
     selection: Option<(&str, (usize, usize), (usize, usize))>,
+    hover_preview: Option<HoverPreviewView<'_>>,
+    toast: Option<&str>,
+    anim_time_secs: f32,
+    dragging_tab: Option<(usize, f32)>,
+    dragging_session: Option<(&str, f32)>,
 ) -> UiFrameOutput {
     let mut dl = DrawList::new();
     let mut hits: Vec<HitRegion> = Vec::with_capacity(80);
     let (mx, my) = mouse_pos;
 
-    let sidebar_w = if chrome.sidebar_visible {
-        chrome.sidebar_width.min((width * 0.42).max(200.0))
-    } else {
-        0.0
-    };
+    let sidebar_w = chrome.effective_sidebar_width(width);
 
-    // 1. Base Surfaces
-    dl.rect(Rect::new(0.0, 0.0, width, TOPBAR_H), theme.topbar_bg, None);
-    if sidebar_w > 0.0 {
-        dl.rect(
-            Rect::new(0.0, TOPBAR_H, sidebar_w, (height - TOPBAR_H).max(0.0)),
-            theme.sidebar_bg,
-            None,
-        );
-    }
-    let main_rect = Rect::new(
-        sidebar_w,
-        TOPBAR_H,
-        (width - sidebar_w).max(1.0),
-        (height - TOPBAR_H).max(1.0),
+    // 1. Base Surfaces — Left Sidebar + Right Outer Chrome Canvas + Rounded Terminal Container
+    dl.rect(Rect::new(0.0, 0.0, width, height), theme.topbar_bg, None);
+    dl.rect(
+        Rect::new(0.0, TOPBAR_H, sidebar_w, (height - TOPBAR_H).max(0.0)),
+        theme.sidebar_bg,
+        None,
     );
-    dl.rect(main_rect, theme.terminal_bg, None);
 
-    // 1px Hairline Chrome Dividers
-    dl.rect(Rect::new(0.0, TOPBAR_H - 1.0, width, 1.0), theme.border, None);
-    if sidebar_w > 0.0 {
-        dl.rect(
-            Rect::new(sidebar_w - 1.0, 0.0, 1.0, height),
-            theme.border,
-            None,
-        );
-    }
+    let card_margin_x = 8.0;
+    let card_margin_bot = 8.0;
+    let term_card_rect = Rect::new(
+        sidebar_w + card_margin_x,
+        TOPBAR_H,
+        (width - sidebar_w - card_margin_x * 2.0).max(1.0),
+        (height - TOPBAR_H - card_margin_bot).max(1.0),
+    );
+    let main_rect = Rect::new(
+        term_card_rect.x + 2.0,
+        term_card_rect.y + 2.0,
+        (term_card_rect.w - 4.0).max(1.0),
+        (term_card_rect.h - 4.0).max(1.0),
+    );
 
-    // 2. Top Bar — Drag region & Sidebar Toggle
+    // 1px Hairline Chrome Dividers (sidebar header hairline + draggable right seam)
+    dl.rect(
+        Rect::new(0.0, TOPBAR_H - 1.0, sidebar_w, 1.0),
+        theme.border,
+        None,
+    );
+    let sidebar_border_grab = Rect::new(sidebar_w - 4.0, 0.0, 8.0, height);
+    let sidebar_border_active =
+        chrome.sidebar_dragging || (!settings_open && sidebar_border_grab.contains(mx, my));
+    dl.rect(
+        Rect::new(
+            sidebar_w - if sidebar_border_active { 1.5 } else { 1.0 },
+            0.0,
+            if sidebar_border_active { 2.0 } else { 1.0 },
+            height,
+        ),
+        if sidebar_border_active {
+            theme.accent_orange.with_alpha(0.75)
+        } else {
+            theme.border
+        },
+        None,
+    );
+
+    // 2. Top Bar — Drag region & Sidebar Toggle (centered in compact rail when minimized!)
+    let topbar_cy = (TOPBAR_H - 1.0) * 0.5;
     hits.push(HitRegion {
         rect: Rect::new(0.0, 0.0, width, TOPBAR_H),
         target: HitTarget::TitlebarDrag,
     });
 
-    let toggle_rect = Rect::new(76.0, 7.0, 26.0, 24.0);
+    let toggle_x = if chrome.sidebar_expanded {
+        10.0
+    } else {
+        ((sidebar_w - 1.0 - 26.0) * 0.5).round()
+    };
+    let toggle_rect = Rect::new(toggle_x, topbar_cy - 12.0, 26.0, 24.0);
     if !settings_open && toggle_rect.contains(mx, my) {
         dl.rounded_rect(
             toggle_rect,
@@ -186,7 +252,7 @@ pub fn build_ui_frame(
     dl.icon_centered(
         icons,
         toggle_rect.x + toggle_rect.w * 0.5,
-        toggle_rect.y + toggle_rect.h * 0.5,
+        topbar_cy,
         15.0,
         IconId::Sidebar,
         if !settings_open && toggle_rect.contains(mx, my) {
@@ -201,145 +267,182 @@ pub fn build_ui_frame(
         target: HitTarget::SidebarToggle,
     });
 
-    // 3. Top Bar — Tabs & Right Action Controls
+    // 3. Top Bar — Folder-Style Horizontal Tabs (NO 'x' button; keyboard-first Cmd+W)
+    //    Z-order: inactive tabs behind -> rounded terminal container -> active tab fused on top!
     let right_controls_w = 104.0;
-    let tab_area_x = if sidebar_w > 0.0 {
-        sidebar_w + 8.0
-    } else {
-        112.0
-    };
-    let tab_area_max_x = (width - right_controls_w).max(tab_area_x + 40.0);
-    let tab_count = view.tabs.len().max(1);
-    let avail_for_tabs = (tab_area_max_x - tab_area_x - 32.0).max(80.0);
-    let tab_w = (avail_for_tabs / tab_count as f32).clamp(110.0, 206.0);
+    let tab_start_x = term_card_rect.x + 12.0;
+    let tab_area_max_x = (width - right_controls_w).max(tab_start_x + 40.0);
 
-    let mut cur_tab_x = tab_area_x;
-    for (idx, tab) in view.tabs.iter().enumerate() {
-        if cur_tab_x + 56.0 > tab_area_max_x {
+    let active_project_filter = chrome.selected_project.as_deref().filter(|proj| {
+        (0..view.tabs.len()).any(|i| view.tab_project(i).as_deref() == Some(*proj))
+    });
+    let current_tab_project = view.tab_project(view.active_tab);
+    let visible_tab_indices = view.visible_tab_indices(active_project_filter);
+
+    let tab_count = visible_tab_indices.len().max(1);
+    let avail_for_tabs = (tab_area_max_x - tab_start_x - 32.0).max(80.0);
+    let tab_w = (avail_for_tabs / tab_count as f32).clamp(132.0, 268.0);
+
+    // Precompute tab layout slots so we can draw inactive -> terminal card -> active cleanly
+    let mut tab_slots: Vec<(usize, Rect)> = Vec::with_capacity(visible_tab_indices.len());
+    let mut cur_tab_x = tab_start_x;
+    for idx in visible_tab_indices {
+        if cur_tab_x + 70.0 > tab_area_max_x {
             break;
         }
-        let w = tab_w.min(tab_area_max_x - cur_tab_x - 30.0).max(56.0);
-        let tab_rect = Rect::new(cur_tab_x, 5.0, w, TOPBAR_H - 10.0);
+        let w = tab_w.min(tab_area_max_x - cur_tab_x - 30.0).max(70.0);
+        let tab_top = 7.0;
         let is_active = idx == view.active_tab;
-        let is_hover = !settings_open && tab_rect.contains(mx, my);
+        let tab_h = if is_active {
+            TOPBAR_H - tab_top + 1.5
+        } else {
+            TOPBAR_H - tab_top
+        };
+        tab_slots.push((idx, Rect::new(cur_tab_x, tab_top, w, tab_h)));
+        cur_tab_x += w + 4.0;
+    }
 
-        let bg = if is_active {
-            theme.tab_active_bg
+    let tab_accent_for = |agent: AgentKind, status: AgentStatus, is_active: bool, is_hover: bool| -> Rgba {
+        let base = match status {
+            AgentStatus::Failed | AgentStatus::RateLimited => theme.status_failed,
+            AgentStatus::Blocked => theme.status_waiting,
+            _ if agent.is_ai_agent() => {
+                let [r, g, b] = agent.brand_rgb();
+                Rgba::new(r, g, b, 1.0)
+            }
+            _ => Rgba::from_hex(0x4A4A5E),
+        };
+        if is_active {
+            base.with_alpha(0.92)
         } else if is_hover {
-            theme.row_hover_bg
+            base.with_alpha(0.72)
         } else {
-            Rgba::new(0.0, 0.0, 0.0, 0.0)
+            base.with_alpha(0.42)
+        }
+    };
+
+    // Pass 3a: Draw INACTIVE folder tabs tucked behind the rounded terminal container border
+    let dragged_idx = dragging_tab.map(|(i, _)| i);
+    for &(idx, tab_rect) in &tab_slots {
+        if idx == view.active_tab || dragged_idx == Some(idx) {
+            continue;
+        }
+        let Some(tab) = view.tabs.get(idx) else {
+            continue;
         };
-        let border = if is_active {
-            Rgba::from_hex(0x282832)
+        let (agent, title, status, is_zoomed, git_branch, git_added, git_deleted) =
+            view.tab_display_info(tab);
+        let is_hover = !settings_open && tab_rect.contains(mx, my);
+        let border_col = tab_accent_for(agent, status, false, is_hover);
+        let bg = if is_hover {
+            Rgba::from_hex(0x16161F)
         } else {
-            Rgba::new(0.0, 0.0, 0.0, 0.0)
+            Rgba::from_hex(0x111118)
         };
-        dl.rounded_rect(
-            tab_rect,
-            6.5,
-            bg,
-            border,
-            if is_active { 1.0 } else { 0.0 },
-            None,
-        );
-
-        let (agent, title, status, is_zoomed) = view.tab_display_info(tab);
-        dl.agent_icon(
-            icons,
-            tab_rect.x + 15.0,
-            tab_rect.y + tab_rect.h * 0.5,
-            14.0,
-            agent,
-            if is_active { 1.0 } else { 0.85 },
-            Some(tab_rect),
-        );
-
-        let zoom_badge_w = if is_zoomed { 42.0 } else { 0.0 };
-        let close_w = if is_hover || is_active { 20.0 } else { 8.0 };
-        dl.text_truncated(
+        dl.folder_tab(tab_rect, 8.5, bg, border_col, 1.15, true, None);
+        draw_folder_tab_content(
+            &mut dl,
             atlas,
-            tab_rect.x + 27.0,
-            tab_rect.y + 6.5,
-            (tab_rect.w - 30.0 - close_w - zoom_badge_w).max(20.0),
+            icons,
+            theme,
+            tab_rect,
+            false,
+            agent,
             &title,
-            if is_active {
-                FontFace::UiMedium
-            } else {
-                FontFace::UiRegular
-            },
-            if is_active {
-                theme.text_primary
-            } else {
-                theme.text_secondary
-            },
-            Some(tab_rect),
+            status,
+            is_zoomed,
+            git_branch.as_deref(),
+            git_added,
+            git_deleted,
         );
-
-        if is_zoomed {
-            let zr = Rect::new(
-                tab_rect.x + tab_rect.w - close_w - 38.0,
-                tab_rect.y + 6.0,
-                36.0,
-                16.0,
-            );
-            dl.rounded_rect(
-                zr,
-                4.0,
-                theme.accent_orange.with_alpha(0.2),
-                theme.accent_orange.with_alpha(0.6),
-                1.0,
-                Some(tab_rect),
-            );
-            dl.text(
-                atlas,
-                zr.x + 4.0,
-                zr.y + 1.5,
-                "ZOOM",
-                FontFace::UiTiny,
-                theme.accent_orange,
-                Some(zr),
-            );
-        }
-
-        if !is_active && status.is_waiting() {
-            dl.circle(
-                tab_rect.x + tab_rect.w - 10.0,
-                tab_rect.y + tab_rect.h * 0.5,
-                3.0,
-                theme.status_waiting,
-                Some(tab_rect),
-            );
-        }
-
         hits.push(HitRegion {
             rect: tab_rect,
             target: HitTarget::Tab(idx),
         });
-
-        if is_hover && view.tabs.len() > 1 {
-            let close_rect =
-                Rect::new(tab_rect.x + tab_rect.w - 20.0, tab_rect.y + 6.0, 16.0, 16.0);
-            dl.text(
-                atlas,
-                close_rect.x + 4.0,
-                close_rect.y + 0.5,
-                "×",
-                FontFace::UiRegular,
-                theme.text_muted,
-                Some(tab_rect),
-            );
-            hits.push(HitRegion {
-                rect: close_rect,
-                target: HitTarget::TabClose(idx),
-            });
-        }
-
-        cur_tab_x += w + 5.0;
     }
 
-    // '+' New Tab Button
-    let plus_rect = Rect::new(cur_tab_x + 2.0, 7.0, 24.0, 24.0);
+    // Pass 3b: Rounded Terminal Container Card (matches sketch!)
+    let active_tab_border_col = view
+        .tabs
+        .get(view.active_tab)
+        .map(|tab| {
+            let (agent, _, status, _, _, _, _) = view.tab_display_info(tab);
+            if matches!(status, AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Blocked) {
+                tab_accent_for(agent, status, true, false).with_alpha(0.45)
+            } else {
+                Rgba::from_hex(0x2D2D3C)
+            }
+        })
+        .unwrap_or_else(|| Rgba::from_hex(0x2D2D3C));
+    dl.rounded_rect(
+        term_card_rect,
+        11.0,
+        theme.terminal_bg,
+        active_tab_border_col,
+        1.25,
+        None,
+    );
+
+    // Pass 3c: Draw ACTIVE (and/or dragged) folder tab on top, seamlessly fused into the terminal container!
+    for &(idx, base_rect) in &tab_slots {
+        if idx != view.active_tab && dragged_idx != Some(idx) {
+            continue;
+        }
+        let Some(tab) = view.tabs.get(idx) else {
+            continue;
+        };
+        let is_being_dragged = dragged_idx == Some(idx);
+        let tab_rect = if let Some((_, dx)) = dragging_tab.filter(|(i, _)| *i == idx) {
+            let min_x = tab_start_x;
+            let max_x = (tab_area_max_x - base_rect.w - 28.0).max(min_x);
+            Rect::new(
+                (base_rect.x + dx).clamp(min_x, max_x),
+                base_rect.y - 1.0,
+                base_rect.w,
+                base_rect.h + 1.0,
+            )
+        } else {
+            base_rect
+        };
+        let (agent, title, status, is_zoomed, git_branch, git_added, git_deleted) =
+            view.tab_display_info(tab);
+        let border_col = if is_being_dragged {
+            theme.accent_orange
+        } else {
+            tab_accent_for(agent, status, true, false)
+        };
+        dl.folder_tab(
+            tab_rect,
+            8.5,
+            theme.terminal_bg,
+            border_col,
+            if is_being_dragged { 1.6 } else { 1.35 },
+            true,
+            None,
+        );
+        draw_folder_tab_content(
+            &mut dl,
+            atlas,
+            icons,
+            theme,
+            Rect::new(tab_rect.x, tab_rect.y, tab_rect.w, tab_rect.h - 1.5),
+            true,
+            agent,
+            &title,
+            status,
+            is_zoomed,
+            git_branch.as_deref(),
+            git_added,
+            git_deleted,
+        );
+        hits.push(HitRegion {
+            rect: base_rect,
+            target: HitTarget::Tab(idx),
+        });
+    }
+
+    // '+' New Tab Button (dead-center optical glyph!)
+    let plus_rect = Rect::new(cur_tab_x + 2.0, topbar_cy - 12.0, 24.0, 24.0);
     if plus_rect.x + plus_rect.w < width - right_controls_w {
         if !settings_open && plus_rect.contains(mx, my) {
             dl.rounded_rect(
@@ -351,11 +454,10 @@ pub fn build_ui_frame(
                 None,
             );
         }
-        dl.text(
+        dl.glyph_centered_in(
             atlas,
-            plus_rect.x + 8.0,
-            plus_rect.y + 4.5,
-            "+",
+            plus_rect,
+            '+',
             FontFace::UiMedium,
             theme.text_secondary,
             None,
@@ -367,9 +469,9 @@ pub fn build_ui_frame(
     }
 
     // Right Topbar SVG Controls
-    let split_v_rect = Rect::new(width - 94.0, 7.0, 26.0, 24.0);
-    let split_h_rect = Rect::new(width - 64.0, 7.0, 26.0, 24.0);
-    let bell_rect = Rect::new(width - 34.0, 7.0, 26.0, 24.0);
+    let split_v_rect = Rect::new(width - 94.0, topbar_cy - 12.0, 26.0, 24.0);
+    let split_h_rect = Rect::new(width - 64.0, topbar_cy - 12.0, 26.0, 24.0);
+    let bell_rect = Rect::new(width - 34.0, topbar_cy - 12.0, 26.0, 24.0);
 
     for (rect, icon_id, target, alpha) in [
         (split_v_rect, IconId::SplitVert, HitTarget::SplitVertBtn, 0.85f32),
@@ -395,7 +497,7 @@ pub fn build_ui_frame(
         dl.icon_centered(
             icons,
             rect.x + rect.w * 0.5,
-            rect.y + rect.h * 0.5,
+            topbar_cy,
             15.0,
             icon_id,
             if hover { 1.0 } else { alpha },
@@ -404,135 +506,588 @@ pub fn build_ui_frame(
         hits.push(HitRegion { rect, target });
     }
 
-    // 4. Left Sidebar
+    // 4. Left Sidebar (Expanded full panel OR Minimized compact 48px rail)
     let mut sidebar_list_rect = None;
-    if sidebar_w > 0.0 {
-        let pad = 10.0;
-        let inner_w = (sidebar_w - pad * 2.0 - 1.0).max(80.0);
+    let mut action_row_rects = None;
+    let mut session_row_rects: Vec<(String, AgentKind, Rect)> = Vec::new();
+    let mut filter_anim_interval_ms: Option<u64> = None;
+    let mut deferred_tooltip: Option<(Rect, String, String)> = None;
+
+    if !chrome.sidebar_expanded {
+        // --- MINIMIZED COMPACT RAIL (~48px) ---
+        let rail_w = sidebar_w - 1.0;
+        let rail_cx = rail_w * 0.5;
         let mut y = TOPBAR_H + 10.0;
 
-        // "New session" button (⌘T)
-        let new_btn = Rect::new(pad, y, inner_w, 33.0);
+        // Compact "New session" icon button
+        let new_btn = Rect::new(rail_cx - 16.0, y, 32.0, 32.0);
         let new_hover = !settings_open && new_btn.contains(mx, my);
         dl.rounded_rect(
             new_btn,
             7.0,
-            if new_hover {
-                theme.pill_hover_bg
-            } else {
-                theme.pill_bg
-            },
+            if new_hover { theme.pill_hover_bg } else { theme.pill_bg },
             theme.border,
             1.0,
             None,
         );
-        dl.icon_centered(
-            icons,
-            new_btn.x + 17.0,
-            new_btn.y + new_btn.h * 0.5,
-            14.0,
-            IconId::NewSession,
-            0.95,
-            Some(new_btn),
-        );
-        dl.text(
-            atlas,
-            new_btn.x + 31.0,
-            new_btn.y + 8.5,
-            "New session",
-            FontFace::UiRegular,
-            theme.text_primary,
-            Some(new_btn),
-        );
-        let kbd_w = atlas.measure_text(FontFace::UiTiny, "⌘T");
-        dl.text(
-            atlas,
-            new_btn.x + new_btn.w - kbd_w - 10.0,
-            new_btn.y + 9.5,
-            "⌘T",
-            FontFace::UiTiny,
-            theme.text_muted,
-            Some(new_btn),
-        );
+        dl.icon_centered(icons, rail_cx, new_btn.y + 16.0, 14.5, IconId::NewSession, 0.95, Some(new_btn));
         hits.push(HitRegion {
             rect: new_btn,
             target: HitTarget::NewSessionBtn,
         });
-        y += 41.0;
+        y += 38.0;
 
-        // "Search agents" input (/)
-        let search_rect = Rect::new(pad, y, inner_w, 31.0);
-        let search_border = if chrome.search_focused {
-            theme.accent_orange.with_alpha(0.75)
-        } else {
-            theme.border
-        };
-        dl.rounded_rect(search_rect, 7.0, theme.input_bg, search_border, 1.0, None);
-        dl.icon_centered(
-            icons,
-            search_rect.x + 17.0,
-            search_rect.y + search_rect.h * 0.5,
-            13.0,
-            IconId::Search,
-            if chrome.search_focused { 1.0 } else { 0.8 },
-            Some(search_rect),
-        );
-        if chrome.search_query.is_empty() {
-            let label = if chrome.search_focused {
-                "Type to filter..."
-            } else {
-                "Search agents"
-            };
-            dl.text(
-                atlas,
-                search_rect.x + 31.0,
-                search_rect.y + 8.0,
-                label,
-                FontFace::UiSmall,
-                theme.text_muted,
-                Some(search_rect),
-            );
-        } else {
-            let display = if chrome.search_focused {
-                format!("{}|", chrome.search_query)
-            } else {
-                chrome.search_query.clone()
-            };
-            dl.text_truncated(
-                atlas,
-                search_rect.x + 31.0,
-                search_rect.y + 8.0,
-                search_rect.w - 54.0,
-                &display,
-                FontFace::UiSmall,
-                theme.text_primary,
-                Some(search_rect),
-            );
-        }
-        let slash_rect = Rect::new(
-            search_rect.x + search_rect.w - 23.0,
-            search_rect.y + 6.5,
-            17.0,
-            18.0,
-        );
-        dl.rounded_rect(slash_rect, 4.0, theme.pill_bg, theme.border, 1.0, None);
-        dl.text(
-            atlas,
-            slash_rect.x + 6.0,
-            slash_rect.y + 2.5,
-            "/",
-            FontFace::UiTiny,
-            theme.text_muted,
+        // Compact "Search" icon button (expands & focuses search on click)
+        let search_rect = Rect::new(rail_cx - 16.0, y, 32.0, 30.0);
+        let search_hover = !settings_open && search_rect.contains(mx, my);
+        dl.rounded_rect(
+            search_rect,
+            7.0,
+            if search_hover { theme.pill_hover_bg } else { theme.input_bg },
+            theme.border,
+            1.0,
             None,
         );
+        dl.icon_centered(icons, rail_cx, search_rect.y + 15.0, 13.5, IconId::Search, 0.88, Some(search_rect));
         hits.push(HitRegion {
             rect: search_rect,
             target: HitTarget::SearchBox,
         });
-        y += 39.0;
+        y += 36.0;
 
-        // Segmented Filter Pills Track
-        let (all_n, waiting_n, working_n, archived_n) = view.counts();
+        // Compact filter status pill (animated icon + count, cycles All -> Waiting -> Working)
+        let (all_n, waiting_n, working_n, archived_n) = view.ai_chat_counts();
+        let filter_pill = Rect::new(rail_cx - 16.0, y, 32.0, 24.0);
+        let filter_hover = !settings_open && filter_pill.contains(mx, my);
+        let (f_icon, f_count, f_color, f_tip_l1) = match chrome.filter {
+            SessionFilter::All => (
+                IconId::FilterAll,
+                all_n,
+                theme.text_primary,
+                format!("All AI chats · {all_n}"),
+            ),
+            SessionFilter::Waiting => {
+                let anim = waiting_n > 0 || filter_hover;
+                if anim {
+                    filter_anim_interval_ms = Some(625);
+                }
+                let frame = if anim { (anim_time_secs * 1.6) as usize } else { 0 };
+                (
+                    IconId::hourglass_frame(frame),
+                    waiting_n,
+                    theme.status_waiting,
+                    format!("Waiting for input · {waiting_n}"),
+                )
+            }
+            SessionFilter::Working => {
+                let anim = working_n > 0 || filter_hover;
+                if anim {
+                    filter_anim_interval_ms = Some(155);
+                }
+                let frame = if anim { (anim_time_secs * 6.5) as usize } else { 0 };
+                (
+                    IconId::walk_frame(frame),
+                    working_n,
+                    theme.accent_orange,
+                    format!("Working right now · {working_n}"),
+                )
+            }
+        };
+        dl.rounded_rect(
+            filter_pill,
+            6.5,
+            if filter_hover { theme.pill_active_bg } else { theme.pill_bg },
+            theme.border,
+            1.0,
+            None,
+        );
+        let f_cy = filter_pill.y + filter_pill.h * 0.5;
+        let count_s = f_count.to_string();
+        let cw = atlas.measure_text(FontFace::UiTiny, &count_s);
+        let total_w = 11.0 + 3.0 + cw;
+        let sx = filter_pill.x + (filter_pill.w - total_w) * 0.5;
+        dl.icon_centered(icons, sx + 5.5, f_cy, 11.0, f_icon, 0.95, Some(filter_pill));
+        dl.text_vcentered(atlas, sx + 14.0, f_cy, &count_s, FontFace::UiTiny, f_color, Some(filter_pill));
+        if filter_hover {
+            let l2 = "Click to cycle filter".to_string();
+            let w1 = atlas.measure_text(FontFace::UiSmall, &f_tip_l1);
+            let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
+            let tw = (w1.max(w2) + 22.0).clamp(150.0, 230.0);
+            deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, filter_pill.y - 6.0, tw, 42.0), f_tip_l1, l2));
+        }
+        hits.push(HitRegion {
+            rect: filter_pill,
+            target: HitTarget::FilterCycle,
+        });
+        y += 32.0;
+
+        // Bottom stacked quota rings + sound + archived heights
+        let archived_h = 36.0;
+        let sound_h = 34.0;
+        let rings_h = 4.0 * 30.0 + 3.0 * 6.0 + 16.0; // 4 stacked 30px rings + gaps + padding
+        let footer_top = (height - archived_h - sound_h - rings_h).max(y + 44.0);
+
+        let list_rect = Rect::new(0.0, y, rail_w, (footer_top - y).max(0.0));
+        sidebar_list_rect = Some(list_rect);
+
+        // Scrollable compact rail: Projects badges first, then active AI CLI chat tiles
+        let projects = view.projects();
+        let groups = view.grouped_ai_chats(
+            chrome.filter,
+            &chrome.search_query,
+            chrome.archived_expanded,
+        );
+        let focused_pane = view.focused_pane_id().unwrap_or("");
+        let mut sy = y + 4.0 - chrome.sidebar_scroll;
+
+        for proj in &projects {
+            let tile = Rect::new(rail_cx - 16.0, sy, 32.0, 32.0);
+            if tile.y + tile.h >= list_rect.y && tile.y <= list_rect.y + list_rect.h {
+                let is_active_proj = active_project_filter == Some(proj.name.as_str())
+                    || current_tab_project.as_deref() == Some(proj.name.as_str());
+                let is_hover =
+                    !settings_open && tile.contains(mx, my) && list_rect.contains(mx, my);
+                dl.squircle(
+                    tile,
+                    if is_active_proj {
+                        theme.accent_orange.with_alpha(0.18)
+                    } else if is_hover {
+                        theme.pill_hover_bg
+                    } else {
+                        theme.pill_bg
+                    },
+                    if is_active_proj {
+                        theme.accent_orange.with_alpha(0.75)
+                    } else {
+                        theme.border
+                    },
+                    if is_active_proj { 1.35 } else { 1.0 },
+                    Some(list_rect),
+                );
+                let initials = project_initials(&proj.name);
+                dl.text_centered_in(
+                    atlas,
+                    tile,
+                    &initials,
+                    FontFace::UiTiny,
+                    if is_active_proj {
+                        theme.accent_orange
+                    } else {
+                        theme.text_primary
+                    },
+                    Some(tile),
+                );
+                if is_hover {
+                    let tab_word = if proj.tab_indices.len() == 1 { "tab" } else { "tabs" };
+                    let l1 = format!("{}  ·  {} {tab_word}", proj.name, proj.tab_indices.len());
+                    let l2 = if proj.ai_chat_count > 0 {
+                        format!("{} active AI chat(s) · Click to view tabs", proj.ai_chat_count)
+                    } else {
+                        "Click to show this project's tabs".to_string()
+                    };
+                    let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
+                    let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
+                    let tw = (w1.max(w2) + 22.0).clamp(160.0, 250.0);
+                    let th = 42.0;
+                    let ty = (tile.y + tile.h * 0.5 - th * 0.5)
+                        .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
+                    deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
+                }
+                hits.push(HitRegion {
+                    rect: tile,
+                    target: HitTarget::SelectProject(Some(proj.name.clone())),
+                });
+            }
+            sy += 38.0;
+        }
+
+        if !projects.is_empty() && !groups.is_empty() {
+            if sy >= list_rect.y && sy <= list_rect.y + list_rect.h {
+                dl.rect(
+                    Rect::new(10.0, sy + 2.0, rail_w - 20.0, 1.0),
+                    theme.border,
+                    Some(list_rect),
+                );
+            }
+            sy += 10.0;
+        }
+
+        let load_phase = (anim_time_secs / 1.85).rem_euclid(1.0);
+        for group in groups {
+            for pane_id in group.pane_ids {
+                let Some(s) = view.session(&pane_id) else {
+                    continue;
+                };
+                let tile = Rect::new(rail_cx - 17.0, sy, 34.0, 34.0);
+                if tile.y + tile.h >= list_rect.y && tile.y <= list_rect.y + list_rect.h {
+                    let is_selected = s.pane_id == focused_pane;
+                    let is_hover =
+                        !settings_open && tile.contains(mx, my) && list_rect.contains(mx, my);
+                    let base_fill = if is_selected {
+                        theme.row_selected_bg
+                    } else if is_hover {
+                        theme.row_hover_bg
+                    } else {
+                        Rgba::from_hex(0x14141C)
+                    };
+
+                    if s.status == AgentStatus::Working {
+                        let [r, g, b] = s.agent.brand_rgb();
+                        let accent = Rgba::new(r, g, b, 1.0);
+                        dl.squircle_loading(
+                            tile,
+                            base_fill,
+                            accent,
+                            1.85,
+                            load_phase,
+                            Some(list_rect),
+                        );
+                    } else {
+                        let (border_col, border_w) = match s.status {
+                            AgentStatus::Done => (theme.status_done.with_alpha(0.60), 1.35),
+                            AgentStatus::Blocked => (theme.status_waiting.with_alpha(0.75), 1.5),
+                            AgentStatus::Failed | AgentStatus::RateLimited => {
+                                (theme.status_failed.with_alpha(0.75), 1.5)
+                            }
+                            _ if is_selected => (Rgba::from_hex(0x3B3B4D), 1.2),
+                            _ if is_hover => (theme.border, 1.0),
+                            _ => (Rgba::from_hex(0x232330), 1.0),
+                        };
+                        dl.squircle(tile, base_fill, border_col, border_w, Some(list_rect));
+                    }
+
+                    dl.agent_icon(
+                        icons,
+                        rail_cx,
+                        tile.y + tile.h * 0.5,
+                        16.5,
+                        s.agent,
+                        1.0,
+                        Some(list_rect),
+                    );
+
+                    if is_hover {
+                        let elapsed = if s.elapsed_secs < 1.0 {
+                            "now".to_string()
+                        } else {
+                            format_duration(s.elapsed_secs)
+                        };
+                        let l1 = format!("{}  ·  {}", s.agent.display_name(), s.title);
+                        let l2 = format!("{} · {}", s.status_detail, elapsed);
+                        let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
+                        let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
+                        let tw = (w1.max(w2) + 22.0).clamp(150.0, 240.0);
+                        let th = 42.0;
+                        let ty = (tile.y + tile.h * 0.5 - th * 0.5).clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
+                        deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
+                    }
+
+                    hits.push(HitRegion {
+                        rect: tile,
+                        target: HitTarget::SessionRow(s.pane_id.clone()),
+                    });
+                }
+                sy += 40.0;
+            }
+        }
+
+        // Stacked bottom quota rings
+        let rings_top = footer_top;
+        dl.rect(Rect::new(0.0, rings_top, rail_w, 1.0), theme.border, None);
+        let quick_agents = [
+            AgentKind::Claude,
+            AgentKind::Codex,
+            AgentKind::Agy,
+            AgentKind::OpenCode,
+        ];
+        let mut ry = rings_top + 9.0;
+        for agent in quick_agents {
+            let r = Rect::new(rail_cx - 15.0, ry, 30.0, 30.0);
+            let cy = r.y + r.h * 0.5;
+            let hover = !settings_open && r.contains(mx, my);
+            let quota = view.quota(agent);
+            let (progress, arc_color, track_color) =
+                compute_ring_visual(agent, &quota, config.quota_ring_mode, hover);
+
+            if hover {
+                dl.circle(rail_cx, cy, 12.0, theme.pill_hover_bg, None);
+                let l1 = match (quota.remaining_percent(), quota.effective_used_percent()) {
+                    (Some(rem), Some(used)) => format!(
+                        "{}  ·  {:.0}% left ({:.0}% used)",
+                        agent.display_name(),
+                        rem,
+                        used
+                    ),
+                    _ => format!("{}  ·  No live quota yet", agent.display_name()),
+                };
+                let l2 = match &quota.resets_in {
+                    Some(reset) => format!("Resets in {reset} · Click to launch"),
+                    None => "Click to launch · ⇧Click to split".to_string(),
+                };
+                let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
+                let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
+                let tw = (w1.max(w2) + 22.0).clamp(176.0, 250.0);
+                let th = 44.0;
+                let ty = (cy - th * 0.5).clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
+                deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
+            }
+            dl.progress_ring(rail_cx, cy, 13.5, 1.9, progress, track_color, arc_color, None);
+            dl.agent_icon(icons, rail_cx, cy, 13.0, agent, if hover { 1.0 } else { 0.94 }, None);
+            hits.push(HitRegion {
+                rect: r,
+                target: HitTarget::QuickAgent(agent),
+            });
+            ry += 36.0;
+        }
+
+        // Compact sound toggle
+        let sound_top = rings_top + rings_h;
+        let sound_rect = Rect::new(rail_cx - 14.0, sound_top + 3.0, 28.0, 28.0);
+        let sound_hover = !settings_open && sound_rect.contains(mx, my);
+        if sound_hover {
+            dl.rounded_rect(sound_rect, 7.0, theme.pill_hover_bg, Rgba::new(0.0, 0.0, 0.0, 0.0), 0.0, None);
+        }
+        dl.icon_centered(
+            icons,
+            rail_cx,
+            sound_rect.y + 14.0,
+            15.0,
+            if config.sound_enabled { IconId::SoundOn } else { IconId::SoundOff },
+            if sound_hover { 1.0 } else { 0.85 },
+            None,
+        );
+        hits.push(HitRegion {
+            rect: sound_rect,
+            target: HitTarget::SoundToggleBtn,
+        });
+
+        // Compact archived button
+        let arch_y = sound_top + sound_h;
+        let arch_cy = arch_y + archived_h * 0.5;
+        dl.rect(Rect::new(0.0, arch_y, rail_w, 1.0), theme.border, None);
+        let arch_rect = Rect::new(0.0, arch_y + 1.0, rail_w, archived_h - 1.0);
+        if chrome.archived_expanded || (!settings_open && arch_rect.contains(mx, my)) {
+            dl.rect(arch_rect, theme.row_hover_bg, None);
+        }
+        dl.icon_centered(
+            icons,
+            rail_cx,
+            arch_cy,
+            14.5,
+            IconId::Archive,
+            if chrome.archived_expanded { 1.0 } else { 0.8 },
+            Some(arch_rect),
+        );
+        if archived_n > 0 {
+            let badge = Rect::new(rail_cx + 6.0, arch_cy - 10.0, 14.0, 12.0);
+            dl.rounded_rect(badge, 6.0, theme.pill_active_bg, theme.border, 1.0, Some(arch_rect));
+            dl.text_centered_in(atlas, badge, &archived_n.to_string(), FontFace::UiTiny, theme.text_primary, Some(badge));
+        }
+        hits.push(HitRegion {
+            rect: arch_rect,
+            target: HitTarget::ArchivedToggle,
+        });
+    } else if sidebar_w > 0.0 {
+        let pad = 10.0;
+        let inner_w = (sidebar_w - pad * 2.0 - 1.0).max(80.0);
+        let mut y = TOPBAR_H + 10.0;
+
+        // Single-row FULL-WIDTH action bar: [New session | Search agents]
+        // Always spans 100% of inner_w: 50/50 centered icons at rest, smoothly expanding to reveal
+        // text on hover (or when Search is focused / has query)!
+        let row_h = 32.0;
+        let row_gap = 6.0;
+        let min_w = 36.0;
+        let half_w = ((inner_w - row_gap) * 0.5).max(min_w);
+        let max_w = (inner_w - min_w - row_gap).max(half_w);
+
+        let split = chrome.action_split.clamp(-1.0, 1.0);
+        let new_t = (-split).clamp(0.0, 1.0);
+        let search_t = split.clamp(0.0, 1.0);
+        let new_w = if split < 0.0 {
+            half_w + (max_w - half_w) * new_t
+        } else {
+            half_w - (half_w - min_w) * search_t
+        };
+        let search_w = (inner_w - row_gap - new_w).max(min_w);
+
+        let new_btn = Rect::new(pad, y, new_w, row_h);
+        let search_rect = Rect::new(pad + new_w + row_gap, y, search_w, row_h);
+        action_row_rects = Some((new_btn, search_rect));
+
+        let row_cy = y + row_h * 0.5;
+        let new_hover = !settings_open && new_btn.contains(mx, my);
+        dl.rounded_rect(
+            new_btn,
+            7.5,
+            if new_hover || new_t > 0.25 {
+                theme.pill_hover_bg
+            } else {
+                theme.pill_bg
+            },
+            if new_hover {
+                theme.accent_orange.with_alpha(0.55)
+            } else {
+                theme.border
+            },
+            1.0,
+            None,
+        );
+        // Smoothly glide icon from dead-center (resting 50%) to left-aligned (expanded with text)
+        let new_icon_center = new_btn.x + new_btn.w * 0.5;
+        let new_icon_left = new_btn.x + 17.0;
+        let new_icon_x = new_icon_center + (new_icon_left - new_icon_center) * new_t;
+        dl.icon_centered(
+            icons,
+            new_icon_x,
+            row_cy,
+            14.0,
+            IconId::NewSession,
+            if new_hover { 1.0 } else { 0.92 },
+            Some(new_btn),
+        );
+        if new_t > 0.22 && new_btn.w > 90.0 {
+            let text_alpha = ((new_t - 0.22) / 0.78).clamp(0.0, 1.0);
+            let kbd_w = atlas.measure_text(FontFace::UiTiny, "⌘T");
+            let show_kbd = new_btn.w >= 132.0;
+            let text_budget = if show_kbd {
+                (new_btn.w - 31.0 - kbd_w - 14.0).max(20.0)
+            } else {
+                (new_btn.w - 38.0).max(20.0)
+            };
+            dl.text_vcentered_truncated(
+                atlas,
+                new_btn.x + 30.0,
+                row_cy,
+                text_budget,
+                "New session",
+                FontFace::UiSmall,
+                theme.text_primary.with_alpha(text_alpha),
+                Some(new_btn),
+            );
+            if show_kbd {
+                dl.text_vcentered(
+                    atlas,
+                    new_btn.x + new_btn.w - kbd_w - 9.0,
+                    row_cy,
+                    "⌘T",
+                    FontFace::UiTiny,
+                    theme.text_muted.with_alpha(text_alpha),
+                    Some(new_btn),
+                );
+            }
+        }
+        hits.push(HitRegion {
+            rect: new_btn,
+            target: HitTarget::NewSessionBtn,
+        });
+
+        let search_hover = !settings_open && search_rect.contains(mx, my);
+        let search_border = if chrome.search_focused {
+            theme.accent_orange.with_alpha(0.75)
+        } else if search_hover {
+            theme.accent_orange.with_alpha(0.45)
+        } else {
+            theme.border
+        };
+        dl.rounded_rect(
+            search_rect,
+            7.5,
+            if search_hover && !chrome.search_focused {
+                theme.pill_hover_bg
+            } else {
+                theme.input_bg
+            },
+            search_border,
+            1.0,
+            None,
+        );
+        let search_icon_center = search_rect.x + search_rect.w * 0.5;
+        let search_icon_left = search_rect.x + 17.0;
+        let search_icon_x = search_icon_center + (search_icon_left - search_icon_center) * search_t;
+        dl.icon_centered(
+            icons,
+            search_icon_x,
+            row_cy,
+            13.5,
+            IconId::Search,
+            if chrome.search_focused || search_hover {
+                1.0
+            } else {
+                0.85
+            },
+            Some(search_rect),
+        );
+        if search_t > 0.22 && search_rect.w > 90.0 {
+            let text_alpha = ((search_t - 0.22) / 0.78).clamp(0.0, 1.0);
+            let show_slash = search_rect.w >= 122.0;
+            let right_pad = if show_slash { 28.0 } else { 8.0 };
+            if chrome.search_query.is_empty() {
+                let label = if chrome.search_focused {
+                    "Type to filter..."
+                } else {
+                    "Search agents"
+                };
+                dl.text_vcentered_truncated(
+                    atlas,
+                    search_rect.x + 30.0,
+                    row_cy,
+                    (search_rect.w - 30.0 - right_pad).max(16.0),
+                    label,
+                    FontFace::UiSmall,
+                    theme.text_muted.with_alpha(text_alpha),
+                    Some(search_rect),
+                );
+            } else {
+                let display = if chrome.search_focused {
+                    format!("{}|", chrome.search_query)
+                } else {
+                    chrome.search_query.clone()
+                };
+                dl.text_vcentered_truncated(
+                    atlas,
+                    search_rect.x + 30.0,
+                    row_cy,
+                    (search_rect.w - 30.0 - right_pad).max(16.0),
+                    &display,
+                    FontFace::UiSmall,
+                    theme.text_primary.with_alpha(text_alpha),
+                    Some(search_rect),
+                );
+            }
+            if show_slash {
+                let slash_rect = Rect::new(
+                    search_rect.x + search_rect.w - 23.0,
+                    row_cy - 8.5,
+                    17.0,
+                    17.0,
+                );
+                dl.rounded_rect(
+                    slash_rect,
+                    4.5,
+                    theme.pill_bg.with_alpha(text_alpha),
+                    theme.border.with_alpha(text_alpha),
+                    1.0,
+                    Some(search_rect),
+                );
+                dl.glyph_centered_in(
+                    atlas,
+                    slash_rect,
+                    '/',
+                    FontFace::UiTiny,
+                    theme.text_muted.with_alpha(text_alpha),
+                    Some(slash_rect),
+                );
+            }
+        }
+        hits.push(HitRegion {
+            rect: search_rect,
+            target: HitTarget::SearchBox,
+        });
+        y += 40.0;
+
+        // Animated Icon + Count Segmented Filter Bar (All grid | Animated Hourglass | Animated Walker!)
+        let (all_n, waiting_n, working_n, archived_n) = view.ai_chat_counts();
         let track_rect = Rect::new(pad, y, inner_w, 30.0);
         dl.rounded_rect(
             track_rect,
@@ -546,57 +1101,69 @@ pub fn build_ui_frame(
         let seg_pad = 3.0;
         let seg_h = track_rect.h - seg_pad * 2.0;
         let seg_y = track_rect.y + seg_pad;
+        let seg_cy = seg_y + seg_h * 0.5;
         let usable_w = inner_w - seg_pad * 2.0 - 4.0;
-        let w_all = (usable_w * 0.28).floor();
-        let w_wait = (usable_w * 0.35).floor();
-        let w_work = (usable_w - w_all - w_wait).max(52.0);
+        let seg_w = (usable_w / 3.0).floor();
+        let seg_w_last = (usable_w - seg_w * 2.0).max(seg_w);
+
+        let rect_all = Rect::new(track_rect.x + seg_pad, seg_y, seg_w, seg_h);
+        let rect_wait = Rect::new(track_rect.x + seg_pad + seg_w + 2.0, seg_y, seg_w, seg_h);
+        let rect_work = Rect::new(track_rect.x + seg_pad + seg_w * 2.0 + 4.0, seg_y, seg_w_last, seg_h);
+
+        let wait_anim = waiting_n > 0 || (!settings_open && rect_wait.contains(mx, my));
+        let work_anim = working_n > 0 || (!settings_open && rect_work.contains(mx, my));
+        if work_anim {
+            filter_anim_interval_ms = Some(155);
+        } else if wait_anim {
+            filter_anim_interval_ms = Some(625);
+        }
+        let hourglass_icon =
+            IconId::hourglass_frame(if wait_anim { (anim_time_secs * 1.6) as usize } else { 0 });
+        let walk_icon =
+            IconId::walk_frame(if work_anim { (anim_time_secs * 6.5) as usize } else { 0 });
 
         let pills = [
             (
-                Rect::new(track_rect.x + seg_pad, seg_y, w_all, seg_h),
+                rect_all,
                 SessionFilter::All,
                 HitTarget::FilterAll,
-                format!("All {all_n}"),
-                None,
+                IconId::FilterAll,
+                all_n,
+                theme.text_primary,
+                format!("All AI chats · {all_n}"),
+                "Show every active CLI chat",
             ),
             (
-                Rect::new(track_rect.x + seg_pad + w_all + 2.0, seg_y, w_wait, seg_h),
+                rect_wait,
                 SessionFilter::Waiting,
                 HitTarget::FilterWaiting,
+                hourglass_icon,
+                waiting_n,
                 if waiting_n > 0 {
-                    format!("Waiting {waiting_n}")
-                } else {
-                    "Waiting".to_string()
-                },
-                Some(if waiting_n > 0 {
                     theme.status_waiting
                 } else {
-                    theme.text_dim
-                }),
+                    theme.text_secondary
+                },
+                format!("Waiting for input · {waiting_n}"),
+                "Blocked, approval, or rate-limited chats",
             ),
             (
-                Rect::new(
-                    track_rect.x + seg_pad + w_all + w_wait + 4.0,
-                    seg_y,
-                    w_work,
-                    seg_h,
-                ),
+                rect_work,
                 SessionFilter::Working,
                 HitTarget::FilterWorking,
+                walk_icon,
+                working_n,
                 if working_n > 0 {
-                    format!("Working {working_n}")
-                } else {
-                    "Working".to_string()
-                },
-                Some(if working_n > 0 {
                     theme.accent_orange
                 } else {
-                    theme.text_dim
-                }),
+                    theme.text_secondary
+                },
+                format!("Working right now · {working_n}"),
+                "Chats currently streaming or running tools",
             ),
         ];
 
-        for (rect, filter_kind, hit, label, dot_color) in pills {
+        for (rect, filter_kind, hit, icon_id, count, num_color, tip_l1, tip_l2) in pills {
             let active = !chrome.archived_expanded && chrome.filter == filter_kind;
             let hover = !settings_open && rect.contains(mx, my);
             let bg = if active {
@@ -621,73 +1188,132 @@ pub fn build_ui_frame(
                 );
             }
 
-            let label_w = atlas.measure_text(FontFace::UiSmall, &label);
-            let dot_w = if dot_color.is_some() { 9.0 } else { 0.0 };
-            let content_w = (label_w + dot_w).min(rect.w - 8.0);
-            let mut tx = rect.x + ((rect.w - content_w) * 0.5).max(4.0);
-
-            if let Some(dot) = dot_color {
-                dl.circle(tx + 2.5, rect.y + rect.h * 0.5, 2.5, dot, Some(rect));
-                tx += 9.0;
-            }
-            dl.text_truncated(
+            let count_s = count.to_string();
+            let count_w = atlas.measure_text(FontFace::UiSmall, &count_s);
+            let icon_sz = 12.5;
+            let gap = 5.0;
+            let content_w = icon_sz + gap + count_w;
+            let start_x = rect.x + ((rect.w - content_w) * 0.5).max(4.0);
+            let icon_alpha = if active || count > 0 || hover { 0.96 } else { 0.52 };
+            dl.icon_centered(
+                icons,
+                start_x + icon_sz * 0.5,
+                seg_cy,
+                icon_sz,
+                icon_id,
+                icon_alpha,
+                Some(rect),
+            );
+            dl.text_vcentered(
                 atlas,
-                tx,
-                rect.y + 5.0,
-                (rect.x + rect.w - tx - 3.0).max(16.0),
-                &label,
+                start_x + icon_sz + gap,
+                seg_cy,
+                &count_s,
                 FontFace::UiSmall,
                 if active {
                     theme.text_primary
+                } else if count > 0 {
+                    num_color
                 } else {
-                    theme.text_secondary
+                    theme.text_muted
                 },
                 Some(rect),
             );
+
+            if hover {
+                let w1 = atlas.measure_text(FontFace::UiSmall, &tip_l1);
+                let w2 = atlas.measure_text(FontFace::UiTiny, tip_l2);
+                let tw = (w1.max(w2) + 22.0).clamp(160.0, 240.0);
+                let tip_x = (rect.x + rect.w * 0.5 - tw * 0.5).clamp(8.0, (width - tw - 8.0).max(8.0));
+                deferred_tooltip = Some((
+                    Rect::new(tip_x, track_rect.y + track_rect.h + 6.0, tw, 42.0),
+                    tip_l1,
+                    tip_l2.to_string(),
+                ));
+            }
+
             hits.push(HitRegion { rect, target: hit });
         }
-        y += 40.0;
+        y += 38.0;
 
         let archived_h = 36.0;
-        let toolbar_h = 44.0;
+        let toolbar_h = 46.0;
         let footer_top = (height - archived_h - toolbar_h).max(y + 40.0);
 
         let list_rect = Rect::new(0.0, y, sidebar_w - 1.0, (footer_top - y).max(0.0));
         sidebar_list_rect = Some(list_rect);
 
-        // Grouped sessions list (each session row dynamically reflects live CLI agent SVG!)
-        let groups =
-            view.grouped_sessions(chrome.filter, &chrome.search_query, chrome.archived_expanded);
+        // Scrollable Sidebar Body:
+        //   1. PROJECTS (click a project to display its tabs in the top horizontal tab bar)
+        //   2. ACTIVE AI CHATS (grouped by CLI: Antigravity, Claude Code, Codex, OpenCode, Gemini)
+        let projects = view.projects();
+        let groups = view.grouped_ai_chats(
+            chrome.filter,
+            &chrome.search_query,
+            chrome.archived_expanded,
+        );
         let focused_pane = view.focused_pane_id().unwrap_or("");
         let mut sy = y - chrome.sidebar_scroll;
 
-        for group in groups {
-            if sy + 22.0 > list_rect.y && sy < list_rect.y + list_rect.h {
-                dl.text_truncated(
+        // --- Section 1: PROJECTS ---
+        if !projects.is_empty() {
+            if sy + 20.0 > list_rect.y && sy < list_rect.y + list_rect.h {
+                let hdr_cy = sy + 10.0;
+                dl.text_vcentered(
                     atlas,
                     pad + 2.0,
-                    sy + 4.0,
-                    inner_w - 4.0,
-                    &group.project,
+                    hdr_cy,
+                    "PROJECTS",
                     FontFace::UiTiny,
-                    theme.text_muted,
+                    theme.text_dim,
                     Some(list_rect),
                 );
+                if active_project_filter.is_some() {
+                    let all_btn = Rect::new(sidebar_w - pad - 34.0, sy + 2.0, 32.0, 16.0);
+                    let all_hover =
+                        !settings_open && all_btn.contains(mx, my) && list_rect.contains(mx, my);
+                    dl.rounded_rect(
+                        all_btn,
+                        4.5,
+                        if all_hover {
+                            theme.pill_active_bg
+                        } else {
+                            theme.pill_bg
+                        },
+                        theme.border,
+                        1.0,
+                        Some(list_rect),
+                    );
+                    dl.text_centered_in(
+                        atlas,
+                        all_btn,
+                        "All",
+                        FontFace::UiTiny,
+                        if all_hover {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        },
+                        Some(all_btn),
+                    );
+                    hits.push(HitRegion {
+                        rect: all_btn,
+                        target: HitTarget::SelectProject(None),
+                    });
+                }
             }
             sy += 22.0;
 
-            for pane_id in group.pane_ids {
-                let Some(s) = view.session(&pane_id) else {
-                    continue;
-                };
-                let row_rect = Rect::new(pad - 2.0, sy, inner_w + 4.0, 48.0);
+            for proj in &projects {
+                let row_rect = Rect::new(pad - 2.0, sy, inner_w + 4.0, 30.0);
                 if row_rect.y + row_rect.h >= list_rect.y && row_rect.y <= list_rect.y + list_rect.h
                 {
-                    let is_selected = s.pane_id == focused_pane;
+                    let is_selected = active_project_filter == Some(proj.name.as_str())
+                        || current_tab_project.as_deref() == Some(proj.name.as_str());
                     let is_hover =
                         !settings_open && row_rect.contains(mx, my) && list_rect.contains(mx, my);
                     let row_bg = if is_selected {
-                        theme.row_selected_bg
+                        theme.accent_orange.with_alpha(0.14)
                     } else if is_hover {
                         theme.row_hover_bg
                     } else {
@@ -696,10 +1322,10 @@ pub fn build_ui_frame(
                     if row_bg.a > 0.0 {
                         dl.rounded_rect(
                             row_rect,
-                            7.0,
+                            6.5,
                             row_bg,
                             if is_selected {
-                                Rgba::from_hex(0x272731)
+                                theme.accent_orange.with_alpha(0.45)
                             } else {
                                 Rgba::new(0.0, 0.0, 0.0, 0.0)
                             },
@@ -707,17 +1333,284 @@ pub fn build_ui_frame(
                             Some(list_rect),
                         );
                     }
-
-                    // Official SVG Agent Icon (updates live as soon as you run agy / claude / codex / opencode!)
-                    dl.agent_icon(
+                    let row_cy = row_rect.y + row_rect.h * 0.5;
+                    dl.icon_centered(
                         icons,
-                        row_rect.x + 17.0,
-                        row_rect.y + 16.0,
-                        15.0,
-                        s.agent,
-                        1.0,
+                        row_rect.x + 15.0,
+                        row_cy,
+                        13.5,
+                        IconId::Folder,
+                        if is_selected { 1.0 } else { 0.78 },
                         Some(list_rect),
                     );
+
+                    // Right tab-count badge + optional live status dot
+                    let count_str = proj.tab_indices.len().to_string();
+                    let badge_w = (atlas.measure_text(FontFace::UiTiny, &count_str) + 10.0).max(18.0);
+                    let badge_rect = Rect::new(
+                        row_rect.x + row_rect.w - badge_w - 6.0,
+                        row_cy - 8.0,
+                        badge_w,
+                        16.0,
+                    );
+                    dl.rounded_rect(
+                        badge_rect,
+                        5.0,
+                        if is_selected {
+                            theme.accent_orange.with_alpha(0.22)
+                        } else {
+                            theme.pill_bg
+                        },
+                        Rgba::new(0.0, 0.0, 0.0, 0.0),
+                        0.0,
+                        Some(list_rect),
+                    );
+                    dl.text_centered_in(
+                        atlas,
+                        badge_rect,
+                        &count_str,
+                        FontFace::UiTiny,
+                        if is_selected {
+                            theme.accent_orange
+                        } else {
+                            theme.text_muted
+                        },
+                        Some(badge_rect),
+                    );
+
+                    let mut right_edge = badge_rect.x - 6.0;
+                    if proj.has_waiting || proj.has_working {
+                        let dc = if proj.has_waiting {
+                            theme.status_waiting
+                        } else {
+                            theme.accent_orange
+                        };
+                        dl.circle(right_edge - 3.0, row_cy, 2.8, dc, Some(list_rect));
+                        right_edge -= 11.0;
+                    }
+
+                    dl.text_vcentered_truncated(
+                        atlas,
+                        row_rect.x + 28.0,
+                        row_cy,
+                        (right_edge - (row_rect.x + 28.0)).max(32.0),
+                        &proj.name,
+                        if is_selected {
+                            FontFace::UiMedium
+                        } else {
+                            FontFace::UiSmall
+                        },
+                        if is_selected {
+                            theme.text_primary
+                        } else {
+                            theme.text_primary.with_alpha(0.88)
+                        },
+                        Some(list_rect),
+                    );
+
+                    hits.push(HitRegion {
+                        rect: row_rect,
+                        target: HitTarget::SelectProject(Some(proj.name.clone())),
+                    });
+                }
+                sy += 33.0;
+            }
+
+            // Hairline divider between PROJECTS and AI CHATS
+            sy += 4.0;
+            if sy >= list_rect.y && sy <= list_rect.y + list_rect.h {
+                dl.rect(
+                    Rect::new(pad, sy, inner_w, 1.0),
+                    theme.border,
+                    Some(list_rect),
+                );
+            }
+            sy += 10.0;
+        }
+
+        // --- Section 2: ACTIVE AI CHATS (grouped by CLI agent) ---
+        if sy + 20.0 > list_rect.y && sy < list_rect.y + list_rect.h {
+            let section_title = if chrome.archived_expanded {
+                "ARCHIVED"
+            } else {
+                "AI CHATS"
+            };
+            dl.text_vcentered(
+                atlas,
+                pad + 2.0,
+                sy + 10.0,
+                section_title,
+                FontFace::UiTiny,
+                theme.text_dim,
+                Some(list_rect),
+            );
+        }
+        sy += 22.0;
+
+        if groups.is_empty() {
+            if sy + 36.0 > list_rect.y && sy < list_rect.y + list_rect.h {
+                let empty_title = if chrome.archived_expanded {
+                    "No archived sessions"
+                } else {
+                    "No active AI chats"
+                };
+                let empty_sub = if chrome.archived_expanded {
+                    "Option-click a row to archive"
+                } else {
+                    "Launch a CLI below or run agy / claude"
+                };
+                dl.text_vcentered_truncated(
+                    atlas,
+                    pad + 2.0,
+                    sy + 10.0,
+                    inner_w - 4.0,
+                    empty_title,
+                    FontFace::UiSmall,
+                    theme.text_muted,
+                    Some(list_rect),
+                );
+                dl.text_vcentered_truncated(
+                    atlas,
+                    pad + 2.0,
+                    sy + 26.0,
+                    inner_w - 4.0,
+                    empty_sub,
+                    FontFace::UiTiny,
+                    theme.text_dim,
+                    Some(list_rect),
+                );
+            }
+        }
+
+        for group in groups {
+            // Circular CLI parent node + curved tree connectors into rounded chat cards!
+            let [br, bg_c, bb] = group.agent.brand_rgb();
+            let brand_col = Rgba::new(br, bg_c, bb, 1.0);
+            let circle_r = 13.0;
+            let circle_cx = pad + 14.0;
+            let circle_cy = sy + circle_r + 1.0;
+
+            if sy + 28.0 > list_rect.y && sy < list_rect.y + list_rect.h {
+                dl.rounded_rect(
+                    Rect::new(
+                        circle_cx - circle_r,
+                        circle_cy - circle_r,
+                        circle_r * 2.0,
+                        circle_r * 2.0,
+                    ),
+                    circle_r,
+                    Rgba::from_hex(0x161620),
+                    brand_col.with_alpha(0.55),
+                    1.25,
+                    Some(list_rect),
+                );
+                dl.agent_icon(
+                    icons,
+                    circle_cx,
+                    circle_cy,
+                    14.5,
+                    group.agent,
+                    0.96,
+                    Some(list_rect),
+                );
+                let count_s = group.pane_ids.len().to_string();
+                let cw = atlas.measure_text(FontFace::UiTiny, &count_s);
+                dl.text_vcentered(
+                    atlas,
+                    sidebar_w - pad - cw - 4.0,
+                    circle_cy,
+                    &count_s,
+                    FontFace::UiTiny,
+                    theme.text_dim,
+                    Some(list_rect),
+                );
+                dl.text_vcentered_truncated(
+                    atlas,
+                    circle_cx + circle_r + 9.0,
+                    circle_cy,
+                    (sidebar_w - pad - cw - 12.0 - (circle_cx + circle_r + 9.0)).max(32.0),
+                    group.agent.display_name(),
+                    FontFace::UiSmall,
+                    theme.text_secondary,
+                    Some(list_rect),
+                );
+            }
+
+            let trunk_x = circle_cx;
+            let mut prev_connector_y = circle_cy + circle_r;
+            sy += circle_r * 2.0 + 9.0;
+
+            let card_x = trunk_x + 17.0;
+            let card_w = (sidebar_w - pad - card_x).max(88.0);
+            let connector_col = brand_col.with_alpha(0.36);
+
+            for pane_id in group.pane_ids {
+                let Some(s) = view.session(&pane_id) else {
+                    continue;
+                };
+                let base_row = Rect::new(card_x, sy, card_w, 46.0);
+                let is_dragged_row = dragging_session.map(|(id, _)| id == s.pane_id).unwrap_or(false);
+                let row_rect = if let Some((_, dy)) = dragging_session.filter(|(id, _)| *id == s.pane_id) {
+                    Rect::new(base_row.x, base_row.y + dy.clamp(-32.0, 32.0), base_row.w, base_row.h)
+                } else {
+                    base_row
+                };
+                session_row_rects.push((s.pane_id.clone(), group.agent, base_row));
+                let card_cy = base_row.y + base_row.h * 0.5;
+
+                // Draw smooth curved connector from CLI circle trunk -> left center of this chat card
+                let elbow_h = (card_cy - prev_connector_y + 1.0).max(10.0);
+                let elbow_rect = Rect::new(
+                    trunk_x - 0.7,
+                    prev_connector_y,
+                    (card_x - trunk_x + 1.4).max(10.0),
+                    elbow_h,
+                );
+                if elbow_rect.y + elbow_rect.h >= list_rect.y
+                    && elbow_rect.y <= list_rect.y + list_rect.h
+                {
+                    dl.tree_elbow(elbow_rect, 11.0, 1.4, connector_col, Some(list_rect));
+                }
+                prev_connector_y = card_cy - 10.0;
+
+                if row_rect.y + row_rect.h >= list_rect.y && row_rect.y <= list_rect.y + list_rect.h
+                {
+                    let is_selected = s.pane_id == focused_pane;
+                    let is_hover =
+                        !settings_open && row_rect.contains(mx, my) && list_rect.contains(mx, my);
+                    let row_bg = if is_dragged_row || is_selected {
+                        theme.row_selected_bg
+                    } else if is_hover {
+                        theme.row_hover_bg
+                    } else {
+                        Rgba::from_hex(0x14141D)
+                    };
+                    let row_border = if is_dragged_row {
+                        theme.accent_orange
+                    } else if is_selected {
+                        brand_col.with_alpha(0.65)
+                    } else if is_hover {
+                        Rgba::from_hex(0x323244)
+                    } else {
+                        Rgba::from_hex(0x242432)
+                    };
+                    dl.rounded_rect(
+                        row_rect,
+                        10.0,
+                        row_bg,
+                        row_border,
+                        if is_dragged_row {
+                            1.6
+                        } else if is_selected {
+                            1.25
+                        } else {
+                            1.0
+                        },
+                        Some(list_rect),
+                    );
+
+                    let top_line_cy = row_rect.y + 15.0;
+                    let bot_line_cy = row_rect.y + 32.0;
 
                     let elapsed = s.elapsed_secs;
                     let time_str = if elapsed < 1.0 {
@@ -726,22 +1619,27 @@ pub fn build_ui_frame(
                         format_duration(elapsed)
                     };
                     let time_w = atlas.measure_text(FontFace::UiTiny, &time_str);
-                    dl.text(
+                    dl.text_vcentered(
                         atlas,
                         row_rect.x + row_rect.w - time_w - 9.0,
-                        row_rect.y + 8.5,
+                        top_line_cy,
                         &time_str,
                         FontFace::UiTiny,
                         theme.text_muted,
                         Some(list_rect),
                     );
 
-                    dl.text_truncated(
+                    let display_title = if s.title == s.project || s.title.is_empty() {
+                        s.project.clone()
+                    } else {
+                        format!("{} · {}", s.project, s.title)
+                    };
+                    dl.text_vcentered_truncated(
                         atlas,
-                        row_rect.x + 32.0,
-                        row_rect.y + 7.0,
-                        (row_rect.w - 44.0 - time_w).max(24.0),
-                        &s.title,
+                        row_rect.x + 11.0,
+                        top_line_cy,
+                        (row_rect.w - 24.0 - time_w).max(24.0),
+                        &display_title,
                         FontFace::UiMedium,
                         if is_selected {
                             theme.text_primary
@@ -758,11 +1656,11 @@ pub fn build_ui_frame(
                         AgentStatus::Working => theme.status_working,
                         AgentStatus::Idle => theme.text_muted,
                     };
-                    dl.text_truncated(
+                    dl.text_vcentered_truncated(
                         atlas,
-                        row_rect.x + 32.0,
-                        row_rect.y + 25.5,
-                        (row_rect.w - 42.0).max(24.0),
+                        row_rect.x + 11.0,
+                        bot_line_cy,
+                        (row_rect.w - 20.0).max(24.0),
                         &s.status_detail,
                         FontFace::UiSmall,
                         sub_color,
@@ -774,13 +1672,14 @@ pub fn build_ui_frame(
                         target: HitTarget::SessionRow(s.pane_id.clone()),
                     });
                 }
-                sy += 52.0;
+                sy += 53.0;
             }
             sy += 8.0;
         }
 
-        // Bottom Official-SVG Quick-Launch Agent Quota Rings
+        // Bottom Official-SVG Quick-Launch Agent Quota Rings (vertically centered in toolbar!)
         let tb_y = footer_top;
+        let tb_cy = tb_y + toolbar_h * 0.5;
         dl.rect(Rect::new(0.0, tb_y, sidebar_w - 1.0, 1.0), theme.border, None);
         let quick_agents = [
             AgentKind::Claude,
@@ -788,16 +1687,20 @@ pub fn build_ui_frame(
             AgentKind::Agy,
             AgentKind::OpenCode,
         ];
-        let btn_sz = 32.0;
-        let ring_r = 14.5;
+        // Sound toggle SVG (vertically centered in toolbar) — compute first so rings never collide!
+        let sound_rect = Rect::new(sidebar_w - pad - 28.0, tb_cy - 14.0, 28.0, 28.0);
+        let avail_rings_w = (sound_rect.x - (pad + 2.0) - 6.0).max(112.0);
+        let ring_gap = ((avail_rings_w - 4.0 * 32.0) / 3.0).clamp(3.0, 8.0);
+        let btn_sz = ((avail_rings_w - 3.0 * ring_gap) / 4.0).clamp(24.0, 32.0);
+        let ring_r = (btn_sz * 0.45).clamp(11.0, 14.5);
+        let icon_sz = (btn_sz * 0.45).clamp(11.5, 14.5);
         let ring_stroke = 2.0;
         let mut bx = pad + 2.0;
         let mut hovered_quota: Option<(AgentKind, f32)> = None;
 
         for agent in quick_agents {
-            let r = Rect::new(bx, tb_y + 6.0, btn_sz, btn_sz);
+            let r = Rect::new(bx, tb_cy - btn_sz * 0.5, btn_sz, btn_sz);
             let cx = r.x + r.w * 0.5;
-            let cy = r.y + r.h * 0.5;
             let hover = !settings_open && r.contains(mx, my);
 
             let quota = view.quota(agent);
@@ -805,15 +1708,15 @@ pub fn build_ui_frame(
                 compute_ring_visual(agent, &quota, config.quota_ring_mode, hover);
 
             if hover {
-                dl.circle(cx, cy, ring_r - 1.5, theme.pill_hover_bg, None);
+                dl.circle(cx, tb_cy, ring_r - 1.5, theme.pill_hover_bg, None);
                 hovered_quota = Some((agent, cx));
             }
-            dl.progress_ring(cx, cy, ring_r, ring_stroke, progress, track_color, arc_color, None);
+            dl.progress_ring(cx, tb_cy, ring_r, ring_stroke, progress, track_color, arc_color, None);
             dl.agent_icon(
                 icons,
                 cx,
-                cy,
-                14.5,
+                tb_cy,
+                icon_sz,
                 agent,
                 if hover { 1.0 } else { 0.94 },
                 None,
@@ -822,11 +1725,9 @@ pub fn build_ui_frame(
                 rect: r,
                 target: HitTarget::QuickAgent(agent),
             });
-            bx += btn_sz + 8.0;
+            bx += btn_sz + ring_gap;
         }
 
-        // Sound toggle SVG
-        let sound_rect = Rect::new(sidebar_w - pad - 28.0, tb_y + 8.0, 28.0, 28.0);
         let sound_hover = !settings_open && sound_rect.contains(mx, my);
         if sound_hover {
             dl.rounded_rect(
@@ -841,7 +1742,7 @@ pub fn build_ui_frame(
         dl.icon_centered(
             icons,
             sound_rect.x + sound_rect.w * 0.5,
-            sound_rect.y + sound_rect.h * 0.5,
+            tb_cy,
             15.0,
             if config.sound_enabled {
                 IconId::SoundOn
@@ -856,7 +1757,7 @@ pub fn build_ui_frame(
             target: HitTarget::SoundToggleBtn,
         });
 
-        // Floating hover tooltip for hovered agent quota ring
+        // Floating hover tooltip for hovered agent quota ring (deferred so it renders over panes!)
         if let Some((agent, anchor_cx)) = hovered_quota {
             let quota = view.quota(agent);
             let line1 = match (quota.remaining_percent(), quota.effective_used_percent()) {
@@ -878,40 +1779,12 @@ pub fn build_ui_frame(
             let tip_h = 44.0;
             let tip_x = (anchor_cx - tip_w * 0.5).clamp(8.0, (width - tip_w - 8.0).max(8.0));
             let tip_y = (tb_y - tip_h - 8.0).max(TOPBAR_H + 8.0);
-            let tip_rect = Rect::new(tip_x, tip_y, tip_w, tip_h);
-
-            dl.rounded_rect(
-                tip_rect,
-                8.0,
-                Rgba::from_hex(0x181820).with_alpha(0.98),
-                Rgba::from_hex(0x323240),
-                1.0,
-                None,
-            );
-            dl.text_truncated(
-                atlas,
-                tip_rect.x + 10.0,
-                tip_rect.y + 7.5,
-                tip_rect.w - 20.0,
-                &line1,
-                FontFace::UiSmall,
-                theme.text_primary,
-                Some(tip_rect),
-            );
-            dl.text_truncated(
-                atlas,
-                tip_rect.x + 10.0,
-                tip_rect.y + 24.5,
-                tip_rect.w - 20.0,
-                &line2,
-                FontFace::UiTiny,
-                theme.text_muted,
-                Some(tip_rect),
-            );
+            deferred_tooltip = Some((Rect::new(tip_x, tip_y, tip_w, tip_h), line1, line2));
         }
 
-        // Bottom "Archived" row
+        // Bottom "Archived" row (optically centered icon + label + count!)
         let arch_y = tb_y + toolbar_h;
+        let arch_cy = arch_y + archived_h * 0.5;
         dl.rect(
             Rect::new(0.0, arch_y, sidebar_w - 1.0, 1.0),
             theme.border,
@@ -924,16 +1797,16 @@ pub fn build_ui_frame(
         dl.icon_centered(
             icons,
             pad + 9.0,
-            arch_y + archived_h * 0.5,
+            arch_cy,
             14.0,
             IconId::Archive,
             if chrome.archived_expanded { 1.0 } else { 0.8 },
             Some(arch_rect),
         );
-        dl.text(
+        dl.text_vcentered(
             atlas,
             pad + 23.0,
-            arch_y + 10.5,
+            arch_cy,
             "Archived",
             FontFace::UiSmall,
             if chrome.archived_expanded {
@@ -945,10 +1818,10 @@ pub fn build_ui_frame(
         );
         let count_s = archived_n.to_string();
         let cw = atlas.measure_text(FontFace::UiSmall, &count_s);
-        dl.text(
+        dl.text_vcentered(
             atlas,
             sidebar_w - pad - cw - 6.0,
-            arch_y + 10.5,
+            arch_cy,
             &count_s,
             FontFace::UiSmall,
             theme.text_muted,
@@ -960,7 +1833,7 @@ pub fn build_ui_frame(
         });
     }
 
-    // 5. Main Terminal Split Panes (Ghostty / Warp style: Zoom, Dimming, Accent, Draggable Dividers, Selection)
+    // 5. Main Terminal Split Panes
     let mut pane_rects = Vec::new();
     let mut pane_sizes = Vec::new();
     let pad_x = config.pane_padding;
@@ -1005,8 +1878,12 @@ pub fn build_ui_frame(
                     None
                 }
             });
+            let pane_hovered_path = hover_preview
+                .as_ref()
+                .map(|hp| hp.detected)
+                .filter(|d| d.pane_id == *pane_id);
 
-            // Cell backgrounds, selection highlights & underlines
+            // Cell backgrounds, selection highlights, hovered path underline & underlines
             for r in 0..snap.rows {
                 let cy = origin_y + r as f32 * cell_h;
                 for c in 0..snap.cols {
@@ -1030,6 +1907,20 @@ pub fn build_ui_frame(
                             || (r == r1 && r > r0 && c <= c1);
                         if in_sel {
                             dl.rect(Rect::new(cx, cy, w, cell_h), theme.selection_bg, Some(*prect));
+                        }
+                    }
+                    if let Some(hp) = pane_hovered_path {
+                        if r == hp.row && c >= hp.col_start && c <= hp.col_end {
+                            dl.rect(
+                                Rect::new(cx, cy, w, cell_h),
+                                theme.accent_orange.with_alpha(0.11),
+                                Some(*prect),
+                            );
+                            dl.rect(
+                                Rect::new(cx, cy + cell_h - 1.5, w, 1.5),
+                                theme.accent_orange.with_alpha(0.88),
+                                Some(*prect),
+                            );
                         }
                     }
                     if cell.flags.underline {
@@ -1099,7 +1990,6 @@ pub fn build_ui_frame(
                 }
             }
 
-            // Ghostty-style unfocused split dimming overlay
             if multi_pane && !is_focused && config.unfocused_split_dim > 0.005 {
                 dl.rect(
                     *prect,
@@ -1108,7 +1998,6 @@ pub fn build_ui_frame(
                 );
             }
 
-            // Warp-style crisp top accent bar on focused split pane
             if multi_pane && is_focused && config.active_pane_border {
                 dl.rect(
                     Rect::new(prect.x, prect.y, prect.w, 2.0),
@@ -1117,11 +2006,11 @@ pub fn build_ui_frame(
                 );
             }
 
-            // Floating "Jump to bottom (click) ↓" pill when scrolled up
+            // Floating "Jump to bottom (click) ↓" pill (optically centered!)
             if snap.display_offset > 0 {
                 let label = "Jump to bottom (click) ↓";
                 let lw = atlas.measure_text(FontFace::UiSmall, label);
-                let pw = lw + 22.0;
+                let pw = lw + 24.0;
                 let ph = 26.0;
                 let pill_rect = Rect::new(
                     prect.x + (prect.w - pw) * 0.5,
@@ -1142,10 +2031,9 @@ pub fn build_ui_frame(
                     1.0,
                     Some(*prect),
                 );
-                dl.text(
+                dl.text_centered_in(
                     atlas,
-                    pill_rect.x + 11.0,
-                    pill_rect.y + 6.0,
+                    pill_rect,
                     label,
                     FontFace::UiSmall,
                     theme.text_primary,
@@ -1158,7 +2046,7 @@ pub fn build_ui_frame(
             }
         }
 
-        // Draw split dividers & register 7px grab hitboxes (on top of panes!)
+        // Split dividers
         for div in dividers {
             let grab = match div.direction {
                 SplitDirection::Vertical => {
@@ -1198,6 +2086,69 @@ pub fn build_ui_frame(
         }
     }
 
+    // Draggable sidebar right border hitbox (on top of panes & sidebar!)
+    hits.push(HitRegion {
+        rect: sidebar_border_grab,
+        target: HitTarget::SidebarResize,
+    });
+
+    // Deferred floating hover tooltips (always rendered cleanly above terminal panes!)
+    if let Some((tip_rect, line1, line2)) = deferred_tooltip {
+        dl.rounded_rect(
+            tip_rect,
+            8.0,
+            Rgba::from_hex(0x181820).with_alpha(0.98),
+            Rgba::from_hex(0x323240),
+            1.0,
+            None,
+        );
+        dl.text_vcentered_truncated(
+            atlas,
+            tip_rect.x + 11.0,
+            tip_rect.y + 14.5,
+            tip_rect.w - 22.0,
+            &line1,
+            FontFace::UiSmall,
+            theme.text_primary,
+            Some(tip_rect),
+        );
+        dl.text_vcentered_truncated(
+            atlas,
+            tip_rect.x + 11.0,
+            tip_rect.y + 30.5,
+            tip_rect.w - 22.0,
+            &line2,
+            FontFace::UiTiny,
+            theme.text_muted,
+            Some(tip_rect),
+        );
+    }
+
+    // Hover File Preview Floating Popover (rendered cleanly over terminal panes!)
+    let mut preview_popover_rect = None;
+    if !settings_open {
+        if let Some(hp) = hover_preview {
+            preview_popover_rect = Some(draw_file_preview_popover(
+                &mut dl,
+                &mut hits,
+                hp.data,
+                hp.anchor_rect,
+                sidebar_w,
+                width,
+                height,
+                mouse_pos,
+                theme,
+                atlas,
+                icons,
+            ));
+        }
+    }
+
+    // Subtle Floating Feedback Toast (e.g. "Copied", "Copied path", "Revealed in Finder")
+    if let Some(msg) = toast {
+        draw_toast(&mut dl, main_rect, msg, theme, atlas);
+    }
+
     // 6. Tabbed Settings Modal Overlay
     if settings_open {
         draw_settings_modal(
@@ -1217,10 +2168,334 @@ pub fn build_ui_frame(
         draw_list: dl,
         hit_regions: hits,
         sidebar_list_rect,
+        action_row_rects,
+        tab_rects: tab_slots,
+        session_row_rects,
+        filter_anim_interval_ms,
         main_rect,
         pane_rects,
         pane_sizes,
+        preview_popover_rect,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_file_preview_popover(
+    dl: &mut DrawList,
+    hits: &mut Vec<HitRegion>,
+    data: &FilePreviewData,
+    anchor: Rect,
+    sidebar_w: f32,
+    width: f32,
+    height: f32,
+    mouse_pos: (f32, f32),
+    theme: &Theme,
+    atlas: &mut GlyphAtlas,
+    icons: &IconAtlas,
+) -> Rect {
+    let (mx, my) = mouse_pos;
+    let min_x = sidebar_w + 10.0;
+    let avail_w = (width - min_x - 12.0).max(260.0);
+    let pop_w = 468.0f32.min(avail_w);
+
+    let header_h = 46.0;
+    let footer_h = 38.0;
+    let line_h = 16.0;
+    let code_pad_y = 8.0;
+    let shown_lines = data.lines.len().clamp(1, 16);
+    let extra_trunc = if data.truncated { 16.0 } else { 0.0 };
+    let max_code_h = (height - TOPBAR_H - header_h - footer_h - 48.0).clamp(64.0, 276.0);
+    let code_h = (shown_lines as f32 * line_h + code_pad_y * 2.0 + extra_trunc).min(max_code_h);
+    let pop_h = header_h + code_h + footer_h;
+
+    // Place above anchor if space permits; otherwise below anchor
+    let pop_y = if anchor.y - pop_h - 8.0 >= TOPBAR_H + 6.0 {
+        anchor.y - pop_h - 8.0
+    } else {
+        (anchor.y + anchor.h + 6.0).min((height - pop_h - 8.0).max(TOPBAR_H + 6.0))
+    };
+    let pop_x = anchor
+        .x
+        .clamp(min_x, (width - pop_w - 10.0).max(min_x))
+        .round();
+    let card = Rect::new(pop_x, pop_y.round(), pop_w, pop_h);
+
+    // Subtle elevation shadow
+    dl.rounded_rect(
+        Rect::new(card.x - 2.0, card.y + 4.0, card.w + 4.0, card.h + 4.0),
+        12.0,
+        Rgba::new(0.0, 0.0, 0.0, 0.42),
+        Rgba::new(0.0, 0.0, 0.0, 0.0),
+        0.0,
+        None,
+    );
+    dl.rounded_rect(
+        card,
+        10.0,
+        Rgba::from_hex(0x14141B),
+        Rgba::from_hex(0x313140),
+        1.0,
+        None,
+    );
+    hits.push(HitRegion {
+        rect: card,
+        target: HitTarget::PreviewCard,
+    });
+
+    // Header: Badge + File name + Meta summary (row 1), Short path (row 2)
+    let row1_cy = card.y + 15.5;
+    let row2_cy = card.y + 33.5;
+
+    let badge_w = (atlas.measure_text(FontFace::UiTiny, &data.badge) + 12.0).clamp(28.0, 52.0);
+    let badge_rect = Rect::new(card.x + 12.0, row1_cy - 8.5, badge_w, 17.0);
+    let (badge_bg, badge_fg) = if data.is_dir {
+        (Rgba::from_hex(0x1D2B3A), Rgba::from_hex(0x60A5FA))
+    } else if data.is_binary {
+        (Rgba::from_hex(0x2B2335), Rgba::from_hex(0xC084FC))
+    } else {
+        (Rgba::from_hex(0x2B2118), theme.accent_orange)
+    };
+    dl.rounded_rect(badge_rect, 4.5, badge_bg, badge_fg.with_alpha(0.35), 1.0, Some(card));
+    dl.text_centered_in(
+        atlas,
+        badge_rect,
+        &data.badge,
+        FontFace::UiTiny,
+        badge_fg,
+        Some(badge_rect),
+    );
+
+    let meta_w = atlas.measure_text(FontFace::UiTiny, &data.meta_summary);
+    dl.text_vcentered(
+        atlas,
+        card.x + card.w - meta_w - 12.0,
+        row1_cy,
+        &data.meta_summary,
+        FontFace::UiTiny,
+        theme.text_muted,
+        Some(card),
+    );
+
+    let name_x = badge_rect.x + badge_rect.w + 8.0;
+    let name_max_w = (card.x + card.w - meta_w - 22.0 - name_x).max(60.0);
+    dl.text_vcentered_truncated(
+        atlas,
+        name_x,
+        row1_cy,
+        name_max_w,
+        &data.file_name,
+        FontFace::UiMedium,
+        theme.text_primary,
+        Some(card),
+    );
+
+    dl.text_vcentered_truncated(
+        atlas,
+        card.x + 12.0,
+        row2_cy,
+        card.w - 24.0,
+        &data.short_path,
+        FontFace::UiTiny,
+        theme.text_muted,
+        Some(card),
+    );
+
+    // Code / Directory Preview Area
+    let code_rect = Rect::new(card.x + 1.0, card.y + header_h, card.w - 2.0, code_h);
+    dl.rect(code_rect, Rgba::from_hex(0x0D0D13), Some(card));
+    dl.rect(
+        Rect::new(card.x + 1.0, code_rect.y, card.w - 2.0, 1.0),
+        Rgba::from_hex(0x242430),
+        Some(card),
+    );
+    dl.rect(
+        Rect::new(card.x + 1.0, code_rect.y + code_rect.h - 1.0, card.w - 2.0, 1.0),
+        Rgba::from_hex(0x242430),
+        Some(card),
+    );
+
+    let has_line_nums = data.lines.iter().any(|l| l.number.is_some());
+    let gutter_w = if has_line_nums { 38.0 } else { 12.0 };
+    if has_line_nums {
+        dl.rect(
+            Rect::new(code_rect.x + gutter_w - 4.0, code_rect.y + 1.0, 1.0, code_rect.h - 2.0),
+            Rgba::from_hex(0x1C1C26),
+            Some(code_rect),
+        );
+    }
+
+    let mut ly = code_rect.y + code_pad_y;
+    for line in &data.lines {
+        if ly + line_h > code_rect.y + code_rect.h - 2.0 {
+            break;
+        }
+        let line_cy = ly + line_h * 0.5;
+        if line.highlighted {
+            dl.rect(
+                Rect::new(code_rect.x, ly, code_rect.w, line_h),
+                theme.accent_orange.with_alpha(0.14),
+                Some(code_rect),
+            );
+            dl.rect(
+                Rect::new(code_rect.x, ly, 2.5, line_h),
+                theme.accent_orange,
+                Some(code_rect),
+            );
+        }
+        if let Some(num) = line.number {
+            let num_s = num.to_string();
+            let nw = atlas.measure_text(FontFace::UiTiny, &num_s);
+            dl.text_vcentered(
+                atlas,
+                code_rect.x + gutter_w - 10.0 - nw,
+                line_cy,
+                &num_s,
+                FontFace::UiTiny,
+                if line.highlighted {
+                    theme.accent_orange
+                } else {
+                    theme.text_dim
+                },
+                Some(code_rect),
+            );
+        }
+        let text_color = if data.is_dir && line.text.ends_with('/') {
+            Rgba::from_hex(0x93C5FD)
+        } else if data.is_binary || line.number.is_none() && !data.is_dir {
+            theme.text_secondary
+        } else if line.highlighted {
+            theme.text_primary
+        } else {
+            theme.text_primary.with_alpha(0.90)
+        };
+        dl.text_vcentered_truncated(
+            atlas,
+            code_rect.x + gutter_w + 4.0,
+            line_cy,
+            (code_rect.w - gutter_w - 14.0).max(40.0),
+            &line.text,
+            FontFace::UiSmall,
+            text_color,
+            Some(code_rect),
+        );
+        ly += line_h;
+    }
+
+    if data.truncated && ly + 12.0 <= code_rect.y + code_rect.h {
+        dl.text_vcentered(
+            atlas,
+            code_rect.x + gutter_w + 4.0,
+            ly + 6.0,
+            "… more lines (click Copy or Finder to inspect full file)",
+            FontFace::UiTiny,
+            theme.text_dim,
+            Some(code_rect),
+        );
+    }
+
+    // Footer Action Bar: Copy | Copy path | Finder
+    let footer_y = code_rect.y + code_rect.h;
+    let footer_cy = footer_y + footer_h * 0.5;
+    let btn_h = 25.0;
+    let mut bx = card.x + 10.0;
+
+    let mut actions: Vec<(IconId, &str, HitTarget)> = Vec::with_capacity(3);
+    if !data.is_binary {
+        actions.push((
+            IconId::Copy,
+            if data.is_dir { "Copy list" } else { "Copy" },
+            HitTarget::PreviewCopyContent,
+        ));
+    }
+    actions.push((IconId::PathLink, "Copy path", HitTarget::PreviewCopyPath));
+    actions.push((IconId::Folder, "Finder", HitTarget::PreviewOpenFinder));
+
+    for (icon_id, label, target) in actions {
+        let lw = atlas.measure_text(FontFace::UiSmall, label);
+        let bw = lw + 34.0;
+        let btn = Rect::new(bx, (footer_cy - btn_h * 0.5).round(), bw, btn_h);
+        let hover = btn.contains(mx, my);
+        dl.rounded_rect(
+            btn,
+            6.5,
+            if hover {
+                theme.pill_active_bg
+            } else {
+                theme.pill_bg
+            },
+            if hover {
+                theme.accent_orange.with_alpha(0.65)
+            } else {
+                theme.border
+            },
+            1.0,
+            Some(card),
+        );
+        dl.icon_centered(
+            icons,
+            btn.x + 14.0,
+            footer_cy,
+            12.5,
+            icon_id,
+            if hover { 1.0 } else { 0.85 },
+            Some(btn),
+        );
+        dl.text_vcentered(
+            atlas,
+            btn.x + 24.0,
+            footer_cy,
+            label,
+            FontFace::UiSmall,
+            if hover {
+                theme.text_primary
+            } else {
+                theme.text_secondary
+            },
+            Some(btn),
+        );
+        hits.push(HitRegion { rect: btn, target });
+        bx += bw + 8.0;
+    }
+
+    card
+}
+
+fn draw_toast(
+    dl: &mut DrawList,
+    main_rect: Rect,
+    msg: &str,
+    theme: &Theme,
+    atlas: &mut GlyphAtlas,
+) {
+    let tw = atlas.measure_text(FontFace::UiSmall, msg);
+    let pw = (tw + 32.0).clamp(84.0, 260.0);
+    let ph = 28.0;
+    let rect = Rect::new(
+        (main_rect.x + main_rect.w - pw - 16.0).max(main_rect.x + 12.0),
+        (main_rect.y + main_rect.h - ph - 16.0).max(main_rect.y + 12.0),
+        pw,
+        ph,
+    );
+    let cy = rect.y + rect.h * 0.5;
+    dl.rounded_rect(
+        rect,
+        14.0,
+        Rgba::from_hex(0x181822).with_alpha(0.96),
+        theme.status_done.with_alpha(0.55),
+        1.0,
+        None,
+    );
+    dl.circle(rect.x + 13.0, cy, 3.2, theme.status_done, Some(rect));
+    dl.text_vcentered_truncated(
+        atlas,
+        rect.x + 22.0,
+        cy,
+        rect.w - 30.0,
+        msg,
+        FontFace::UiSmall,
+        theme.text_primary,
+        Some(rect),
+    );
 }
 
 fn compute_ring_visual(
@@ -1279,7 +2554,7 @@ fn draw_settings_modal(
     });
 
     let card_w = 510.0f32.min(width - 40.0);
-    let card_h = 440.0f32.min(height - 48.0);
+    let card_h = 446.0f32.min(height - 48.0);
     let card_x = ((width - card_w) * 0.5).round();
     let card_y = ((height - card_h) * 0.5).round();
     let card = Rect::new(card_x, card_y, card_w, card_h);
@@ -1297,17 +2572,18 @@ fn draw_settings_modal(
         target: HitTarget::SettingsCard,
     });
 
-    // Header
-    dl.text(
+    // Header (optically centered at card.y + 23)
+    let header_cy = card.y + 23.0;
+    dl.text_vcentered(
         atlas,
         card.x + 20.0,
-        card.y + 15.0,
+        header_cy,
         "Settings",
         FontFace::UiMedium,
         theme.text_primary,
         Some(card),
     );
-    let close_rect = Rect::new(card.x + card.w - 38.0, card.y + 11.0, 24.0, 24.0);
+    let close_rect = Rect::new(card.x + card.w - 38.0, header_cy - 12.0, 24.0, 24.0);
     if close_rect.contains(mx, my) {
         dl.rounded_rect(
             close_rect,
@@ -1318,11 +2594,10 @@ fn draw_settings_modal(
             None,
         );
     }
-    dl.text(
+    dl.glyph_centered_in(
         atlas,
-        close_rect.x + 8.0,
-        close_rect.y + 4.0,
-        "×",
+        close_rect,
+        '×',
         FontFace::UiMedium,
         theme.text_secondary,
         Some(card),
@@ -1336,7 +2611,7 @@ fn draw_settings_modal(
     let left_x = card.x + 20.0;
     let right_edge = card.x + card.w - 20.0;
     let tab_bar_w = right_edge - left_x;
-    let tab_bar = Rect::new(left_x, card.y + 44.0, tab_bar_w, 30.0);
+    let tab_bar = Rect::new(left_x, card.y + 46.0, tab_bar_w, 30.0);
     dl.rounded_rect(tab_bar, 7.0, theme.input_bg, theme.border, 1.0, None);
 
     let tabs = [
@@ -1373,11 +2648,9 @@ fn draw_settings_modal(
                 None,
             );
         }
-        let lw = atlas.measure_text(FontFace::UiSmall, label);
-        dl.text(
+        dl.text_centered_in(
             atlas,
-            r.x + (r.w - lw) * 0.5,
-            r.y + 5.0,
+            r,
             label,
             FontFace::UiSmall,
             if active {
@@ -1393,11 +2666,11 @@ fn draw_settings_modal(
         });
     }
 
-    let mut y = card.y + 92.0;
+    let mut y = card.y + 96.0;
 
     match tab {
         SettingsTab::General => {
-            dl.text(
+            dl.text_vcentered(
                 atlas,
                 left_x,
                 y,
@@ -1406,18 +2679,19 @@ fn draw_settings_modal(
                 theme.text_muted,
                 Some(card),
             );
-            y += 24.0;
+            y += 18.0;
 
-            dl.text(
+            let font_btn = Rect::new(right_edge - 166.0, y, 166.0, 28.0);
+            let row_cy = font_btn.y + font_btn.h * 0.5;
+            dl.text_vcentered(
                 atlas,
                 left_x,
-                y + 6.0,
+                row_cy,
                 "Font Family",
                 FontFace::UiRegular,
                 theme.text_primary,
                 Some(card),
             );
-            let font_btn = Rect::new(right_edge - 166.0, y, 166.0, 26.0);
             dl.rounded_rect(
                 font_btn,
                 6.0,
@@ -1430,11 +2704,9 @@ fn draw_settings_modal(
                 1.0,
                 None,
             );
-            dl.text_truncated(
+            dl.text_centered_in(
                 atlas,
-                font_btn.x + 10.0,
-                font_btn.y + 6.0,
-                font_btn.w - 20.0,
+                font_btn,
                 &config.font_family,
                 FontFace::UiSmall,
                 theme.text_primary,
@@ -1478,9 +2750,9 @@ fn draw_settings_modal(
                 HitTarget::SettingsSidebarInc,
                 mouse_pos,
             );
-            y += 46.0;
+            y += 50.0;
 
-            dl.text(
+            dl.text_vcentered(
                 atlas,
                 left_x,
                 y,
@@ -1489,22 +2761,23 @@ fn draw_settings_modal(
                 theme.text_muted,
                 Some(card),
             );
-            y += 24.0;
+            y += 18.0;
 
-            dl.text(
+            let seg_w = 172.0;
+            let seg = Rect::new(right_edge - seg_w, y, seg_w, 28.0);
+            let seg_cy = seg.y + seg.h * 0.5;
+            dl.text_vcentered(
                 atlas,
                 left_x,
-                y + 6.0,
+                seg_cy,
                 "Ring Fill Mode",
                 FontFace::UiRegular,
                 theme.text_primary,
                 Some(card),
             );
-            let seg_w = 170.0;
-            let seg = Rect::new(right_edge - seg_w, y, seg_w, 26.0);
             dl.rounded_rect(seg, 6.0, theme.input_bg, theme.border, 1.0, None);
-            let rem_r = Rect::new(seg.x + 2.0, seg.y + 2.0, seg_w * 0.5 - 3.0, 22.0);
-            let used_r = Rect::new(seg.x + seg_w * 0.5 + 1.0, seg.y + 2.0, seg_w * 0.5 - 3.0, 22.0);
+            let rem_r = Rect::new(seg.x + 2.0, seg.y + 2.0, seg_w * 0.5 - 3.0, 24.0);
+            let used_r = Rect::new(seg.x + seg_w * 0.5 + 1.0, seg.y + 2.0, seg_w * 0.5 - 3.0, 24.0);
             for (r, label, active, target) in [
                 (
                     rem_r,
@@ -1529,11 +2802,9 @@ fn draw_settings_modal(
                         None,
                     );
                 }
-                let lw = atlas.measure_text(FontFace::UiSmall, label);
-                dl.text(
+                dl.text_centered_in(
                     atlas,
-                    r.x + (r.w - lw) * 0.5,
-                    r.y + 4.0,
+                    r,
                     label,
                     FontFace::UiSmall,
                     if active {
@@ -1547,7 +2818,7 @@ fn draw_settings_modal(
             }
         }
         SettingsTab::Panes => {
-            dl.text(
+            dl.text_vcentered(
                 atlas,
                 left_x,
                 y,
@@ -1556,7 +2827,7 @@ fn draw_settings_modal(
                 theme.text_muted,
                 Some(card),
             );
-            y += 26.0;
+            y += 18.0;
 
             draw_stepper_row(
                 dl,
@@ -1638,9 +2909,9 @@ fn draw_settings_modal(
                 HitTarget::SettingsPaddingInc,
                 mouse_pos,
             );
-            y += 40.0;
+            y += 46.0;
 
-            dl.text(
+            dl.text_vcentered(
                 atlas,
                 left_x,
                 y,
@@ -1651,7 +2922,7 @@ fn draw_settings_modal(
             );
         }
         SettingsTab::Notifications => {
-            dl.text(
+            dl.text_vcentered(
                 atlas,
                 left_x,
                 y,
@@ -1660,7 +2931,7 @@ fn draw_settings_modal(
                 theme.text_muted,
                 Some(card),
             );
-            y += 26.0;
+            y += 18.0;
 
             draw_toggle_row(
                 dl,
@@ -1711,10 +2982,11 @@ fn draw_settings_modal(
             );
             y += 42.0;
 
-            dl.text(
+            let row_cy = y + 14.0;
+            dl.text_vcentered(
                 atlas,
                 left_x,
-                y + 6.0,
+                row_cy,
                 "Notify On",
                 FontFace::UiRegular,
                 theme.text_primary,
@@ -1727,7 +2999,7 @@ fn draw_settings_modal(
                 ("Error/Limit", config.notify_on_failed, HitTarget::SettingsToggleFailed),
             ] {
                 let pw = 80.0;
-                let pr = Rect::new(px, y, pw, 26.0);
+                let pr = Rect::new(px, y, pw, 28.0);
                 dl.rounded_rect(
                     pr,
                     6.0,
@@ -1744,11 +3016,9 @@ fn draw_settings_modal(
                     1.0,
                     None,
                 );
-                let lw = atlas.measure_text(FontFace::UiTiny, label);
-                dl.text(
+                dl.text_centered_in(
                     atlas,
-                    pr.x + (pr.w - lw) * 0.5,
-                    pr.y + 6.5,
+                    pr,
                     label,
                     FontFace::UiTiny,
                     if enabled {
@@ -1764,21 +3034,21 @@ fn draw_settings_modal(
         }
         SettingsTab::Shortcuts => {
             let shortcuts = [
-                ("New Session / Close Pane", "⌘T  /  ⌘W"),
-                ("Close Entire Tab", "⇧⌘W"),
+                ("New Tab / Close Pane / Tab", "⌘T  /  ⌘W  /  ⇧⌘W"),
                 ("Split Right / Split Down", "⌘D  /  ⇧⌘D"),
                 ("Focus Split Direction", "⌘⌥ ← ↑ ↓ →"),
-                ("Cycle Prev / Next Split", "⌘[  /  ⌘]"),
-                ("Resize Split Divider", "⌃⌘ ← ↑ ↓ →"),
-                ("Zoom / Equalize Splits", "⇧⌘↩  /  ⇧⌘="),
+                ("Cycle Split / Zoom / Equal", "⌘[ ⌘]  /  ⇧⌘↩  /  ⇧⌘="),
                 ("Prev / Next Tab / Jump 1-9", "⇧⌘[  /  ⇧⌘]  /  ⌘1..9"),
-                ("Next / Prev AI Agent", "⌘⌥J  /  ⌘⌥K"),
-                ("Jump to Waiting Agent", "⇧⌘A"),
-                ("Sidebar / Search / Clear", "⌘B  /  ⌘F  /  ⌘K"),
-                ("Fullscreen / Settings", "⌘↩  /  ⌘,"),
+                ("New Project / Prev / Next", "⌘N  /  ⌃⌘↑  /  ⌃⌘↓"),
+                ("Prev / Next AI Chat / 1-9", "⌘⌥K  /  ⌘⌥J  /  ⌘⌥1..9"),
+                ("Jump to Waiting AI Agent", "⇧⌘A"),
+                ("Sidebar / Search", "⌘B  /  ⌘F"),
+                ("Clear Terminal", "⌘K  /  ⌘L"),
+                ("Fullscreen / Reload Config", "⌘↩  /  ⇧⌘,"),
+                ("Settings (Edit ~/.config/ret/config)", "⌘,"),
             ];
             for (desc, keys) in shortcuts {
-                dl.text(
+                dl.text_vcentered(
                     atlas,
                     left_x,
                     y,
@@ -1788,10 +3058,10 @@ fn draw_settings_modal(
                     Some(card),
                 );
                 let kw = atlas.measure_text(FontFace::UiTiny, keys);
-                dl.text(
+                dl.text_vcentered(
                     atlas,
                     right_edge - kw,
-                    y + 1.0,
+                    y,
                     keys,
                     FontFace::UiTiny,
                     theme.text_primary,
@@ -1802,11 +3072,12 @@ fn draw_settings_modal(
         }
     }
 
-    // Footer bar
+    // Footer bar (optically centered!)
     let footer_y = card.y + card.h - 48.0;
+    let footer_cy = footer_y + 24.0;
     dl.rect(Rect::new(card.x, footer_y, card.w, 1.0), theme.border, None);
 
-    let test_btn = Rect::new(left_x, footer_y + 10.0, 146.0, 28.0);
+    let test_btn = Rect::new(left_x, footer_cy - 14.0, 146.0, 28.0);
     dl.rounded_rect(
         test_btn,
         6.5,
@@ -1819,11 +3090,9 @@ fn draw_settings_modal(
         1.0,
         None,
     );
-    let tw = atlas.measure_text(FontFace::UiSmall, "Test Notification");
-    dl.text(
+    dl.text_centered_in(
         atlas,
-        test_btn.x + (test_btn.w - tw) * 0.5,
-        test_btn.y + 7.0,
+        test_btn,
         "Test Notification",
         FontFace::UiSmall,
         theme.text_primary,
@@ -1834,17 +3103,17 @@ fn draw_settings_modal(
         target: HitTarget::NotifyTestBtn,
     });
 
-    dl.text(
+    dl.text_vcentered(
         atlas,
         left_x + 158.0,
-        footer_y + 18.0,
-        "~/.config/ret/config.json",
+        footer_cy,
+        "~/.config/ret/config  (⇧⌘, reload)",
         FontFace::UiTiny,
         theme.text_dim,
         Some(card),
     );
 
-    let done_btn = Rect::new(right_edge - 76.0, footer_y + 10.0, 76.0, 28.0);
+    let done_btn = Rect::new(right_edge - 76.0, footer_cy - 14.0, 76.0, 28.0);
     dl.rounded_rect(
         done_btn,
         6.5,
@@ -1857,11 +3126,9 @@ fn draw_settings_modal(
         0.0,
         None,
     );
-    let dw = atlas.measure_text(FontFace::UiMedium, "Done");
-    dl.text(
+    dl.text_centered_in(
         atlas,
-        done_btn.x + (done_btn.w - dw) * 0.5,
-        done_btn.y + 6.5,
+        done_btn,
         "Done",
         FontFace::UiMedium,
         Rgba::from_hex(0x0B0B0E),
@@ -1890,20 +3157,22 @@ fn draw_stepper_row(
     mouse_pos: (f32, f32),
 ) {
     let (mx, my) = mouse_pos;
-    dl.text(
+    let row_h = 28.0;
+    let row_cy = y + row_h * 0.5;
+    dl.text_vcentered(
         atlas,
         left_x,
-        y + 6.0,
+        row_cy,
         label,
         FontFace::UiRegular,
         theme.text_primary,
         Some(card),
     );
-    let dec = Rect::new(right_edge - 122.0, y, 28.0, 26.0);
-    let val_r = Rect::new(right_edge - 92.0, y, 62.0, 26.0);
-    let inc = Rect::new(right_edge - 28.0, y, 28.0, 26.0);
+    let dec = Rect::new(right_edge - 122.0, y, 28.0, row_h);
+    let val_r = Rect::new(right_edge - 92.0, y, 62.0, row_h);
+    let inc = Rect::new(right_edge - 28.0, y, 28.0, row_h);
 
-    for (r, sym, target) in [(dec, "−", dec_target), (inc, "+", inc_target)] {
+    for (r, sym, target) in [(dec, '−', dec_target), (inc, '+', inc_target)] {
         dl.rounded_rect(
             r,
             6.0,
@@ -1916,23 +3185,12 @@ fn draw_stepper_row(
             1.0,
             None,
         );
-        let sw = atlas.measure_text(FontFace::UiMedium, sym);
-        dl.text(
-            atlas,
-            r.x + (r.w - sw) * 0.5,
-            r.y + 5.0,
-            sym,
-            FontFace::UiMedium,
-            theme.text_primary,
-            Some(r),
-        );
+        dl.glyph_centered_in(atlas, r, sym, FontFace::UiMedium, theme.text_primary, Some(r));
         hits.push(HitRegion { rect: r, target });
     }
-    let vw = atlas.measure_text(FontFace::UiSmall, value);
-    dl.text(
+    dl.text_centered_in(
         atlas,
-        val_r.x + (val_r.w - vw) * 0.5,
-        val_r.y + 6.0,
+        val_r,
         value,
         FontFace::UiSmall,
         theme.text_secondary,
@@ -1956,16 +3214,17 @@ fn draw_toggle_row(
     mouse_pos: (f32, f32),
 ) {
     let (mx, my) = mouse_pos;
-    dl.text(
+    let row_cy = y + 14.0;
+    dl.text_vcentered(
         atlas,
         left_x,
-        y + 5.0,
+        row_cy,
         label,
         FontFace::UiRegular,
         theme.text_primary,
         Some(card),
     );
-    let pill = Rect::new(right_edge - 44.0, y + 2.0, 44.0, 22.0);
+    let pill = Rect::new(right_edge - 44.0, row_cy - 11.0, 44.0, 22.0);
     let bg = if enabled {
         theme.accent_orange
     } else if pill.contains(mx, my) {
@@ -1988,10 +3247,189 @@ fn draw_toggle_row(
     };
     dl.circle(
         knob_x,
-        pill.y + pill.h * 0.5,
+        row_cy,
         8.0,
         Rgba::from_hex(0xF4F4F6),
         None,
     );
     hits.push(HitRegion { rect: pill, target });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_folder_tab_content(
+    dl: &mut DrawList,
+    atlas: &mut GlyphAtlas,
+    icons: &IconAtlas,
+    theme: &Theme,
+    tab_rect: Rect,
+    is_active: bool,
+    agent: AgentKind,
+    title: &str,
+    status: AgentStatus,
+    is_zoomed: bool,
+    git_branch: Option<&str>,
+    git_added: u32,
+    git_deleted: u32,
+) {
+    let tab_cy = tab_rect.y + tab_rect.h * 0.5;
+    dl.agent_icon(
+        icons,
+        tab_rect.x + 15.0,
+        tab_cy,
+        14.0,
+        agent,
+        if is_active { 1.0 } else { 0.85 },
+        Some(tab_rect),
+    );
+
+    // Right-aligned badges inside folder tab: [branch] [+N] [-M] [ZOOM] (NO close 'x'!)
+    let mut right_cursor = tab_rect.x + tab_rect.w - 9.0;
+    if !is_active && status.is_waiting() {
+        right_cursor -= 12.0;
+    }
+
+    if is_zoomed && tab_rect.w >= 120.0 {
+        let zr = Rect::new(right_cursor - 36.0, tab_cy - 8.0, 36.0, 16.0);
+        dl.rounded_rect(
+            zr,
+            4.0,
+            theme.accent_orange.with_alpha(0.2),
+            theme.accent_orange.with_alpha(0.6),
+            1.0,
+            Some(tab_rect),
+        );
+        dl.text_centered_in(
+            atlas,
+            zr,
+            "ZOOM",
+            FontFace::UiTiny,
+            theme.accent_orange,
+            Some(zr),
+        );
+        right_cursor -= 42.0;
+    }
+
+    if let Some(branch) = git_branch {
+        let min_title_space = 56.0;
+        let title_start = tab_rect.x + 28.0;
+
+        if git_deleted > 0 {
+            let del_s = format!("-{git_deleted}");
+            let dw = atlas.measure_text(FontFace::UiTiny, &del_s);
+            if right_cursor - dw - 4.0 > title_start + min_title_space {
+                dl.text_vcentered(
+                    atlas,
+                    right_cursor - dw,
+                    tab_cy,
+                    &del_s,
+                    FontFace::UiTiny,
+                    theme.status_failed,
+                    Some(tab_rect),
+                );
+                right_cursor -= dw + 5.0;
+            }
+        }
+        if git_added > 0 {
+            let add_s = format!("+{git_added}");
+            let aw = atlas.measure_text(FontFace::UiTiny, &add_s);
+            if right_cursor - aw - 4.0 > title_start + min_title_space {
+                dl.text_vcentered(
+                    atlas,
+                    right_cursor - aw,
+                    tab_cy,
+                    &add_s,
+                    FontFace::UiTiny,
+                    theme.status_done,
+                    Some(tab_rect),
+                );
+                right_cursor -= aw + 6.0;
+            }
+        }
+
+        let branch_label = if branch.chars().count() > 14 {
+            let mut s: String = branch.chars().take(13).collect();
+            s.push('…');
+            s
+        } else {
+            branch.to_string()
+        };
+        let bw = atlas.measure_text(FontFace::UiTiny, &branch_label);
+        let pill_w = bw + 12.0;
+        if right_cursor - pill_w - 6.0 > title_start + min_title_space {
+            let br = Rect::new(right_cursor - pill_w, tab_cy - 8.5, pill_w, 17.0);
+            dl.rounded_rect(
+                br,
+                4.5,
+                Rgba::from_hex(0x20202A),
+                Rgba::from_hex(0x2D2D3A),
+                1.0,
+                Some(tab_rect),
+            );
+            dl.text_centered_in(
+                atlas,
+                br,
+                &branch_label,
+                FontFace::UiTiny,
+                Rgba::from_hex(0x9BA3BE),
+                Some(br),
+            );
+            right_cursor -= pill_w + 6.0;
+        }
+    }
+
+    let title_budget = (right_cursor - (tab_rect.x + 28.0) - 4.0).max(20.0);
+    dl.text_vcentered_truncated(
+        atlas,
+        tab_rect.x + 28.0,
+        tab_cy,
+        title_budget,
+        title,
+        if is_active {
+            FontFace::UiMedium
+        } else {
+            FontFace::UiRegular
+        },
+        if is_active {
+            theme.text_primary
+        } else {
+            theme.text_secondary
+        },
+        Some(tab_rect),
+    );
+
+    if !is_active && status.is_waiting() {
+        dl.circle(
+            tab_rect.x + tab_rect.w - 10.0,
+            tab_cy,
+            3.0,
+            theme.status_waiting,
+            Some(tab_rect),
+        );
+    }
+}
+
+fn project_initials(name: &str) -> String {
+    let parts: Vec<&str> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() >= 2 {
+        let a = parts[0].chars().next().unwrap_or('P');
+        let b = parts[1].chars().next().unwrap_or('R');
+        return format!("{a}{b}").to_ascii_uppercase();
+    }
+    let chars: Vec<char> = name.chars().filter(|c| c.is_alphanumeric()).collect();
+    match chars.len() {
+        0 => "PR".to_string(),
+        1 => chars[0].to_ascii_uppercase().to_string(),
+        _ => {
+            // Prefer CamelCase initials (e.g. "ReT" -> "RT") when present
+            let uppers: Vec<char> = chars.iter().copied().filter(|c| c.is_uppercase()).collect();
+            if uppers.len() >= 2 {
+                format!("{}{}", uppers[0], uppers[1])
+            } else {
+                format!("{}{}", chars[0], chars[1]).to_ascii_uppercase()
+            }
+        }
+    }
 }

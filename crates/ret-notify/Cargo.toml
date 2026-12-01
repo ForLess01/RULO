@@ -16,6 +16,7 @@ objc2-app-kit = { workspace = true, features = [
 objc2-foundation = { workspace = true, features = [
     "NSArray",
     "NSBundle",
+    "NSData",
     "NSDictionary",
     "NSError",
     "NSObject",
@@ -31,6 +32,7 @@ objc2-user-notifications = { workspace = true, features = [
     "UNNotificationContent",
     "UNNotificationRequest",
     "UNNotificationResponse",
+    "UNNotificationSettings",
     "UNNotificationSound",
     "UNNotificationTrigger",
     "UNUserNotificationCenter",

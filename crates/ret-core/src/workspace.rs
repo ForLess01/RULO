@@ -1,10 +1,13 @@
+use crate::git::GitStatsCache;
 use crate::terminal::TerminalPane;
 use ret_agents::{
     detect_agent_kind, extract_live_status_line, infer_agent_status, AgentKind, AgentStatus,
     PaneAgentSnapshot,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -348,7 +351,15 @@ pub struct SessionMeta {
     pub status_detail: String,
     pub created_at: Instant,
     pub last_activity: Instant,
+    pub last_screen_hash: u64,
+    pub last_screen_change: Instant,
+    pub last_inspected_gen: u64,
+    pub last_proc_check: Instant,
+    pub cached_screen_text: String,
     pub archived: bool,
+    pub git_branch: Option<String>,
+    pub git_added: u32,
+    pub git_deleted: u32,
     pub pane: Arc<TerminalPane>,
 }
 
@@ -370,6 +381,7 @@ pub struct Workspace {
     pub sound_enabled: bool,
     pub notifications_enabled: bool,
     pub sidebar_scroll: f32,
+    git_cache: GitStatsCache,
     next_id: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -389,6 +401,7 @@ impl Workspace {
             sound_enabled: true,
             notifications_enabled: true,
             sidebar_scroll: 0.0,
+            git_cache: GitStatsCache::new(),
             next_id: 1,
             wake,
         }
@@ -420,12 +433,11 @@ impl Workspace {
 
         let agent = agent_override.unwrap_or(AgentKind::Shell);
         let project = resolve_project_name(&cwd);
-        let title = if agent.is_ai_agent() {
-            agent.display_name().to_string()
-        } else {
-            project.clone()
-        };
+        // Always preserve the project/session name; the SVG icon identifies the active agent
+        let title = project.clone();
         let now = Instant::now();
+        let initial_change = now.checked_sub(Duration::from_secs(10)).unwrap_or(now);
+        let git = self.git_cache.get_for_cwd(&cwd, now);
 
         self.sessions.push(SessionMeta {
             pane_id: pane_id.clone(),
@@ -442,7 +454,15 @@ impl Workspace {
             },
             created_at: now,
             last_activity: now,
+            last_screen_hash: 0,
+            last_screen_change: initial_change,
+            last_inspected_gen: 0,
+            last_proc_check: now - Duration::from_secs(10),
+            cached_screen_text: String::new(),
             archived: false,
+            git_branch: git.branch,
+            git_added: git.added,
+            git_deleted: git.deleted,
             pane,
         });
 
@@ -486,12 +506,11 @@ impl Workspace {
 
         let agent = agent_override.unwrap_or(AgentKind::Shell);
         let project = resolve_project_name(&cwd);
-        let title = if agent.is_ai_agent() {
-            agent.display_name().to_string()
-        } else {
-            project.clone()
-        };
+        // Always preserve the project/session name; the SVG icon identifies the active agent
+        let title = project.clone();
         let now = Instant::now();
+        let initial_change = now.checked_sub(Duration::from_secs(10)).unwrap_or(now);
+        let git = self.git_cache.get_for_cwd(&cwd, now);
 
         self.sessions.push(SessionMeta {
             pane_id: pane_id.clone(),
@@ -508,7 +527,15 @@ impl Workspace {
             },
             created_at: now,
             last_activity: now,
+            last_screen_hash: 0,
+            last_screen_change: initial_change,
+            last_inspected_gen: 0,
+            last_proc_check: now - Duration::from_secs(10),
+            cached_screen_text: String::new(),
             archived: false,
+            git_branch: git.branch,
+            git_added: git.added,
+            git_deleted: git.deleted,
             pane,
         });
 
@@ -674,6 +701,37 @@ impl Workspace {
         }
     }
 
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        let len = self.tabs.len();
+        if from >= len || to >= len || from == to {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if self.active_tab == from {
+            self.active_tab = to;
+        } else if from < self.active_tab && self.active_tab <= to {
+            self.active_tab -= 1;
+        } else if to <= self.active_tab && self.active_tab < from {
+            self.active_tab += 1;
+        }
+    }
+
+    pub fn move_session(&mut self, pane_id: &str, target_pane_id: &str) {
+        if pane_id == target_pane_id {
+            return;
+        }
+        let Some(from) = self.sessions.iter().position(|s| s.pane_id == pane_id) else {
+            return;
+        };
+        let Some(to) = self.sessions.iter().position(|s| s.pane_id == target_pane_id) else {
+            return;
+        };
+        let item = self.sessions.remove(from);
+        let insert_idx = to.min(self.sessions.len());
+        self.sessions.insert(insert_idx, item);
+    }
+
     pub fn select_tab_relative(&mut self, delta: isize) {
         if self.tabs.len() <= 1 {
             return;
@@ -803,22 +861,70 @@ impl Workspace {
             .collect()
     }
 
-    /// Scans all sessions using LIVE macOS PTY process inspection + CWD + screen state.
-    /// Automatically flips icons & titles in real time when launching or exiting `agy`, `claude`, `codex`, `opencode`, `gemini` inside Zsh!
+    /// Returns true if any non-archived session is actively working or had recent output/screen changes.
+    pub fn has_active_work(&self) -> bool {
+        let now = Instant::now();
+        let settle = Duration::from_secs(4);
+        self.sessions.iter().any(|s| {
+            !s.archived
+                && (s.status == AgentStatus::Working
+                    || s.pane.dirty_gen() != s.last_inspected_gen
+                    || now.saturating_duration_since(s.last_screen_change) <= settle
+                    || s.pane.is_recently_active(settle))
+        })
+    }
+
+    /// Scans all sessions using LIVE macOS PTY process inspection + CWD + Git stats + screen state.
+    /// Skips screen extraction and process syscalls on completely idle tabs (O(active) scaling!).
     pub fn refresh_agent_states(&mut self) -> Vec<PaneAgentSnapshot> {
         let mut snapshots = Vec::with_capacity(self.sessions.len());
         let active_window = Duration::from_millis(1800);
+        let now = Instant::now();
 
         for s in &mut self.sessions {
+            let cur_gen = s.pane.dirty_gen();
+            let gen_changed = cur_gen != s.last_inspected_gen;
+            let settling = s.status == AgentStatus::Working
+                || now.saturating_duration_since(s.last_screen_change) <= Duration::from_secs(4);
+            let proc_due = now.saturating_duration_since(s.last_proc_check) >= Duration::from_secs(2);
+
+            // Fast path: completely idle tab whose PTY hasn't changed and process check isn't due.
+            if !gen_changed && !settling && !proc_due {
+                snapshots.push(PaneAgentSnapshot {
+                    pane_id: s.pane_id.clone(),
+                    agent: s.agent,
+                    status: s.status,
+                    project: s.project.clone(),
+                    screen_text: s.cached_screen_text.clone(),
+                    title: s.title.clone(),
+                });
+                continue;
+            }
+
+            let old_project = s.project.clone();
             let proc_info = s.pane.live_process_info();
+            s.last_proc_check = now;
             if let Some(live_cwd) = proc_info.cwd {
                 if live_cwd != s.cwd {
                     s.cwd = live_cwd;
                     s.project = resolve_project_name(&s.cwd);
+                    if s.title == old_project || s.title.is_empty() {
+                        s.title = s.project.clone();
+                    }
                 }
             }
 
-            let screen = s.pane.extract_screen_text();
+            // Refresh cached Git branch & +/- diff line stats
+            let git = self.git_cache.get_for_cwd(&s.cwd, now);
+            s.git_branch = git.branch;
+            s.git_added = git.added;
+            s.git_deleted = git.deleted;
+
+            if gen_changed || s.cached_screen_text.is_empty() {
+                s.cached_screen_text = s.pane.extract_screen_text();
+                s.last_inspected_gen = cur_gen;
+            }
+            let screen = &s.cached_screen_text;
             let raw_title = s.pane.title();
             let combined_cmd = format!(
                 "{} {} {}",
@@ -828,54 +934,77 @@ impl Workspace {
             );
 
             // Detect live foreground agent (instant on macOS via libproc/sysctl!)
-            let live_proc_agent = detect_agent_kind(&proc_info.command_line, &raw_title, &screen);
+            let live_proc_agent = detect_agent_kind(&proc_info.command_line, &raw_title, screen);
             let proc_is_shell = matches!(
                 proc_info.process_name.as_str(),
                 "zsh" | "-zsh" | "bash" | "-bash" | "fish" | "sh"
             );
 
-            let prev_agent = s.agent;
             if live_proc_agent.is_ai_agent() {
                 s.agent = live_proc_agent;
             } else if proc_is_shell {
-                // Returned cleanly to Zsh after exiting an agent CLI
                 s.agent = AgentKind::Shell;
             } else {
-                let fallback = detect_agent_kind(&combined_cmd, &raw_title, &screen);
+                let fallback = detect_agent_kind(&combined_cmd, &raw_title, screen);
                 if fallback.is_ai_agent() {
                     s.agent = fallback;
                 }
             }
 
-            let recently_active = s.pane.is_recently_active(active_window);
-            if recently_active {
-                s.last_activity = s.pane.last_output_instant();
+            // Track actual visible screen-text changes (ignoring cursor-blink / identical TUI redraws!)
+            if gen_changed || s.last_screen_hash == 0 {
+                let mut hasher = DefaultHasher::new();
+                screen.hash(&mut hasher);
+                let screen_hash = hasher.finish();
+                if s.last_screen_hash == 0 {
+                    s.last_screen_hash = screen_hash;
+                } else if screen_hash != s.last_screen_hash {
+                    s.last_screen_hash = screen_hash;
+                    s.last_screen_change = now;
+                    s.last_activity = now;
+                }
             }
 
-            let new_status = infer_agent_status(s.agent, &screen, recently_active, s.status);
-            s.status = new_status;
-            s.status_detail = extract_live_status_line(s.agent, new_status, &screen);
-
-            // Keep title crisp & synchronized with live agent or project
-            let clean_osc_title = raw_title.trim();
-            let osc_is_generic = clean_osc_title.is_empty()
-                || clean_osc_title.eq_ignore_ascii_case("zsh")
-                || clean_osc_title.eq_ignore_ascii_case("bash")
-                || clean_osc_title.starts_with("rendoaltar@");
-
-            if s.agent != prev_agent {
-                s.title = if s.agent.is_ai_agent() {
-                    s.agent.display_name().to_string()
-                } else {
-                    s.project.clone()
-                };
-            } else if !osc_is_generic {
-                s.title = clean_osc_title.to_string();
-            } else if s.agent.is_ai_agent() {
-                if s.title == s.project || s.title.is_empty() {
-                    s.title = s.agent.display_name().to_string();
-                }
+            let recently_active = if s.agent.is_ai_agent() {
+                now.saturating_duration_since(s.last_screen_change) <= active_window
             } else {
+                let pty_active = s.pane.is_recently_active(active_window);
+                if pty_active {
+                    s.last_activity = s.pane.last_output_instant();
+                }
+                pty_active
+            };
+
+            let new_status = infer_agent_status(s.agent, screen, recently_active, s.status);
+            s.status = new_status;
+            s.status_detail = extract_live_status_line(s.agent, new_status, screen);
+
+            // Preserve the session/project name! Only adopt an OSC title if it's a real
+            // descriptive conversation title (NOT a generic shell/agent/user@host string).
+            let clean_osc = raw_title.trim();
+            let osc_lower = clean_osc.to_ascii_lowercase();
+            let osc_is_generic = clean_osc.is_empty()
+                || matches!(
+                    osc_lower.as_str(),
+                    "zsh"
+                        | "bash"
+                        | "fish"
+                        | "sh"
+                        | "agy"
+                        | "antigravity"
+                        | "claude"
+                        | "claude code"
+                        | "codex"
+                        | "opencode"
+                        | "gemini"
+                )
+                || clean_osc.contains('@')
+                || clean_osc.starts_with('~')
+                || clean_osc.starts_with('/');
+
+            if !osc_is_generic {
+                s.title = clean_osc.to_string();
+            } else if s.title.is_empty() {
                 s.title = s.project.clone();
             }
 
@@ -884,7 +1013,7 @@ impl Workspace {
                 agent: s.agent,
                 status: s.status,
                 project: s.project.clone(),
-                screen_text: screen,
+                screen_text: s.cached_screen_text.clone(),
                 title: s.title.clone(),
             });
         }

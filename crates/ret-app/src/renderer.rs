@@ -1,15 +1,16 @@
 use crate::glyphs::{FontFace, GlyphAtlas, ATLAS_SIZE};
 use crate::icons::{IconAtlas, IconId, ICON_ATLAS_SIZE};
 use crate::platform::attach_metal_layer;
-use objc2::rc::Retained;
+use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSSize, NSString};
 use objc2_metal::{
-    MTLBlendFactor, MTLBlendOperation, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder,
-    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin,
-    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder,
-    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
-    MTLResourceOptions, MTLSize, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLClearColor, MTLCommandBuffer,
+    MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary,
+    MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
+    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLRenderPipelineState, MTLResourceOptions, MTLSize, MTLStoreAction, MTLTexture,
+    MTLTextureDescriptor, MTLTextureUsage,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use ret_agents::AgentKind;
@@ -83,6 +84,21 @@ float sd_rounded_box(float2 p, float2 b, float r) {
     return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
 }
 
+// Apple continuous-curvature squircle (superellipse n ≈ 4.6) with Euclidean distance estimate
+float sd_squircle(float2 p, float2 b, float n) {
+    float2 nb = max(b, float2(0.001));
+    float2 q = abs(p) / nb;
+    float qx = pow(max(q.x, 1e-5), n);
+    float qy = pow(max(q.y, 1e-5), n);
+    float sum = qx + qy;
+    float v = pow(sum, 1.0 / n);
+    float2 grad = float2(
+        pow(max(q.x, 1e-5), n - 1.0) / nb.x,
+        pow(max(q.y, 1e-5), n - 1.0) / nb.y
+    ) * pow(max(sum, 1e-6), (1.0 / n) - 1.0);
+    return (v - 1.0) / max(length(grad), 1e-4);
+}
+
 fragment float4 quad_fragment(QuadOut in [[stage_in]]) {
     if (in.clip_rect.z > 0.0) {
         if (in.screen_pos.x < in.clip_rect.x ||
@@ -95,6 +111,118 @@ fragment float4 quad_fragment(QuadOut in [[stage_in]]) {
 
     float2 half_size = in.rect_size * 0.5;
     float2 p = in.local_pos - half_size;
+
+    // Mode 5: Top-rounded open-bottom Folder Tab (fuses cleanly into terminal container!)
+    if (in.mode > 4.5) {
+        float r_top = min(in.radius, min(half_size.x, half_size.y));
+        float r_eff = (p.y < 0.0) ? r_top : 0.0;
+        float2 q = abs(p) - half_size + r_eff;
+        float d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r_eff;
+
+        float aa = 0.65;
+        float outer_alpha = 1.0 - smoothstep(-aa, aa, d);
+        if (outer_alpha <= 0.001) {
+            discard_fragment();
+        }
+
+        float4 col = in.color;
+        if (in.border_width > 0.0 && in.border_color.a > 0.001) {
+            // Leave bottom edge open when progress > 0.5 so active tab fuses into terminal card
+            bool open_bottom = in.progress > 0.5;
+            float inner_d = d + in.border_width;
+            if (open_bottom && p.y > half_size.y - in.border_width - 1.5 && abs(p.x) < half_size.x - in.border_width) {
+                inner_d = -10.0;
+            }
+            float border_t = smoothstep(-aa, aa, inner_d);
+            col = mix(in.color, in.border_color, border_t);
+        }
+        col.a *= outer_alpha;
+        return col;
+    }
+
+    // Mode 4: Smooth curved tree elbow connector (vertical drop -> quarter-circle curve -> right arm)
+    if (in.mode > 3.5) {
+        float2 lp = in.local_pos;
+        float stroke = max(in.border_width, 1.2);
+        float half_s = stroke * 0.5;
+        float r = max(min(in.radius, min(in.rect_size.x - stroke, in.rect_size.y - stroke)), 2.0);
+        float cx = half_s + r;
+        float cy = in.rect_size.y - half_s - r;
+
+        // 1. Vertical segment from top (half_s, 0) to (half_s, cy)
+        float dist_v = length(float2(lp.x - half_s, lp.y - clamp(lp.y, 0.0, cy)));
+        // 2. Horizontal segment from (cx, h - half_s) to (w, h - half_s)
+        float dist_h = length(float2(lp.x - clamp(lp.x, cx, in.rect_size.x), lp.y - (in.rect_size.y - half_s)));
+        // 3. Quarter-circle arc centered at (cx, cy) in bottom-left quadrant (lp.x <= cx, lp.y >= cy)
+        float2 dvec = lp - float2(cx, cy);
+        float2 clamped_dir = float2(min(dvec.x, 0.0), max(dvec.y, 0.0));
+        float clen = length(clamped_dir);
+        float2 arc_pt = (clen > 1e-4) ? (float2(cx, cy) + (clamped_dir / clen) * r) : float2(half_s, in.rect_size.y - half_s);
+        float dist_a = length(lp - arc_pt);
+
+        float dist = min(dist_v, min(dist_h, dist_a)) - half_s;
+        float aa = 0.65;
+        float alpha = 1.0 - smoothstep(-aa, aa, dist);
+        if (alpha <= 0.001) {
+            discard_fragment();
+        }
+        float4 col = in.color;
+        col.a *= alpha;
+        return col;
+    }
+
+    // Mode 2 & 3: Apple continuous-corner squircle (mode 3 adds smooth animated loading border)
+    if (in.mode > 1.5) {
+        float d = sd_squircle(p, half_size, 4.6);
+        float aa = 0.65;
+        float outer_alpha = 1.0 - smoothstep(-aa, aa, d);
+        if (outer_alpha <= 0.001) {
+            discard_fragment();
+        }
+
+        float stroke = max(in.border_width, 1.0);
+        float inner_d = d + stroke;
+        float border_t = smoothstep(-aa, aa, inner_d);
+
+        if (in.mode > 2.5) {
+            // Mode 3: Animated smooth loading squircle (comet sweep + gentle breathing inner glow)
+            float angle = atan2(p.x, -p.y);
+            if (angle < 0.0) {
+                angle += 6.28318530718;
+            }
+            float frac = angle / 6.28318530718;
+            float phase = fract(in.progress);
+
+            // Distance behind the comet head in [0, 1)
+            float behind = fract(phase - frac);
+            // Smooth ~42% glowing tail with soft leading cap
+            float tail = pow(clamp(1.0 - behind / 0.42, 0.0, 1.0), 1.65);
+            float head_soft = smoothstep(0.0, 0.025, behind) * 0.15 + 0.85;
+            float comet = tail * head_soft;
+            float breath = 0.5 + 0.5 * sin(phase * 6.28318530718);
+
+            // Subtle tinted fill with gentle breathing glow
+            float4 fill_col = in.color;
+            fill_col.rgb = mix(fill_col.rgb, in.border_color.rgb, 0.06 + 0.06 * breath);
+            fill_col.a = max(fill_col.a, 0.92);
+
+            // Base squircle track + bright comet highlight along perimeter
+            float4 track_col = float4(in.border_color.rgb * 0.45, 0.42);
+            float4 head_col = float4(mix(in.border_color.rgb, float3(1.0), 0.25 * comet), 0.98);
+            float4 edge_col = mix(track_col, head_col, comet);
+
+            float4 col = mix(fill_col, edge_col, border_t);
+            col.a *= outer_alpha;
+            return col;
+        }
+
+        float4 col = in.color;
+        if (in.border_width > 0.0 && in.border_color.a > 0.001) {
+            col = mix(in.color, in.border_color, border_t);
+        }
+        col.a *= outer_alpha;
+        return col;
+    }
 
     // Mode 1: Circular progress ring (only outer stroke, clockwise from 12 o'clock)
     if (in.mode > 0.5) {
@@ -323,6 +451,97 @@ impl DrawList {
         });
     }
 
+    /// Renders a smooth curved tree-elbow connector from top-left `(r.x, r.y)` to bottom-right `(r.x+r.w, r.y+r.h)`.
+    pub fn tree_elbow(
+        &mut self,
+        r: Rect,
+        radius: f32,
+        stroke_width: f32,
+        color: Rgba,
+        clip: Option<Rect>,
+    ) {
+        let clip_arr = clip
+            .map(|c| [c.x, c.y, c.w, c.h])
+            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+        self.push_quad(QuadInstance {
+            rect: [r.x, r.y, r.w, r.h],
+            color: color.to_array(),
+            border_color: [0.0, 0.0, 0.0, 0.0],
+            clip_rect: clip_arr,
+            params: [radius, stroke_width],
+            ring_params: [4.0, 0.0],
+        });
+    }
+
+    /// Renders a top-rounded folder tab (optional open bottom seam so active tab merges into terminal card).
+    pub fn folder_tab(
+        &mut self,
+        r: Rect,
+        radius: f32,
+        fill: Rgba,
+        border_color: Rgba,
+        border_width: f32,
+        open_bottom: bool,
+        clip: Option<Rect>,
+    ) {
+        let clip_arr = clip
+            .map(|c| [c.x, c.y, c.w, c.h])
+            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+        self.push_quad(QuadInstance {
+            rect: [r.x, r.y, r.w, r.h],
+            color: fill.to_array(),
+            border_color: border_color.to_array(),
+            clip_rect: clip_arr,
+            params: [radius, border_width],
+            ring_params: [5.0, if open_bottom { 1.0 } else { 0.0 }],
+        });
+    }
+
+    /// Renders an Apple continuous-corner squircle container.
+    pub fn squircle(
+        &mut self,
+        r: Rect,
+        fill: Rgba,
+        border_color: Rgba,
+        border_width: f32,
+        clip: Option<Rect>,
+    ) {
+        let clip_arr = clip
+            .map(|c| [c.x, c.y, c.w, c.h])
+            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+        self.push_quad(QuadInstance {
+            rect: [r.x, r.y, r.w, r.h],
+            color: fill.to_array(),
+            border_color: border_color.to_array(),
+            clip_rect: clip_arr,
+            params: [0.0, border_width],
+            ring_params: [2.0, 0.0],
+        });
+    }
+
+    /// Renders an Apple continuous-corner squircle with a smooth animated loading border sweep.
+    pub fn squircle_loading(
+        &mut self,
+        r: Rect,
+        fill: Rgba,
+        accent_color: Rgba,
+        border_width: f32,
+        phase: f32,
+        clip: Option<Rect>,
+    ) {
+        let clip_arr = clip
+            .map(|c| [c.x, c.y, c.w, c.h])
+            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+        self.push_quad(QuadInstance {
+            rect: [r.x, r.y, r.w, r.h],
+            color: fill.to_array(),
+            border_color: accent_color.to_array(),
+            clip_rect: clip_arr,
+            params: [0.0, border_width],
+            ring_params: [3.0, phase.rem_euclid(1.0)],
+        });
+    }
+
     /// Renders a crisp outer-stroke circular progress ring (clockwise from 12 o'clock).
     pub fn progress_ring(
         &mut self,
@@ -397,18 +616,16 @@ impl DrawList {
         self.icon_centered(icons, cx, cy, size, IconId::from_agent(agent), alpha, clip);
     }
 
-    pub fn text(
+    fn text_at_baseline(
         &mut self,
         atlas: &mut GlyphAtlas,
         x: f32,
-        y: f32,
+        baseline: f32,
         text: &str,
         face: FontFace,
         color: Rgba,
         clip: Option<Rect>,
     ) {
-        let ascent = atlas.ascent(face);
-        let baseline = y + ascent;
         let scale = atlas.scale;
         let clip_arr = clip
             .map(|c| [c.x, c.y, c.w, c.h])
@@ -431,11 +648,72 @@ impl DrawList {
         }
     }
 
-    pub fn text_truncated(
+    /// Draws text optically vertically centered around `center_y` using exact CoreText cap-height.
+    pub fn text_vcentered(
         &mut self,
         atlas: &mut GlyphAtlas,
         x: f32,
-        y: f32,
+        center_y: f32,
+        text: &str,
+        face: FontFace,
+        color: Rgba,
+        clip: Option<Rect>,
+    ) {
+        let cap = atlas.cap_height(face);
+        let baseline = center_y + cap * 0.5;
+        self.text_at_baseline(atlas, x, baseline, text, face, color, clip);
+    }
+
+    /// Draws text optically centered both horizontally and vertically inside `rect`.
+    pub fn text_centered_in(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        rect: Rect,
+        text: &str,
+        face: FontFace,
+        color: Rgba,
+        clip: Option<Rect>,
+    ) {
+        let w = atlas.measure_text(face, text);
+        let x = rect.x + (rect.w - w) * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        self.text_vcentered(atlas, x, cy, text, face, color, clip);
+    }
+
+    /// Draws a single symbol glyph (`+`, `×`, `−`, `/`) dead-center by its actual ink bounding box.
+    pub fn glyph_centered_in(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        rect: Rect,
+        ch: char,
+        face: FontFace,
+        color: Rgba,
+        clip: Option<Rect>,
+    ) {
+        let g = atlas.get_or_rasterize(face, ch);
+        if g.width <= 0.0 || g.height <= 0.0 {
+            return;
+        }
+        let scale = atlas.scale;
+        let clip_arr = clip
+            .map(|c| [c.x, c.y, c.w, c.h])
+            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+        let gx = ((rect.x + (rect.w - g.width) * 0.5) * scale).round() / scale;
+        let gy = ((rect.y + (rect.h - g.height) * 0.5) * scale).round() / scale;
+        self.push_glyph(GlyphInstance {
+            rect: [gx, gy, g.width, g.height],
+            uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
+            color: color.to_array(),
+            clip_rect: clip_arr,
+        });
+    }
+
+    /// Draws optically vertically-centered text with ellipsis truncation to fit `max_width`.
+    pub fn text_vcentered_truncated(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        x: f32,
+        center_y: f32,
         max_width: f32,
         text: &str,
         face: FontFace,
@@ -447,7 +725,7 @@ impl DrawList {
         }
         let full_w = atlas.measure_text(face, text);
         if full_w <= max_width {
-            self.text(atlas, x, y, text, face, color, clip);
+            self.text_vcentered(atlas, x, center_y, text, face, color, clip);
             return;
         }
         let ellipsis_w = atlas.measure_text(face, "…");
@@ -463,7 +741,7 @@ impl DrawList {
             w += cw;
         }
         acc.push('…');
-        self.text(atlas, x, y, &acc, face, color, clip);
+        self.text_vcentered(atlas, x, center_y, &acc, face, color, clip);
     }
 
     /// Fast terminal cell glyph drawing snapped to exact Retina sub-points.
@@ -506,6 +784,10 @@ pub struct MetalRenderer {
     icon_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     atlas_texture: Retained<ProtocolObject<dyn MTLTexture>>,
     icon_texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    /// Reusable per-frame-in-flight GPU vertex ring buffers (eliminates per-frame MTLBuffer churn!)
+    ring_buffers: [Option<Retained<ProtocolObject<dyn MTLBuffer>>>; 2],
+    ring_caps: [usize; 2],
+    frame_slot: usize,
     pub atlas: GlyphAtlas,
     pub icons: IconAtlas,
     font_family: String,
@@ -532,6 +814,8 @@ impl MetalRenderer {
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
         layer.setFramebufferOnly(true);
         layer.setOpaque(true);
+        // Double-buffer instead of default triple-buffer: saves ~18 MB of Retina IOSurface RAM!
+        layer.setMaximumDrawableCount(2);
         layer.setContentsScale(scale as f64);
         layer.setDrawableSize(NSSize::new(inner.width as f64, inner.height as f64));
         attach_metal_layer(window, &layer)?;
@@ -545,7 +829,7 @@ impl MetalRenderer {
         let glyph_pipeline = build_pipeline(&device, &library, "glyph_vertex", "glyph_fragment", false)?;
         let icon_pipeline = build_pipeline(&device, &library, "glyph_vertex", "icon_fragment", true)?;
 
-        // Text glyph atlas (R8Unorm)
+        // Text glyph atlas (R8Unorm, 1024x1024 = 1 MB)
         let tex_desc = unsafe {
             MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
                 MTLPixelFormat::R8Unorm,
@@ -559,8 +843,8 @@ impl MetalRenderer {
             .newTextureWithDescriptor(&tex_desc)
             .ok_or_else(|| "failed to allocate glyph atlas texture".to_string())?;
 
-        // Full-color RGBA8 SVG Icon atlas
-        let icons = IconAtlas::build();
+        // Full-color RGBA8 SVG Icon atlas — drop CPU pixel buffer immediately after GPU upload!
+        let mut icons = IconAtlas::build();
         let icon_desc = unsafe {
             MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
                 MTLPixelFormat::RGBA8Unorm,
@@ -591,6 +875,7 @@ impl MetalRenderer {
                 ICON_ATLAS_SIZE * 4,
             );
         }
+        icons.release_cpu_pixels();
 
         let atlas = GlyphAtlas::new(scale, font_family, font_size);
 
@@ -603,6 +888,9 @@ impl MetalRenderer {
             icon_pipeline,
             atlas_texture,
             icon_texture,
+            ring_buffers: [None, None],
+            ring_caps: [0, 0],
+            frame_slot: 0,
             atlas,
             icons,
             font_family: font_family.to_string(),
@@ -640,17 +928,28 @@ impl MetalRenderer {
     }
 
     pub fn render(&mut self, draw_list: &DrawList, clear: Rgba) {
-        if self.atlas.dirty {
+        autoreleasepool(|_| {
+            self.render_inner(draw_list, clear);
+        });
+    }
+
+    fn render_inner(&mut self, draw_list: &DrawList, clear: Rgba) {
+        if let Some((min_y, band_h)) = self.atlas.take_dirty_band() {
             let region = MTLRegion {
-                origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                origin: MTLOrigin {
+                    x: 0,
+                    y: min_y,
+                    z: 0,
+                },
                 size: MTLSize {
                     width: ATLAS_SIZE,
-                    height: ATLAS_SIZE,
+                    height: band_h,
                     depth: 1,
                 },
             };
             unsafe {
-                let ptr = NonNull::new(self.atlas.pixels().as_ptr() as *mut std::ffi::c_void)
+                let row_ptr = self.atlas.pixels().as_ptr().add(min_y * ATLAS_SIZE);
+                let ptr = NonNull::new(row_ptr as *mut std::ffi::c_void)
                     .expect("atlas pixel buffer non-null");
                 self.atlas_texture
                     .replaceRegion_mipmapLevel_withBytes_bytesPerRow(
@@ -660,7 +959,6 @@ impl MetalRenderer {
                         ATLAS_SIZE,
                     );
             }
-            self.atlas.dirty = false;
         }
 
         let Some(drawable) = self.layer.nextDrawable() else {
@@ -687,6 +985,40 @@ impl MetalRenderer {
             return;
         };
 
+        // Pre-compute total ring buffer bytes needed for batches > 4 KB (16-byte aligned)
+        const INLINE_LIMIT: usize = 4096;
+        let align16 = |n: usize| (n + 15) & !15;
+        let mut ring_needed = 0usize;
+        for batch in &draw_list.batches {
+            let blen = match batch {
+                DrawBatch::Quads(q) if !q.is_empty() => std::mem::size_of_val(q.as_slice()),
+                DrawBatch::Glyphs(g) if !g.is_empty() => std::mem::size_of_val(g.as_slice()),
+                DrawBatch::Icons(i) if !i.is_empty() => std::mem::size_of_val(i.as_slice()),
+                _ => 0,
+            };
+            if blen > INLINE_LIMIT {
+                ring_needed += align16(blen);
+            }
+        }
+
+        let slot = self.frame_slot & 1;
+        self.frame_slot = self.frame_slot.wrapping_add(1);
+        if ring_needed > self.ring_caps[slot] {
+            let new_cap = ring_needed.max(256 * 1024).next_power_of_two();
+            self.ring_buffers[slot] = self
+                .device
+                .newBufferWithLength_options(new_cap, MTLResourceOptions::StorageModeShared);
+            self.ring_caps[slot] = if self.ring_buffers[slot].is_some() {
+                new_cap
+            } else {
+                0
+            };
+        }
+
+        let ring_buf = self.ring_buffers[slot].as_ref();
+        let ring_base = ring_buf.map(|b| b.contents().as_ptr() as *mut u8);
+        let mut ring_offset = 0usize;
+
         let vp = ViewportUniform {
             size: [self.logical_size.0, self.logical_size.1],
         };
@@ -696,15 +1028,6 @@ impl MetalRenderer {
             match batch {
                 DrawBatch::Quads(quads) if !quads.is_empty() => {
                     let byte_len = std::mem::size_of_val(quads.as_slice());
-                    let Some(buf) = (unsafe {
-                        self.device.newBufferWithBytes_length_options(
-                            NonNull::new(quads.as_ptr() as *mut std::ffi::c_void).unwrap(),
-                            byte_len,
-                            MTLResourceOptions::StorageModeShared,
-                        )
-                    }) else {
-                        continue;
-                    };
                     encoder.setRenderPipelineState(&self.quad_pipeline);
                     unsafe {
                         encoder.setVertexBytes_length_atIndex(
@@ -712,7 +1035,21 @@ impl MetalRenderer {
                             std::mem::size_of::<ViewportUniform>(),
                             0,
                         );
-                        encoder.setVertexBuffer_offset_atIndex(Some(&buf), 0, 1);
+                        if byte_len <= INLINE_LIMIT {
+                            let ptr = NonNull::new(quads.as_ptr() as *mut std::ffi::c_void)
+                                .unwrap();
+                            encoder.setVertexBytes_length_atIndex(ptr, byte_len, 1);
+                        } else if let (Some(buf), Some(base)) = (ring_buf, ring_base) {
+                            std::ptr::copy_nonoverlapping(
+                                quads.as_ptr() as *const u8,
+                                base.add(ring_offset),
+                                byte_len,
+                            );
+                            encoder.setVertexBuffer_offset_atIndex(Some(buf), ring_offset, 1);
+                            ring_offset += align16(byte_len);
+                        } else {
+                            continue;
+                        }
                         encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
                             MTLPrimitiveType::Triangle,
                             0,
@@ -723,15 +1060,6 @@ impl MetalRenderer {
                 }
                 DrawBatch::Glyphs(glyphs) if !glyphs.is_empty() => {
                     let byte_len = std::mem::size_of_val(glyphs.as_slice());
-                    let Some(buf) = (unsafe {
-                        self.device.newBufferWithBytes_length_options(
-                            NonNull::new(glyphs.as_ptr() as *mut std::ffi::c_void).unwrap(),
-                            byte_len,
-                            MTLResourceOptions::StorageModeShared,
-                        )
-                    }) else {
-                        continue;
-                    };
                     encoder.setRenderPipelineState(&self.glyph_pipeline);
                     unsafe {
                         encoder.setVertexBytes_length_atIndex(
@@ -739,7 +1067,21 @@ impl MetalRenderer {
                             std::mem::size_of::<ViewportUniform>(),
                             0,
                         );
-                        encoder.setVertexBuffer_offset_atIndex(Some(&buf), 0, 1);
+                        if byte_len <= INLINE_LIMIT {
+                            let ptr = NonNull::new(glyphs.as_ptr() as *mut std::ffi::c_void)
+                                .unwrap();
+                            encoder.setVertexBytes_length_atIndex(ptr, byte_len, 1);
+                        } else if let (Some(buf), Some(base)) = (ring_buf, ring_base) {
+                            std::ptr::copy_nonoverlapping(
+                                glyphs.as_ptr() as *const u8,
+                                base.add(ring_offset),
+                                byte_len,
+                            );
+                            encoder.setVertexBuffer_offset_atIndex(Some(buf), ring_offset, 1);
+                            ring_offset += align16(byte_len);
+                        } else {
+                            continue;
+                        }
                         encoder.setFragmentTexture_atIndex(Some(&self.atlas_texture), 0);
                         encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
                             MTLPrimitiveType::Triangle,
@@ -751,15 +1093,6 @@ impl MetalRenderer {
                 }
                 DrawBatch::Icons(icons) if !icons.is_empty() => {
                     let byte_len = std::mem::size_of_val(icons.as_slice());
-                    let Some(buf) = (unsafe {
-                        self.device.newBufferWithBytes_length_options(
-                            NonNull::new(icons.as_ptr() as *mut std::ffi::c_void).unwrap(),
-                            byte_len,
-                            MTLResourceOptions::StorageModeShared,
-                        )
-                    }) else {
-                        continue;
-                    };
                     encoder.setRenderPipelineState(&self.icon_pipeline);
                     unsafe {
                         encoder.setVertexBytes_length_atIndex(
@@ -767,7 +1100,21 @@ impl MetalRenderer {
                             std::mem::size_of::<ViewportUniform>(),
                             0,
                         );
-                        encoder.setVertexBuffer_offset_atIndex(Some(&buf), 0, 1);
+                        if byte_len <= INLINE_LIMIT {
+                            let ptr = NonNull::new(icons.as_ptr() as *mut std::ffi::c_void)
+                                .unwrap();
+                            encoder.setVertexBytes_length_atIndex(ptr, byte_len, 1);
+                        } else if let (Some(buf), Some(base)) = (ring_buf, ring_base) {
+                            std::ptr::copy_nonoverlapping(
+                                icons.as_ptr() as *const u8,
+                                base.add(ring_offset),
+                                byte_len,
+                            );
+                            encoder.setVertexBuffer_offset_atIndex(Some(buf), ring_offset, 1);
+                            ring_offset += align16(byte_len);
+                        } else {
+                            continue;
+                        }
                         encoder.setFragmentTexture_atIndex(Some(&self.icon_texture), 0);
                         encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
                             MTLPrimitiveType::Triangle,

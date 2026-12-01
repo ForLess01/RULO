@@ -23,9 +23,38 @@ pub enum IconId {
     SoundOn,
     SoundOff,
     Archive,
+    Copy,
+    Folder,
+    PathLink,
+    FilterAll,
+    Hourglass0,
+    Hourglass1,
+    Hourglass2,
+    Hourglass3,
+    Walk0,
+    Walk1,
+    Walk2,
+    Walk3,
 }
 
 impl IconId {
+    pub fn hourglass_frame(frame: usize) -> Self {
+        match frame % 4 {
+            0 => Self::Hourglass0,
+            1 => Self::Hourglass1,
+            2 => Self::Hourglass2,
+            _ => Self::Hourglass3,
+        }
+    }
+
+    pub fn walk_frame(frame: usize) -> Self {
+        match frame % 4 {
+            0 => Self::Walk0,
+            1 => Self::Walk1,
+            2 => Self::Walk2,
+            _ => Self::Walk3,
+        }
+    }
     pub fn from_agent(agent: AgentKind) -> Self {
         match agent {
             AgentKind::Claude => Self::Claude,
@@ -81,6 +110,36 @@ impl IconId {
                 IconId::Archive,
                 include_bytes!("../assets/icons/archive.svg"),
             ),
+            (IconId::Copy, include_bytes!("../assets/icons/copy.svg")),
+            (IconId::Folder, include_bytes!("../assets/icons/folder.svg")),
+            (
+                IconId::PathLink,
+                include_bytes!("../assets/icons/path-link.svg"),
+            ),
+            (
+                IconId::FilterAll,
+                include_bytes!("../assets/icons/filter-all.svg"),
+            ),
+            (
+                IconId::Hourglass0,
+                include_bytes!("../assets/icons/hourglass-0.svg"),
+            ),
+            (
+                IconId::Hourglass1,
+                include_bytes!("../assets/icons/hourglass-1.svg"),
+            ),
+            (
+                IconId::Hourglass2,
+                include_bytes!("../assets/icons/hourglass-2.svg"),
+            ),
+            (
+                IconId::Hourglass3,
+                include_bytes!("../assets/icons/hourglass-3.svg"),
+            ),
+            (IconId::Walk0, include_bytes!("../assets/icons/walk-0.svg")),
+            (IconId::Walk1, include_bytes!("../assets/icons/walk-1.svg")),
+            (IconId::Walk2, include_bytes!("../assets/icons/walk-2.svg")),
+            (IconId::Walk3, include_bytes!("../assets/icons/walk-3.svg")),
         ]
     }
 }
@@ -159,6 +218,11 @@ impl IconAtlas {
 
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
+    }
+
+    /// Drops the CPU-side RGBA pixel copy after uploading to Metal GPU texture.
+    pub fn release_cpu_pixels(&mut self) {
+        self.pixels = Vec::new();
     }
 
     pub fn uv(&self, id: IconId) -> IconUv {

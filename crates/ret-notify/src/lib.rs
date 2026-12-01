@@ -21,5 +21,5 @@ pub enum NotifyCallbackEvent {
     },
 }
 
-pub use macos::RetNotifier;
+pub use macos::{open_macos_notification_settings, RetNotifier};
 pub use sound::{play_sound_async, resolve_sound_path};

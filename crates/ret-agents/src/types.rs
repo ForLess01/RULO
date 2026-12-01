@@ -209,4 +209,7 @@ pub struct AgentNotificationEvent {
     pub body: String,
     pub plan: PromptPlan,
     pub duration_secs: Option<f64>,
+    /// True when the pane is already focused/viewed: play the audio cue without popping a banner.
+    #[serde(default)]
+    pub sound_only: bool,
 }

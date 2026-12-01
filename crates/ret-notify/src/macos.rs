@@ -2,42 +2,69 @@ use crate::sound::play_sound_async;
 use crate::NotifyCallbackEvent;
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
 use objc2_foundation::{
-    NSArray, NSBundle, NSDictionary, NSError, NSObject, NSObjectProtocol, NSSet, NSString,
+    NSArray, NSBundle, NSData, NSDictionary, NSError, NSObject, NSObjectProtocol, NSSet, NSString,
 };
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction,
-    UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
-    UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier,
-    UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
+    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
+    UNNotificationAction, UNNotificationActionOptions, UNNotificationCategory,
+    UNNotificationCategoryOptions, UNNotificationContent, UNNotificationDefaultActionIdentifier,
+    UNNotificationDismissActionIdentifier, UNNotificationPresentationOptions,
+    UNNotificationRequest, UNNotificationResponse, UNNotificationSettings,
     UNTextInputNotificationAction, UNTextInputNotificationResponse, UNUserNotificationCenter,
     UNUserNotificationCenterDelegate,
 };
 use parking_lot::Mutex;
-use ret_agents::{AgentNotificationEvent, NotificationTransition, PromptPlan};
+use ret_agents::{AgentKind, AgentNotificationEvent, NotificationTransition, PromptPlan};
 use std::collections::HashMap;
-use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::ffi::CStr;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::ptr::{null, null_mut, NonNull};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
+#[link(name = "Intents", kind = "framework")]
+unsafe extern "C" {}
+
 const REPLY_ACTION_ID: &str = "ret.reply";
+const AUTH_UNKNOWN: u8 = 0;
+const AUTH_DENIED: u8 = 1;
+const AUTH_AUTHORIZED: u8 = 2;
 
 struct SharedNotifyState {
     plans_by_pane: Mutex<HashMap<String, PromptPlan>>,
+    delivered_ids_by_pane: Mutex<HashMap<String, Vec<String>>>,
     callback: Mutex<Option<Arc<dyn Fn(NotifyCallbackEvent) + Send + Sync>>>,
     category_seq: AtomicU64,
+    notification_seq: AtomicU64,
+    auth_state: AtomicU8,
 }
 
 fn shared_state() -> &'static SharedNotifyState {
     static STATE: OnceLock<SharedNotifyState> = OnceLock::new();
     STATE.get_or_init(|| SharedNotifyState {
         plans_by_pane: Mutex::new(HashMap::new()),
+        delivered_ids_by_pane: Mutex::new(HashMap::new()),
         callback: Mutex::new(None),
         category_seq: AtomicU64::new(1),
+        notification_seq: AtomicU64::new(1),
+        auth_state: AtomicU8::new(AUTH_UNKNOWN),
     })
+}
+
+/// Opens macOS System Settings directly to the Notifications pane.
+pub fn open_macos_notification_settings() -> bool {
+    Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
 }
 
 define_class!(
@@ -83,13 +110,28 @@ impl RetNotificationDelegate {
     }
 }
 
+fn extract_pane_id_from_response(response: &UNNotificationResponse) -> String {
+    let request = response.notification().request();
+    let user_info = request.content().userInfo();
+    let key = NSString::from_str("pane_id");
+    let val: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&*user_info, objectForKey: &*key] };
+    if let Some(obj) = val {
+        if let Ok(ns_str) = obj.downcast::<NSString>() {
+            let s = ns_str.to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+    }
+    let request_id = request.identifier().to_string();
+    let stripped = request_id.strip_prefix("ret:").unwrap_or(&request_id);
+    stripped.split(':').next().unwrap_or(stripped).to_string()
+}
+
 fn handle_notification_response(response: &UNNotificationResponse) {
     let action_id = response.actionIdentifier().to_string();
-    let request_id = response.notification().request().identifier().to_string();
-    let pane_id = request_id
-        .strip_prefix("ret:")
-        .unwrap_or(&request_id)
-        .to_string();
+    let pane_id = extract_pane_id_from_response(response);
 
     let dismiss_id = unsafe { UNNotificationDismissActionIdentifier.to_string() };
     if action_id == dismiss_id {
@@ -174,16 +216,54 @@ impl RetNotifier {
                 let err_ref = unsafe { &*err };
                 tracing::warn!("UNUserNotificationCenter auth error: {:?}", err_ref);
             } else {
-                tracing::info!("UNUserNotificationCenter authorization granted={}", granted.as_bool());
+                tracing::info!(
+                    "UNUserNotificationCenter authorization granted={}",
+                    granted.as_bool()
+                );
             }
+            shared_state().auth_state.store(
+                if granted.as_bool() {
+                    AUTH_AUTHORIZED
+                } else {
+                    AUTH_DENIED
+                },
+                Ordering::Relaxed,
+            );
         });
         center.requestAuthorizationWithOptions_completionHandler(opts, &auth_block);
 
-        Self {
+        let notifier = Self {
             bundled: true,
             _delegate: Some(delegate),
             categories: Mutex::new(Vec::new()),
+        };
+        notifier.refresh_authorization_status();
+        notifier
+    }
+
+    pub fn refresh_authorization_status(&self) {
+        if !self.bundled {
+            return;
         }
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        let settings_block = RcBlock::new(|settings: NonNull<UNNotificationSettings>| {
+            let status = unsafe { settings.as_ref().authorizationStatus() };
+            let mapped = if status == UNAuthorizationStatus::Denied {
+                AUTH_DENIED
+            } else if status == UNAuthorizationStatus::Authorized
+                || status == UNAuthorizationStatus::Provisional
+            {
+                AUTH_AUTHORIZED
+            } else {
+                AUTH_UNKNOWN
+            };
+            shared_state().auth_state.store(mapped, Ordering::Relaxed);
+        });
+        center.getNotificationSettingsWithCompletionHandler(&settings_block);
+    }
+
+    pub fn is_permission_denied(&self) -> bool {
+        self.bundled && shared_state().auth_state.load(Ordering::Relaxed) == AUTH_DENIED
     }
 
     pub fn is_bundled(&self) -> bool {
@@ -233,7 +313,7 @@ impl RetNotifier {
             content.setCategoryIdentifier(&NSString::from_str(&cat_id));
         }
 
-        // Attach pane_id in userInfo for debugging/extensibility
+        // Attach pane_id in userInfo so clicks/replies always target the right pane
         let key = NSString::from_str("pane_id");
         let val = NSString::from_str(&event.pane_id);
         let keys = [&*key];
@@ -242,10 +322,30 @@ impl RetNotifier {
         let untyped: Retained<NSDictionary> = unsafe { Retained::cast_unchecked(user_info) };
         unsafe { content.setUserInfo(&untyped) };
 
-        let req_id = NSString::from_str(&format!("ret:{}", event.pane_id));
+        // Upgrade to a macOS Communication Notification (INSendMessageIntent) so the
+        // agent's official logo (Antigravity, Claude, Codex, OpenCode, Gemini) renders
+        // as the primary avatar on the left with ReT's mini-badge, grouped per agent!
+        let final_content: Retained<UNNotificationContent> =
+            apply_agent_communication_intent(&content, event)
+                .unwrap_or_else(|| Retained::into_super(content));
+
+        // Unique per-notification ID so multiple alerts stack & group cleanly by agent
+        let seq = shared_state().notification_seq.fetch_add(1, Ordering::Relaxed);
+        let req_id_str = format!("ret:{}:{seq}", event.pane_id);
+        {
+            let mut map = shared_state().delivered_ids_by_pane.lock();
+            let entry = map.entry(event.pane_id.clone()).or_default();
+            entry.push(req_id_str.clone());
+            if entry.len() > 16 {
+                let overflow = entry.len() - 16;
+                entry.drain(0..overflow);
+            }
+        }
+
+        let req_id = NSString::from_str(&req_id_str);
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(
             &req_id,
-            &content,
+            &final_content,
             None,
         );
 
@@ -320,12 +420,23 @@ impl RetNotifier {
 
     pub fn dismiss_pane(&self, pane_id: &str) {
         shared_state().plans_by_pane.lock().remove(pane_id);
+        let mut tracked = shared_state()
+            .delivered_ids_by_pane
+            .lock()
+            .remove(pane_id)
+            .unwrap_or_default();
         if !self.bundled {
             return;
         }
+        if tracked.is_empty() {
+            return;
+        }
+        tracked.push(format!("ret:{pane_id}"));
         let center = UNUserNotificationCenter::currentNotificationCenter();
-        let id = NSString::from_str(&format!("ret:{pane_id}"));
-        let ids = NSArray::from_slice(&[&*id]);
+        let ns_ids: Vec<Retained<NSString>> =
+            tracked.iter().map(|s| NSString::from_str(s)).collect();
+        let refs: Vec<&NSString> = ns_ids.iter().map(|s| &**s).collect();
+        let ids = NSArray::from_slice(&refs);
         center.removeDeliveredNotificationsWithIdentifiers(&ids);
     }
 
@@ -349,6 +460,113 @@ impl RetNotifier {
                 app.requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
             }
         }
+    }
+}
+
+fn agent_icon_png_path(agent: AgentKind) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let contents = exe.parent()?.parent()?;
+    let path = contents
+        .join("Resources")
+        .join("AgentIcons")
+        .join(format!("{}.png", agent.id()));
+    if path.is_file() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn apply_agent_communication_intent(
+    content: &UNMutableNotificationContent,
+    event: &AgentNotificationEvent,
+) -> Option<Retained<UNNotificationContent>> {
+    let png_path = agent_icon_png_path(event.agent)?;
+    let png_bytes = std::fs::read(&png_path).ok()?;
+    if png_bytes.is_empty() {
+        return None;
+    }
+
+    let handle_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INPersonHandle\0").ok()?)?;
+    let image_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INImage\0").ok()?)?;
+    let person_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INPerson\0").ok()?)?;
+    let intent_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INSendMessageIntent\0").ok()?)?;
+    let interaction_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INInteraction\0").ok()?)?;
+
+    let agent_key = format!("ret:{}", event.agent.id());
+    let handle_val = NSString::from_str(&agent_key);
+    let display_name = NSString::from_str(event.agent.display_name());
+    let custom_id = NSString::from_str(&agent_key);
+    let body_ns = NSString::from_str(&event.body);
+    let conv_id = NSString::from_str(&agent_key);
+    let service_name = NSString::from_str("ReT");
+    let png_data = NSData::with_bytes(&png_bytes);
+
+    unsafe {
+        let handle_alloc: *mut AnyObject = msg_send![handle_cls, alloc];
+        let handle_ptr: *mut AnyObject =
+            msg_send![handle_alloc, initWithValue: &*handle_val, type: 0isize];
+        let handle = Retained::from_raw(handle_ptr)?;
+
+        let image: Option<Retained<AnyObject>> =
+            msg_send![image_cls, imageWithImageData: &*png_data];
+        let image = image?;
+
+        let person_alloc: *mut AnyObject = msg_send![person_cls, alloc];
+        let sender_ptr: *mut AnyObject = msg_send![
+            person_alloc,
+            initWithPersonHandle: &*handle,
+            nameComponents: null::<AnyObject>(),
+            displayName: &*display_name,
+            image: &*image,
+            contactIdentifier: null::<AnyObject>(),
+            customIdentifier: &*custom_id,
+            isMe: Bool::NO,
+            suggestionType: 0isize
+        ];
+        let sender = Retained::from_raw(sender_ptr)?;
+
+        let intent_alloc: *mut AnyObject = msg_send![intent_cls, alloc];
+        let intent_ptr: *mut AnyObject = msg_send![
+            intent_alloc,
+            initWithRecipients: null::<AnyObject>(),
+            outgoingMessageType: 0isize,
+            content: &*body_ns,
+            speakableGroupName: null::<AnyObject>(),
+            conversationIdentifier: &*conv_id,
+            serviceName: &*service_name,
+            sender: &*sender,
+            attachments: null::<AnyObject>()
+        ];
+        let intent = Retained::from_raw(intent_ptr)?;
+
+        let inter_alloc: *mut AnyObject = msg_send![interaction_cls, alloc];
+        let inter_ptr: *mut AnyObject = msg_send![
+            inter_alloc,
+            initWithIntent: &*intent,
+            response: null::<AnyObject>()
+        ];
+        if let Some(interaction) = Retained::from_raw(inter_ptr) {
+            // INInteractionDirectionIncoming = 2
+            let _: () = msg_send![&*interaction, setDirection: 2isize];
+            let _: () = msg_send![&*interaction, donateInteractionWithCompletion: null::<AnyObject>()];
+        }
+
+        let mut err: *mut NSError = null_mut();
+        let updated: Option<Retained<UNNotificationContent>> = msg_send![
+            content,
+            contentByUpdatingWithProvider: &*intent,
+            error: &mut err
+        ];
+        if !err.is_null() {
+            let err_ref = &*err;
+            tracing::warn!(
+                "Communication Notification intent update failed (falling back to standard): {:?}",
+                err_ref
+            );
+            return None;
+        }
+        updated
     }
 }
 

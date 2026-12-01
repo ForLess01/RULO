@@ -1823,8 +1823,10 @@ dependencies = [
 name = "ret-agents"
 version = "0.1.0"
 dependencies = [
+ "parking_lot 0.13.0",
  "regex",
  "serde",
+ "serde_json",
  "tracing",
 ]
 

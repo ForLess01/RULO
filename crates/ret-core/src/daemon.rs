@@ -4,10 +4,13 @@ use crate::ipc::{
 };
 use crate::theme::Theme;
 use crate::workspace::Workspace;
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use ret_agents::{AgentKind, AgentMonitor, AgentNotificationEvent, MonitorEffect, QuotaTracker};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs;
+use std::hash::{Hash, Hasher};
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,9 +18,46 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+struct WakeSignal {
+    flag: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl WakeSignal {
+    fn new() -> Self {
+        Self {
+            flag: Mutex::new(false),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn notify(&self) {
+        let mut f = self.flag.lock();
+        if !*f {
+            *f = true;
+            self.cv.notify_one();
+        }
+    }
+
+    fn clear(&self) {
+        *self.flag.lock() = false;
+    }
+
+    fn wait(&self, shutdown: &AtomicBool) -> bool {
+        let mut f = self.flag.lock();
+        while !*f && !shutdown.load(Ordering::Acquire) {
+            self.cv.wait(&mut f);
+        }
+        let was_dirty = *f;
+        *f = false;
+        was_dirty && !shutdown.load(Ordering::Acquire)
+    }
+}
+
 struct ClientWriter {
     id: u64,
     stream: Mutex<UnixStream>,
+    last_sent_gens: Mutex<HashMap<String, u64>>,
 }
 
 struct DaemonState {
@@ -28,13 +68,98 @@ struct DaemonState {
     clients: Vec<Arc<ClientWriter>>,
     next_client_id: u64,
     gui_frontmost: bool,
-    dirty: Arc<AtomicBool>,
+    wake_signal: Arc<WakeSignal>,
     shutdown: Arc<AtomicBool>,
+    last_broadcast_fingerprint: u64,
     on_detached_notify: Option<Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync>>,
 }
 
+fn elapsed_display_bucket(secs: f64) -> u64 {
+    let s = secs.max(0.0) as u64;
+    if s < 60 {
+        s
+    } else if s < 3600 {
+        60 + (s / 60)
+    } else {
+        120 + (s / 3600)
+    }
+}
+
 impl DaemonState {
-    fn build_view(&self) -> WorkspaceView {
+    fn visible_pane_gens(&self) -> HashMap<String, u64> {
+        let mut gens = HashMap::new();
+        if let Some(tab) = self.workspace.active_tab() {
+            let ids = if tab.zoomed {
+                vec![tab.focused_pane.clone()]
+            } else {
+                tab.root.pane_ids()
+            };
+            for pid in ids {
+                if let Some(s) = self.workspace.session(&pid) {
+                    gens.insert(pid, s.pane.dirty_gen());
+                }
+            }
+        }
+        gens
+    }
+
+    /// Computes a lightweight hash of everything visually represented in WorkspaceView
+    /// so the monitor thread NEVER broadcasts redundant identical frames when idle!
+    fn visual_fingerprint(&self) -> u64 {
+        let now = Instant::now();
+        let mut h = DefaultHasher::new();
+        self.workspace.active_tab.hash(&mut h);
+        self.workspace.tabs.len().hash(&mut h);
+        for t in &self.workspace.tabs {
+            t.id.hash(&mut h);
+            t.focused_pane.hash(&mut h);
+            t.zoomed.hash(&mut h);
+        }
+        self.workspace.sessions.len().hash(&mut h);
+        for s in &self.workspace.sessions {
+            s.pane_id.hash(&mut h);
+            s.tab_id.hash(&mut h);
+            s.title.hash(&mut h);
+            s.project.hash(&mut h);
+            (s.agent as u8).hash(&mut h);
+            (s.status as u8).hash(&mut h);
+            s.status_detail.hash(&mut h);
+            s.archived.hash(&mut h);
+            s.git_branch.hash(&mut h);
+            s.git_added.hash(&mut h);
+            s.git_deleted.hash(&mut h);
+            let elapsed = now.saturating_duration_since(s.last_activity).as_secs_f64();
+            elapsed_display_bucket(elapsed).hash(&mut h);
+        }
+        if let Some(tab) = self.workspace.active_tab() {
+            let ids = if tab.zoomed {
+                vec![tab.focused_pane.clone()]
+            } else {
+                tab.root.pane_ids()
+            };
+            for pid in ids {
+                if let Some(s) = self.workspace.session(&pid) {
+                    pid.hash(&mut h);
+                    s.pane.dirty_gen().hash(&mut h);
+                }
+            }
+        }
+        for agent in [
+            AgentKind::Claude,
+            AgentKind::Codex,
+            AgentKind::Agy,
+            AgentKind::OpenCode,
+            AgentKind::Gemini,
+        ] {
+            let q = self.quotas.get(agent);
+            q.used_percent.map(|v| (v * 10.0) as i32).hash(&mut h);
+            q.resets_in.hash(&mut h);
+            q.rate_limited.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    fn build_base_view(&self) -> WorkspaceView {
         let now = Instant::now();
         let sessions: Vec<SessionView> = self
             .workspace
@@ -51,6 +176,9 @@ impl DaemonState {
                 status_detail: s.status_detail.clone(),
                 elapsed_secs: now.saturating_duration_since(s.last_activity).as_secs_f64(),
                 archived: s.archived,
+                git_branch: s.git_branch.clone(),
+                git_added: s.git_added,
+                git_deleted: s.git_deleted,
             })
             .collect();
 
@@ -66,20 +194,7 @@ impl DaemonState {
             })
             .collect();
 
-        let mut visible_panes = HashMap::new();
-        if let Some(tab) = self.workspace.active_tab() {
-            let ids = if tab.zoomed {
-                vec![tab.focused_pane.clone()]
-            } else {
-                tab.root.pane_ids()
-            };
-            for pid in ids {
-                if let Some(s) = self.workspace.session(&pid) {
-                    let snap = s.pane.snapshot(&self.theme);
-                    visible_panes.insert(pid, CompactPaneSnapshot::from_snapshot(&snap));
-                }
-            }
-        }
+        let pane_gens = self.visible_pane_gens();
 
         let mut quotas = HashMap::new();
         for agent in [
@@ -96,9 +211,22 @@ impl DaemonState {
             sessions,
             tabs,
             active_tab: self.workspace.active_tab,
-            visible_panes,
+            visible_panes: HashMap::new(),
+            pane_gens,
             quotas,
         }
+    }
+
+    fn build_full_view(&self) -> WorkspaceView {
+        let mut view = self.build_base_view();
+        for pid in view.pane_gens.keys() {
+            if let Some(s) = self.workspace.session(pid) {
+                let snap = s.pane.snapshot(&self.theme);
+                view.visible_panes
+                    .insert(pid.clone(), CompactPaneSnapshot::from_snapshot(&snap));
+            }
+        }
+        view
     }
 
     fn broadcast(&mut self, msg: &DaemonMessage) {
@@ -127,8 +255,51 @@ impl DaemonState {
         if self.clients.is_empty() {
             return;
         }
-        let view = self.build_view();
-        self.broadcast(&DaemonMessage::State(view));
+        let base_view = self.build_base_view();
+        self.last_broadcast_fingerprint = self.visual_fingerprint();
+
+        // Snapshot only visible panes that at least one client does not yet have at the current gen!
+        let mut fresh_snaps: HashMap<String, CompactPaneSnapshot> = HashMap::new();
+        for (pid, &pane_gen) in &base_view.pane_gens {
+            let needed = self.clients.iter().any(|c| {
+                c.last_sent_gens.lock().get(pid).copied() != Some(pane_gen)
+            });
+            if needed {
+                if let Some(s) = self.workspace.session(pid) {
+                    let snap = s.pane.snapshot(&self.theme);
+                    fresh_snaps.insert(pid.clone(), CompactPaneSnapshot::from_snapshot(&snap));
+                }
+            }
+        }
+
+        let mut dead_ids = Vec::new();
+        for client in &self.clients {
+            let mut view = base_view.clone();
+            let mut sent_gens = client.last_sent_gens.lock();
+            for (pid, &pane_gen) in &base_view.pane_gens {
+                if sent_gens.get(pid).copied() != Some(pane_gen) {
+                    if let Some(snap) = fresh_snaps.get(pid) {
+                        view.visible_panes.insert(pid.clone(), snap.clone());
+                    }
+                }
+            }
+            let msg = DaemonMessage::State(view);
+            let write_res = {
+                let mut stream = client.stream.lock();
+                write_frame(&mut *stream, &msg)
+            };
+            if write_res.is_err() {
+                dead_ids.push(client.id);
+            } else {
+                *sent_gens = base_view.pane_gens.clone();
+            }
+        }
+        if !dead_ids.is_empty() {
+            self.clients.retain(|c| !dead_ids.contains(&c.id));
+            if self.clients.is_empty() {
+                self.gui_frontmost = false;
+            }
+        }
     }
 
     fn remove_client(&mut self, id: u64) {
@@ -164,12 +335,12 @@ pub fn run_daemon_at(
         .map_err(|e| format!("failed to bind daemon socket {:?}: {e}", socket_path))?;
     tracing::info!("ReT persistent daemon listening at {:?}", socket_path);
 
-    let dirty = Arc::new(AtomicBool::new(false));
+    let wake_signal = Arc::new(WakeSignal::new());
     let shutdown = Arc::new(AtomicBool::new(false));
 
-    let wake_dirty = Arc::clone(&dirty);
+    let wake_sig = Arc::clone(&wake_signal);
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-        wake_dirty.store(true, Ordering::Release);
+        wake_sig.notify();
     });
 
     let state = Arc::new(Mutex::new(DaemonState {
@@ -180,41 +351,49 @@ pub fn run_daemon_at(
         clients: Vec::new(),
         next_client_id: 1,
         gui_frontmost: false,
-        dirty: Arc::clone(&dirty),
+        wake_signal: Arc::clone(&wake_signal),
         shutdown: Arc::clone(&shutdown),
+        last_broadcast_fingerprint: 0,
         on_detached_notify,
     }));
 
-    // 1. High-responsiveness PTY wake broadcaster (~60-120fps coalesced push)
+    // 1. Event-driven PTY wake broadcaster: ZERO idle wakeups (Condvar), ~8ms burst coalescing (~120fps)
     {
         let state = Arc::clone(&state);
-        let dirty = Arc::clone(&dirty);
+        let wake_signal = Arc::clone(&wake_signal);
         let shutdown = Arc::clone(&shutdown);
         thread::Builder::new()
             .name("ret-daemon-broadcaster".to_string())
             .spawn(move || {
-                while !shutdown.load(Ordering::Acquire) {
-                    if dirty.swap(false, Ordering::AcqRel) {
-                        let mut st = state.lock();
-                        st.broadcast_state();
-                    }
-                    thread::sleep(Duration::from_millis(16));
+                while wake_signal.wait(&shutdown) {
+                    // Brief coalesce window to batch rapid PTY chunks into a single frame
+                    thread::sleep(Duration::from_millis(8));
+                    wake_signal.clear();
+                    let mut st = state.lock();
+                    st.broadcast_state();
                 }
             })
             .ok();
     }
 
-    // 2. Background 250ms agent detector, quota tracker & notification engine (runs even when GUI is closed!)
+    // 2. Adaptive background agent detector, quota tracker & notification engine
+    //    (250ms while agents are working/settling; backs off to 1500ms when idle;
+    //     ONLY broadcasts to GUI when visual state actually changes!)
     {
         let state = Arc::clone(&state);
         let shutdown = Arc::clone(&shutdown);
         thread::Builder::new()
             .name("ret-daemon-monitor".to_string())
             .spawn(move || {
+                let mut next_sleep = Duration::from_millis(250);
                 while !shutdown.load(Ordering::Acquire) {
-                    thread::sleep(Duration::from_millis(250));
+                    thread::sleep(next_sleep);
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
                     let mut st = state.lock();
                     if st.workspace.sessions.is_empty() {
+                        next_sleep = Duration::from_millis(1000);
                         continue;
                     }
                     let now = Instant::now();
@@ -251,19 +430,38 @@ pub fn run_daemon_at(
                     }
 
                     if !st.clients.is_empty() {
-                        st.broadcast_state();
+                        let fp = st.visual_fingerprint();
+                        if fp != st.last_broadcast_fingerprint {
+                            st.broadcast_state();
+                        }
                     }
+
+                    next_sleep = if st.workspace.has_active_work() {
+                        Duration::from_millis(250)
+                    } else {
+                        Duration::from_millis(1500)
+                    };
                 }
             })
             .ok();
     }
 
-    // 3. Accept loop
+    // 3. Poll-based accept loop (eliminates 40Hz busy-sleep wakeups!)
     listener
         .set_nonblocking(true)
         .map_err(|e| format!("failed to set nonblocking listener: {e}"))?;
+    let listener_fd = listener.as_raw_fd();
 
     while !shutdown.load(Ordering::Acquire) {
+        let mut pfd = libc::pollfd {
+            fd: listener_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut pfd, 1, 1500) };
+        if ready <= 0 {
+            continue;
+        }
         match listener.accept() {
             Ok((stream, _)) => {
                 let _ = stream.set_nonblocking(false);
@@ -277,6 +475,7 @@ pub fn run_daemon_at(
                     st.clients.push(Arc::new(ClientWriter {
                         id,
                         stream: Mutex::new(write_clone),
+                        last_sent_gens: Mutex::new(HashMap::new()),
                     }));
                     st.gui_frontmost = true;
                     id
@@ -289,9 +488,7 @@ pub fn run_daemon_at(
                     })
                     .ok();
             }
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(25));
-            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(err) => {
                 tracing::warn!("daemon accept error: {}", err);
                 thread::sleep(Duration::from_millis(100));
@@ -299,6 +496,7 @@ pub fn run_daemon_at(
         }
     }
 
+    wake_signal.notify();
     let _ = fs::remove_file(socket_path);
     Ok(())
 }
@@ -339,7 +537,12 @@ fn handle_client_connection(
                     let _ = st.workspace.spawn_tab(cwd, None, 120, 36);
                 }
                 st.gui_frontmost = true;
-                direct_reply = Some(DaemonMessage::State(st.build_view()));
+                let full_view = st.build_full_view();
+                if let Some(client) = st.clients.iter().find(|c| c.id == client_id) {
+                    *client.last_sent_gens.lock() = full_view.pane_gens.clone();
+                }
+                st.last_broadcast_fingerprint = st.visual_fingerprint();
+                direct_reply = Some(DaemonMessage::State(full_view));
                 need_broadcast = false;
             }
             ClientRequest::SpawnTab {
@@ -371,6 +574,7 @@ fn handle_client_connection(
                 if empty {
                     st.broadcast(&DaemonMessage::ShutdownEmpty);
                     st.shutdown.store(true, Ordering::Release);
+                    st.wake_signal.notify();
                     break;
                 }
             }
@@ -398,6 +602,15 @@ fn handle_client_connection(
             }
             ClientRequest::SelectTab { index } => {
                 st.workspace.select_tab(index);
+            }
+            ClientRequest::MoveTab { from, to } => {
+                st.workspace.move_tab(from, to);
+            }
+            ClientRequest::MoveSession {
+                pane_id,
+                target_pane_id,
+            } => {
+                st.workspace.move_session(&pane_id, &target_pane_id);
             }
             ClientRequest::SelectTabRelative { delta } => {
                 st.workspace.select_tab_relative(delta);
@@ -504,7 +717,7 @@ fn handle_client_connection(
             }
         }
         if need_broadcast {
-            st.dirty.store(false, Ordering::Release);
+            st.wake_signal.clear();
             st.broadcast_state();
         }
     }

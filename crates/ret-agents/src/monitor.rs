@@ -76,7 +76,7 @@ impl AgentMonitor {
             }
         }
 
-        // Transition into Blocked or RateLimited -> notify immediately unless actively viewed
+        // Transition into Blocked or RateLimited -> full notify when unfocused, sound-only when viewed
         if matches!(snap.status, AgentStatus::Blocked | AgentStatus::RateLimited)
             && old_status != snap.status
         {
@@ -86,19 +86,17 @@ impl AgentMonitor {
                 .remove(pane_id)
                 .map(|start| now.saturating_duration_since(start).as_secs_f64());
 
+            let transition = if snap.status == AgentStatus::RateLimited
+                || detect_terminal_rate_limit(&snap.screen_text)
+            {
+                NotificationTransition::RateLimited
+            } else {
+                NotificationTransition::Blocked
+            };
+            let mut event = self.build_event(snap, transition, duration);
+            event.sound_only = is_actively_viewed;
+            effects.push(MonitorEffect::Notify(event));
             if !is_actively_viewed {
-                let transition = if snap.status == AgentStatus::RateLimited
-                    || detect_terminal_rate_limit(&snap.screen_text)
-                {
-                    NotificationTransition::RateLimited
-                } else {
-                    NotificationTransition::Blocked
-                };
-                effects.push(MonitorEffect::Notify(self.build_event(
-                    snap,
-                    transition,
-                    duration,
-                )));
                 self.active_notifications.insert(pane_id.clone());
             }
             return effects;
@@ -130,17 +128,23 @@ impl AgentMonitor {
                     || snap.status == AgentStatus::Failed;
                 if ready {
                     let pending = self.pending_completions.remove(pane_id).unwrap();
-                    let duration = Some(now.saturating_duration_since(pending.started_at).as_secs_f64());
-                    if !is_actively_viewed {
-                        let transition = if detect_terminal_rate_limit(&snap.screen_text) {
-                            NotificationTransition::RateLimited
-                        } else if snap.status == AgentStatus::Failed
-                            || detect_terminal_failure(&snap.screen_text)
-                        {
-                            NotificationTransition::Failed
-                        } else {
-                            NotificationTransition::Complete
-                        };
+                    let duration_secs = now.saturating_duration_since(pending.started_at).as_secs_f64();
+                    let duration = Some(duration_secs);
+                    let transition = if detect_terminal_rate_limit(&snap.screen_text) {
+                        NotificationTransition::RateLimited
+                    } else if snap.status == AgentStatus::Failed
+                        || detect_terminal_failure(&snap.screen_text)
+                    {
+                        NotificationTransition::Failed
+                    } else {
+                        NotificationTransition::Complete
+                    };
+                    // When unfocused: full banner + sound. When actively viewed: play sound cue
+                    // for failures/rate limits or any real turn lasting >= 1.5s.
+                    let should_emit = !is_actively_viewed
+                        || transition != NotificationTransition::Complete
+                        || duration_secs >= 1.5;
+                    if should_emit {
                         let mut event = self.build_event(snap, transition, duration);
                         if event.title.is_empty() {
                             event.title = format_title(
@@ -150,8 +154,11 @@ impl AgentMonitor {
                                 duration,
                             );
                         }
+                        event.sound_only = is_actively_viewed;
                         effects.push(MonitorEffect::Notify(event));
-                        self.active_notifications.insert(pane_id.clone());
+                        if !is_actively_viewed {
+                            self.active_notifications.insert(pane_id.clone());
+                        }
                     }
                 } else {
                     pending.next_check = now + AGENT_READY_RECHECK;
@@ -206,6 +213,7 @@ impl AgentMonitor {
             body,
             plan,
             duration_secs: duration,
+            sound_only: false,
         }
     }
 }
@@ -258,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn suppresses_notification_when_pane_actively_viewed() {
+    fn emits_sound_only_when_pane_actively_viewed() {
         let mut monitor = AgentMonitor::new();
         let t0 = Instant::now();
         let working = PaneAgentSnapshot {
@@ -277,6 +285,13 @@ mod tests {
             ..working
         };
         let effects = monitor.evaluate_pane(&blocked, true, t0 + Duration::from_secs(2));
-        assert!(effects.is_empty());
+        assert_eq!(effects.len(), 1);
+        match &effects[0] {
+            MonitorEffect::Notify(ev) => {
+                assert!(ev.sound_only);
+                assert_eq!(ev.transition, NotificationTransition::Blocked);
+            }
+            _ => panic!("expected sound-only Notify"),
+        }
     }
 }

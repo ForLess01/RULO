@@ -1,19 +1,23 @@
 use crate::types::{AgentKind, AgentStatus};
+use parking_lot::Mutex;
 use regex::Regex;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, OnceLock};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone)]
 pub struct AgentQuota {
     /// Percentage of quota used (`0.0..=100.0`), if known.
     pub used_percent: Option<f32>,
-    /// Human-readable reset window (e.g. `"5d 11h"` or `"42m"`).
+    /// Human-readable reset window (e.g. `"1h 47m"`, `"5d 11h"`, `"Dec 8 at 9:00 AM"`).
     pub resets_in: Option<String>,
-    /// Window label (e.g. `"week"`, `"5h"`, `"live"`).
+    /// Window label (e.g. `"5h"`, `"weekly"`, `"Monthly cap"`).
     pub window_label: Option<String>,
     /// True if currently rate-limited.
     pub rate_limited: bool,
@@ -49,7 +53,7 @@ impl AgentQuota {
 }
 
 pub struct QuotaTracker {
-    quotas: HashMap<AgentKind, AgentQuota>,
+    quotas: Arc<Mutex<HashMap<AgentKind, AgentQuota>>>,
     last_disk_poll: Option<Instant>,
 }
 
@@ -61,19 +65,21 @@ impl Default for QuotaTracker {
 
 impl QuotaTracker {
     pub fn new() -> Self {
+        let quotas = Arc::new(Mutex::new(HashMap::new()));
         let mut tracker = Self {
-            quotas: HashMap::new(),
+            quotas: Arc::clone(&quotas),
             last_disk_poll: None,
         };
         tracker.poll_disk_sources(Instant::now());
+        spawn_codexbar_poller(quotas);
         tracker
     }
 
     pub fn get(&self, agent: AgentKind) -> AgentQuota {
-        self.quotas.get(&agent).cloned().unwrap_or_default()
+        self.quotas.lock().get(&agent).cloned().unwrap_or_default()
     }
 
-    /// Polls local CLI telemetry files (throttled to every 10 seconds).
+    /// Polls fast local CLI telemetry files (throttled to every 10 seconds).
     pub fn poll_disk_sources(&mut self, now: Instant) {
         if let Some(last) = self.last_disk_poll {
             if now.saturating_duration_since(last) < Duration::from_secs(10) {
@@ -83,16 +89,32 @@ impl QuotaTracker {
         self.last_disk_poll = Some(now);
 
         if let Some(codex_q) = read_latest_codex_quota(now) {
-            self.quotas.insert(AgentKind::Codex, codex_q);
+            let mut map = self.quotas.lock();
+            // Only overwrite Codex from local JSONL if CodexBar hasn't updated it recently
+            let prefer_disk = map
+                .get(&AgentKind::Codex)
+                .and_then(|q| q.updated_at)
+                .map(|t| now.saturating_duration_since(t) > Duration::from_secs(60))
+                .unwrap_or(true);
+            if prefer_disk {
+                map.insert(AgentKind::Codex, codex_q);
+            }
         }
     }
 
     /// Updates quota metrics parsed directly from a live terminal screen & agent status.
-    pub fn observe_pane(&mut self, agent: AgentKind, status: AgentStatus, screen_text: &str, now: Instant) {
+    pub fn observe_pane(
+        &mut self,
+        agent: AgentKind,
+        status: AgentStatus,
+        screen_text: &str,
+        now: Instant,
+    ) {
         if !agent.is_ai_agent() {
             return;
         }
-        let entry = self.quotas.entry(agent).or_default();
+        let mut map = self.quotas.lock();
+        let entry = map.entry(agent).or_default();
 
         if status == AgentStatus::RateLimited {
             entry.rate_limited = true;
@@ -112,9 +134,275 @@ impl QuotaTracker {
             entry.rate_limited = used_pct >= 99.5;
             entry.updated_at = Some(now);
         } else if status == AgentStatus::Working && entry.rate_limited {
-            // Agent resumed working after a previous rate limit
             entry.rate_limited = false;
         }
+    }
+}
+
+fn find_codexbar_binary() -> Option<PathBuf> {
+    for candidate in [
+        "/opt/homebrew/bin/codexbar",
+        "/usr/local/bin/codexbar",
+        "/Applications/CodexBar.app/Contents/Helpers/CodexBarCLI",
+    ] {
+        let p = PathBuf::from(candidate);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn spawn_codexbar_poller(quotas: Arc<Mutex<HashMap<AgentKind, AgentQuota>>>) {
+    let Some(bin) = find_codexbar_binary() else {
+        return;
+    };
+
+    let home = std::env::var("HOME").unwrap_or_default();
+    let existing_path = std::env::var("PATH").unwrap_or_default();
+    let enriched_path = format!(
+        "/opt/homebrew/bin:/usr/local/bin:{home}/.local/bin:{home}/.opencode/bin:{existing_path}:/usr/bin:/bin"
+    );
+
+    thread::Builder::new()
+        .name("ret-codexbar-quota".to_string())
+        .spawn(move || loop {
+            let mut got_codex = false;
+            if let Ok(output) = Command::new(&bin)
+                .args(["usage", "--json-only"])
+                .env("PATH", &enriched_path)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+            {
+                // NOTE: codexbar exits with status 1 when ANY single provider fails (e.g. OpenCode HTTP 410)
+                // while still emitting valid JSON for all healthy providers (Codex, Antigravity, Claude) on stdout!
+                if !output.stdout.is_empty() {
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    let parsed = parse_codexbar_json(&stdout, Instant::now());
+                    if !parsed.is_empty() {
+                        let mut map = quotas.lock();
+                        for (agent, q) in parsed {
+                            if agent == AgentKind::Codex {
+                                got_codex = true;
+                            }
+                            map.insert(agent, q);
+                        }
+                    }
+                }
+            }
+
+            // Targeted fallback if Codex was omitted or failed in the multi-provider batch
+            if !got_codex {
+                if let Ok(output) = Command::new(&bin)
+                    .args(["usage", "--provider", "codex", "--json-only"])
+                    .env("PATH", &enriched_path)
+                    .stdin(Stdio::null())
+                    .stderr(Stdio::null())
+                    .output()
+                {
+                    if !output.stdout.is_empty() {
+                        let stdout = String::from_utf8_lossy(&output.stdout);
+                        let parsed = parse_codexbar_json(&stdout, Instant::now());
+                        if !parsed.is_empty() {
+                            let mut map = quotas.lock();
+                            for (agent, q) in parsed {
+                                map.insert(agent, q);
+                            }
+                        }
+                    }
+                }
+            }
+            thread::sleep(Duration::from_secs(45));
+        })
+        .ok();
+}
+
+/// Parses `codexbar usage --json-only` JSON array for Antigravity, Claude, Codex, OpenCode, Gemini.
+pub fn parse_codexbar_json(raw: &str, now: Instant) -> Vec<(AgentKind, AgentQuota)> {
+    // Strip any non-JSON preamble before the opening '['
+    let json_slice = match raw.find('[') {
+        Some(idx) => &raw[idx..],
+        None => return Vec::new(),
+    };
+
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json_slice) else {
+        return Vec::new();
+    };
+
+    let mut results = Vec::new();
+    for item in items {
+        if item.get("error").is_some() {
+            continue;
+        }
+        let Some(provider) = item.get("provider").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let agent = match provider.to_ascii_lowercase().as_str() {
+            "antigravity" | "agy" => AgentKind::Agy,
+            "claude" => AgentKind::Claude,
+            "codex" => AgentKind::Codex,
+            "opencode" | "opencodego" => AgentKind::OpenCode,
+            "gemini" => AgentKind::Gemini,
+            _ => continue,
+        };
+
+        let Some(usage) = item.get("usage") else {
+            continue;
+        };
+
+        if let Some(quota) = extract_usage_from_codexbar(usage, now) {
+            results.push((agent, quota));
+        }
+    }
+    results
+}
+
+fn extract_usage_from_codexbar(usage: &Value, now: Instant) -> Option<AgentQuota> {
+    // 1. Primary rate window (e.g. Antigravity 5h window, Claude 5h, Codex 5h)
+    if let Some(primary) = usage.get("primary").filter(|v| v.is_object()) {
+        if let Some(used) = primary.get("usedPercent").and_then(|v| v.as_f64()) {
+            let resets_in = extract_reset_label(primary);
+            let window_label = primary
+                .get("windowMinutes")
+                .and_then(|v| v.as_u64())
+                .map(format_window_minutes);
+            let used_f = (used as f32).clamp(0.0, 100.0);
+            return Some(AgentQuota {
+                used_percent: Some(used_f),
+                resets_in,
+                window_label,
+                rate_limited: used_f >= 99.5,
+                updated_at: Some(now),
+            });
+        }
+    }
+
+    // 2. Secondary rate window (e.g. Codex weekly window when primary is null)
+    if let Some(secondary) = usage.get("secondary").filter(|v| v.is_object()) {
+        if let Some(used) = secondary.get("usedPercent").and_then(|v| v.as_f64()) {
+            let resets_in = extract_reset_label(secondary);
+            let window_label = secondary
+                .get("windowMinutes")
+                .and_then(|v| v.as_u64())
+                .map(format_window_minutes);
+            let used_f = (used as f32).clamp(0.0, 100.0);
+            return Some(AgentQuota {
+                used_percent: Some(used_f),
+                resets_in,
+                window_label,
+                rate_limited: used_f >= 99.5,
+                updated_at: Some(now),
+            });
+        }
+    }
+
+    // 3. Extra rate windows (first non-empty window)
+    if let Some(extras) = usage.get("extraRateWindows").and_then(|v| v.as_array()) {
+        for extra in extras {
+            if let Some(win) = extra.get("window").filter(|v| v.is_object()) {
+                if let Some(used) = win.get("usedPercent").and_then(|v| v.as_f64()) {
+                    let used_f = (used as f32).clamp(0.0, 100.0);
+                    return Some(AgentQuota {
+                        used_percent: Some(used_f),
+                        resets_in: extract_reset_label(win),
+                        window_label: extra
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string),
+                        rate_limited: used_f >= 99.5,
+                        updated_at: Some(now),
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. Provider cost cap (e.g. Claude Monthly cap: used / limit USD)
+    if let Some(cost) = usage.get("providerCost").filter(|v| v.is_object()) {
+        let used = cost.get("used").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let limit = cost.get("limit").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if limit > 0.0 {
+            let pct = ((used / limit) * 100.0).clamp(0.0, 100.0) as f32;
+            let period = cost
+                .get("period")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let currency = cost
+                .get("currencyCode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("USD");
+            return Some(AgentQuota {
+                used_percent: Some(pct),
+                resets_in: Some(format!("{used:.0}/{limit:.0} {currency}")),
+                window_label: period,
+                rate_limited: pct >= 99.5,
+                updated_at: Some(now),
+            });
+        }
+    }
+
+    None
+}
+
+fn extract_reset_label(window: &Value) -> Option<String> {
+    if let Some(iso) = window.get("resetsAt").and_then(|v| v.as_str()) {
+        if let Some(epoch) = parse_iso8601_utc_to_unix(iso) {
+            if epoch > 86_400 {
+                if let Some(delta) = format_unix_reset_delta(epoch) {
+                    return Some(delta);
+                }
+            }
+        }
+    }
+    window
+        .get("resetDescription")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 32)
+        .map(str::to_string)
+}
+
+fn format_window_minutes(mins: u64) -> String {
+    if mins >= 10_080 {
+        "week".to_string()
+    } else if mins >= 1_440 {
+        format!("{}d", mins / 1_440)
+    } else if mins >= 60 {
+        format!("{}h", mins / 60)
+    } else {
+        format!("{mins}m")
+    }
+}
+
+/// Parses RFC3339/ISO-8601 UTC timestamps (`YYYY-MM-DDTHH:MM:SSZ`) into Unix epoch seconds.
+fn parse_iso8601_utc_to_unix(s: &str) -> Option<u64> {
+    let s = s.trim().strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let mut d = date.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: i64 = d.next()?.parse().ok()?;
+    let day: i64 = d.next()?.parse().ok()?;
+
+    let time_main = time.split('.').next()?;
+    let mut t = time_main.split(':');
+    let hour: i64 = t.next()?.parse().ok()?;
+    let min: i64 = t.next()?.parse().ok()?;
+    let sec: i64 = t.next()?.parse().ok()?;
+
+    // Howard Hinnant civil-from-days algorithm
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let total = days * 86_400 + hour * 3_600 + min * 60 + sec;
+    if total >= 0 {
+        Some(total as u64)
+    } else {
+        None
     }
 }
 
@@ -131,7 +419,15 @@ fn claude_week_re() -> &'static Regex {
 fn generic_used_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)(\d{1,3}(?:\.\d+)?)\s*%\s*(used|left|remaining|quota|context)\b")
+        Regex::new(r"(?i)(\d{1,3}(?:\.\d+)?)\s*%\s*(used|left|remaining|available|quota|context)\b")
+            .expect("valid regex")
+    })
+}
+
+fn label_before_pct_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)\b(quota|usage|remaining|limit|credits)\s*[:=]?\s*(\d{1,3}(?:\.\d+)?)\s*%")
             .expect("valid regex")
     })
 }
@@ -142,7 +438,7 @@ pub fn parse_terminal_quota_bar(
     screen_text: &str,
 ) -> Option<(f32, Option<String>, Option<String>)> {
     let lines: Vec<&str> = screen_text.lines().collect();
-    let start = lines.len().saturating_sub(10);
+    let start = lines.len().saturating_sub(12);
     let tail = lines[start..].join("\n");
 
     if let Some(caps) = claude_week_re().captures(&tail) {
@@ -158,7 +454,20 @@ pub fn parse_terminal_quota_bar(
         let pct: f32 = caps.get(1)?.as_str().parse().ok()?;
         let kind = caps.get(2)?.as_str().to_ascii_lowercase();
         if pct <= 100.0 {
-            let used = if kind == "left" || kind == "remaining" {
+            let used = if kind == "left" || kind == "remaining" || kind == "available" {
+                (100.0 - pct).clamp(0.0, 100.0)
+            } else {
+                pct
+            };
+            return Some((used, None, Some(kind)));
+        }
+    }
+
+    if let Some(caps) = label_before_pct_re().captures(&tail) {
+        let kind = caps.get(1)?.as_str().to_ascii_lowercase();
+        let pct: f32 = caps.get(2)?.as_str().parse().ok()?;
+        if pct <= 100.0 {
+            let used = if kind == "remaining" || kind == "quota" || kind == "credits" {
                 (100.0 - pct).clamp(0.0, 100.0)
             } else {
                 pct
@@ -173,7 +482,7 @@ pub fn parse_terminal_quota_bar(
 fn codex_used_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#""rate_limits":\{[^\n]*?"primary":\{[^\n]*?"used_percent":([0-9]+(?:\.[0-9]+)?)"#)
+        Regex::new(r#""rate_limits":\{[^\n]*?"(?:primary|secondary)":\{[^\n]*?"used_percent":([0-9]+(?:\.[0-9]+)?)"#)
             .expect("valid regex")
     })
 }
@@ -181,7 +490,7 @@ fn codex_used_re() -> &'static Regex {
 fn codex_resets_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r#""primary":\{[^\n]*?"resets_at":([0-9]+)"#).expect("valid regex")
+        Regex::new(r#""(?:primary|secondary)":\{[^\n]*?"resets_at":([0-9]+)"#).expect("valid regex")
     })
 }
 
@@ -199,7 +508,6 @@ fn read_latest_codex_quota(now: Instant) -> Option<AgentQuota> {
     let mut buf = String::new();
     file.read_to_string(&mut buf).ok()?;
 
-    // Scan matching lines from newest to oldest
     for line in buf.lines().rev() {
         if !line.contains("\"rate_limits\"") {
             continue;
@@ -227,7 +535,6 @@ fn find_most_recent_jsonl(root: &Path) -> Option<PathBuf> {
     if !root.is_dir() {
         return None;
     }
-    // Walk ~/.codex/sessions/YYYY/MM/DD picking lexicographically newest directories
     let newest_year = newest_subdir(root)?;
     let newest_month = newest_subdir(&newest_year)?;
     let newest_day = newest_subdir(&newest_month)?;
@@ -296,5 +603,29 @@ mod tests {
         let text = "Codex status: 32% left in current window";
         let (used, _, _) = parse_terminal_quota_bar(AgentKind::Codex, text).unwrap();
         assert!((used - 68.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn parses_codexbar_json_for_antigravity_codex_and_claude() {
+        let sample = r#"[
+            {"provider":"antigravity","usage":{"primary":{"usedPercent":32.42,"windowMinutes":300,"resetsAt":"2099-01-01T00:00:00Z"}}},
+            {"provider":"codex","usage":{"primary":null,"secondary":{"usedPercent":17,"windowMinutes":10080,"resetDescription":"Dec 8 at 9:00 AM"}}},
+            {"provider":"claude","usage":{"primary":null,"secondary":null,"providerCost":{"used":8,"limit":40,"currencyCode":"USD","period":"Monthly cap"}}},
+            {"provider":"opencode","error":{"message":"HTTP 410"}}
+        ]"#;
+        let parsed = parse_codexbar_json(sample, Instant::now());
+        assert_eq!(parsed.len(), 3);
+
+        let agy = parsed.iter().find(|(a, _)| *a == AgentKind::Agy).unwrap();
+        assert!((agy.1.used_percent.unwrap() - 32.42).abs() < 0.05);
+        assert_eq!(agy.1.window_label.as_deref(), Some("5h"));
+
+        let codex = parsed.iter().find(|(a, _)| *a == AgentKind::Codex).unwrap();
+        assert!((codex.1.used_percent.unwrap() - 17.0).abs() < 0.05);
+        assert_eq!(codex.1.window_label.as_deref(), Some("week"));
+
+        let claude = parsed.iter().find(|(a, _)| *a == AgentKind::Claude).unwrap();
+        assert!((claude.1.used_percent.unwrap() - 20.0).abs() < 0.05);
+        assert_eq!(claude.1.resets_in.as_deref(), Some("8/40 USD"));
     }
 }

@@ -23,6 +23,10 @@ pub struct AppConfig {
     pub font_family: String,
     pub font_size: f32,
     pub sidebar_width: f32,
+    pub background: String,
+    pub cursor_color: String,
+    pub cursor_text: String,
+    pub accent_color: String,
 
     // Ghostty / Warp-style Panes
     pub unfocused_split_dim: f32,
@@ -42,6 +46,9 @@ pub struct AppConfig {
 
     // Agent Quota Rings
     pub quota_ring_mode: QuotaRingMode,
+
+    // Ghostty-style editable keybinds: `"super+d=split_vertical"`, `"super+l=clear_terminal"`, `"super+x=unbind"`, `"super+k=text:\x0c"`
+    pub keybinds: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -50,6 +57,10 @@ impl Default for AppConfig {
             font_family: "Cascadia Code".to_string(),
             font_size: 13.5,
             sidebar_width: 260.0,
+            background: "#0B0B0E".to_string(),
+            cursor_color: "#C8C093".to_string(),
+            cursor_text: "#1F1F28".to_string(),
+            accent_color: "#E07A3D".to_string(),
             unfocused_split_dim: 0.24,
             focus_follows_mouse: true,
             copy_on_select: true,
@@ -63,33 +74,116 @@ impl Default for AppConfig {
             notify_on_failed: true,
             notify_on_rate_limit: true,
             quota_ring_mode: QuotaRingMode::Remaining,
+            keybinds: default_keybinds(),
         }
     }
 }
 
+/// Default Ghostty-compatible shortcuts tailored for ReT's AI-agent workflow.
+pub fn default_keybinds() -> Vec<String> {
+    vec![
+        // Splits & Panes
+        "super+d=split_vertical".to_string(),
+        "super+shift+d=split_horizontal".to_string(),
+        "super+alt+left=focus_left".to_string(),
+        "super+alt+down=focus_down".to_string(),
+        "super+alt+up=focus_up".to_string(),
+        "super+alt+right=focus_right".to_string(),
+        "super+shift+enter=toggle_zoom".to_string(),
+        "super+left_bracket=cycle_pane_prev".to_string(),
+        "super+right_bracket=cycle_pane_next".to_string(),
+        "super+ctrl+left=resize_split_left".to_string(),
+        "super+ctrl+right=resize_split_right".to_string(),
+        "super+shift+equal=equalize_splits".to_string(),
+        // Tabs (keyboard-first, no close 'x' button!)
+        "super+t=new_tab".to_string(),
+        "super+w=close_pane".to_string(),
+        "super+shift+w=close_tab".to_string(),
+        "super+shift+left_bracket=prev_tab".to_string(),
+        "super+shift+right_bracket=next_tab".to_string(),
+        "super+digit_1=select_tab:1".to_string(),
+        "super+digit_2=select_tab:2".to_string(),
+        "super+digit_3=select_tab:3".to_string(),
+        "super+digit_4=select_tab:4".to_string(),
+        "super+digit_5=select_tab:5".to_string(),
+        "super+digit_6=select_tab:6".to_string(),
+        "super+digit_7=select_tab:7".to_string(),
+        "super+digit_8=select_tab:8".to_string(),
+        "super+digit_9=select_tab:9".to_string(),
+        // Projects & Sidebar (Ghostty/Herdr Spaces navigation)
+        "super+n=new_project".to_string(),
+        "super+b=toggle_sidebar".to_string(),
+        "super+ctrl+up=prev_project".to_string(),
+        "super+ctrl+down=next_project".to_string(),
+        "super+f=focus_search".to_string(),
+        // AI Agent Navigation & Jumping
+        "super+alt+k=prev_agent".to_string(),
+        "super+alt+j=next_agent".to_string(),
+        "super+shift+a=jump_waiting_agent".to_string(),
+        "super+alt+digit_1=select_agent:1".to_string(),
+        "super+alt+digit_2=select_agent:2".to_string(),
+        "super+alt+digit_3=select_agent:3".to_string(),
+        "super+alt+digit_4=select_agent:4".to_string(),
+        "super+alt+digit_5=select_agent:5".to_string(),
+        "super+alt+digit_6=select_agent:6".to_string(),
+        "super+alt+digit_7=select_agent:7".to_string(),
+        "super+alt+digit_8=select_agent:8".to_string(),
+        "super+alt+digit_9=select_agent:9".to_string(),
+        // Terminal, Clipboard & Window
+        "super+c=copy".to_string(),
+        "super+v=paste".to_string(),
+        "super+k=clear_terminal".to_string(),
+        "super+l=clear_terminal".to_string(),
+        "super+enter=toggle_fullscreen".to_string(),
+        "super+equal=font_size_increase".to_string(),
+        "super+minus=font_size_decrease".to_string(),
+        "super+digit_0=font_size_reset".to_string(),
+        // Config & Notifications
+        "super+comma=open_settings".to_string(),
+        "super+shift+comma=reload_config".to_string(),
+        "super+shift+n=test_notification".to_string(),
+    ]
+}
+
 impl AppConfig {
+    /// Primary human-editable Ghostty-style config file: `~/.config/ret/config`.
     pub fn config_path() -> Option<PathBuf> {
         let home = std::env::var("HOME").ok()?;
-        Some(PathBuf::from(home).join(".config").join("ret").join("config.json"))
+        Some(PathBuf::from(home).join(".config").join("ret").join("config"))
+    }
+
+    fn legacy_json_path() -> Option<PathBuf> {
+        let home = std::env::var("HOME").ok()?;
+        Some(
+            PathBuf::from(home)
+                .join(".config")
+                .join("ret")
+                .join("config.json"),
+        )
     }
 
     pub fn load() -> Self {
         let Some(path) = Self::config_path() else {
             return Self::default();
         };
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return Self::default();
-        };
-        match serde_json::from_str::<Self>(&raw) {
-            Ok(mut cfg) => {
-                cfg.clamp();
-                cfg
-            }
-            Err(err) => {
-                tracing::warn!("invalid config at {:?}: {}", path, err);
-                Self::default()
-            }
+
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            let mut cfg = Self::parse_ghostty_config(&raw);
+            cfg.clamp();
+            return cfg;
         }
+
+        // First run or migration from legacy config.json -> create ~/.config/ret/config
+        let mut cfg = Self::legacy_json_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+            .unwrap_or_default();
+        if cfg.keybinds.is_empty() {
+            cfg.keybinds = default_keybinds();
+        }
+        cfg.clamp();
+        cfg.save();
+        cfg
     }
 
     pub fn save(&self) {
@@ -99,16 +193,222 @@ impl AppConfig {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            if let Err(err) = std::fs::write(&path, json) {
-                tracing::warn!("failed to save config to {:?}: {}", path, err);
+        let text = self.to_ghostty_config();
+        if let Err(err) = std::fs::write(&path, text) {
+            tracing::warn!("failed to save config to {:?}: {}", path, err);
+        }
+    }
+
+    pub fn parse_ghostty_config(raw: &str) -> Self {
+        let mut cfg = Self::default();
+        let mut custom_keybinds: Vec<String> = Vec::new();
+        let mut saw_keybind = false;
+
+        for raw_line in raw.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((k_raw, v_raw)) = line.split_once('=') else {
+                continue;
+            };
+            let key = k_raw.trim().to_ascii_lowercase().replace('_', "-");
+            let val = strip_quotes(v_raw.trim());
+
+            match key.as_str() {
+                "font-family" => {
+                    if !val.is_empty() {
+                        cfg.font_family = val.to_string();
+                    }
+                }
+                "font-size" => {
+                    if let Ok(v) = val.parse::<f32>() {
+                        cfg.font_size = v;
+                    }
+                }
+                "sidebar-width" => {
+                    if let Ok(v) = val.parse::<f32>() {
+                        cfg.sidebar_width = v;
+                    }
+                }
+                "background" => {
+                    if parse_hex_color(val).is_some() {
+                        cfg.background = val.to_string();
+                    }
+                }
+                "cursor-color" => {
+                    if parse_hex_color(val).is_some() {
+                        cfg.cursor_color = val.to_string();
+                    }
+                }
+                "cursor-text" => {
+                    if parse_hex_color(val).is_some() {
+                        cfg.cursor_text = val.to_string();
+                    }
+                }
+                "accent-color" => {
+                    if parse_hex_color(val).is_some() {
+                        cfg.accent_color = val.to_string();
+                    }
+                }
+                "unfocused-split-dim" => {
+                    if let Ok(v) = val.parse::<f32>() {
+                        cfg.unfocused_split_dim = v;
+                    }
+                }
+                "focus-follows-mouse" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.focus_follows_mouse = b;
+                    }
+                }
+                "copy-on-select" => {
+                    if val.eq_ignore_ascii_case("clipboard") {
+                        cfg.copy_on_select = true;
+                    } else if let Some(b) = parse_bool(val) {
+                        cfg.copy_on_select = b;
+                    }
+                }
+                "pane-padding" | "window-padding-x" => {
+                    if let Ok(v) = val.parse::<f32>() {
+                        cfg.pane_padding = v;
+                    }
+                }
+                "active-pane-border" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.active_pane_border = b;
+                    }
+                }
+                "notifications-enabled" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.notifications_enabled = b;
+                    }
+                }
+                "sound-enabled" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.sound_enabled = b;
+                    }
+                }
+                "sound-volume" => {
+                    if let Ok(v) = val.parse::<f32>() {
+                        cfg.sound_volume = v;
+                    }
+                }
+                "notify-on-complete" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.notify_on_complete = b;
+                    }
+                }
+                "notify-on-blocked" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.notify_on_blocked = b;
+                    }
+                }
+                "notify-on-failed" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.notify_on_failed = b;
+                    }
+                }
+                "notify-on-rate-limit" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.notify_on_rate_limit = b;
+                    }
+                }
+                "quota-ring-mode" => match val.to_ascii_lowercase().as_str() {
+                    "used" => cfg.quota_ring_mode = QuotaRingMode::Used,
+                    "remaining" => cfg.quota_ring_mode = QuotaRingMode::Remaining,
+                    _ => {}
+                },
+                "keybind" => {
+                    saw_keybind = true;
+                    if !val.is_empty() {
+                        custom_keybinds.push(val.to_string());
+                    }
+                }
+                _ => {}
             }
         }
+
+        if saw_keybind {
+            cfg.keybinds = custom_keybinds;
+        }
+        cfg.clamp();
+        cfg
+    }
+
+    pub fn to_ghostty_config(&self) -> String {
+        let mut out = String::with_capacity(2800);
+        out.push_str("# ============================================================================\n");
+        out.push_str("# ReT Configuration — Ghostty-style editable config (~/.config/ret/config)\n");
+        out.push_str("# ============================================================================\n");
+        out.push_str("# Reload after editing: Cmd+Shift+, (super+shift+comma)\n\n");
+
+        out.push_str("# --- Font & Colors ----------------------------------------------------------\n");
+        out.push_str(&format!("font-family = \"{}\"\n", self.font_family));
+        out.push_str(&format!("font-size = {:.1}\n", self.font_size));
+        out.push_str(&format!("sidebar-width = {:.0}\n", self.sidebar_width));
+        out.push_str(&format!("background = \"{}\"\n", self.background));
+        out.push_str(&format!("cursor-color = \"{}\"\n", self.cursor_color));
+        out.push_str(&format!("cursor-text = \"{}\"\n", self.cursor_text));
+        out.push_str(&format!("accent-color = \"{}\"\n\n", self.accent_color));
+
+        out.push_str("# --- Panes & Interaction ----------------------------------------------------\n");
+        out.push_str(&format!("pane-padding = {:.0}\n", self.pane_padding));
+        out.push_str(&format!(
+            "unfocused-split-dim = {:.2}\n",
+            self.unfocused_split_dim
+        ));
+        out.push_str(&format!(
+            "focus-follows-mouse = {}\n",
+            self.focus_follows_mouse
+        ));
+        out.push_str(&format!("copy-on-select = {}\n", self.copy_on_select));
+        out.push_str(&format!(
+            "active-pane-border = {}\n\n",
+            self.active_pane_border
+        ));
+
+        out.push_str("# --- Notifications & Quota Rings --------------------------------------------\n");
+        out.push_str(&format!(
+            "notifications-enabled = {}\n",
+            self.notifications_enabled
+        ));
+        out.push_str(&format!("sound-enabled = {}\n", self.sound_enabled));
+        out.push_str(&format!("sound-volume = {:.2}\n", self.sound_volume));
+        out.push_str(&format!(
+            "notify-on-complete = {}\n",
+            self.notify_on_complete
+        ));
+        out.push_str(&format!("notify-on-blocked = {}\n", self.notify_on_blocked));
+        out.push_str(&format!("notify-on-failed = {}\n", self.notify_on_failed));
+        out.push_str(&format!(
+            "notify-on-rate-limit = {}\n",
+            self.notify_on_rate_limit
+        ));
+        out.push_str(&format!(
+            "quota-ring-mode = {}\n\n",
+            match self.quota_ring_mode {
+                QuotaRingMode::Remaining => "remaining",
+                QuotaRingMode::Used => "used",
+            }
+        ));
+
+        out.push_str("# --- Keybindings (Ghostty format: keybind = trigger=action) -----------------\n");
+        out.push_str("# Actions: new_tab, close_pane, close_tab, prev_tab, next_tab, select_tab:1..9,\n");
+        out.push_str("#   split_vertical, split_horizontal, focus_left/down/up/right, toggle_zoom,\n");
+        out.push_str("#   cycle_pane_prev/next, resize_split_left/right/up/down, equalize_splits,\n");
+        out.push_str("#   toggle_sidebar, new_project, prev_project, next_project, focus_search,\n");
+        out.push_str("#   next_agent, jump_waiting_agent, select_agent:1..9, copy, paste,\n");
+        out.push_str("#   clear_terminal, toggle_fullscreen, open_settings, reload_config,\n");
+        out.push_str("#   test_notification, font_size_increase/decrease/reset, text:..., unbind\n");
+        for kb in &self.keybinds {
+            out.push_str(&format!("keybind = {kb}\n"));
+        }
+        out
     }
 
     pub fn clamp(&mut self) {
         self.font_size = self.font_size.clamp(10.0, 22.0);
-        self.sidebar_width = self.sidebar_width.clamp(210.0, 360.0);
+        self.sidebar_width = self.sidebar_width.clamp(190.0, 440.0);
         self.sound_volume = self.sound_volume.clamp(0.0, 1.0);
         self.unfocused_split_dim = self.unfocused_split_dim.clamp(0.0, 0.55);
         self.pane_padding = self.pane_padding.clamp(6.0, 24.0);
@@ -121,5 +421,63 @@ impl AppConfig {
             .position(|f| *f == self.font_family)
             .unwrap_or(0);
         self.font_family = FAMILIES[(idx + 1) % FAMILIES.len()].to_string();
+    }
+}
+
+pub fn parse_hex_color(raw: &str) -> Option<u32> {
+    let hex = raw.trim().strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
+fn strip_quotes(s: &str) -> &str {
+    if (s.starts_with('"') && s.ends_with('"') && s.len() >= 2)
+        || (s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2)
+    {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+fn parse_bool(s: &str) -> Option<bool> {
+    match s.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_ghostty_style_config_and_keybinds() {
+        let sample = r##"
+# Custom ReT config
+font-family = "Menlo"
+font-size = 15
+background = "#121217"
+copy-on-select = "clipboard"
+quota-ring-mode = used
+keybind = super+d=split_vertical
+keybind = super+l=clear_terminal
+keybind = super+alt+digit_2=select_agent:2
+"##;
+        let cfg = AppConfig::parse_ghostty_config(sample);
+        assert_eq!(cfg.font_family, "Menlo");
+        assert_eq!(cfg.font_size, 15.0);
+        assert_eq!(cfg.background, "#121217");
+        assert!(cfg.copy_on_select);
+        assert_eq!(cfg.quota_ring_mode, QuotaRingMode::Used);
+        assert_eq!(cfg.keybinds.len(), 3);
+
+        let serialized = cfg.to_ghostty_config();
+        let reparsed = AppConfig::parse_ghostty_config(&serialized);
+        assert_eq!(reparsed.font_family, "Menlo");
+        assert_eq!(reparsed.keybinds, cfg.keybinds);
     }
 }
