@@ -1,0 +1,9 @@
+[package]
+name = "ret-agents"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+regex.workspace = true
+serde.workspace = true
+tracing.workspace = true

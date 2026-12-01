@@ -1,0 +1,23 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# macOS bundle outputs
+/dist/
+*.app/
+.DS_Store
+
+# Editor / IDE
+.vscode/
+.idea/
+
+# Logs and local state
+*.log
+*.profraw
+
+# Graphify (never commit)
+graphify-out/
+.graphify/
+graph.html
+graph.json
+GRAPH_REPORT.md

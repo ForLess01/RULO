@@ -1,0 +1,59 @@
+[package]
+name = "ret-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "ret"
+path = "src/main.rs"
+
+[dependencies]
+ret-core = { path = "../ret-core" }
+ret-agents = { path = "../ret-agents" }
+ret-notify = { path = "../ret-notify" }
+alacritty_terminal.workspace = true
+arboard.workspace = true
+core-foundation.workspace = true
+core-graphics.workspace = true
+core-text.workspace = true
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = [
+    "NSAppearance",
+    "NSApplication",
+    "NSColor",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { workspace = true, features = [
+    "NSGeometry",
+    "NSObject",
+    "NSString",
+] }
+objc2-metal = { workspace = true, features = [
+    "MTLBuffer",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLDevice",
+    "MTLDrawable",
+    "MTLLibrary",
+    "MTLPixelFormat",
+    "MTLRenderCommandEncoder",
+    "MTLRenderPass",
+    "MTLRenderPipeline",
+    "MTLResource",
+    "MTLTexture",
+    "MTLTypes",
+] }
+objc2-quartz-core = { workspace = true, features = [
+    "CALayer",
+    "CAMetalLayer",
+    "CATransaction",
+] }
+parking_lot.workspace = true
+raw-window-handle.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+winit.workspace = true

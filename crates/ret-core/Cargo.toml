@@ -1,0 +1,12 @@
+[package]
+name = "ret-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ret-agents = { path = "../ret-agents" }
+alacritty_terminal.workspace = true
+parking_lot.workspace = true
+portable-pty.workspace = true
+serde.workspace = true
+tracing.workspace = true
