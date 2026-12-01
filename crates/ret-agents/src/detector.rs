@@ -68,28 +68,58 @@ fn binary_yn_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\[\s*([yY])\s*/\s*([nN])\s*\]").expect("valid regex"))
 }
 
-pub fn detect_agent_kind(process_name: &str, title: &str, screen_text: &str) -> AgentKind {
-    let p = process_name.to_ascii_lowercase();
+fn cmd_has_agent_token(cmdline: &str, token: &str) -> bool {
+    for part in cmdline.split(|c: char| c.is_whitespace() || c == '/' || c == ':' || c == '=' || c == '"' || c == '\'') {
+        if part.eq_ignore_ascii_case(token) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn detect_agent_kind(process_cmdline: &str, title: &str, screen_text: &str) -> AgentKind {
+    let p = process_cmdline.to_ascii_lowercase();
     let t = title.to_ascii_lowercase();
 
-    if p.contains("claude") || t.contains("claude") {
+    // 1. Live OS foreground process / argv inspection (most accurate & instant!)
+    if cmd_has_agent_token(&p, "claude") || p.contains("/claude/") || p.contains("claude-code") {
         return AgentKind::Claude;
     }
-    if p.contains("codex") || t.contains("codex") {
+    if cmd_has_agent_token(&p, "codex") || p.contains("/codex") {
         return AgentKind::Codex;
     }
-    if p.contains("agy") || p.contains("antigravity") || t.contains("antigravity") || t.contains("agy")
+    if cmd_has_agent_token(&p, "agy")
+        || cmd_has_agent_token(&p, "antigravity")
+        || p.contains("antigravity-cli")
+        || p.contains("/agy/")
     {
         return AgentKind::Agy;
     }
-    if p.contains("gemini") || t.contains("gemini") {
-        return AgentKind::Gemini;
-    }
-    if p.contains("opencode") || t.contains("opencode") {
+    if cmd_has_agent_token(&p, "opencode") || p.contains("/opencode") {
         return AgentKind::OpenCode;
     }
+    if cmd_has_agent_token(&p, "gemini") || p.contains("gemini-cli") {
+        return AgentKind::Gemini;
+    }
 
-    // Fallback: inspect tail of screen text
+    // 2. Terminal OSC window title
+    if t.contains("claude") {
+        return AgentKind::Claude;
+    }
+    if t.contains("codex") {
+        return AgentKind::Codex;
+    }
+    if t.contains("antigravity") || cmd_has_agent_token(&t, "agy") {
+        return AgentKind::Agy;
+    }
+    if t.contains("opencode") {
+        return AgentKind::OpenCode;
+    }
+    if t.contains("gemini") {
+        return AgentKind::Gemini;
+    }
+
+    // 3. Fallback: inspect tail of screen text
     let tail = last_n_lines(screen_text, 20).join("\n");
     let tail_lower = tail.to_ascii_lowercase();
     if tail_lower.contains("claude code") || tail_lower.contains("auto mode on") {
@@ -98,14 +128,14 @@ pub fn detect_agent_kind(process_name: &str, title: &str, screen_text: &str) -> 
     if tail_lower.contains("ask codex") || tail_lower.contains("openai codex") {
         return AgentKind::Codex;
     }
+    if tail_lower.contains("antigravity") {
+        return AgentKind::Agy;
+    }
     if tail_lower.contains("opencode") && tail_lower.contains("ctrl+p") {
         return AgentKind::OpenCode;
     }
     if tail_lower.contains("gemini cli") || tail_lower.contains("google gemini") {
         return AgentKind::Gemini;
-    }
-    if tail_lower.contains("antigravity") {
-        return AgentKind::Agy;
     }
 
     AgentKind::Shell
@@ -306,7 +336,7 @@ pub fn extract_live_status_line(agent: AgentKind, status: AgentStatus, screen_te
             return if agent.is_ai_agent() {
                 "Ready".to_string()
             } else {
-                "Shell".to_string()
+                "zsh".to_string()
             };
         }
         AgentStatus::Working => {}

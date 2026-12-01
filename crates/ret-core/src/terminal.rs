@@ -1,3 +1,4 @@
+use crate::process::{inspect_pty_process, LiveProcessInfo};
 use crate::theme::{Rgba, Theme};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -149,6 +150,7 @@ impl TerminalPane {
         cmd.env("TERM_PROGRAM", "ReT");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
         cmd.env("LANG", "en_US.UTF-8");
+        cmd.env("LC_ALL", "en_US.UTF-8");
 
         let mut child = pair
             .slave
@@ -324,6 +326,43 @@ impl TerminalPane {
 
     pub fn child_pid(&self) -> Option<u32> {
         self.child_pid
+    }
+
+    /// Inspects the live foreground process group & CWD inside this PTY using native OS APIs.
+    pub fn live_process_info(&self) -> LiveProcessInfo {
+        let fg_pgid = self.master.lock().process_group_leader();
+        inspect_pty_process(fg_pgid, self.child_pid)
+    }
+
+    /// Extracts text between two `(row, col)` visible grid coordinates for clipboard copy.
+    pub fn extract_selection_text(&self, a: (usize, usize), b: (usize, usize)) -> String {
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        let term = self.term.lock();
+        let grid = term.grid();
+        let cols = grid.columns();
+        let rows = grid.screen_lines();
+        if rows == 0 || cols == 0 {
+            return String::new();
+        }
+        let offset = grid.display_offset() as i32;
+        let r0 = start.0.min(rows - 1);
+        let r1 = end.0.min(rows - 1);
+        let mut lines = Vec::new();
+        for row in r0..=r1 {
+            let c_start = if row == r0 { start.1.min(cols - 1) } else { 0 };
+            let c_end = if row == r1 { end.1.min(cols - 1) } else { cols - 1 };
+            let grid_line = Line(row as i32 - offset);
+            let mut line_s = String::new();
+            for col in c_start..=c_end {
+                let cell = &grid[Point::new(grid_line, Column(col))];
+                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                line_s.push(cell.c);
+            }
+            lines.push(line_s.trim_end().to_string());
+        }
+        lines.join("\n")
     }
 
     pub fn is_alive(&self) -> bool {

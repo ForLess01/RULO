@@ -21,6 +21,9 @@ objc2-app-kit = { workspace = true, features = [
     "NSAppearance",
     "NSApplication",
     "NSColor",
+    "NSEvent",
+    "NSMenu",
+    "NSMenuItem",
     "NSResponder",
     "NSRunningApplication",
     "NSView",
@@ -54,6 +57,7 @@ objc2-quartz-core = { workspace = true, features = [
 ] }
 parking_lot.workspace = true
 raw-window-handle.workspace = true
+resvg.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 winit.workspace = true

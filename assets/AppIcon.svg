@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <!-- Deep obsidian macOS squircle background -->
+    <linearGradient id="bg" x1="120" y1="90" x2="900" y2="940" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E1E27"/>
+      <stop offset="48%" stop-color="#121218"/>
+      <stop offset="100%" stop-color="#09090D"/>
+    </linearGradient>
+
+    <!-- Subtle top specular rim -->
+    <linearGradient id="rim" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#48485C" stop-opacity="0.85"/>
+      <stop offset="35%" stop-color="#2A2A36" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#14141B" stop-opacity="0.2"/>
+    </linearGradient>
+
+    <!-- Warm ReT signature terracotta-amber gradient -->
+    <linearGradient id="accent" x1="250" y1="240" x2="790" y2="790" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="50%" stop-color="#D97757"/>
+      <stop offset="100%" stop-color="#C85A38"/>
+    </linearGradient>
+
+    <!-- Crisp silver-white terminal chevron gradient -->
+    <linearGradient id="chevron" x1="270" y1="330" x2="540" y2="700" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FAFAFC"/>
+      <stop offset="100%" stop-color="#C8C8D4"/>
+    </linearGradient>
+
+    <!-- Ambient warm glow behind orbital ring -->
+    <radialGradient id="glow" cx="56%" cy="48%" r="42%">
+      <stop offset="0%" stop-color="#D97757" stop-opacity="0.24"/>
+      <stop offset="65%" stop-color="#D97757" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#D97757" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- macOS standard squircle body (824x824 centered in 1024x1024 canvas) -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#glow)"/>
+  <rect x="104" y="104" width="816" height="816" rx="182" stroke="url(#rim)" stroke-width="8"/>
+
+  <!-- Subtle inner terminal grid lines -->
+  <rect x="168" y="168" width="688" height="688" rx="134" stroke="#23232E" stroke-width="3" stroke-opacity="0.65"/>
+
+  <!-- Outer agent quota orbital ring (subtle track + glowing progress arc) -->
+  <circle cx="512" cy="512" r="276" stroke="#252532" stroke-width="26"/>
+  <path d="M 512 236 A 276 276 0 1 1 258 620" stroke="url(#accent)" stroke-width="26" stroke-linecap="round"/>
+
+  <!-- Minimalist terminal prompt chevron '>' -->
+  <path d="M 358 398 L 494 512 L 358 626" stroke="url(#chevron)" stroke-width="58" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Crisp prompt cursor bar / agent pulse -->
+  <rect x="526" y="576" width="152" height="50" rx="25" fill="url(#accent)"/>
+
+  <!-- 4-point AI agent spark accent (top-right inside ring) -->
+  <path d="M 634 338 C 638 378 654 394 694 398 C 654 402 638 418 634 458 C 630 418 614 402 574 398 C 614 394 630 378 634 338 Z" fill="url(#accent)"/>
+</svg>

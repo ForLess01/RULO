@@ -1,20 +1,43 @@
+use ret_core::NavDirection;
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub enum AppShortcut {
+    // Tabs & Sessions
     NewSession,
     ClosePane,
+    CloseTab,
+    PrevTab,
+    NextTab,
+    SelectTab(usize),
+    // Splits & Panes (Ghostty / Warp style)
     SplitVertical,
     SplitHorizontal,
+    FocusSpatial(NavDirection),
+    CyclePanePrev,
+    CyclePaneNext,
+    ToggleZoomPane,
+    ResizeSplit(NavDirection),
+    EqualizeSplits,
+    // Agents & Sidebar
     ToggleSidebar,
     FocusSearch,
-    SelectTab(usize),
-    CyclePaneNext,
-    CyclePanePrev,
+    NextAgent,
+    PrevAgent,
+    JumpWaitingAgent,
+    // Clipboard, Terminal & Window
+    CopySelection,
     PasteClipboard,
     ClearTerminal,
+    ToggleFullscreen,
+    // Settings & Notifications
+    OpenSettings,
+    ReloadConfig,
     TestNotification,
+    FontSizeIncrease,
+    FontSizeDecrease,
+    FontSizeReset,
 }
 
 pub fn match_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppShortcut> {
@@ -23,33 +46,90 @@ pub fn match_shortcut(event: &KeyEvent, mods: ModifiersState) -> Option<AppShort
     }
     let shift = mods.shift_key();
     let alt = mods.alt_key();
+    let ctrl = mods.control_key();
 
     match &event.logical_key {
+        Key::Named(NamedKey::Enter) => {
+            if shift && !alt && !ctrl {
+                return Some(AppShortcut::ToggleZoomPane);
+            }
+            if !shift && !alt && !ctrl {
+                return Some(AppShortcut::ToggleFullscreen);
+            }
+            None
+        }
+        Key::Named(NamedKey::ArrowLeft) => {
+            if ctrl && !alt {
+                Some(AppShortcut::ResizeSplit(NavDirection::Left))
+            } else if alt && !ctrl {
+                Some(AppShortcut::FocusSpatial(NavDirection::Left))
+            } else {
+                None
+            }
+        }
+        Key::Named(NamedKey::ArrowRight) => {
+            if ctrl && !alt {
+                Some(AppShortcut::ResizeSplit(NavDirection::Right))
+            } else if alt && !ctrl {
+                Some(AppShortcut::FocusSpatial(NavDirection::Right))
+            } else {
+                None
+            }
+        }
+        Key::Named(NamedKey::ArrowUp) => {
+            if ctrl && !alt {
+                Some(AppShortcut::ResizeSplit(NavDirection::Up))
+            } else if alt && !ctrl {
+                Some(AppShortcut::FocusSpatial(NavDirection::Up))
+            } else {
+                None
+            }
+        }
+        Key::Named(NamedKey::ArrowDown) => {
+            if ctrl && !alt {
+                Some(AppShortcut::ResizeSplit(NavDirection::Down))
+            } else if alt && !ctrl {
+                Some(AppShortcut::FocusSpatial(NavDirection::Down))
+            } else {
+                None
+            }
+        }
         Key::Character(s) => match s.to_ascii_lowercase().as_str() {
-            "t" if !alt => Some(AppShortcut::NewSession),
-            "w" if !alt && !shift => Some(AppShortcut::ClosePane),
-            "d" if !alt && !shift => Some(AppShortcut::SplitVertical),
-            "d" if !alt && shift => Some(AppShortcut::SplitHorizontal),
-            "b" if !alt && !shift => Some(AppShortcut::ToggleSidebar),
-            "f" if !alt && !shift => Some(AppShortcut::FocusSearch),
-            "v" if !alt && !shift => Some(AppShortcut::PasteClipboard),
-            "k" if !alt && !shift => Some(AppShortcut::ClearTerminal),
-            "n" if shift && !alt => Some(AppShortcut::TestNotification),
-            "1" => Some(AppShortcut::SelectTab(0)),
-            "2" => Some(AppShortcut::SelectTab(1)),
-            "3" => Some(AppShortcut::SelectTab(2)),
-            "4" => Some(AppShortcut::SelectTab(3)),
-            "5" => Some(AppShortcut::SelectTab(4)),
-            "6" => Some(AppShortcut::SelectTab(5)),
-            "7" => Some(AppShortcut::SelectTab(6)),
-            "8" => Some(AppShortcut::SelectTab(7)),
-            "9" => Some(AppShortcut::SelectTab(8)),
+            "," if !alt && !ctrl && !shift => Some(AppShortcut::OpenSettings),
+            "," if !alt && !ctrl && shift => Some(AppShortcut::ReloadConfig),
+            "=" if shift && !alt && !ctrl => Some(AppShortcut::EqualizeSplits),
+            "+" | "=" if !alt && !ctrl => Some(AppShortcut::FontSizeIncrease),
+            "-" | "_" if !alt && !ctrl => Some(AppShortcut::FontSizeDecrease),
+            "0" if !alt && !ctrl && !shift => Some(AppShortcut::FontSizeReset),
+            "t" if !alt && !ctrl => Some(AppShortcut::NewSession),
+            "w" if !alt && !ctrl && !shift => Some(AppShortcut::ClosePane),
+            "w" if !alt && !ctrl && shift => Some(AppShortcut::CloseTab),
+            "d" if !alt && !ctrl && !shift => Some(AppShortcut::SplitVertical),
+            "d" if !alt && !ctrl && shift => Some(AppShortcut::SplitHorizontal),
+            "[" | "{" if shift && !alt && !ctrl => Some(AppShortcut::PrevTab),
+            "]" | "}" if shift && !alt && !ctrl => Some(AppShortcut::NextTab),
+            "[" if !shift && !alt && !ctrl => Some(AppShortcut::CyclePanePrev),
+            "]" if !shift && !alt && !ctrl => Some(AppShortcut::CyclePaneNext),
+            "b" if !alt && !ctrl && !shift => Some(AppShortcut::ToggleSidebar),
+            "f" if !alt && !ctrl && !shift => Some(AppShortcut::FocusSearch),
+            "j" if alt && !ctrl => Some(AppShortcut::NextAgent),
+            "k" if alt && !ctrl => Some(AppShortcut::PrevAgent),
+            "a" if shift && !alt && !ctrl => Some(AppShortcut::JumpWaitingAgent),
+            "c" if !alt && !ctrl && !shift => Some(AppShortcut::CopySelection),
+            "v" if !alt && !ctrl && !shift => Some(AppShortcut::PasteClipboard),
+            "k" if !alt && !ctrl && !shift => Some(AppShortcut::ClearTerminal),
+            "n" if shift && !alt && !ctrl => Some(AppShortcut::TestNotification),
+            "1" if !alt && !ctrl => Some(AppShortcut::SelectTab(0)),
+            "2" if !alt && !ctrl => Some(AppShortcut::SelectTab(1)),
+            "3" if !alt && !ctrl => Some(AppShortcut::SelectTab(2)),
+            "4" if !alt && !ctrl => Some(AppShortcut::SelectTab(3)),
+            "5" if !alt && !ctrl => Some(AppShortcut::SelectTab(4)),
+            "6" if !alt && !ctrl => Some(AppShortcut::SelectTab(5)),
+            "7" if !alt && !ctrl => Some(AppShortcut::SelectTab(6)),
+            "8" if !alt && !ctrl => Some(AppShortcut::SelectTab(7)),
+            "9" if !alt && !ctrl => Some(AppShortcut::SelectTab(8)),
             _ => None,
         },
-        Key::Named(NamedKey::ArrowLeft) if alt => Some(AppShortcut::CyclePanePrev),
-        Key::Named(NamedKey::ArrowRight) if alt => Some(AppShortcut::CyclePaneNext),
-        Key::Named(NamedKey::ArrowUp) if alt => Some(AppShortcut::CyclePanePrev),
-        Key::Named(NamedKey::ArrowDown) if alt => Some(AppShortcut::CyclePaneNext),
         _ => None,
     }
 }
@@ -148,7 +228,6 @@ pub fn encode_key_for_pty(event: &KeyEvent, mods: ModifiersState) -> Option<Vec<
                     return Some(vec![byte]);
                 }
             }
-            // Option acts as Alt (macOS terminal standard)
             if alt {
                 let mut out = vec![0x1b];
                 out.extend_from_slice(s.as_bytes());

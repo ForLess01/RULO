@@ -4,8 +4,6 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 
-const SOUND_VOLUME: f32 = 0.55;
-
 fn active_sound_proc() -> &'static Mutex<Option<Child>> {
     static PROC: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
     PROC.get_or_init(|| Mutex::new(None))
@@ -84,10 +82,14 @@ pub fn resolve_sound_path(agent: AgentKind, transition: NotificationTransition) 
     }
 }
 
-pub fn play_sound_async(agent: AgentKind, transition: NotificationTransition) {
+pub fn play_sound_async(agent: AgentKind, transition: NotificationTransition, volume: f32) {
     let Some(path) = resolve_sound_path(agent, transition) else {
         return;
     };
+    let vol = volume.clamp(0.0, 1.0);
+    if vol <= 0.001 {
+        return;
+    }
 
     let mut guard = active_sound_proc().lock();
     if let Some(ref mut prev) = *guard {
@@ -99,7 +101,7 @@ pub fn play_sound_async(agent: AgentKind, transition: NotificationTransition) {
 
     match Command::new("/usr/bin/afplay")
         .arg("-v")
-        .arg(format!("{SOUND_VOLUME:.2}"))
+        .arg(format!("{vol:.2}"))
         .arg(&path)
         .stdout(Stdio::null())
         .stderr(Stdio::null())

@@ -8,6 +8,8 @@
     <string>ReT</string>
     <key>CFBundleExecutable</key>
     <string>ret</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>dev.rendo.ret</string>
     <key>CFBundleInfoDictionaryVersion</key>

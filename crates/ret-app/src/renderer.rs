@@ -1,4 +1,5 @@
 use crate::glyphs::{FontFace, GlyphAtlas, ATLAS_SIZE};
+use crate::icons::{IconAtlas, IconId, ICON_ATLAS_SIZE};
 use crate::platform::attach_metal_layer;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -26,11 +27,11 @@ struct Viewport {
 
 struct QuadInstance {
     float4 rect;         // x, y, w, h (logical pts)
-    float4 color;        // fill rgba
-    float4 border_color; // border rgba
+    float4 color;        // fill rgba (or ring track color when mode == 1)
+    float4 border_color; // border rgba (or ring progress arc color when mode == 1)
     float4 clip_rect;    // x, y, w, h
-    float2 params;       // x = corner radius, y = border width
-    float2 _pad;
+    float2 params;       // x = corner radius, y = border/stroke width
+    float2 ring_params;  // x = mode (0=rect, 1=circular progress ring), y = progress (0..1)
 };
 
 struct QuadOut {
@@ -43,6 +44,8 @@ struct QuadOut {
     float4 clip_rect;
     float radius;
     float border_width;
+    float mode;
+    float progress;
 };
 
 vertex QuadOut quad_vertex(
@@ -70,6 +73,8 @@ vertex QuadOut quad_vertex(
     out.clip_rect = inst.clip_rect;
     out.radius = inst.params.x;
     out.border_width = inst.params.y;
+    out.mode = inst.ring_params.x;
+    out.progress = inst.ring_params.y;
     return out;
 }
 
@@ -90,6 +95,40 @@ fragment float4 quad_fragment(QuadOut in [[stage_in]]) {
 
     float2 half_size = in.rect_size * 0.5;
     float2 p = in.local_pos - half_size;
+
+    // Mode 1: Circular progress ring (only outer stroke, clockwise from 12 o'clock)
+    if (in.mode > 0.5) {
+        float outer_r = min(half_size.x, half_size.y);
+        float stroke = max(in.border_width, 1.0);
+        float mid_r = outer_r - stroke * 0.5;
+        float dist = abs(length(p) - mid_r) - stroke * 0.5;
+        float aa = 0.6;
+        float ring_alpha = 1.0 - smoothstep(-aa, aa, dist);
+        if (ring_alpha <= 0.001) {
+            discard_fragment();
+        }
+
+        // Angle clockwise starting from top (12 o'clock) in [0, 1)
+        float angle = atan2(p.x, -p.y);
+        if (angle < 0.0) {
+            angle += 6.28318530718;
+        }
+        float frac = angle / 6.28318530718;
+        float prog = clamp(in.progress, 0.0, 1.0);
+
+        float4 col = in.color; // track color
+        if (prog >= 0.999) {
+            col = in.border_color;
+        } else if (prog > 0.001) {
+            // Smooth angular edge ~1px along circumference
+            float edge = 0.012;
+            float in_arc = 1.0 - smoothstep(prog - edge, prog + edge, frac);
+            col = mix(in.color, in.border_color, in_arc);
+        }
+        col.a *= ring_alpha;
+        return col;
+    }
+
     float r = min(in.radius, min(half_size.x, half_size.y));
     float d = sd_rounded_box(p, half_size, r);
 
@@ -167,6 +206,28 @@ fragment float4 glyph_fragment(
     }
     return float4(in.color.rgb, in.color.a * cov);
 }
+
+// Premultiplied RGBA SVG Icon fragment shader
+fragment float4 icon_fragment(
+    GlyphOut in [[stage_in]],
+    texture2d<float> icon_atlas [[texture(0)]]
+) {
+    if (in.clip_rect.z > 0.0) {
+        if (in.screen_pos.x < in.clip_rect.x ||
+            in.screen_pos.y < in.clip_rect.y ||
+            in.screen_pos.x > in.clip_rect.x + in.clip_rect.z ||
+            in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
+            discard_fragment();
+        }
+    }
+    constexpr sampler s(mag_filter::linear, min_filter::linear);
+    float4 tex = icon_atlas.sample(s, in.uv);
+    if (tex.a <= 0.004) {
+        discard_fragment();
+    }
+    // Premultiplied tint & opacity
+    return float4(tex.rgb * in.color.rgb * in.color.a, tex.a * in.color.a);
+}
 "#;
 
 #[repr(C)]
@@ -183,7 +244,7 @@ pub struct QuadInstance {
     pub border_color: [f32; 4],
     pub clip_rect: [f32; 4],
     pub params: [f32; 2],
-    pub _pad: [f32; 2],
+    pub ring_params: [f32; 2],
 }
 
 #[repr(C)]
@@ -198,6 +259,7 @@ pub struct GlyphInstance {
 pub enum DrawBatch {
     Quads(Vec<QuadInstance>),
     Glyphs(Vec<GlyphInstance>),
+    Icons(Vec<GlyphInstance>),
 }
 
 pub struct DrawList {
@@ -207,7 +269,7 @@ pub struct DrawList {
 impl DrawList {
     pub fn new() -> Self {
         Self {
-            batches: Vec::with_capacity(8),
+            batches: Vec::with_capacity(12),
         }
     }
 
@@ -224,6 +286,14 @@ impl DrawList {
             v.push(inst);
         } else {
             self.batches.push(DrawBatch::Glyphs(vec![inst]));
+        }
+    }
+
+    pub fn push_icon(&mut self, inst: GlyphInstance) {
+        if let Some(DrawBatch::Icons(v)) = self.batches.last_mut() {
+            v.push(inst);
+        } else {
+            self.batches.push(DrawBatch::Icons(vec![inst]));
         }
     }
 
@@ -249,7 +319,32 @@ impl DrawList {
             border_color: border_color.to_array(),
             clip_rect: clip_arr,
             params: [radius, border_width],
-            _pad: [0.0, 0.0],
+            ring_params: [0.0, 0.0],
+        });
+    }
+
+    /// Renders a crisp outer-stroke circular progress ring (clockwise from 12 o'clock).
+    pub fn progress_ring(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        stroke_width: f32,
+        progress: f32,
+        track_color: Rgba,
+        arc_color: Rgba,
+        clip: Option<Rect>,
+    ) {
+        let clip_arr = clip
+            .map(|c| [c.x, c.y, c.w, c.h])
+            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+        self.push_quad(QuadInstance {
+            rect: [cx - radius, cy - radius, radius * 2.0, radius * 2.0],
+            color: track_color.to_array(),
+            border_color: arc_color.to_array(),
+            clip_rect: clip_arr,
+            params: [0.0, stroke_width],
+            ring_params: [1.0, progress.clamp(0.0, 1.0)],
         });
     }
 
@@ -264,35 +359,42 @@ impl DrawList {
         );
     }
 
-    /// Renders a clean geometric icon badge for each AI agent.
-    pub fn agent_icon(
+    /// Renders a crisp full-color SVG icon centered at `(cx, cy)`.
+    pub fn icon_centered(
         &mut self,
-        atlas: &mut GlyphAtlas,
+        icons: &IconAtlas,
         cx: f32,
         cy: f32,
-        agent: AgentKind,
+        size: f32,
+        id: IconId,
+        alpha: f32,
         clip: Option<Rect>,
     ) {
-        let [r, g, b] = agent.brand_rgb();
-        let color = Rgba::new(r, g, b, 1.0);
-        let glyph = match agent {
-            AgentKind::Claude => "✳",
-            AgentKind::Codex => "◎",
-            AgentKind::Agy => "✦",
-            AgentKind::Gemini => "✧",
-            AgentKind::OpenCode => "⌘",
-            AgentKind::Shell => "❯",
-        };
-        let w = atlas.measure_text(FontFace::UiMedium, glyph);
-        self.text(
-            atlas,
-            cx - w * 0.5,
-            cy - 8.0,
-            glyph,
-            FontFace::UiMedium,
-            color,
-            clip,
-        );
+        let uv = icons.uv(id);
+        let clip_arr = clip
+            .map(|c| [c.x, c.y, c.w, c.h])
+            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+        let x = (cx - size * 0.5).round();
+        let y = (cy - size * 0.5).round();
+        self.push_icon(GlyphInstance {
+            rect: [x, y, size, size],
+            uv: [uv.u, uv.v, uv.w, uv.h],
+            color: [1.0, 1.0, 1.0, alpha],
+            clip_rect: clip_arr,
+        });
+    }
+
+    pub fn agent_icon(
+        &mut self,
+        icons: &IconAtlas,
+        cx: f32,
+        cy: f32,
+        size: f32,
+        agent: AgentKind,
+        alpha: f32,
+        clip: Option<Rect>,
+    ) {
+        self.icon_centered(icons, cx, cy, size, IconId::from_agent(agent), alpha, clip);
     }
 
     pub fn text(
@@ -307,6 +409,7 @@ impl DrawList {
     ) {
         let ascent = atlas.ascent(face);
         let baseline = y + ascent;
+        let scale = atlas.scale;
         let clip_arr = clip
             .map(|c| [c.x, c.y, c.w, c.h])
             .unwrap_or([0.0, 0.0, 0.0, 0.0]);
@@ -315,8 +418,8 @@ impl DrawList {
         for ch in text.chars() {
             let g = atlas.get_or_rasterize(face, ch);
             if g.width > 0.0 && g.height > 0.0 {
-                let gx = (pen_x + g.bearing_x).round();
-                let gy = (baseline - g.bearing_y).round();
+                let gx = ((pen_x + g.bearing_x) * scale).round() / scale;
+                let gy = ((baseline - g.bearing_y) * scale).round() / scale;
                 self.push_glyph(GlyphInstance {
                     rect: [gx, gy, g.width, g.height],
                     uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
@@ -363,7 +466,7 @@ impl DrawList {
         self.text(atlas, x, y, &acc, face, color, clip);
     }
 
-    /// Fast terminal cell glyph drawing snapped directly to monospace cell grid.
+    /// Fast terminal cell glyph drawing snapped to exact Retina sub-points.
     pub fn cell_char(
         &mut self,
         atlas: &mut GlyphAtlas,
@@ -381,9 +484,10 @@ impl DrawList {
         if g.width <= 0.0 || g.height <= 0.0 {
             return;
         }
+        let scale = atlas.scale;
         let baseline = cell_y + atlas.term_metrics.ascent + 1.0;
-        let gx = (cell_x + g.bearing_x).round();
-        let gy = (baseline - g.bearing_y).round();
+        let gx = ((cell_x + g.bearing_x) * scale).round() / scale;
+        let gy = ((baseline - g.bearing_y) * scale).round() / scale;
         self.push_glyph(GlyphInstance {
             rect: [gx, gy, g.width, g.height],
             uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
@@ -399,14 +503,19 @@ pub struct MetalRenderer {
     layer: Retained<CAMetalLayer>,
     quad_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     glyph_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    icon_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     atlas_texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    icon_texture: Retained<ProtocolObject<dyn MTLTexture>>,
     pub atlas: GlyphAtlas,
+    pub icons: IconAtlas,
+    font_family: String,
+    font_size: f32,
     logical_size: (f32, f32),
     scale: f32,
 }
 
 impl MetalRenderer {
-    pub fn new(window: &Window) -> Result<Self, String> {
+    pub fn new(window: &Window, font_family: &str, font_size: f32) -> Result<Self, String> {
         let device = MTLCreateSystemDefaultDevice()
             .ok_or_else(|| "no Metal GPU device available".to_string())?;
         let queue = device
@@ -432,9 +541,11 @@ impl MetalRenderer {
             .newLibraryWithSource_options_error(&source, None)
             .map_err(|e| format!("failed to compile Metal shader library: {e:?}"))?;
 
-        let quad_pipeline = build_pipeline(&device, &library, "quad_vertex", "quad_fragment")?;
-        let glyph_pipeline = build_pipeline(&device, &library, "glyph_vertex", "glyph_fragment")?;
+        let quad_pipeline = build_pipeline(&device, &library, "quad_vertex", "quad_fragment", false)?;
+        let glyph_pipeline = build_pipeline(&device, &library, "glyph_vertex", "glyph_fragment", false)?;
+        let icon_pipeline = build_pipeline(&device, &library, "glyph_vertex", "icon_fragment", true)?;
 
+        // Text glyph atlas (R8Unorm)
         let tex_desc = unsafe {
             MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
                 MTLPixelFormat::R8Unorm,
@@ -448,7 +559,40 @@ impl MetalRenderer {
             .newTextureWithDescriptor(&tex_desc)
             .ok_or_else(|| "failed to allocate glyph atlas texture".to_string())?;
 
-        let atlas = GlyphAtlas::new(scale);
+        // Full-color RGBA8 SVG Icon atlas
+        let icons = IconAtlas::build();
+        let icon_desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::RGBA8Unorm,
+                ICON_ATLAS_SIZE,
+                ICON_ATLAS_SIZE,
+                false,
+            )
+        };
+        icon_desc.setUsage(MTLTextureUsage::ShaderRead);
+        let icon_texture = device
+            .newTextureWithDescriptor(&icon_desc)
+            .ok_or_else(|| "failed to allocate SVG icon atlas texture".to_string())?;
+        let icon_region = MTLRegion {
+            origin: MTLOrigin { x: 0, y: 0, z: 0 },
+            size: MTLSize {
+                width: ICON_ATLAS_SIZE,
+                height: ICON_ATLAS_SIZE,
+                depth: 1,
+            },
+        };
+        unsafe {
+            let ptr = NonNull::new(icons.pixels().as_ptr() as *mut std::ffi::c_void)
+                .expect("icon atlas non-null");
+            icon_texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                icon_region,
+                0,
+                ptr,
+                ICON_ATLAS_SIZE * 4,
+            );
+        }
+
+        let atlas = GlyphAtlas::new(scale, font_family, font_size);
 
         Ok(Self {
             device,
@@ -456,18 +600,32 @@ impl MetalRenderer {
             layer,
             quad_pipeline,
             glyph_pipeline,
+            icon_pipeline,
             atlas_texture,
+            icon_texture,
             atlas,
+            icons,
+            font_family: font_family.to_string(),
+            font_size,
             logical_size: (logical_w, logical_h),
             scale,
         })
+    }
+
+    pub fn set_font(&mut self, font_family: &str, font_size: f32) {
+        if self.font_family == font_family && (self.font_size - font_size).abs() < 0.05 {
+            return;
+        }
+        self.font_family = font_family.to_string();
+        self.font_size = font_size;
+        self.atlas = GlyphAtlas::new(self.scale, &self.font_family, self.font_size);
     }
 
     pub fn resize(&mut self, phys_w: u32, phys_h: u32, scale: f32) {
         let scale = scale.max(1.0);
         if (scale - self.scale).abs() > 0.05 {
             self.scale = scale;
-            self.atlas = GlyphAtlas::new(scale);
+            self.atlas = GlyphAtlas::new(scale, &self.font_family, self.font_size);
         }
         let w = phys_w.max(1);
         let h = phys_h.max(1);
@@ -591,6 +749,34 @@ impl MetalRenderer {
                         );
                     }
                 }
+                DrawBatch::Icons(icons) if !icons.is_empty() => {
+                    let byte_len = std::mem::size_of_val(icons.as_slice());
+                    let Some(buf) = (unsafe {
+                        self.device.newBufferWithBytes_length_options(
+                            NonNull::new(icons.as_ptr() as *mut std::ffi::c_void).unwrap(),
+                            byte_len,
+                            MTLResourceOptions::StorageModeShared,
+                        )
+                    }) else {
+                        continue;
+                    };
+                    encoder.setRenderPipelineState(&self.icon_pipeline);
+                    unsafe {
+                        encoder.setVertexBytes_length_atIndex(
+                            vp_ptr,
+                            std::mem::size_of::<ViewportUniform>(),
+                            0,
+                        );
+                        encoder.setVertexBuffer_offset_atIndex(Some(&buf), 0, 1);
+                        encoder.setFragmentTexture_atIndex(Some(&self.icon_texture), 0);
+                        encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
+                            MTLPrimitiveType::Triangle,
+                            0,
+                            6,
+                            icons.len(),
+                        );
+                    }
+                }
                 _ => {}
             }
         }
@@ -604,9 +790,10 @@ impl MetalRenderer {
 
 fn build_pipeline(
     device: &ProtocolObject<dyn MTLDevice>,
-    library: &ProtocolObject<dyn objc2_metal::MTLLibrary>,
+    library: &ProtocolObject<dyn MTLLibrary>,
     vert_name: &str,
     frag_name: &str,
+    premultiplied: bool,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, String> {
     let vert = library
         .newFunctionWithName(&NSString::from_str(vert_name))
@@ -624,7 +811,11 @@ fn build_pipeline(
     att.setBlendingEnabled(true);
     att.setRgbBlendOperation(MTLBlendOperation::Add);
     att.setAlphaBlendOperation(MTLBlendOperation::Add);
-    att.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha);
+    att.setSourceRGBBlendFactor(if premultiplied {
+        MTLBlendFactor::One
+    } else {
+        MTLBlendFactor::SourceAlpha
+    });
     att.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
     att.setSourceAlphaBlendFactor(MTLBlendFactor::One);
     att.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);

@@ -1,0 +1,204 @@
+use resvg::tiny_skia::{Pixmap, Transform};
+use resvg::usvg::{Options, Tree};
+use ret_agents::AgentKind;
+use std::collections::HashMap;
+
+pub const ICON_ATLAS_SIZE: usize = 512;
+const ICON_CELL_PX: u32 = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IconId {
+    Claude,
+    Codex,
+    Antigravity,
+    OpenCode,
+    Gemini,
+    Shell,
+    NewSession,
+    Search,
+    Sidebar,
+    SplitVert,
+    SplitHoriz,
+    Bell,
+    SoundOn,
+    SoundOff,
+    Archive,
+}
+
+impl IconId {
+    pub fn from_agent(agent: AgentKind) -> Self {
+        match agent {
+            AgentKind::Claude => Self::Claude,
+            AgentKind::Codex => Self::Codex,
+            AgentKind::Agy => Self::Antigravity,
+            AgentKind::OpenCode => Self::OpenCode,
+            AgentKind::Gemini => Self::Gemini,
+            AgentKind::Shell => Self::Shell,
+        }
+    }
+
+    fn all() -> &'static [(IconId, &'static [u8])] {
+        &[
+            (IconId::Claude, include_bytes!("../assets/icons/claude.svg")),
+            (IconId::Codex, include_bytes!("../assets/icons/codex.svg")),
+            (
+                IconId::Antigravity,
+                include_bytes!("../assets/icons/antigravity.svg"),
+            ),
+            (
+                IconId::OpenCode,
+                include_bytes!("../assets/icons/opencode.svg"),
+            ),
+            (IconId::Gemini, include_bytes!("../assets/icons/gemini.svg")),
+            (IconId::Shell, include_bytes!("../assets/icons/shell.svg")),
+            (
+                IconId::NewSession,
+                include_bytes!("../assets/icons/new-session.svg"),
+            ),
+            (IconId::Search, include_bytes!("../assets/icons/search.svg")),
+            (
+                IconId::Sidebar,
+                include_bytes!("../assets/icons/sidebar.svg"),
+            ),
+            (
+                IconId::SplitVert,
+                include_bytes!("../assets/icons/split-vert.svg"),
+            ),
+            (
+                IconId::SplitHoriz,
+                include_bytes!("../assets/icons/split-horiz.svg"),
+            ),
+            (IconId::Bell, include_bytes!("../assets/icons/bell.svg")),
+            (
+                IconId::SoundOn,
+                include_bytes!("../assets/icons/sound-on.svg"),
+            ),
+            (
+                IconId::SoundOff,
+                include_bytes!("../assets/icons/sound-off.svg"),
+            ),
+            (
+                IconId::Archive,
+                include_bytes!("../assets/icons/archive.svg"),
+            ),
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct IconUv {
+    pub u: f32,
+    pub v: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub struct IconAtlas {
+    pixels: Vec<u8>,
+    uvs: HashMap<IconId, IconUv>,
+}
+
+impl IconAtlas {
+    pub fn build() -> Self {
+        let mut pixels = vec![0u8; ICON_ATLAS_SIZE * ICON_ATLAS_SIZE * 4];
+        let mut uvs = HashMap::new();
+        let cols = (ICON_ATLAS_SIZE as u32) / ICON_CELL_PX;
+        let opts = Options::default();
+
+        for (idx, (id, svg_bytes)) in IconId::all().iter().enumerate() {
+            let cell_col = (idx as u32) % cols;
+            let cell_row = (idx as u32) / cols;
+            let dst_x = (cell_col * ICON_CELL_PX) as usize;
+            let dst_y = (cell_row * ICON_CELL_PX) as usize;
+
+            if let Ok(tree) = Tree::from_data(svg_bytes, &opts) {
+                let sz = tree.size();
+                if sz.width() > 0.0 && sz.height() > 0.0 {
+                    if let Some(mut pixmap) = Pixmap::new(ICON_CELL_PX, ICON_CELL_PX) {
+                        // Leave 4px padding inside 64x64 cell to prevent bilinear bleed
+                        let pad = 4.0f32;
+                        let avail = ICON_CELL_PX as f32 - pad * 2.0;
+                        let scale = (avail / sz.width()).min(avail / sz.height());
+                        let draw_w = sz.width() * scale;
+                        let draw_h = sz.height() * scale;
+                        let tx = (ICON_CELL_PX as f32 - draw_w) * 0.5;
+                        let ty = (ICON_CELL_PX as f32 - draw_h) * 0.5;
+
+                        let transform = Transform::from_scale(scale, scale).post_translate(tx, ty);
+                        resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+                        let src = pixmap.data();
+                        for row in 0..ICON_CELL_PX as usize {
+                            let src_off = row * (ICON_CELL_PX as usize) * 4;
+                            let dst_off = ((dst_y + row) * ICON_ATLAS_SIZE + dst_x) * 4;
+                            pixels[dst_off..dst_off + (ICON_CELL_PX as usize) * 4]
+                                .copy_from_slice(&src[src_off..src_off + (ICON_CELL_PX as usize) * 4]);
+                        }
+                    }
+                }
+            } else {
+                tracing::warn!("failed to parse embedded SVG icon {:?}", id);
+            }
+
+            let inv = 1.0 / ICON_ATLAS_SIZE as f32;
+            // Inset UV slightly by 2px inside the 4px padding for crisp edges
+            let inset = 2.0f32;
+            uvs.insert(
+                *id,
+                IconUv {
+                    u: (dst_x as f32 + inset) * inv,
+                    v: (dst_y as f32 + inset) * inv,
+                    w: (ICON_CELL_PX as f32 - inset * 2.0) * inv,
+                    h: (ICON_CELL_PX as f32 - inset * 2.0) * inv,
+                },
+            );
+        }
+
+        Self { pixels, uvs }
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    pub fn uv(&self, id: IconId) -> IconUv {
+        self.uvs.get(&id).copied().unwrap_or(IconUv {
+            u: 0.0,
+            v: 0.0,
+            w: 0.0,
+            h: 0.0,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_embedded_svgs_rasterize_with_visible_pixels() {
+        let atlas = IconAtlas::build();
+        let cols = (ICON_ATLAS_SIZE as u32) / ICON_CELL_PX;
+        for (idx, (id, _)) in IconId::all().iter().enumerate() {
+            let cell_col = (idx as u32) % cols;
+            let cell_row = (idx as u32) / cols;
+            let ox = (cell_col * ICON_CELL_PX) as usize;
+            let oy = (cell_row * ICON_CELL_PX) as usize;
+            let mut non_zero_alpha = 0usize;
+            for r in 0..ICON_CELL_PX as usize {
+                for c in 0..ICON_CELL_PX as usize {
+                    let a = atlas.pixels[((oy + r) * ICON_ATLAS_SIZE + (ox + c)) * 4 + 3];
+                    if a > 16 {
+                        non_zero_alpha += 1;
+                    }
+                }
+            }
+            assert!(
+                non_zero_alpha > 40,
+                "SVG icon {:?} rasterized with too few visible pixels ({})",
+                id,
+                non_zero_alpha
+            );
+        }
+    }
+}

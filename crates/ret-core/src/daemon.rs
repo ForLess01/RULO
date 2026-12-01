@@ -1,0 +1,513 @@
+use crate::ipc::{
+    default_socket_path, default_state_dir, read_frame, write_frame, ClientRequest,
+    CompactPaneSnapshot, DaemonMessage, QuotaView, SessionView, TabView, WorkspaceView,
+};
+use crate::theme::Theme;
+use crate::workspace::Workspace;
+use parking_lot::Mutex;
+use ret_agents::{AgentKind, AgentMonitor, AgentNotificationEvent, MonitorEffect, QuotaTracker};
+use std::collections::HashMap;
+use std::fs;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+struct ClientWriter {
+    id: u64,
+    stream: Mutex<UnixStream>,
+}
+
+struct DaemonState {
+    workspace: Workspace,
+    monitor: AgentMonitor,
+    quotas: QuotaTracker,
+    theme: Theme,
+    clients: Vec<Arc<ClientWriter>>,
+    next_client_id: u64,
+    gui_frontmost: bool,
+    dirty: Arc<AtomicBool>,
+    shutdown: Arc<AtomicBool>,
+    on_detached_notify: Option<Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync>>,
+}
+
+impl DaemonState {
+    fn build_view(&self) -> WorkspaceView {
+        let now = Instant::now();
+        let sessions: Vec<SessionView> = self
+            .workspace
+            .sessions
+            .iter()
+            .map(|s| SessionView {
+                pane_id: s.pane_id.clone(),
+                tab_id: s.tab_id.clone(),
+                title: s.title.clone(),
+                project: s.project.clone(),
+                cwd: s.cwd.clone(),
+                agent: s.agent,
+                status: s.status,
+                status_detail: s.status_detail.clone(),
+                elapsed_secs: now.saturating_duration_since(s.last_activity).as_secs_f64(),
+                archived: s.archived,
+            })
+            .collect();
+
+        let tabs: Vec<TabView> = self
+            .workspace
+            .tabs
+            .iter()
+            .map(|t| TabView {
+                id: t.id.clone(),
+                root: t.root.clone(),
+                focused_pane: t.focused_pane.clone(),
+                zoomed: t.zoomed,
+            })
+            .collect();
+
+        let mut visible_panes = HashMap::new();
+        if let Some(tab) = self.workspace.active_tab() {
+            let ids = if tab.zoomed {
+                vec![tab.focused_pane.clone()]
+            } else {
+                tab.root.pane_ids()
+            };
+            for pid in ids {
+                if let Some(s) = self.workspace.session(&pid) {
+                    let snap = s.pane.snapshot(&self.theme);
+                    visible_panes.insert(pid, CompactPaneSnapshot::from_snapshot(&snap));
+                }
+            }
+        }
+
+        let mut quotas = HashMap::new();
+        for agent in [
+            AgentKind::Claude,
+            AgentKind::Codex,
+            AgentKind::Agy,
+            AgentKind::OpenCode,
+            AgentKind::Gemini,
+        ] {
+            quotas.insert(agent, QuotaView::from_quota(&self.quotas.get(agent)));
+        }
+
+        WorkspaceView {
+            sessions,
+            tabs,
+            active_tab: self.workspace.active_tab,
+            visible_panes,
+            quotas,
+        }
+    }
+
+    fn broadcast(&mut self, msg: &DaemonMessage) {
+        let mut dead_ids = Vec::new();
+        for client in &self.clients {
+            if let Some(mut stream) = client.stream.try_lock() {
+                if write_frame(&mut *stream, msg).is_err() {
+                    dead_ids.push(client.id);
+                }
+            } else {
+                let mut stream = client.stream.lock();
+                if write_frame(&mut *stream, msg).is_err() {
+                    dead_ids.push(client.id);
+                }
+            }
+        }
+        if !dead_ids.is_empty() {
+            self.clients.retain(|c| !dead_ids.contains(&c.id));
+            if self.clients.is_empty() {
+                self.gui_frontmost = false;
+            }
+        }
+    }
+
+    fn broadcast_state(&mut self) {
+        if self.clients.is_empty() {
+            return;
+        }
+        let view = self.build_view();
+        self.broadcast(&DaemonMessage::State(view));
+    }
+
+    fn remove_client(&mut self, id: u64) {
+        self.clients.retain(|c| c.id != id);
+        if self.clients.is_empty() {
+            self.gui_frontmost = false;
+            tracing::info!(
+                "GUI client detached — keeping {} session(s) alive in background daemon",
+                self.workspace.sessions.len()
+            );
+        }
+    }
+}
+
+pub fn run_daemon_at(
+    socket_path: &Path,
+    on_detached_notify: Option<Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync>>,
+) -> Result<(), String> {
+    if let Some(parent) = socket_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("failed to create state dir: {e}"))?;
+    }
+
+    // If an active daemon already owns this socket, exit cleanly.
+    if socket_path.exists() {
+        if UnixStream::connect(socket_path).is_ok() {
+            tracing::info!("ReT daemon already running at {:?}", socket_path);
+            return Ok(());
+        }
+        let _ = fs::remove_file(socket_path);
+    }
+
+    let listener = UnixListener::bind(socket_path)
+        .map_err(|e| format!("failed to bind daemon socket {:?}: {e}", socket_path))?;
+    tracing::info!("ReT persistent daemon listening at {:?}", socket_path);
+
+    let dirty = Arc::new(AtomicBool::new(false));
+    let shutdown = Arc::new(AtomicBool::new(false));
+
+    let wake_dirty = Arc::clone(&dirty);
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        wake_dirty.store(true, Ordering::Release);
+    });
+
+    let state = Arc::new(Mutex::new(DaemonState {
+        workspace: Workspace::new(wake),
+        monitor: AgentMonitor::new(),
+        quotas: QuotaTracker::new(),
+        theme: Theme::default(),
+        clients: Vec::new(),
+        next_client_id: 1,
+        gui_frontmost: false,
+        dirty: Arc::clone(&dirty),
+        shutdown: Arc::clone(&shutdown),
+        on_detached_notify,
+    }));
+
+    // 1. High-responsiveness PTY wake broadcaster (~60-120fps coalesced push)
+    {
+        let state = Arc::clone(&state);
+        let dirty = Arc::clone(&dirty);
+        let shutdown = Arc::clone(&shutdown);
+        thread::Builder::new()
+            .name("ret-daemon-broadcaster".to_string())
+            .spawn(move || {
+                while !shutdown.load(Ordering::Acquire) {
+                    if dirty.swap(false, Ordering::AcqRel) {
+                        let mut st = state.lock();
+                        st.broadcast_state();
+                    }
+                    thread::sleep(Duration::from_millis(16));
+                }
+            })
+            .ok();
+    }
+
+    // 2. Background 250ms agent detector, quota tracker & notification engine (runs even when GUI is closed!)
+    {
+        let state = Arc::clone(&state);
+        let shutdown = Arc::clone(&shutdown);
+        thread::Builder::new()
+            .name("ret-daemon-monitor".to_string())
+            .spawn(move || {
+                while !shutdown.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(250));
+                    let mut st = state.lock();
+                    if st.workspace.sessions.is_empty() {
+                        continue;
+                    }
+                    let now = Instant::now();
+                    st.quotas.poll_disk_sources(now);
+                    let snapshots = st.workspace.refresh_agent_states();
+                    let has_clients = !st.clients.is_empty();
+                    let frontmost = has_clients && st.gui_frontmost;
+                    let focused_pane = st.workspace.focused_pane_id().map(str::to_string);
+
+                    let mut effects = Vec::new();
+                    for snap in &snapshots {
+                        st.quotas
+                            .observe_pane(snap.agent, snap.status, &snap.screen_text, now);
+                        let actively_viewed =
+                            frontmost && focused_pane.as_deref() == Some(snap.pane_id.as_str());
+                        effects.extend(st.monitor.evaluate_pane(snap, actively_viewed, now));
+                    }
+
+                    for effect in effects {
+                        match effect {
+                            MonitorEffect::Notify(ev) => {
+                                if !st.clients.is_empty() {
+                                    st.broadcast(&DaemonMessage::Notify(ev));
+                                } else if let Some(ref cb) = st.on_detached_notify {
+                                    cb(&ev);
+                                }
+                            }
+                            MonitorEffect::Dismiss(pid) => {
+                                if !st.clients.is_empty() {
+                                    st.broadcast(&DaemonMessage::Dismiss(pid));
+                                }
+                            }
+                        }
+                    }
+
+                    if !st.clients.is_empty() {
+                        st.broadcast_state();
+                    }
+                }
+            })
+            .ok();
+    }
+
+    // 3. Accept loop
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("failed to set nonblocking listener: {e}"))?;
+
+    while !shutdown.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let Ok(write_clone) = stream.try_clone() else {
+                    continue;
+                };
+                let client_id = {
+                    let mut st = state.lock();
+                    let id = st.next_client_id;
+                    st.next_client_id += 1;
+                    st.clients.push(Arc::new(ClientWriter {
+                        id,
+                        stream: Mutex::new(write_clone),
+                    }));
+                    st.gui_frontmost = true;
+                    id
+                };
+                let state_clone = Arc::clone(&state);
+                thread::Builder::new()
+                    .name(format!("ret-client-{client_id}"))
+                    .spawn(move || {
+                        handle_client_connection(client_id, stream, state_clone);
+                    })
+                    .ok();
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => {
+                tracing::warn!("daemon accept error: {}", err);
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    let _ = fs::remove_file(socket_path);
+    Ok(())
+}
+
+pub fn run_default_daemon(
+    on_detached_notify: Option<Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync>>,
+) -> Result<(), String> {
+    let _ = fs::create_dir_all(default_state_dir());
+    let sock = default_socket_path();
+    run_daemon_at(&sock, on_detached_notify)
+}
+
+fn handle_client_connection(
+    client_id: u64,
+    mut reader: UnixStream,
+    state: Arc<Mutex<DaemonState>>,
+) {
+    loop {
+        let req: ClientRequest = match read_frame(&mut reader) {
+            Ok(r) => r,
+            Err(_) => break,
+        };
+
+        let mut st = state.lock();
+        let mut need_broadcast = true;
+        let mut direct_reply: Option<DaemonMessage> = None;
+
+        match req {
+            ClientRequest::Attach { initial_cwd } => {
+                if st.workspace.tabs.is_empty() {
+                    let cwd = if initial_cwd.is_dir() {
+                        initial_cwd
+                    } else {
+                        PathBuf::from(
+                            std::env::var("HOME").unwrap_or_else(|_| "/".to_string()),
+                        )
+                    };
+                    let _ = st.workspace.spawn_tab(cwd, None, 120, 36);
+                }
+                st.gui_frontmost = true;
+                direct_reply = Some(DaemonMessage::State(st.build_view()));
+                need_broadcast = false;
+            }
+            ClientRequest::SpawnTab {
+                cwd,
+                agent,
+                cols,
+                rows,
+            } => {
+                let target_cwd = cwd
+                    .or_else(|| st.workspace.focused_session().map(|s| s.cwd.clone()))
+                    .unwrap_or_else(|| {
+                        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".to_string()))
+                    });
+                let _ = st.workspace.spawn_tab(target_cwd, agent, cols, rows);
+            }
+            ClientRequest::SplitFocused {
+                direction,
+                agent,
+                cols,
+                rows,
+            } => {
+                let _ = st.workspace.split_focused(direction, agent, cols, rows);
+            }
+            ClientRequest::ClosePane { pane_id } => {
+                if let Some(MonitorEffect::Dismiss(pid)) = st.monitor.remove_pane(&pane_id) {
+                    st.broadcast(&DaemonMessage::Dismiss(pid));
+                }
+                let empty = st.workspace.close_pane(&pane_id);
+                if empty {
+                    st.broadcast(&DaemonMessage::ShutdownEmpty);
+                    st.shutdown.store(true, Ordering::Release);
+                    break;
+                }
+            }
+            ClientRequest::CloseTab { tab_idx } => {
+                if let Some(tab) = st.workspace.tabs.get(tab_idx).cloned() {
+                    let mut empty = false;
+                    for id in tab.root.pane_ids() {
+                        if let Some(MonitorEffect::Dismiss(pid)) = st.monitor.remove_pane(&id) {
+                            st.broadcast(&DaemonMessage::Dismiss(pid));
+                        }
+                        if st.workspace.close_pane(&id) {
+                            empty = true;
+                            break;
+                        }
+                    }
+                    if empty {
+                        st.broadcast(&DaemonMessage::ShutdownEmpty);
+                        st.shutdown.store(true, Ordering::Release);
+                        break;
+                    }
+                }
+            }
+            ClientRequest::FocusPane { pane_id } => {
+                st.workspace.focus_pane(&pane_id);
+            }
+            ClientRequest::SelectTab { index } => {
+                st.workspace.select_tab(index);
+            }
+            ClientRequest::SelectTabRelative { delta } => {
+                st.workspace.select_tab_relative(delta);
+            }
+            ClientRequest::CycleFocusInTab { delta } => {
+                st.workspace.cycle_focus_in_tab(delta);
+            }
+            ClientRequest::FocusSpatial { dir, main_rect } => {
+                st.workspace.focus_spatial(dir, main_rect);
+            }
+            ClientRequest::FocusNextAgent { delta } => {
+                st.workspace.focus_next_agent(delta);
+            }
+            ClientRequest::FocusNextWaitingAgent => {
+                st.workspace.focus_next_waiting_agent();
+            }
+            ClientRequest::ToggleZoom => {
+                st.workspace.toggle_zoom_focused();
+            }
+            ClientRequest::EqualizeSplits => {
+                st.workspace.equalize_splits();
+            }
+            ClientRequest::SetDividerRatio { path, ratio } => {
+                st.workspace.set_divider_ratio(&path, ratio);
+            }
+            ClientRequest::ResizeFocusedSplit { dir, step } => {
+                st.workspace.resize_focused_split(dir, step);
+            }
+            ClientRequest::ArchivePane { pane_id } => {
+                st.workspace.archive_pane(&pane_id);
+            }
+            ClientRequest::ResizePane {
+                pane_id,
+                cols,
+                rows,
+            } => {
+                if let Some(s) = st.workspace.session(&pane_id) {
+                    s.pane.resize(cols, rows);
+                }
+                need_broadcast = false;
+            }
+            ClientRequest::WriteBytes { pane_id, bytes } => {
+                if let Some(s) = st.workspace.session(&pane_id) {
+                    if s.pane.display_offset() > 0 {
+                        s.pane.scroll_to_bottom();
+                    }
+                    s.pane.write_bytes(&bytes);
+                }
+                need_broadcast = false;
+            }
+            ClientRequest::SendText { pane_id, text } => {
+                if let Some(s) = st.workspace.session(&pane_id) {
+                    s.pane.send_text(&text);
+                }
+                need_broadcast = false;
+            }
+            ClientRequest::SubmitText { pane_id, text } => {
+                if let Some(s) = st.workspace.session(&pane_id) {
+                    s.pane.submit_text(&text);
+                }
+                need_broadcast = false;
+            }
+            ClientRequest::SendNamedKeys { pane_id, keys } => {
+                if let Some(s) = st.workspace.session(&pane_id) {
+                    s.pane.send_named_keys(&keys);
+                }
+                need_broadcast = false;
+            }
+            ClientRequest::ScrollLines { pane_id, delta } => {
+                if let Some(s) = st.workspace.session(&pane_id) {
+                    s.pane.scroll_lines(delta);
+                }
+            }
+            ClientRequest::ScrollToBottom { pane_id } => {
+                if let Some(s) = st.workspace.session(&pane_id) {
+                    s.pane.scroll_to_bottom();
+                }
+            }
+            ClientRequest::ExtractSelection {
+                pane_id,
+                start,
+                end,
+            } => {
+                let text = st
+                    .workspace
+                    .session(&pane_id)
+                    .map(|s| s.pane.extract_selection_text(start, end))
+                    .unwrap_or_default();
+                direct_reply = Some(DaemonMessage::Selection { text });
+                need_broadcast = false;
+            }
+            ClientRequest::SetClientFocus { frontmost } => {
+                st.gui_frontmost = frontmost;
+                need_broadcast = false;
+            }
+        }
+
+        if let Some(reply) = direct_reply {
+            if let Some(client) = st.clients.iter().find(|c| c.id == client_id).cloned() {
+                let mut stream = client.stream.lock();
+                if write_frame(&mut *stream, &reply).is_err() {
+                    break;
+                }
+            }
+        }
+        if need_broadcast {
+            st.dirty.store(false, Ordering::Release);
+            st.broadcast_state();
+        }
+    }
+
+    state.lock().remove_client(client_id);
+}

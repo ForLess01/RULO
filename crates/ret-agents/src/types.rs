@@ -27,10 +27,10 @@ impl AgentKind {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex",
-            Self::Agy => "Agy",
+            Self::Agy => "Antigravity",
             Self::Gemini => "Gemini",
             Self::OpenCode => "OpenCode",
-            Self::Shell => "Shell",
+            Self::Shell => "Zsh",
         }
     }
 

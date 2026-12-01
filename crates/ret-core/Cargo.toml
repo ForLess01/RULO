@@ -6,7 +6,9 @@ edition.workspace = true
 [dependencies]
 ret-agents = { path = "../ret-agents" }
 alacritty_terminal.workspace = true
+libc.workspace = true
 parking_lot.workspace = true
 portable-pty.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true

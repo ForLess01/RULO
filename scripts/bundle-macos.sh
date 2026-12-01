@@ -15,13 +15,21 @@ fi
 
 APP_DIR="${ROOT_DIR}/dist/ReT.app"
 rm -rf "${APP_DIR}"
-mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources/Sounds"
+mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources/Sounds" "${APP_DIR}/Contents/Resources/Fonts"
 
 cp "${BIN_PATH}" "${APP_DIR}/Contents/MacOS/ret"
 cp "${ROOT_DIR}/assets/Info.plist" "${APP_DIR}/Contents/Info.plist"
 
+if [[ -f "${ROOT_DIR}/assets/AppIcon.icns" ]]; then
+    cp "${ROOT_DIR}/assets/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"
+fi
+
 if compgen -G "${ROOT_DIR}/assets/sounds/*.aiff" > /dev/null; then
     cp "${ROOT_DIR}/assets/sounds/"*.aiff "${APP_DIR}/Contents/Resources/Sounds/"
+fi
+
+if compgen -G "${ROOT_DIR}/assets/fonts/*.ttf" > /dev/null; then
+    cp "${ROOT_DIR}/assets/fonts/"*.ttf "${APP_DIR}/Contents/Resources/Fonts/"
 fi
 
 # Ad-hoc sign so macOS grants UNUserNotificationCenter permissions cleanly

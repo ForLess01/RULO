@@ -3,12 +3,13 @@ use ret_agents::{
     detect_agent_kind, extract_live_status_line, infer_agent_status, AgentKind, AgentStatus,
     PaneAgentSnapshot,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -24,23 +25,38 @@ impl Rect {
     pub fn contains(&self, px: f32, py: f32) -> bool {
         px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
     }
+
+    pub fn center(&self) -> (f32, f32) {
+        (self.x + self.w * 0.5, self.y + self.h * 0.5)
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SplitDirection {
-    /// Side-by-side panes (left | right), like the reference screenshot.
+    /// Side-by-side panes (left | right).
     Vertical,
     /// Stacked panes (top / bottom).
     Horizontal,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct SplitDivider {
-    pub rect: Rect,
-    pub direction: SplitDirection,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NavDirection {
+    Left,
+    Right,
+    Up,
+    Down,
 }
 
 #[derive(Debug, Clone)]
+pub struct SplitDivider {
+    pub rect: Rect,
+    pub container_rect: Rect,
+    pub direction: SplitDirection,
+    /// Path from SplitNode root: false = first child, true = second child.
+    pub path: Vec<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SplitNode {
     Leaf(String),
     Split {
@@ -55,7 +71,8 @@ impl SplitNode {
     pub fn layout(&self, bounds: Rect, divider_px: f32) -> (Vec<(String, Rect)>, Vec<SplitDivider>) {
         let mut panes = Vec::new();
         let mut dividers = Vec::new();
-        self.layout_inner(bounds, divider_px, &mut panes, &mut dividers);
+        let mut path = Vec::new();
+        self.layout_inner(bounds, divider_px, &mut path, &mut panes, &mut dividers);
         (panes, dividers)
     }
 
@@ -63,6 +80,7 @@ impl SplitNode {
         &self,
         bounds: Rect,
         divider_px: f32,
+        path: &mut Vec<bool>,
         panes: &mut Vec<(String, Rect)>,
         dividers: &mut Vec<SplitDivider>,
     ) {
@@ -84,20 +102,28 @@ impl SplitNode {
                         let second_w = (bounds.w - first_w - divider_px).max(40.0);
                         dividers.push(SplitDivider {
                             rect: Rect::new(bounds.x + first_w, bounds.y, divider_px, bounds.h),
+                            container_rect: bounds,
                             direction: SplitDirection::Vertical,
+                            path: path.clone(),
                         });
+                        path.push(false);
                         first.layout_inner(
                             Rect::new(bounds.x, bounds.y, first_w, bounds.h),
                             divider_px,
+                            path,
                             panes,
                             dividers,
                         );
+                        path.pop();
+                        path.push(true);
                         second.layout_inner(
                             Rect::new(second_x, bounds.y, second_w, bounds.h),
                             divider_px,
+                            path,
                             panes,
                             dividers,
                         );
+                        path.pop();
                     }
                     SplitDirection::Horizontal => {
                         let first_h = ((bounds.h - divider_px) * r).round().max(40.0);
@@ -105,22 +131,110 @@ impl SplitNode {
                         let second_h = (bounds.h - first_h - divider_px).max(40.0);
                         dividers.push(SplitDivider {
                             rect: Rect::new(bounds.x, bounds.y + first_h, bounds.w, divider_px),
+                            container_rect: bounds,
                             direction: SplitDirection::Horizontal,
+                            path: path.clone(),
                         });
+                        path.push(false);
                         first.layout_inner(
                             Rect::new(bounds.x, bounds.y, bounds.w, first_h),
                             divider_px,
+                            path,
                             panes,
                             dividers,
                         );
+                        path.pop();
+                        path.push(true);
                         second.layout_inner(
                             Rect::new(bounds.x, second_y, bounds.w, second_h),
                             divider_px,
+                            path,
                             panes,
                             dividers,
                         );
+                        path.pop();
                     }
                 }
+            }
+        }
+    }
+
+    pub fn set_ratio_at(&mut self, path: &[bool], new_ratio: f32) {
+        match (self, path.split_first()) {
+            (SplitNode::Split { ratio, .. }, None) => {
+                *ratio = new_ratio.clamp(0.15, 0.85);
+            }
+            (SplitNode::Split { first, second, .. }, Some((&go_second, rest))) => {
+                if go_second {
+                    second.set_ratio_at(rest, new_ratio);
+                } else {
+                    first.set_ratio_at(rest, new_ratio);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn equalize(&mut self) {
+        if let SplitNode::Split {
+            ratio,
+            first,
+            second,
+            ..
+        } = self
+        {
+            *ratio = 0.5;
+            first.equalize();
+            second.equalize();
+        }
+    }
+
+    pub fn contains_leaf(&self, target: &str) -> bool {
+        match self {
+            SplitNode::Leaf(id) => id == target,
+            SplitNode::Split { first, second, .. } => {
+                first.contains_leaf(target) || second.contains_leaf(target)
+            }
+        }
+    }
+
+    pub fn adjust_ratio_for_pane(
+        &mut self,
+        pane_id: &str,
+        dir: NavDirection,
+        step: f32,
+    ) -> bool {
+        let want_dir = match dir {
+            NavDirection::Left | NavDirection::Right => SplitDirection::Vertical,
+            NavDirection::Up | NavDirection::Down => SplitDirection::Horizontal,
+        };
+        let delta = match dir {
+            NavDirection::Right | NavDirection::Down => step,
+            NavDirection::Left | NavDirection::Up => -step,
+        };
+
+        match self {
+            SplitNode::Leaf(_) => false,
+            SplitNode::Split {
+                direction,
+                ratio,
+                first,
+                second,
+            } => {
+                if first.contains_leaf(pane_id) && first.adjust_ratio_for_pane(pane_id, dir, step) {
+                    return true;
+                }
+                if second.contains_leaf(pane_id) && second.adjust_ratio_for_pane(pane_id, dir, step)
+                {
+                    return true;
+                }
+                if *direction == want_dir
+                    && (first.contains_leaf(pane_id) || second.contains_leaf(pane_id))
+                {
+                    *ratio = (*ratio + delta).clamp(0.15, 0.85);
+                    return true;
+                }
+                false
             }
         }
     }
@@ -213,6 +327,7 @@ pub struct Tab {
     pub id: String,
     pub root: SplitNode,
     pub focused_pane: String,
+    pub zoomed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -323,7 +438,7 @@ impl Workspace {
             status_detail: if agent.is_ai_agent() {
                 "Starting...".to_string()
             } else {
-                "Shell".to_string()
+                "zsh".to_string()
             },
             created_at: now,
             last_activity: now,
@@ -335,6 +450,7 @@ impl Workspace {
             id: tab_id,
             root: SplitNode::Leaf(pane_id.clone()),
             focused_pane: pane_id.clone(),
+            zoomed: false,
         });
         self.active_tab = self.tabs.len() - 1;
         Ok(pane_id)
@@ -388,7 +504,7 @@ impl Workspace {
             status_detail: if agent.is_ai_agent() {
                 "Starting...".to_string()
             } else {
-                "Shell".to_string()
+                "zsh".to_string()
             },
             created_at: now,
             last_activity: now,
@@ -397,6 +513,7 @@ impl Workspace {
         });
 
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.zoomed = false;
             tab.root.split_leaf(&target_pane, pane_id.clone(), direction);
             tab.focused_pane = pane_id.clone();
         }
@@ -417,6 +534,9 @@ impl Workspace {
                     if tab.focused_pane == pane_id {
                         tab.focused_pane = tab.root.first_leaf();
                     }
+                    if tab.root.pane_ids().len() <= 1 {
+                        tab.zoomed = false;
+                    }
                     break;
                 }
                 RemoveResult::NotFound => {}
@@ -431,6 +551,84 @@ impl Workspace {
         }
 
         self.tabs.is_empty()
+    }
+
+    pub fn toggle_zoom_focused(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if tab.root.pane_ids().len() > 1 {
+                tab.zoomed = !tab.zoomed;
+            } else {
+                tab.zoomed = false;
+            }
+        }
+    }
+
+    pub fn equalize_splits(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.root.equalize();
+        }
+    }
+
+    pub fn set_divider_ratio(&mut self, path: &[bool], ratio: f32) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.root.set_ratio_at(path, ratio);
+        }
+    }
+
+    pub fn resize_focused_split(&mut self, dir: NavDirection, step: f32) {
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if !tab.zoomed {
+                let target = tab.focused_pane.clone();
+                tab.root.adjust_ratio_for_pane(&target, dir, step);
+            }
+        }
+    }
+
+    /// True 2D geometric focus navigation across split panes (`⌘⌥Arrows`).
+    pub fn focus_spatial(&mut self, dir: NavDirection, main_rect: Rect) -> Option<String> {
+        let tab = self.tabs.get_mut(self.active_tab)?;
+        if tab.zoomed {
+            return None;
+        }
+        let (rects, _) = tab.root.layout(main_rect, 1.0);
+        if rects.len() <= 1 {
+            return None;
+        }
+        let (_, cur_rect) = rects.iter().find(|(id, _)| id == &tab.focused_pane)?;
+        let (cx, cy) = cur_rect.center();
+
+        let mut best: Option<(f32, String)> = None;
+        for (id, r) in &rects {
+            if id == &tab.focused_pane {
+                continue;
+            }
+            let (tx, ty) = r.center();
+            let dx = tx - cx;
+            let dy = ty - cy;
+            let valid = match dir {
+                NavDirection::Left => dx < -4.0,
+                NavDirection::Right => dx > 4.0,
+                NavDirection::Up => dy < -4.0,
+                NavDirection::Down => dy > 4.0,
+            };
+            if !valid {
+                continue;
+            }
+            // Prefer panes aligned along the primary axis
+            let score = match dir {
+                NavDirection::Left | NavDirection::Right => dx.abs() + dy.abs() * 2.5,
+                NavDirection::Up | NavDirection::Down => dy.abs() + dx.abs() * 2.5,
+            };
+            if best.as_ref().map(|(s, _)| score < *s).unwrap_or(true) {
+                best = Some((score, id.clone()));
+            }
+        }
+
+        if let Some((_, next_id)) = best {
+            tab.focused_pane = next_id.clone();
+            return Some(next_id);
+        }
+        None
     }
 
     pub fn archive_pane(&mut self, pane_id: &str) {
@@ -476,6 +674,14 @@ impl Workspace {
         }
     }
 
+    pub fn select_tab_relative(&mut self, delta: isize) {
+        if self.tabs.len() <= 1 {
+            return;
+        }
+        let next = (self.active_tab as isize + delta).rem_euclid(self.tabs.len() as isize) as usize;
+        self.active_tab = next;
+    }
+
     pub fn cycle_focus_in_tab(&mut self, delta: isize) {
         let Some(tab) = self.tabs.get_mut(self.active_tab) else {
             return;
@@ -490,6 +696,49 @@ impl Workspace {
             .unwrap_or(0) as isize;
         let next = (cur + delta).rem_euclid(ids.len() as isize) as usize;
         tab.focused_pane = ids[next].clone();
+    }
+
+    /// Jumps to the next/previous AI agent session (`⌘⌥J` / `⌘⌥K`).
+    pub fn focus_next_agent(&mut self, delta: isize) -> Option<String> {
+        let agent_ids: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|s| !s.archived && s.agent.is_ai_agent())
+            .map(|s| s.pane_id.clone())
+            .collect();
+        if agent_ids.is_empty() {
+            return None;
+        }
+        let cur_id = self.focused_pane_id().unwrap_or("");
+        let idx = agent_ids
+            .iter()
+            .position(|id| id == cur_id)
+            .map(|i| (i as isize + delta).rem_euclid(agent_ids.len() as isize) as usize)
+            .unwrap_or(0);
+        let target = agent_ids[idx].clone();
+        self.focus_pane(&target);
+        Some(target)
+    }
+
+    /// Jumps directly to the next waiting/blocked/rate-limited agent (`⇧⌘A`).
+    pub fn focus_next_waiting_agent(&mut self) -> Option<String> {
+        let cur_id = self.focused_pane_id().unwrap_or("").to_string();
+        let waiting: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|s| !s.archived && s.status.is_waiting())
+            .map(|s| s.pane_id.clone())
+            .collect();
+        if waiting.is_empty() {
+            return None;
+        }
+        let target = waiting
+            .iter()
+            .find(|id| **id != cur_id)
+            .cloned()
+            .unwrap_or_else(|| waiting[0].clone());
+        self.focus_pane(&target);
+        Some(target)
     }
 
     pub fn counts(&self) -> (usize, usize, usize, usize) {
@@ -554,18 +803,48 @@ impl Workspace {
             .collect()
     }
 
-    /// Scans all sessions, updates live agent classification & status, and returns snapshots
-    /// for `ret_agents::AgentMonitor`.
+    /// Scans all sessions using LIVE macOS PTY process inspection + CWD + screen state.
+    /// Automatically flips icons & titles in real time when launching or exiting `agy`, `claude`, `codex`, `opencode`, `gemini` inside Zsh!
     pub fn refresh_agent_states(&mut self) -> Vec<PaneAgentSnapshot> {
         let mut snapshots = Vec::with_capacity(self.sessions.len());
         let active_window = Duration::from_millis(1800);
 
         for s in &mut self.sessions {
+            let proc_info = s.pane.live_process_info();
+            if let Some(live_cwd) = proc_info.cwd {
+                if live_cwd != s.cwd {
+                    s.cwd = live_cwd;
+                    s.project = resolve_project_name(&s.cwd);
+                }
+            }
+
             let screen = s.pane.extract_screen_text();
             let raw_title = s.pane.title();
-            let detected = detect_agent_kind(s.pane.command_hint(), &raw_title, &screen);
-            if detected.is_ai_agent() {
-                s.agent = detected;
+            let combined_cmd = format!(
+                "{} {} {}",
+                proc_info.process_name,
+                proc_info.command_line,
+                s.pane.command_hint()
+            );
+
+            // Detect live foreground agent (instant on macOS via libproc/sysctl!)
+            let live_proc_agent = detect_agent_kind(&proc_info.command_line, &raw_title, &screen);
+            let proc_is_shell = matches!(
+                proc_info.process_name.as_str(),
+                "zsh" | "-zsh" | "bash" | "-bash" | "fish" | "sh"
+            );
+
+            let prev_agent = s.agent;
+            if live_proc_agent.is_ai_agent() {
+                s.agent = live_proc_agent;
+            } else if proc_is_shell {
+                // Returned cleanly to Zsh after exiting an agent CLI
+                s.agent = AgentKind::Shell;
+            } else {
+                let fallback = detect_agent_kind(&combined_cmd, &raw_title, &screen);
+                if fallback.is_ai_agent() {
+                    s.agent = fallback;
+                }
             }
 
             let recently_active = s.pane.is_recently_active(active_window);
@@ -577,13 +856,27 @@ impl Workspace {
             s.status = new_status;
             s.status_detail = extract_live_status_line(s.agent, new_status, &screen);
 
-            if !raw_title.trim().is_empty()
-                && raw_title.trim() != "zsh"
-                && raw_title.trim() != "bash"
-            {
-                s.title = raw_title.trim().to_string();
-            } else if s.agent.is_ai_agent() && s.title == s.project {
-                s.title = s.agent.display_name().to_string();
+            // Keep title crisp & synchronized with live agent or project
+            let clean_osc_title = raw_title.trim();
+            let osc_is_generic = clean_osc_title.is_empty()
+                || clean_osc_title.eq_ignore_ascii_case("zsh")
+                || clean_osc_title.eq_ignore_ascii_case("bash")
+                || clean_osc_title.starts_with("rendoaltar@");
+
+            if s.agent != prev_agent {
+                s.title = if s.agent.is_ai_agent() {
+                    s.agent.display_name().to_string()
+                } else {
+                    s.project.clone()
+                };
+            } else if !osc_is_generic {
+                s.title = clean_osc_title.to_string();
+            } else if s.agent.is_ai_agent() {
+                if s.title == s.project || s.title.is_empty() {
+                    s.title = s.agent.display_name().to_string();
+                }
+            } else {
+                s.title = s.project.clone();
             }
 
             snapshots.push(PaneAgentSnapshot {
@@ -598,11 +891,16 @@ impl Workspace {
         snapshots
     }
 
-    pub fn tab_display_info(&self, tab: &Tab) -> (AgentKind, String, AgentStatus) {
+    pub fn tab_display_info(&self, tab: &Tab) -> (AgentKind, String, AgentStatus, bool) {
         if let Some(s) = self.session(&tab.focused_pane) {
-            return (s.agent, s.title.clone(), s.status);
+            return (s.agent, s.title.clone(), s.status, tab.zoomed);
         }
-        (AgentKind::Shell, "Terminal".to_string(), AgentStatus::Idle)
+        (
+            AgentKind::Shell,
+            "Zsh".to_string(),
+            AgentStatus::Idle,
+            tab.zoomed,
+        )
     }
 }
 
@@ -637,6 +935,14 @@ mod tests {
         assert_eq!(rects[1].0, "p2");
         assert!((rects[0].1.w - 500.0).abs() < 1.5);
         assert!((rects[1].1.w - 500.0).abs() < 1.5);
+
+        tree.set_ratio_at(&dividers[0].path, 0.7);
+        let (resized, _) = tree.layout(Rect::new(0.0, 0.0, 1001.0, 600.0), 1.0);
+        assert!(resized[0].1.w > 650.0);
+
+        tree.equalize();
+        let (eq, _) = tree.layout(Rect::new(0.0, 0.0, 1001.0, 600.0), 1.0);
+        assert!((eq[0].1.w - 500.0).abs() < 1.5);
 
         assert!(matches!(tree.remove_leaf("p1"), RemoveResult::RemovedDescendant));
         assert_eq!(tree.pane_ids(), vec!["p2"]);

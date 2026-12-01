@@ -1,11 +1,19 @@
 use core_foundation::base::{CFRange, TCFType};
+use core_foundation::data::{CFData, CFDataRef};
 use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::color_space::CGColorSpace;
 use core_graphics::context::CGContext;
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use core_text::font::{new_from_name, CTFont, CTFontRef};
-use core_text::font_descriptor::kCTFontOrientationDefault;
+use core_text::font_descriptor::{
+    kCTFontBoldTrait, kCTFontItalicTrait, kCTFontOrientationDefault, CTFontDescriptor,
+    CTFontDescriptorRef, CTFontSymbolicTraits,
+};
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::ptr;
+
+pub const ATLAS_SIZE: usize = 2048;
 
 #[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
@@ -13,6 +21,22 @@ unsafe extern "C" {
         current_font: CTFontRef,
         string: CFStringRef,
         range: CFRange,
+    ) -> CTFontRef;
+
+    fn CTFontCreateCopyWithSymbolicTraits(
+        font: CTFontRef,
+        size: f64,
+        matrix: *const std::ffi::c_void,
+        sym_trait_value: CTFontSymbolicTraits,
+        sym_trait_mask: CTFontSymbolicTraits,
+    ) -> CTFontRef;
+
+    fn CTFontManagerCreateFontDescriptorFromData(data: CFDataRef) -> CTFontDescriptorRef;
+
+    fn CTFontCreateWithFontDescriptor(
+        descriptor: CTFontDescriptorRef,
+        size: f64,
+        matrix: *const std::ffi::c_void,
     ) -> CTFontRef;
 }
 
@@ -25,7 +49,92 @@ fn ct_font_for_string(base: &CTFont, text: &str) -> CTFont {
     }
 }
 
-pub const ATLAS_SIZE: usize = 2048;
+fn derive_font_with_trait(base: &CTFont, trait_bits: CTFontSymbolicTraits) -> Option<CTFont> {
+    unsafe {
+        let ptr = CTFontCreateCopyWithSymbolicTraits(
+            base.as_concrete_TypeRef(),
+            0.0,
+            ptr::null(),
+            trait_bits,
+            trait_bits,
+        );
+        if ptr.is_null() {
+            None
+        } else {
+            Some(CTFont::wrap_under_create_rule(ptr))
+        }
+    }
+}
+
+fn load_bundled_nerd_font(size: f64) -> Option<CTFont> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+            candidates.push(
+                contents
+                    .join("Resources")
+                    .join("Fonts")
+                    .join("SymbolsNerdFontMono-Regular.ttf"),
+            );
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(
+            cwd.join("assets")
+                .join("fonts")
+                .join("SymbolsNerdFontMono-Regular.ttf"),
+        );
+    }
+
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(&path) {
+            let cf_data = CFData::from_buffer(&bytes);
+            unsafe {
+                let desc_ptr = CTFontManagerCreateFontDescriptorFromData(cf_data.as_concrete_TypeRef());
+                if !desc_ptr.is_null() {
+                    let desc = CTFontDescriptor::wrap_under_create_rule(desc_ptr);
+                    let font_ptr = CTFontCreateWithFontDescriptor(
+                        desc.as_concrete_TypeRef(),
+                        size,
+                        ptr::null(),
+                    );
+                    if !font_ptr.is_null() {
+                        tracing::info!("loaded bundled Nerd Font symbols from {:?}", path);
+                        return Some(CTFont::wrap_under_create_rule(font_ptr));
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: try system-installed Symbols Nerd Font if present
+    for name in &[
+        "SymbolsNerdFontMono-Regular",
+        "Symbols Nerd Font Mono",
+        "CaskaydiaCoveNFM-Regular",
+        "MesloLGS NF",
+    ] {
+        if let Ok(f) = new_from_name(name, size) {
+            return Some(f);
+        }
+    }
+    None
+}
+
+/// Checks whether a Unicode scalar belongs to Nerd Fonts / Powerline / Private Use icon ranges.
+fn is_nerd_symbol(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x23FB..=0x23FE
+            | 0x2665
+            | 0x26A1
+            | 0x2B58
+            | 0xE000..=0xF8FF
+            | 0xF0000..=0xFFFFD
+            | 0x100000..=0x10FFFD
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontFace {
@@ -69,6 +178,7 @@ pub struct CellMetrics {
 
 pub struct GlyphAtlas {
     fonts: HashMap<FontFace, CTFont>,
+    nerd_font: Option<CTFont>,
     cache: HashMap<GlyphKey, CachedGlyph>,
     pixels: Vec<u8>,
     cursor_x: usize,
@@ -80,67 +190,56 @@ pub struct GlyphAtlas {
 }
 
 impl GlyphAtlas {
-    pub fn new(scale: f32) -> Self {
+    pub fn new(scale: f32, font_family: &str, font_size: f32) -> Self {
         let scale = scale.max(1.0);
-        let term_pt = 13.5 * scale as f64;
+        let term_pt = (font_size.clamp(10.0, 22.0) * scale) as f64;
         let term_regular = load_font_chain(
-            &["Cascadia Code", "Cascadia Mono", "SFMono-Regular", "Menlo"],
-            term_pt,
-        );
-        let term_bold = load_font_chain(
             &[
-                "Cascadia Code Bold",
-                "CascadiaCode-Bold",
-                "SFMono-Bold",
-                "Menlo-Bold",
+                font_family,
                 "Cascadia Code",
+                "CascadiaCode-Regular",
+                "Cascadia Mono",
+                "SFMono-Regular",
+                "Menlo",
             ],
             term_pt,
         );
-        let term_italic = load_font_chain(
-            &[
-                "Cascadia Code Italic",
-                "CascadiaCode-Italic",
-                "Menlo-Italic",
-                "Cascadia Code",
-            ],
-            term_pt,
-        );
+        // Derive Bold & Italic from the EXACT same base family (critical for variable fonts
+        // like CascadiaCode-VariableFont_wght.ttf so cell widths match regular 1:1!)
+        let term_bold = derive_font_with_trait(&term_regular, kCTFontBoldTrait)
+            .unwrap_or_else(|| term_regular.clone());
+        let term_italic = derive_font_with_trait(&term_regular, kCTFontItalicTrait)
+            .unwrap_or_else(|| term_regular.clone());
+
+        let nerd_font = load_bundled_nerd_font(term_pt * 1.02);
+
         let ui_regular = load_font_chain(
-            &[
-                "SF Pro Text",
-                "SFNSDisplay",
-                "Helvetica Neue",
-                "Arial",
-            ],
+            &["SF Pro Text", "Helvetica Neue", "Arial"],
             12.5 * scale as f64,
         );
-        let ui_medium = load_font_chain(
-            &[
-                "SF Pro Text Medium",
-                "SFProText-Medium",
-                "HelveticaNeue-Medium",
-                "Helvetica Neue Bold",
-                "Helvetica Neue",
-            ],
-            12.5 * scale as f64,
-        );
+        let ui_medium = derive_font_with_trait(&ui_regular, kCTFontBoldTrait)
+            .unwrap_or_else(|| {
+                load_font_chain(
+                    &["SF Pro Text Medium", "HelveticaNeue-Medium", "Helvetica Neue"],
+                    12.5 * scale as f64,
+                )
+            });
         let ui_small = load_font_chain(
             &["SF Pro Text", "Helvetica Neue", "Arial"],
-            11.0 * scale as f64,
+            11.2 * scale as f64,
         );
         let ui_tiny = load_font_chain(
-            &["SF Pro Text Medium", "HelveticaNeue-Medium", "Helvetica Neue"],
+            &["SF Pro Text", "Helvetica Neue", "Arial"],
             10.5 * scale as f64,
         );
 
         let ascent = (term_regular.ascent() as f32) / scale;
         let descent = (term_regular.descent() as f32) / scale;
         let leading = (term_regular.leading() as f32) / scale;
-        let cell_h = (ascent + descent + leading + 2.5).ceil().max(16.0);
-        let cell_w = measure_char_advance(&term_regular, 'M', scale)
-            .max(7.5)
-            .ceil();
+        // Snap cell dimensions to physical Retina pixels for razor-sharp alignment
+        let cell_h = (((ascent + descent + leading + 2.0) * scale).round() / scale).max(16.0);
+        let raw_adv = measure_char_advance(&term_regular, 'M', scale).max(7.0);
+        let cell_w = ((raw_adv * scale).round() / scale).max(7.0);
 
         let mut fonts = HashMap::new();
         fonts.insert(FontFace::TermRegular, term_regular);
@@ -153,6 +252,7 @@ impl GlyphAtlas {
 
         Self {
             fonts,
+            nerd_font,
             cache: HashMap::with_capacity(1024),
             pixels: vec![0u8; ATLAS_SIZE * ATLAS_SIZE],
             cursor_x: 1,
@@ -199,6 +299,70 @@ impl GlyphAtlas {
         glyph
     }
 
+    fn resolve_glyph_font(&self, base_font: &CTFont, ch: char) -> Option<(CTFont, u16)> {
+        let mut utf16 = [0u16; 2];
+        let units = ch.encode_utf16(&mut utf16);
+        let mut glyphs = [0u16; 2];
+
+        // 1. For Nerd Font / Powerline PUA icons, prefer bundled SymbolsNerdFontMono first!
+        if is_nerd_symbol(ch) {
+            if let Some(ref nf) = self.nerd_font {
+                let ok = unsafe {
+                    nf.get_glyphs_for_characters(
+                        units.as_ptr(),
+                        glyphs.as_mut_ptr(),
+                        units.len() as isize,
+                    )
+                };
+                if ok && glyphs[0] != 0 {
+                    return Some((nf.clone(), glyphs[0]));
+                }
+            }
+        }
+
+        // 2. Try primary font
+        let ok = unsafe {
+            base_font.get_glyphs_for_characters(
+                units.as_ptr(),
+                glyphs.as_mut_ptr(),
+                units.len() as isize,
+            )
+        };
+        if ok && glyphs[0] != 0 {
+            return Some((base_font.clone(), glyphs[0]));
+        }
+
+        // 3. Try bundled Nerd Font even for non-PUA glyphs missing from base font
+        if let Some(ref nf) = self.nerd_font {
+            let ok = unsafe {
+                nf.get_glyphs_for_characters(
+                    units.as_ptr(),
+                    glyphs.as_mut_ptr(),
+                    units.len() as isize,
+                )
+            };
+            if ok && glyphs[0] != 0 {
+                return Some((nf.clone(), glyphs[0]));
+            }
+        }
+
+        // 4. CoreText automatic macOS system cascade fallback (CJK, symbols, arrows, etc.)
+        let s = ch.to_string();
+        let fallback = ct_font_for_string(base_font, &s);
+        let ok = unsafe {
+            fallback.get_glyphs_for_characters(
+                units.as_ptr(),
+                glyphs.as_mut_ptr(),
+                units.len() as isize,
+            )
+        };
+        if ok && glyphs[0] != 0 {
+            return Some((fallback, glyphs[0]));
+        }
+
+        None
+    }
+
     fn rasterize_glyph(&mut self, face: FontFace, ch: char) -> CachedGlyph {
         let base_font = self
             .fonts
@@ -206,42 +370,18 @@ impl GlyphAtlas {
             .expect("font face registered")
             .clone();
 
-        let mut utf16 = [0u16; 2];
-        let units = ch.encode_utf16(&mut utf16);
-
-        let mut glyphs = [0u16; 2];
-        let (font, glyph_id) = if unsafe {
-            base_font.get_glyphs_for_characters(units.as_ptr(), glyphs.as_mut_ptr(), units.len() as isize)
-        } && glyphs[0] != 0
-        {
-            (base_font, glyphs[0])
-        } else {
-            // CoreText automatic system fallback (symbols, arrows, CJK, emoji, box drawing)
-            let s = ch.to_string();
-            let fallback = ct_font_for_string(&base_font, &s);
-            let mut fb_glyphs = [0u16; 2];
-            let ok = unsafe {
-                fallback.get_glyphs_for_characters(
-                    units.as_ptr(),
-                    fb_glyphs.as_mut_ptr(),
-                    units.len() as isize,
-                )
+        let Some((font, glyph_id)) = self.resolve_glyph_font(&base_font, ch) else {
+            return CachedGlyph {
+                uv_x: 0.0,
+                uv_y: 0.0,
+                uv_w: 0.0,
+                uv_h: 0.0,
+                width: 0.0,
+                height: 0.0,
+                bearing_x: 0.0,
+                bearing_y: 0.0,
+                advance: self.term_metrics.cell_w,
             };
-            if ok && fb_glyphs[0] != 0 {
-                (fallback, fb_glyphs[0])
-            } else {
-                return CachedGlyph {
-                    uv_x: 0.0,
-                    uv_y: 0.0,
-                    uv_w: 0.0,
-                    uv_h: 0.0,
-                    width: 0.0,
-                    height: 0.0,
-                    bearing_x: 0.0,
-                    bearing_y: 0.0,
-                    advance: self.term_metrics.cell_w,
-                };
-            }
         };
 
         let mut advance_size = CGSize::new(0.0, 0.0);
@@ -316,7 +456,6 @@ impl GlyphAtlas {
             self.row_height = 0;
         }
         if self.cursor_y + bmp_h + 1 >= ATLAS_SIZE {
-            // Reset atlas when completely full
             self.pixels.fill(0);
             self.cache.clear();
             self.cursor_x = 1;
@@ -345,7 +484,6 @@ impl GlyphAtlas {
             width: bmp_w as f32 / self.scale,
             height: bmp_h as f32 / self.scale,
             bearing_x: min_x as f32 / self.scale,
-            // Distance from baseline to top of bitmap in logical points
             bearing_y: max_y as f32 / self.scale,
             advance: advance_pt,
         }

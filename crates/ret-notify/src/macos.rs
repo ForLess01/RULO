@@ -190,9 +190,9 @@ impl RetNotifier {
         self.bundled
     }
 
-    pub fn deliver(&self, event: &AgentNotificationEvent, play_sound: bool) {
+    pub fn deliver(&self, event: &AgentNotificationEvent, play_sound: bool, sound_volume: f32) {
         if play_sound {
-            play_sound_async(event.agent, event.transition);
+            play_sound_async(event.agent, event.transition, sound_volume);
         }
 
         if matches!(
