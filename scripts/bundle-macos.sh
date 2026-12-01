@@ -24,6 +24,10 @@ if [[ -f "${ROOT_DIR}/assets/AppIcon.icns" ]]; then
     cp "${ROOT_DIR}/assets/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"
 fi
 
+if [[ -f "${ROOT_DIR}/assets/Assets.car" ]]; then
+    cp "${ROOT_DIR}/assets/Assets.car" "${APP_DIR}/Contents/Resources/Assets.car"
+fi
+
 if compgen -G "${ROOT_DIR}/assets/sounds/*.aiff" > /dev/null; then
     cp "${ROOT_DIR}/assets/sounds/"*.aiff "${APP_DIR}/Contents/Resources/Sounds/"
 fi
