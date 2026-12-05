@@ -18,7 +18,7 @@ use crate::platform::{
     activate_app, begin_window_drag, configure_macos_window, format_paths_for_paste,
     is_app_frontmost, read_clipboard_payload, save_clipboard_media, ClipboardPayload,
 };
-use crate::renderer::MetalRenderer;
+use crate::renderer::{DrawList, MetalRenderer};
 use crate::ui::{
     build_ui_frame, HitRegion, HitTarget, HoverPreviewView, SettingsTab, UiChromeState,
 };
@@ -29,7 +29,7 @@ use ret_agents::{
 use ret_core::{
     parse_hex_color, AppConfig, ClientRequest, DaemonClient, DaemonMessage, QuotaRingMode, Rect,
     Rgba, SessionFilter, SplitDirection, TermModifiers, TermMouseAction, TermMouseButton, Theme,
-    WorkspaceView,
+    WorkspaceView, IPC_PROTOCOL_VERSION,
 };
 use ret_notify::{
     open_macos_notification_settings, play_sound_async, NotifyCallbackEvent, RetNotifier,
@@ -86,6 +86,7 @@ struct RetApp {
     proxy: EventLoopProxy<AppEvent>,
     window: Option<Arc<Window>>,
     renderer: Option<MetalRenderer>,
+    draw_list: DrawList,
     _menu_bar: Option<NativeMenuBar>,
     client: DaemonClient,
     view: WorkspaceView,
@@ -123,6 +124,9 @@ struct RetApp {
     mouse_down_in_tui: Option<(String, TermMouseButton)>,
     last_tui_motion_cell: Option<(String, usize, usize)>,
     pending_dropped_files: Vec<PathBuf>,
+    last_hover_cell: Option<(String, usize, usize)>,
+    last_hovered_target: Option<HitTarget>,
+    protocol_warned: bool,
     path_cache: PathPreviewCache,
     active_preview: Option<ActivePathPreview>,
     toast: Option<(String, Instant)>,
@@ -156,6 +160,7 @@ impl RetApp {
             proxy,
             window: None,
             renderer: None,
+            draw_list: DrawList::new(),
             _menu_bar: None,
             client,
             view: WorkspaceView::default(),
@@ -193,6 +198,9 @@ impl RetApp {
             mouse_down_in_tui: None,
             last_tui_motion_cell: None,
             pending_dropped_files: Vec::new(),
+            last_hover_cell: None,
+            last_hovered_target: None,
+            protocol_warned: false,
             path_cache: PathPreviewCache::new(),
             active_preview: None,
             toast: None,
@@ -511,14 +519,17 @@ impl RetApp {
         Some(Rect::new(x, y, (cols * cell_w).max(cell_w), cell_h))
     }
 
-    fn update_hover_preview(&mut self) {
+    /// Updates the hovered filesystem-path preview card. Returns `true` if visual state changed.
+    fn update_hover_preview(&mut self) -> bool {
         if self.settings_open
             || self.dragging_sidebar
             || self.dragging_divider.is_some()
             || self.selecting_pane
         {
+            self.last_hover_cell = None;
+            let had = self.active_preview.is_some();
             self.active_preview = None;
-            return;
+            return had;
         }
 
         let (mx, my) = self.mouse_pos;
@@ -529,7 +540,7 @@ impl RetApp {
                 let padded = Rect::new(pop.x - 4.0, pop.y - 4.0, pop.w + 8.0, pop.h + 8.0);
                 if padded.contains(mx, my) {
                     preview.left_at = None;
-                    return;
+                    return false;
                 }
             }
         }
@@ -543,6 +554,26 @@ impl RetApp {
 
         if let Some(pane_id) = hovered_pane {
             if let Some((row, col)) = self.cell_at_point(&pane_id, mx, my) {
+                let cell_key = (pane_id.clone(), row, col);
+                // Fast path: subpixel mouse motion inside the exact same terminal cell never changes
+                // path detection results unless the pane content changed (which clears last_hover_cell).
+                if self.last_hover_cell.as_ref() == Some(&cell_key) {
+                    if let Some(ref mut preview) = self.active_preview {
+                        if point_keeps_preview_open(
+                            mx,
+                            my,
+                            preview.anchor_rect,
+                            preview.popover_rect,
+                        ) {
+                            preview.left_at = None;
+                        } else if preview.left_at.is_none() {
+                            preview.left_at = Some(Instant::now());
+                        }
+                    }
+                    return false;
+                }
+                self.last_hover_cell = Some(cell_key);
+
                 if let (Some(snap), Some(sess)) = (
                     self.view.visible_panes.get(&pane_id),
                     self.view.session(&pane_id),
@@ -562,6 +593,7 @@ impl RetApp {
                                     p.anchor_rect = anchor_rect;
                                     p.left_at = None;
                                 }
+                                return false;
                             } else {
                                 let data = self
                                     .path_cache
@@ -573,12 +605,14 @@ impl RetApp {
                                     data,
                                     left_at: None,
                                 });
+                                return true;
                             }
-                            return;
                         }
                     }
                 }
             }
+        } else {
+            self.last_hover_cell = None;
         }
 
         // Cursor is not directly on a path: keep open if inside bridge corridor, else start grace timer
@@ -589,6 +623,7 @@ impl RetApp {
                 preview.left_at = Some(Instant::now());
             }
         }
+        false
     }
 
     fn handle_daemon_message(&mut self, msg: DaemonMessage, event_loop: &ActiveEventLoop) {
@@ -597,6 +632,18 @@ impl RetApp {
                 let prev_tab_id = self.view.active_tab().map(|t| t.id.clone());
                 let prev_tab_proj = self.view.tab_project(self.view.active_tab);
 
+                if !self.protocol_warned && view.protocol_version != IPC_PROTOCOL_VERSION {
+                    self.protocol_warned = true;
+                    tracing::warn!(
+                        "ReT daemon IPC version mismatch (daemon v{}, client v{})",
+                        view.protocol_version,
+                        IPC_PROTOCOL_VERSION
+                    );
+                    self.show_toast("Daemon outdated — restart ReT daemon to apply updates");
+                }
+                if !view.visible_panes.is_empty() {
+                    self.last_hover_cell = None;
+                }
                 view.apply_delta_cache(&mut self.view.visible_panes);
                 let (_, waiting, _, _) = view.counts();
                 if waiting != self.last_waiting_badge {
@@ -1932,9 +1979,27 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     }
                 }
 
-                self.update_hover_preview();
+                let preview_changed = self.update_hover_preview();
                 self.update_cursor_icon();
-                self.request_redraw();
+
+                // Skip redundant 120Hz full GPU redraws when moving the cursor strictly inside the
+                // same terminal pane with no selection drag, hover preview change, or target change!
+                let current_target = self
+                    .hit_regions
+                    .iter()
+                    .rev()
+                    .find(|hr| hr.rect.contains(mx, my))
+                    .map(|hr| hr.target.clone());
+                let target_changed = current_target != self.last_hovered_target;
+                let steady_pane_hover = !target_changed
+                    && !preview_changed
+                    && !self.selecting_pane
+                    && matches!(current_target, Some(HitTarget::Pane(_)) | None);
+                self.last_hovered_target = current_target;
+
+                if !steady_pane_hover {
+                    self.request_redraw();
+                }
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -2196,6 +2261,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     .filter(|d| d.active)
                     .map(|d| (d.pane_id.as_str(), d.current_y - d.start_y));
                 let frame = build_ui_frame(
+                    &mut self.draw_list,
                     &self.view,
                     &self.chrome,
                     &self.config,
@@ -2239,7 +2305,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     }
                 }
 
-                renderer.render(&frame.draw_list, self.theme.window_bg);
+                renderer.render(&self.draw_list, self.theme.window_bg);
             }
             _ => {}
         }

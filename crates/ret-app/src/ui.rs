@@ -139,7 +139,6 @@ pub struct HoverPreviewView<'a> {
 }
 
 pub struct UiFrameOutput {
-    pub draw_list: DrawList,
     pub hit_regions: Vec<HitRegion>,
     pub sidebar_list_rect: Option<Rect>,
     pub action_row_rects: Option<(Rect, Rect)>,
@@ -154,6 +153,7 @@ pub struct UiFrameOutput {
 
 #[allow(clippy::too_many_arguments)]
 pub fn build_ui_frame(
+    dl: &mut DrawList,
     view: &WorkspaceView,
     chrome: &UiChromeState,
     config: &AppConfig,
@@ -173,7 +173,7 @@ pub fn build_ui_frame(
     dragging_tab: Option<(usize, f32)>,
     dragging_session: Option<(&str, f32)>,
 ) -> UiFrameOutput {
-    let mut dl = DrawList::new();
+    dl.clear();
     let mut hits: Vec<HitRegion> = Vec::with_capacity(80);
     let (mx, my) = mouse_pos;
 
@@ -341,7 +341,7 @@ pub fn build_ui_frame(
         };
         dl.folder_tab(tab_rect, 8.5, bg, border_col, 1.15, true, None);
         draw_folder_tab_content(
-            &mut dl,
+            dl,
             atlas,
             icons,
             theme,
@@ -421,7 +421,7 @@ pub fn build_ui_frame(
             None,
         );
         draw_folder_tab_content(
-            &mut dl,
+            dl,
             atlas,
             icons,
             theme,
@@ -1867,9 +1867,20 @@ pub fn build_ui_frame(
             let Some(compact) = view.visible_panes.get(pane_id) else {
                 continue;
             };
-            let snap = compact.to_snapshot();
+            let snap_rows = compact.rows;
+            let snap_cols = compact.cols;
+            if snap_rows == 0 || snap_cols == 0 || compact.cells.len() < snap_rows * snap_cols {
+                continue;
+            }
             let origin_x = prect.x + pad_x;
             let origin_y = prect.y + pad_y;
+            let default_bg_packed = ret_core::ipc::pack_rgba(theme.terminal_bg);
+
+            const FLAG_BOLD: u8 = 1 << 0;
+            const FLAG_ITALIC: u8 = 1 << 1;
+            const FLAG_UNDERLINE: u8 = 1 << 2;
+            const FLAG_WIDE: u8 = 1 << 4;
+            const FLAG_WIDE_SPACER: u8 = 1 << 5;
 
             let pane_sel = selection.and_then(|(sel_pid, a, b)| {
                 if sel_pid == pane_id {
@@ -1883,61 +1894,172 @@ pub fn build_ui_frame(
                 .map(|hp| hp.detected)
                 .filter(|d| d.pane_id == *pane_id);
 
-            // Cell backgrounds, selection highlights, hovered path underline & underlines
-            for r in 0..snap.rows {
+            // 1. Cell backgrounds & underlines — iterate CompactCell directly (zero Vec<RenderCell>
+            //    unpack allocation) and horizontally run-merge contiguous same-color cells into 1 quad!
+            for r in 0..snap_rows {
                 let cy = origin_y + r as f32 * cell_h;
-                for c in 0..snap.cols {
-                    let cell = &snap.cells[r * snap.cols + c];
-                    if cell.flags.wide_spacer {
+                let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
+
+                let mut bg_run_start = 0usize;
+                let mut bg_run_color: u32 = default_bg_packed;
+                let mut ul_run_start = 0usize;
+                let mut ul_run_color: u32 = 0;
+                let mut ul_active = false;
+
+                for (c, cell) in row_slice.iter().enumerate() {
+                    let flags = cell.3;
+                    if (flags & FLAG_WIDE_SPACER) != 0 {
+                        // Extend any open background/underline run across the trailing spacer cell
                         continue;
                     }
-                    let cx = origin_x + c as f32 * cell_w;
-                    let w = if cell.flags.wide {
-                        cell_w * 2.0
-                    } else {
-                        cell_w
-                    };
-                    if cell.bg != theme.terminal_bg {
-                        dl.rect(Rect::new(cx, cy, w, cell_h), cell.bg, Some(*prect));
-                    }
-                    if let Some(((r0, c0), (r1, c1))) = pane_sel {
-                        let in_sel = (r > r0 && r < r1)
-                            || (r == r0 && r == r1 && c >= c0 && c <= c1)
-                            || (r == r0 && r < r1 && c >= c0)
-                            || (r == r1 && r > r0 && c <= c1);
-                        if in_sel {
-                            dl.rect(Rect::new(cx, cy, w, cell_h), theme.selection_bg, Some(*prect));
-                        }
-                    }
-                    if let Some(hp) = pane_hovered_path {
-                        if r == hp.row && c >= hp.col_start && c <= hp.col_end {
+
+                    // Background run merging
+                    let bg = cell.2;
+                    if bg != bg_run_color {
+                        if bg_run_color != default_bg_packed && c > bg_run_start {
                             dl.rect(
-                                Rect::new(cx, cy, w, cell_h),
-                                theme.accent_orange.with_alpha(0.11),
-                                Some(*prect),
-                            );
-                            dl.rect(
-                                Rect::new(cx, cy + cell_h - 1.5, w, 1.5),
-                                theme.accent_orange.with_alpha(0.88),
+                                Rect::new(
+                                    origin_x + bg_run_start as f32 * cell_w,
+                                    cy,
+                                    (c - bg_run_start) as f32 * cell_w,
+                                    cell_h,
+                                ),
+                                ret_core::ipc::unpack_rgba(bg_run_color),
                                 Some(*prect),
                             );
                         }
+                        bg_run_start = c;
+                        bg_run_color = bg;
                     }
-                    if cell.flags.underline {
+
+                    // Underline run merging
+                    let has_ul = (flags & FLAG_UNDERLINE) != 0;
+                    if has_ul {
+                        let fg = cell.1;
+                        if !ul_active {
+                            ul_active = true;
+                            ul_run_start = c;
+                            ul_run_color = fg;
+                        } else if fg != ul_run_color {
+                            dl.rect(
+                                Rect::new(
+                                    origin_x + ul_run_start as f32 * cell_w,
+                                    cy + cell_h - 1.5,
+                                    (c - ul_run_start) as f32 * cell_w,
+                                    1.0,
+                                ),
+                                ret_core::ipc::unpack_rgba(ul_run_color),
+                                Some(*prect),
+                            );
+                            ul_run_start = c;
+                            ul_run_color = fg;
+                        }
+                    } else if ul_active {
                         dl.rect(
-                            Rect::new(cx, cy + cell_h - 1.5, w, 1.0),
-                            cell.fg,
+                            Rect::new(
+                                origin_x + ul_run_start as f32 * cell_w,
+                                cy + cell_h - 1.5,
+                                (c - ul_run_start) as f32 * cell_w,
+                                1.0,
+                            ),
+                            ret_core::ipc::unpack_rgba(ul_run_color),
                             Some(*prect),
                         );
+                        ul_active = false;
+                    }
+                }
+
+                // Flush trailing runs at end of row
+                if bg_run_color != default_bg_packed && snap_cols > bg_run_start {
+                    dl.rect(
+                        Rect::new(
+                            origin_x + bg_run_start as f32 * cell_w,
+                            cy,
+                            (snap_cols - bg_run_start) as f32 * cell_w,
+                            cell_h,
+                        ),
+                        ret_core::ipc::unpack_rgba(bg_run_color),
+                        Some(*prect),
+                    );
+                }
+                if ul_active && snap_cols > ul_run_start {
+                    dl.rect(
+                        Rect::new(
+                            origin_x + ul_run_start as f32 * cell_w,
+                            cy + cell_h - 1.5,
+                            (snap_cols - ul_run_start) as f32 * cell_w,
+                            1.0,
+                        ),
+                        ret_core::ipc::unpack_rgba(ul_run_color),
+                        Some(*prect),
+                    );
+                }
+
+                // Single merged selection quad per selected row
+                if let Some(((r0, c0), (r1, c1))) = pane_sel {
+                    if r >= r0 && r <= r1 {
+                        let sc = if r == r0 { c0.min(snap_cols - 1) } else { 0 };
+                        let ec = if r == r1 {
+                            c1.min(snap_cols - 1)
+                        } else {
+                            snap_cols - 1
+                        };
+                        if ec >= sc {
+                            let extra_wide =
+                                if (row_slice[ec].3 & FLAG_WIDE) != 0 && ec + 1 < snap_cols {
+                                    1
+                                } else {
+                                    0
+                                };
+                            dl.rect(
+                                Rect::new(
+                                    origin_x + sc as f32 * cell_w,
+                                    cy,
+                                    (ec - sc + 1 + extra_wide) as f32 * cell_w,
+                                    cell_h,
+                                ),
+                                theme.selection_bg,
+                                Some(*prect),
+                            );
+                        }
                     }
                 }
             }
 
+            // Single merged quad pair for hovered filesystem path highlight & underline
+            if let Some(hp) = pane_hovered_path {
+                if hp.row < snap_rows && hp.col_start < snap_cols {
+                    let cy = origin_y + hp.row as f32 * cell_h;
+                    let c0 = hp.col_start;
+                    let c1 = hp.col_end.min(snap_cols - 1);
+                    let w = (c1.saturating_sub(c0) + 1) as f32 * cell_w;
+                    let hx = origin_x + c0 as f32 * cell_w;
+                    dl.rect(
+                        Rect::new(hx, cy, w, cell_h),
+                        theme.accent_orange.with_alpha(0.11),
+                        Some(*prect),
+                    );
+                    dl.rect(
+                        Rect::new(hx, cy + cell_h - 1.5, w, 1.5),
+                        theme.accent_orange.with_alpha(0.88),
+                        Some(*prect),
+                    );
+                }
+            }
+
             // Cursor
-            if snap.cursor_visible && snap.cursor_row < snap.rows && snap.cursor_col < snap.cols {
-                let cur_x = origin_x + snap.cursor_col as f32 * cell_w;
-                let cur_y = origin_y + snap.cursor_row as f32 * cell_h;
-                if is_focused && window_focused && !chrome.search_focused && !settings_open {
+            let active_block_cursor = compact.cursor_visible
+                && is_focused
+                && window_focused
+                && !chrome.search_focused
+                && !settings_open;
+            if compact.cursor_visible
+                && compact.cursor_row < snap_rows
+                && compact.cursor_col < snap_cols
+            {
+                let cur_x = origin_x + compact.cursor_col as f32 * cell_w;
+                let cur_y = origin_y + compact.cursor_row as f32 * cell_h;
+                if active_block_cursor {
                     dl.rounded_rect(
                         Rect::new(cur_x, cur_y + 1.0, cell_w.max(2.0), cell_h - 2.0),
                         1.5,
@@ -1958,35 +2080,31 @@ pub fn build_ui_frame(
                 }
             }
 
-            // Cell glyphs
-            for r in 0..snap.rows {
+            // 2. Cell glyphs — unpack fg color ONLY for non-blank visible characters!
+            for r in 0..snap_rows {
                 let cy = origin_y + r as f32 * cell_h;
-                for c in 0..snap.cols {
-                    let cell = &snap.cells[r * snap.cols + c];
-                    if cell.flags.wide_spacer || cell.ch == ' ' {
+                let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
+                let cursor_on_row = active_block_cursor && r == compact.cursor_row;
+                for (c, cell) in row_slice.iter().enumerate() {
+                    let ch = cell.0;
+                    let flags = cell.3;
+                    if ch == ' ' || ch == '\0' || (flags & FLAG_WIDE_SPACER) != 0 {
                         continue;
                     }
                     let cx = origin_x + c as f32 * cell_w;
-                    let face = if cell.flags.bold {
+                    let face = if (flags & FLAG_BOLD) != 0 {
                         FontFace::TermBold
-                    } else if cell.flags.italic {
+                    } else if (flags & FLAG_ITALIC) != 0 {
                         FontFace::TermItalic
                     } else {
                         FontFace::TermRegular
                     };
-                    let fg = if snap.cursor_visible
-                        && is_focused
-                        && window_focused
-                        && !chrome.search_focused
-                        && !settings_open
-                        && r == snap.cursor_row
-                        && c == snap.cursor_col
-                    {
+                    let fg = if cursor_on_row && c == compact.cursor_col {
                         theme.cursor_fg
                     } else {
-                        cell.fg
+                        ret_core::ipc::unpack_rgba(cell.1)
                     };
-                    dl.cell_char(atlas, cx, cy, cell.ch, face, fg, *prect);
+                    dl.cell_char(atlas, cx, cy, ch, face, fg, *prect);
                 }
             }
 
@@ -2007,7 +2125,7 @@ pub fn build_ui_frame(
             }
 
             // Floating "Jump to bottom (click) ↓" pill (optically centered!)
-            if snap.display_offset > 0 {
+            if compact.display_offset > 0 {
                 let label = "Jump to bottom (click) ↓";
                 let lw = atlas.measure_text(FontFace::UiSmall, label);
                 let pw = lw + 24.0;
@@ -2129,7 +2247,7 @@ pub fn build_ui_frame(
     if !settings_open {
         if let Some(hp) = hover_preview {
             preview_popover_rect = Some(draw_file_preview_popover(
-                &mut dl,
+                dl,
                 &mut hits,
                 hp.data,
                 hp.anchor_rect,
@@ -2146,13 +2264,13 @@ pub fn build_ui_frame(
 
     // Subtle Floating Feedback Toast (e.g. "Copied", "Copied path", "Revealed in Finder")
     if let Some(msg) = toast {
-        draw_toast(&mut dl, main_rect, msg, theme, atlas);
+        draw_toast(dl, main_rect, msg, theme, atlas);
     }
 
     // 6. Tabbed Settings Modal Overlay
     if settings_open {
         draw_settings_modal(
-            &mut dl,
+            dl,
             &mut hits,
             config,
             settings_tab,
@@ -2165,7 +2283,6 @@ pub fn build_ui_frame(
     }
 
     UiFrameOutput {
-        draw_list: dl,
         hit_regions: hits,
         sidebar_list_rect,
         action_row_rects,

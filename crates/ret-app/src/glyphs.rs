@@ -13,7 +13,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::ptr;
 
-pub const ATLAS_SIZE: usize = 1024;
+pub const ATLAS_SIZE: usize = 2048;
+const FONT_FACE_COUNT: usize = 7;
 
 #[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
@@ -136,15 +137,16 @@ fn is_nerd_symbol(ch: char) -> bool {
     )
 }
 
+#[repr(usize)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontFace {
-    TermRegular,
-    TermBold,
-    TermItalic,
-    UiRegular,
-    UiMedium,
-    UiSmall,
-    UiTiny,
+    TermRegular = 0,
+    TermBold = 1,
+    TermItalic = 2,
+    UiRegular = 3,
+    UiMedium = 4,
+    UiSmall = 5,
+    UiTiny = 6,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -177,8 +179,11 @@ pub struct CellMetrics {
 }
 
 pub struct GlyphAtlas {
-    fonts: HashMap<FontFace, CTFont>,
+    fonts: [CTFont; FONT_FACE_COUNT],
+    cap_heights: [f32; FONT_FACE_COUNT],
     nerd_font: Option<CTFont>,
+    /// O(1) zero-hash fast-path cache for ASCII characters across all 7 font faces.
+    ascii_cache: [[Option<CachedGlyph>; 128]; FONT_FACE_COUNT],
     cache: HashMap<GlyphKey, CachedGlyph>,
     pixels: Vec<u8>,
     cursor_x: usize,
@@ -243,19 +248,31 @@ impl GlyphAtlas {
         let raw_adv = measure_char_advance(&term_regular, 'M', scale).max(7.0);
         let cell_w = ((raw_adv * scale).round() / scale).max(7.0);
 
-        let mut fonts = HashMap::new();
-        fonts.insert(FontFace::TermRegular, term_regular);
-        fonts.insert(FontFace::TermBold, term_bold);
-        fonts.insert(FontFace::TermItalic, term_italic);
-        fonts.insert(FontFace::UiRegular, ui_regular);
-        fonts.insert(FontFace::UiMedium, ui_medium);
-        fonts.insert(FontFace::UiSmall, ui_small);
-        fonts.insert(FontFace::UiTiny, ui_tiny);
+        let fonts = [
+            term_regular,
+            term_bold,
+            term_italic,
+            ui_regular,
+            ui_medium,
+            ui_small,
+            ui_tiny,
+        ];
+        let mut cap_heights = [ascent * 0.72; FONT_FACE_COUNT];
+        for (i, f) in fonts.iter().enumerate() {
+            let cap = (f.cap_height() as f32) / scale;
+            cap_heights[i] = if cap > 2.0 {
+                cap
+            } else {
+                (f.ascent() as f32 / scale) * 0.72
+            };
+        }
 
         Self {
             fonts,
+            cap_heights,
             nerd_font,
-            cache: HashMap::with_capacity(1024),
+            ascii_cache: [[None; 128]; FONT_FACE_COUNT],
+            cache: HashMap::with_capacity(512),
             pixels: vec![0u8; ATLAS_SIZE * ATLAS_SIZE],
             cursor_x: 1,
             cursor_y: 1,
@@ -293,18 +310,9 @@ impl GlyphAtlas {
         }
     }
 
+    #[inline]
     pub fn cap_height(&self, face: FontFace) -> f32 {
-        self.fonts
-            .get(&face)
-            .map(|f| {
-                let cap = (f.cap_height() as f32) / self.scale;
-                if cap > 2.0 {
-                    cap
-                } else {
-                    (f.ascent() as f32 / self.scale) * 0.72
-                }
-            })
-            .unwrap_or(self.term_metrics.ascent * 0.72)
+        self.cap_heights[face as usize]
     }
 
     pub fn measure_text(&mut self, face: FontFace, text: &str) -> f32 {
@@ -316,7 +324,20 @@ impl GlyphAtlas {
         total
     }
 
+    #[inline]
     pub fn get_or_rasterize(&mut self, face: FontFace, ch: char) -> CachedGlyph {
+        let cp = ch as u32;
+        if cp < 128 {
+            let f_idx = face as usize;
+            let c_idx = cp as usize;
+            if let Some(g) = self.ascii_cache[f_idx][c_idx] {
+                return g;
+            }
+            let glyph = self.rasterize_glyph(face, ch);
+            self.ascii_cache[f_idx][c_idx] = Some(glyph);
+            return glyph;
+        }
+
         let key = GlyphKey { face, ch };
         if let Some(&g) = self.cache.get(&key) {
             return g;
@@ -392,11 +413,7 @@ impl GlyphAtlas {
     }
 
     fn rasterize_glyph(&mut self, face: FontFace, ch: char) -> CachedGlyph {
-        let base_font = self
-            .fonts
-            .get(&face)
-            .expect("font face registered")
-            .clone();
+        let base_font = self.fonts[face as usize].clone();
 
         let Some((font, glyph_id)) = self.resolve_glyph_font(&base_font, ch) else {
             return CachedGlyph {
@@ -485,6 +502,7 @@ impl GlyphAtlas {
         }
         if self.cursor_y + bmp_h + 1 >= ATLAS_SIZE {
             self.pixels.fill(0);
+            self.ascii_cache = [[None; 128]; FONT_FACE_COUNT];
             self.cache.clear();
             self.cursor_x = 1;
             self.cursor_y = 1;

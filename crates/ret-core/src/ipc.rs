@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
+pub const IPC_PROTOCOL_VERSION: u32 = 2;
+
 pub fn pack_rgba(c: Rgba) -> u32 {
     let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u32;
     let g = (c.g.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -295,6 +297,8 @@ pub struct AgentChatGroup {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkspaceView {
+    #[serde(default)]
+    pub protocol_version: u32,
     pub sessions: Vec<SessionView>,
     pub tabs: Vec<TabView>,
     pub active_tab: usize,
@@ -602,6 +606,8 @@ impl WorkspaceView {
 pub enum ClientRequest {
     Attach {
         initial_cwd: PathBuf,
+        #[serde(default)]
+        protocol_version: u32,
     },
     SpawnTab {
         cwd: Option<PathBuf>,
@@ -793,6 +799,7 @@ mod tests {
     #[test]
     fn groups_projects_filters_tabs_and_groups_active_ai_chats_by_cli() {
         let view = WorkspaceView {
+            protocol_version: IPC_PROTOCOL_VERSION,
             sessions: vec![
                 make_session("p1", "t1", "ReT", AgentKind::Shell, AgentStatus::Idle),
                 make_session("p2", "t2", "ReT", AgentKind::Agy, AgentStatus::Working),

@@ -384,45 +384,94 @@ pub struct GlyphInstance {
     pub clip_rect: [f32; 4],
 }
 
-pub enum DrawBatch {
-    Quads(Vec<QuadInstance>),
-    Glyphs(Vec<GlyphInstance>),
-    Icons(Vec<GlyphInstance>),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawBatchKind {
+    Quads,
+    Glyphs,
+    Icons,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DrawOp {
+    pub kind: DrawBatchKind,
+    pub start: usize,
+    pub len: usize,
 }
 
 pub struct DrawList {
-    pub batches: Vec<DrawBatch>,
+    pub quads: Vec<QuadInstance>,
+    pub glyphs: Vec<GlyphInstance>,
+    pub icons: Vec<GlyphInstance>,
+    pub ops: Vec<DrawOp>,
 }
 
 impl DrawList {
     pub fn new() -> Self {
         Self {
-            batches: Vec::with_capacity(12),
+            quads: Vec::with_capacity(512),
+            glyphs: Vec::with_capacity(4096),
+            icons: Vec::with_capacity(64),
+            ops: Vec::with_capacity(24),
         }
     }
 
+    /// Resets all draw buffers while preserving their allocated capacity for zero-alloc frames.
+    pub fn clear(&mut self) {
+        self.quads.clear();
+        self.glyphs.clear();
+        self.icons.clear();
+        self.ops.clear();
+    }
+
+    #[inline]
     pub fn push_quad(&mut self, inst: QuadInstance) {
-        if let Some(DrawBatch::Quads(v)) = self.batches.last_mut() {
-            v.push(inst);
-        } else {
-            self.batches.push(DrawBatch::Quads(vec![inst]));
+        let idx = self.quads.len();
+        self.quads.push(inst);
+        if let Some(last) = self.ops.last_mut() {
+            if last.kind == DrawBatchKind::Quads && last.start + last.len == idx {
+                last.len += 1;
+                return;
+            }
         }
+        self.ops.push(DrawOp {
+            kind: DrawBatchKind::Quads,
+            start: idx,
+            len: 1,
+        });
     }
 
+    #[inline]
     pub fn push_glyph(&mut self, inst: GlyphInstance) {
-        if let Some(DrawBatch::Glyphs(v)) = self.batches.last_mut() {
-            v.push(inst);
-        } else {
-            self.batches.push(DrawBatch::Glyphs(vec![inst]));
+        let idx = self.glyphs.len();
+        self.glyphs.push(inst);
+        if let Some(last) = self.ops.last_mut() {
+            if last.kind == DrawBatchKind::Glyphs && last.start + last.len == idx {
+                last.len += 1;
+                return;
+            }
         }
+        self.ops.push(DrawOp {
+            kind: DrawBatchKind::Glyphs,
+            start: idx,
+            len: 1,
+        });
     }
 
+    #[inline]
     pub fn push_icon(&mut self, inst: GlyphInstance) {
-        if let Some(DrawBatch::Icons(v)) = self.batches.last_mut() {
-            v.push(inst);
-        } else {
-            self.batches.push(DrawBatch::Icons(vec![inst]));
+        let idx = self.icons.len();
+        self.icons.push(inst);
+        if let Some(last) = self.ops.last_mut() {
+            if last.kind == DrawBatchKind::Icons && last.start + last.len == idx {
+                last.len += 1;
+                return;
+            }
         }
+        self.ops.push(DrawOp {
+            kind: DrawBatchKind::Icons,
+            start: idx,
+            len: 1,
+        });
     }
 
     pub fn rect(&mut self, r: Rect, color: Rgba, clip: Option<Rect>) {
@@ -985,21 +1034,16 @@ impl MetalRenderer {
             return;
         };
 
-        // Pre-compute total ring buffer bytes needed for batches > 4 KB (16-byte aligned)
-        const INLINE_LIMIT: usize = 4096;
+        // Upload all Quads, Glyphs, and Icons in at most 3 contiguous memcpys into the ring buffer
         let align16 = |n: usize| (n + 15) & !15;
-        let mut ring_needed = 0usize;
-        for batch in &draw_list.batches {
-            let blen = match batch {
-                DrawBatch::Quads(q) if !q.is_empty() => std::mem::size_of_val(q.as_slice()),
-                DrawBatch::Glyphs(g) if !g.is_empty() => std::mem::size_of_val(g.as_slice()),
-                DrawBatch::Icons(i) if !i.is_empty() => std::mem::size_of_val(i.as_slice()),
-                _ => 0,
-            };
-            if blen > INLINE_LIMIT {
-                ring_needed += align16(blen);
-            }
-        }
+        let quads_bytes = std::mem::size_of_val(draw_list.quads.as_slice());
+        let glyphs_bytes = std::mem::size_of_val(draw_list.glyphs.as_slice());
+        let icons_bytes = std::mem::size_of_val(draw_list.icons.as_slice());
+
+        let quads_off = 0usize;
+        let glyphs_off = align16(quads_bytes);
+        let icons_off = glyphs_off + align16(glyphs_bytes);
+        let ring_needed = icons_off + align16(icons_bytes);
 
         let slot = self.frame_slot & 1;
         self.frame_slot = self.frame_slot.wrapping_add(1);
@@ -1015,116 +1059,89 @@ impl MetalRenderer {
             };
         }
 
-        let ring_buf = self.ring_buffers[slot].as_ref();
-        let ring_base = ring_buf.map(|b| b.contents().as_ptr() as *mut u8);
-        let mut ring_offset = 0usize;
+        if let Some(buf) = self.ring_buffers[slot].as_ref() {
+            let base = buf.contents().as_ptr() as *mut u8;
+            unsafe {
+                if quads_bytes > 0 {
+                    std::ptr::copy_nonoverlapping(
+                        draw_list.quads.as_ptr() as *const u8,
+                        base.add(quads_off),
+                        quads_bytes,
+                    );
+                }
+                if glyphs_bytes > 0 {
+                    std::ptr::copy_nonoverlapping(
+                        draw_list.glyphs.as_ptr() as *const u8,
+                        base.add(glyphs_off),
+                        glyphs_bytes,
+                    );
+                }
+                if icons_bytes > 0 {
+                    std::ptr::copy_nonoverlapping(
+                        draw_list.icons.as_ptr() as *const u8,
+                        base.add(icons_off),
+                        icons_bytes,
+                    );
+                }
+            }
 
-        let vp = ViewportUniform {
-            size: [self.logical_size.0, self.logical_size.1],
-        };
-        let vp_ptr = NonNull::from(&vp).cast::<std::ffi::c_void>();
+            let vp = ViewportUniform {
+                size: [self.logical_size.0, self.logical_size.1],
+            };
+            let vp_ptr = NonNull::from(&vp).cast::<std::ffi::c_void>();
+            unsafe {
+                encoder.setVertexBytes_length_atIndex(
+                    vp_ptr,
+                    std::mem::size_of::<ViewportUniform>(),
+                    0,
+                );
+            }
 
-        for batch in &draw_list.batches {
-            match batch {
-                DrawBatch::Quads(quads) if !quads.is_empty() => {
-                    let byte_len = std::mem::size_of_val(quads.as_slice());
-                    encoder.setRenderPipelineState(&self.quad_pipeline);
-                    unsafe {
-                        encoder.setVertexBytes_length_atIndex(
-                            vp_ptr,
-                            std::mem::size_of::<ViewportUniform>(),
-                            0,
-                        );
-                        if byte_len <= INLINE_LIMIT {
-                            let ptr = NonNull::new(quads.as_ptr() as *mut std::ffi::c_void)
-                                .unwrap();
-                            encoder.setVertexBytes_length_atIndex(ptr, byte_len, 1);
-                        } else if let (Some(buf), Some(base)) = (ring_buf, ring_base) {
-                            std::ptr::copy_nonoverlapping(
-                                quads.as_ptr() as *const u8,
-                                base.add(ring_offset),
-                                byte_len,
-                            );
-                            encoder.setVertexBuffer_offset_atIndex(Some(buf), ring_offset, 1);
-                            ring_offset += align16(byte_len);
-                        } else {
-                            continue;
+            let mut active_kind: Option<DrawBatchKind> = None;
+            for op in &draw_list.ops {
+                if op.len == 0 {
+                    continue;
+                }
+                if active_kind != Some(op.kind) {
+                    active_kind = Some(op.kind);
+                    match op.kind {
+                        DrawBatchKind::Quads => {
+                            encoder.setRenderPipelineState(&self.quad_pipeline);
                         }
-                        encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
-                            MTLPrimitiveType::Triangle,
-                            0,
-                            6,
-                            quads.len(),
-                        );
+                        DrawBatchKind::Glyphs => {
+                            encoder.setRenderPipelineState(&self.glyph_pipeline);
+                            unsafe {
+                                encoder.setFragmentTexture_atIndex(Some(&self.atlas_texture), 0);
+                            }
+                        }
+                        DrawBatchKind::Icons => {
+                            encoder.setRenderPipelineState(&self.icon_pipeline);
+                            unsafe {
+                                encoder.setFragmentTexture_atIndex(Some(&self.icon_texture), 0);
+                            }
+                        }
                     }
                 }
-                DrawBatch::Glyphs(glyphs) if !glyphs.is_empty() => {
-                    let byte_len = std::mem::size_of_val(glyphs.as_slice());
-                    encoder.setRenderPipelineState(&self.glyph_pipeline);
-                    unsafe {
-                        encoder.setVertexBytes_length_atIndex(
-                            vp_ptr,
-                            std::mem::size_of::<ViewportUniform>(),
-                            0,
-                        );
-                        if byte_len <= INLINE_LIMIT {
-                            let ptr = NonNull::new(glyphs.as_ptr() as *mut std::ffi::c_void)
-                                .unwrap();
-                            encoder.setVertexBytes_length_atIndex(ptr, byte_len, 1);
-                        } else if let (Some(buf), Some(base)) = (ring_buf, ring_base) {
-                            std::ptr::copy_nonoverlapping(
-                                glyphs.as_ptr() as *const u8,
-                                base.add(ring_offset),
-                                byte_len,
-                            );
-                            encoder.setVertexBuffer_offset_atIndex(Some(buf), ring_offset, 1);
-                            ring_offset += align16(byte_len);
-                        } else {
-                            continue;
-                        }
-                        encoder.setFragmentTexture_atIndex(Some(&self.atlas_texture), 0);
-                        encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
-                            MTLPrimitiveType::Triangle,
-                            0,
-                            6,
-                            glyphs.len(),
-                        );
+                let byte_offset = match op.kind {
+                    DrawBatchKind::Quads => {
+                        quads_off + op.start * std::mem::size_of::<QuadInstance>()
                     }
-                }
-                DrawBatch::Icons(icons) if !icons.is_empty() => {
-                    let byte_len = std::mem::size_of_val(icons.as_slice());
-                    encoder.setRenderPipelineState(&self.icon_pipeline);
-                    unsafe {
-                        encoder.setVertexBytes_length_atIndex(
-                            vp_ptr,
-                            std::mem::size_of::<ViewportUniform>(),
-                            0,
-                        );
-                        if byte_len <= INLINE_LIMIT {
-                            let ptr = NonNull::new(icons.as_ptr() as *mut std::ffi::c_void)
-                                .unwrap();
-                            encoder.setVertexBytes_length_atIndex(ptr, byte_len, 1);
-                        } else if let (Some(buf), Some(base)) = (ring_buf, ring_base) {
-                            std::ptr::copy_nonoverlapping(
-                                icons.as_ptr() as *const u8,
-                                base.add(ring_offset),
-                                byte_len,
-                            );
-                            encoder.setVertexBuffer_offset_atIndex(Some(buf), ring_offset, 1);
-                            ring_offset += align16(byte_len);
-                        } else {
-                            continue;
-                        }
-                        encoder.setFragmentTexture_atIndex(Some(&self.icon_texture), 0);
-                        encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
-                            MTLPrimitiveType::Triangle,
-                            0,
-                            6,
-                            icons.len(),
-                        );
+                    DrawBatchKind::Glyphs => {
+                        glyphs_off + op.start * std::mem::size_of::<GlyphInstance>()
                     }
+                    DrawBatchKind::Icons => {
+                        icons_off + op.start * std::mem::size_of::<GlyphInstance>()
+                    }
+                };
+                unsafe {
+                    encoder.setVertexBuffer_offset_atIndex(Some(buf), byte_offset, 1);
+                    encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
+                        MTLPrimitiveType::Triangle,
+                        0,
+                        6,
+                        op.len,
+                    );
                 }
-                _ => {}
             }
         }
 

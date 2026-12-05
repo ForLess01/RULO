@@ -1,6 +1,7 @@
 use crate::ipc::{
     default_socket_path, default_state_dir, read_frame, write_frame, ClientRequest,
     CompactPaneSnapshot, DaemonMessage, QuotaView, SessionView, TabView, WorkspaceView,
+    IPC_PROTOCOL_VERSION,
 };
 use crate::terminal::write_pty_chunked;
 use crate::theme::Theme;
@@ -209,6 +210,7 @@ impl DaemonState {
         }
 
         WorkspaceView {
+            protocol_version: IPC_PROTOCOL_VERSION,
             sessions,
             tabs,
             active_tab: self.workspace.active_tab,
@@ -271,6 +273,32 @@ impl DaemonState {
                     fresh_snaps.insert(pid.clone(), CompactPaneSnapshot::from_snapshot(&snap));
                 }
             }
+        }
+
+        // Fast path for the common single-GUI-client case: move base_view & snapshots with ZERO cloning!
+        if self.clients.len() == 1 {
+            let client = &self.clients[0];
+            let mut view = base_view;
+            let mut sent_gens = client.last_sent_gens.lock();
+            for (pid, snap) in fresh_snaps {
+                if sent_gens.get(&pid).copied() != view.pane_gens.get(&pid).copied() {
+                    view.visible_panes.insert(pid, snap);
+                }
+            }
+            let next_gens = view.pane_gens.clone();
+            let msg = DaemonMessage::State(view);
+            let write_res = {
+                let mut stream = client.stream.lock();
+                write_frame(&mut *stream, &msg)
+            };
+            if write_res.is_err() {
+                drop(sent_gens);
+                self.clients.clear();
+                self.gui_frontmost = false;
+            } else {
+                *sent_gens = next_gens;
+            }
+            return;
         }
 
         let mut dead_ids = Vec::new();
@@ -534,7 +562,17 @@ fn handle_client_connection(
         )> = None;
 
         match req {
-            ClientRequest::Attach { initial_cwd } => {
+            ClientRequest::Attach {
+                initial_cwd,
+                protocol_version,
+            } => {
+                if protocol_version != 0 && protocol_version != IPC_PROTOCOL_VERSION {
+                    tracing::warn!(
+                        "client attached with IPC protocol v{}, daemon running v{}",
+                        protocol_version,
+                        IPC_PROTOCOL_VERSION
+                    );
+                }
                 if st.workspace.tabs.is_empty() {
                     let cwd = if initial_cwd.is_dir() {
                         initial_cwd

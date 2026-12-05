@@ -1,5 +1,6 @@
 use crate::ipc::{
     default_socket_path, default_state_dir, read_frame, write_frame, ClientRequest, DaemonMessage,
+    IPC_PROTOCOL_VERSION,
 };
 use parking_lot::Mutex;
 use std::fs::{self, OpenOptions};
@@ -73,7 +74,13 @@ impl DaemonClient {
 
         {
             let mut w = writer.lock();
-            write_frame(&mut *w, &ClientRequest::Attach { initial_cwd })
+            write_frame(
+                &mut *w,
+                &ClientRequest::Attach {
+                    initial_cwd,
+                    protocol_version: IPC_PROTOCOL_VERSION,
+                },
+            )
                 .map_err(|e| format!("failed to attach to daemon: {e}"))?;
         }
 
