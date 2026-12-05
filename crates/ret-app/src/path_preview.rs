@@ -784,6 +784,7 @@ mod tests {
             cursor_visible: false,
             display_offset: 0,
             title: String::new(),
+            term_mode: 0,
         }
     }
 

@@ -364,7 +364,11 @@ fn unescape_ghostty_text(s: &str) -> Vec<u8> {
 }
 
 /// Encodes a winit key event into standard xterm/VT bytes for the PTY.
-pub fn encode_key_for_pty(event: &KeyEvent, mods: ModifiersState) -> Option<Vec<u8>> {
+pub fn encode_key_for_pty(
+    event: &KeyEvent,
+    mods: ModifiersState,
+    app_cursor: bool,
+) -> Option<Vec<u8>> {
     if mods.super_key() {
         return None;
     }
@@ -392,12 +396,22 @@ pub fn encode_key_for_pty(event: &KeyEvent, mods: ModifiersState) -> Option<Vec<
                     }
                 }
                 NamedKey::Escape => b"\x1b",
-                NamedKey::Space => b" ",
+                NamedKey::Space => {
+                    if ctrl {
+                        b"\x00"
+                    } else {
+                        b" "
+                    }
+                }
                 NamedKey::ArrowUp => {
                     if alt {
                         b"\x1b[1;3A"
                     } else if ctrl {
                         b"\x1b[1;5A"
+                    } else if shift {
+                        b"\x1b[1;2A"
+                    } else if app_cursor {
+                        b"\x1bOA"
                     } else {
                         b"\x1b[A"
                     }
@@ -407,6 +421,10 @@ pub fn encode_key_for_pty(event: &KeyEvent, mods: ModifiersState) -> Option<Vec<
                         b"\x1b[1;3B"
                     } else if ctrl {
                         b"\x1b[1;5B"
+                    } else if shift {
+                        b"\x1b[1;2B"
+                    } else if app_cursor {
+                        b"\x1bOB"
                     } else {
                         b"\x1b[B"
                     }
@@ -416,6 +434,10 @@ pub fn encode_key_for_pty(event: &KeyEvent, mods: ModifiersState) -> Option<Vec<
                         b"\x1b[1;3C"
                     } else if ctrl {
                         b"\x1b[1;5C"
+                    } else if shift {
+                        b"\x1b[1;2C"
+                    } else if app_cursor {
+                        b"\x1bOC"
                     } else {
                         b"\x1b[C"
                     }
@@ -425,12 +447,28 @@ pub fn encode_key_for_pty(event: &KeyEvent, mods: ModifiersState) -> Option<Vec<
                         b"\x1b[1;3D"
                     } else if ctrl {
                         b"\x1b[1;5D"
+                    } else if shift {
+                        b"\x1b[1;2D"
+                    } else if app_cursor {
+                        b"\x1bOD"
                     } else {
                         b"\x1b[D"
                     }
                 }
-                NamedKey::Home => b"\x1b[H",
-                NamedKey::End => b"\x1b[F",
+                NamedKey::Home => {
+                    if app_cursor {
+                        b"\x1bOH"
+                    } else {
+                        b"\x1b[H"
+                    }
+                }
+                NamedKey::End => {
+                    if app_cursor {
+                        b"\x1bOF"
+                    } else {
+                        b"\x1b[F"
+                    }
+                }
                 NamedKey::PageUp => b"\x1b[5~",
                 NamedKey::PageDown => b"\x1b[6~",
                 NamedKey::Delete => b"\x1b[3~",
@@ -451,7 +489,14 @@ pub fn encode_key_for_pty(event: &KeyEvent, mods: ModifiersState) -> Option<Vec<
                     ']' => Some(0x1d),
                     '^' => Some(0x1e),
                     '_' => Some(0x1f),
-                    _ => None,
+                    // Fallback to physical key when macOS sends a control/layout char
+                    _ => match event_to_trigger_key(event) {
+                        Some(TriggerKey::Char(pc @ 'a'..='z')) => Some((pc as u8) - b'a' + 1),
+                        Some(TriggerKey::Char('[')) => Some(0x1b),
+                        Some(TriggerKey::Char('\\')) => Some(0x1c),
+                        Some(TriggerKey::Char(']')) => Some(0x1d),
+                        _ => None,
+                    },
                 };
                 if let Some(byte) = code {
                     return Some(vec![byte]);

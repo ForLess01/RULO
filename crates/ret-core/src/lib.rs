@@ -13,7 +13,8 @@ pub use config::{parse_hex_color, AppConfig, QuotaRingMode};
 pub use git::{GitRepoStats, GitStatsCache};
 pub use ipc::{
     AgentChatGroup, ClientRequest, CompactCell, CompactPaneSnapshot, DaemonMessage,
-    ProjectSummary, QuotaView, SessionView, TabView, WorkspaceView,
+    ProjectSummary, QuotaView, SessionView, TabView, TermModifiers, TermMouseAction,
+    TermMouseButton, WorkspaceView,
 };
 pub use process::{inspect_pty_process, LiveProcessInfo};
 pub use terminal::{CellFlags, RenderCell, TerminalPane, TerminalRenderSnapshot};

@@ -2,6 +2,7 @@ use crate::ipc::{
     default_socket_path, default_state_dir, read_frame, write_frame, ClientRequest,
     CompactPaneSnapshot, DaemonMessage, QuotaView, SessionView, TabView, WorkspaceView,
 };
+use crate::terminal::write_pty_chunked;
 use crate::theme::Theme;
 use crate::workspace::Workspace;
 use parking_lot::{Condvar, Mutex};
@@ -523,6 +524,14 @@ fn handle_client_connection(
         let mut st = state.lock();
         let mut need_broadcast = true;
         let mut direct_reply: Option<DaemonMessage> = None;
+        let mut deferred_pty_write: Option<(Arc<Mutex<Box<dyn std::io::Write + Send>>>, Vec<u8>)> =
+            None;
+        let mut deferred_submit: Option<(Arc<Mutex<Box<dyn std::io::Write + Send>>>, Vec<u8>)> =
+            None;
+        let mut deferred_named_keys: Option<(
+            Arc<Mutex<Box<dyn std::io::Write + Send>>>,
+            Vec<String>,
+        )> = None;
 
         match req {
             ClientRequest::Attach { initial_cwd } => {
@@ -657,32 +666,78 @@ fn handle_client_connection(
                     if s.pane.display_offset() > 0 {
                         s.pane.scroll_to_bottom();
                     }
-                    s.pane.write_bytes(&bytes);
+                    deferred_pty_write = Some((s.pane.writer_arc(), bytes));
                 }
                 need_broadcast = false;
             }
             ClientRequest::SendText { pane_id, text } => {
                 if let Some(s) = st.workspace.session(&pane_id) {
-                    s.pane.send_text(&text);
+                    deferred_pty_write = Some((s.pane.writer_arc(), text.into_bytes()));
+                }
+                need_broadcast = false;
+            }
+            ClientRequest::PasteText { pane_id, text } => {
+                if let Some(s) = st.workspace.session(&pane_id) {
+                    let bytes = s.pane.prepare_paste_bytes(&text);
+                    deferred_pty_write = Some((s.pane.writer_arc(), bytes));
                 }
                 need_broadcast = false;
             }
             ClientRequest::SubmitText { pane_id, text } => {
                 if let Some(s) = st.workspace.session(&pane_id) {
-                    s.pane.submit_text(&text);
+                    let bytes = s.pane.prepare_paste_bytes(&text);
+                    deferred_submit = Some((s.pane.writer_arc(), bytes));
                 }
                 need_broadcast = false;
             }
             ClientRequest::SendNamedKeys { pane_id, keys } => {
                 if let Some(s) = st.workspace.session(&pane_id) {
-                    s.pane.send_named_keys(&keys);
+                    deferred_named_keys = Some((s.pane.writer_arc(), keys));
                 }
                 need_broadcast = false;
             }
-            ClientRequest::ScrollLines { pane_id, delta } => {
+            ClientRequest::ScrollLines {
+                pane_id,
+                delta,
+                col,
+                row,
+                mods,
+            } => {
                 if let Some(s) = st.workspace.session(&pane_id) {
-                    s.pane.scroll_lines(delta);
+                    let (local_changed, pty_bytes) = s.pane.scroll_at(delta, col, row, mods);
+                    if let Some(bytes) = pty_bytes {
+                        deferred_pty_write = Some((s.pane.writer_arc(), bytes));
+                        need_broadcast = false;
+                    } else {
+                        need_broadcast = local_changed;
+                    }
+                } else {
+                    need_broadcast = false;
                 }
+            }
+            ClientRequest::MouseEvent {
+                pane_id,
+                button,
+                action,
+                col,
+                row,
+                mods,
+            } => {
+                if let Some(s) = st.workspace.session(&pane_id) {
+                    if let Some(bytes) = s.pane.prepare_mouse_event(button, action, col, row, mods)
+                    {
+                        deferred_pty_write = Some((s.pane.writer_arc(), bytes));
+                    }
+                }
+                need_broadcast = false;
+            }
+            ClientRequest::FocusChanged { pane_id, focused } => {
+                if let Some(s) = st.workspace.session(&pane_id) {
+                    if let Some(bytes) = s.pane.prepare_focus_bytes(focused) {
+                        deferred_pty_write = Some((s.pane.writer_arc(), bytes));
+                    }
+                }
+                need_broadcast = false;
             }
             ClientRequest::ScrollToBottom { pane_id } => {
                 if let Some(s) = st.workspace.session(&pane_id) {
@@ -719,6 +774,40 @@ fn handle_client_connection(
         if need_broadcast {
             st.wake_signal.clear();
             st.broadcast_state();
+        }
+        // Release DaemonState lock BEFORE performing PTY writes or keystroke sleeps
+        // so the broadcaster & monitor threads are never stalled by PTY backpressure.
+        drop(st);
+
+        if let Some((writer, bytes)) = deferred_pty_write {
+            write_pty_chunked(&writer, &bytes);
+        }
+        if let Some((writer, bytes)) = deferred_submit {
+            write_pty_chunked(&writer, &bytes);
+            thread::sleep(Duration::from_millis(35));
+            write_pty_chunked(&writer, b"\r");
+        }
+        if let Some((writer, keys)) = deferred_named_keys {
+            for key in keys {
+                let seq: &[u8] = match key.to_ascii_lowercase().as_str() {
+                    "enter" | "return" => b"\r",
+                    "up" => b"\x1b[A",
+                    "down" => b"\x1b[B",
+                    "right" => b"\x1b[C",
+                    "left" => b"\x1b[D",
+                    "esc" | "escape" => b"\x1b",
+                    "tab" => b"\t",
+                    "space" => b" ",
+                    "backspace" => b"\x7f",
+                    "ctrl+c" => b"\x03",
+                    other => {
+                        write_pty_chunked(&writer, other.as_bytes());
+                        continue;
+                    }
+                };
+                write_pty_chunked(&writer, seq);
+                thread::sleep(Duration::from_millis(20));
+            }
         }
     }
 

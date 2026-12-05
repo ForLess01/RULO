@@ -1,3 +1,4 @@
+use alacritty_terminal::term::TermMode;
 use crate::terminal::{CellFlags, RenderCell, TerminalRenderSnapshot};
 use crate::theme::Rgba;
 use crate::workspace::{NavDirection, Rect, SessionFilter, SessionGroup, SplitDirection, SplitNode};
@@ -111,6 +112,32 @@ impl CompactCell {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TermMouseButton {
+    Left,
+    Middle,
+    Right,
+    WheelUp,
+    WheelDown,
+    WheelLeft,
+    WheelRight,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TermMouseAction {
+    Press,
+    Release,
+    Move,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermModifiers {
+    pub shift: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompactPaneSnapshot {
     pub cols: usize,
@@ -122,6 +149,8 @@ pub struct CompactPaneSnapshot {
     pub cursor_visible: bool,
     pub display_offset: usize,
     pub title: String,
+    #[serde(default)]
+    pub term_mode: u32,
 }
 
 impl CompactPaneSnapshot {
@@ -135,6 +164,7 @@ impl CompactPaneSnapshot {
             cursor_visible: s.cursor_visible,
             display_offset: s.display_offset,
             title: s.title.clone(),
+            term_mode: s.term_mode,
         }
     }
 
@@ -148,7 +178,41 @@ impl CompactPaneSnapshot {
             cursor_visible: self.cursor_visible,
             display_offset: self.display_offset,
             title: self.title.clone(),
+            term_mode: self.term_mode,
         }
+    }
+
+    pub fn mode(&self) -> TermMode {
+        TermMode::from_bits_truncate(self.term_mode)
+    }
+
+    pub fn is_alt_screen(&self) -> bool {
+        self.mode().contains(TermMode::ALT_SCREEN)
+    }
+
+    pub fn mouse_reporting(&self) -> bool {
+        self.mode().intersects(TermMode::MOUSE_MODE)
+    }
+
+    pub fn mouse_drag(&self) -> bool {
+        self.mode()
+            .intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION)
+    }
+
+    pub fn mouse_motion(&self) -> bool {
+        self.mode().contains(TermMode::MOUSE_MOTION)
+    }
+
+    pub fn bracketed_paste(&self) -> bool {
+        self.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
+    pub fn app_cursor(&self) -> bool {
+        self.mode().contains(TermMode::APP_CURSOR)
+    }
+
+    pub fn focus_in_out(&self) -> bool {
+        self.mode().contains(TermMode::FOCUS_IN_OUT)
     }
 }
 
@@ -622,6 +686,29 @@ pub enum ClientRequest {
     ScrollLines {
         pane_id: String,
         delta: i32,
+        #[serde(default)]
+        col: usize,
+        #[serde(default)]
+        row: usize,
+        #[serde(default)]
+        mods: TermModifiers,
+    },
+    MouseEvent {
+        pane_id: String,
+        button: TermMouseButton,
+        action: TermMouseAction,
+        col: usize,
+        row: usize,
+        #[serde(default)]
+        mods: TermModifiers,
+    },
+    PasteText {
+        pane_id: String,
+        text: String,
+    },
+    FocusChanged {
+        pane_id: String,
+        focused: bool,
     },
     ScrollToBottom {
         pane_id: String,

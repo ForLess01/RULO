@@ -1,10 +1,11 @@
+use crate::ipc::{TermModifiers, TermMouseAction, TermMouseButton};
 use crate::process::{inspect_pty_process, LiveProcessInfo};
 use crate::theme::{Rgba, Theme};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config as TermConfig, Term};
+use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
 use alacritty_terminal::vte::ansi;
 use parking_lot::Mutex;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -43,6 +44,7 @@ pub struct TerminalRenderSnapshot {
     pub cursor_visible: bool,
     pub display_offset: usize,
     pub title: String,
+    pub term_mode: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -246,13 +248,12 @@ impl TerminalPane {
         })
     }
 
+    pub fn writer_arc(&self) -> Arc<Mutex<Box<dyn Write + Send>>> {
+        Arc::clone(&self.writer)
+    }
+
     pub fn write_bytes(&self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        let mut w = self.writer.lock();
-        let _ = w.write_all(bytes);
-        let _ = w.flush();
+        write_pty_chunked(&self.writer, bytes);
     }
 
     pub fn send_text(&self, text: &str) {
@@ -310,16 +311,94 @@ impl TerminalPane {
     }
 
     pub fn scroll_lines(&self, delta: i32) {
-        if delta == 0 {
-            return;
+        let (_, pty_bytes) = self.scroll_at(delta, 0, 0, TermModifiers::default());
+        if let Some(bytes) = pty_bytes {
+            self.write_bytes(&bytes);
         }
-        self.term.lock().scroll_display(Scroll::Delta(delta));
-        self.dirty_gen.fetch_add(1, Ordering::Release);
+    }
+
+    /// Handles a mouse-wheel / trackpad scroll at `(col, row)`.
+    ///
+    /// Returns `(local_scrollback_changed, pty_bytes_to_write)`:
+    /// - If the running TUI enabled mouse reporting (and Shift is not held), encodes SGR/X10 wheel
+    ///   sequences for the PTY (enabling scroll in OpenCode, Claude Code, vim, tmux, etc.).
+    /// - If in Alternate Screen with Alternate Scroll enabled, translates wheel to arrow keys.
+    /// - Otherwise scrolls the terminal's local scrollback history.
+    pub fn scroll_at(
+        &self,
+        delta: i32,
+        col: usize,
+        row: usize,
+        mods: TermModifiers,
+    ) -> (bool, Option<Vec<u8>>) {
+        if delta == 0 {
+            return (false, None);
+        }
+        let mut term = self.term.lock();
+        let mode = *term.mode();
+        let cols = term.grid().columns();
+        let rows = term.grid().screen_lines();
+
+        if let Some(bytes) = encode_scroll_report(mode, delta, col, row, cols, rows, mods) {
+            return (false, Some(bytes));
+        }
+
+        let prev_offset = term.grid().display_offset();
+        term.scroll_display(Scroll::Delta(delta));
+        let changed = term.grid().display_offset() != prev_offset;
+        if changed {
+            self.dirty_gen.fetch_add(1, Ordering::Release);
+        }
+        (changed, None)
+    }
+
+    /// Encodes a mouse press/release/motion event for the PTY when the TUI requested mouse reporting.
+    pub fn prepare_mouse_event(
+        &self,
+        button: TermMouseButton,
+        action: TermMouseAction,
+        col: usize,
+        row: usize,
+        mods: TermModifiers,
+    ) -> Option<Vec<u8>> {
+        let term = self.term.lock();
+        let mode = *term.mode();
+        let cols = term.grid().columns();
+        let rows = term.grid().screen_lines();
+        encode_mouse_report(mode, button, action, col, row, cols, rows, mods)
+    }
+
+    /// Prepares clipboard/dropped text for pasting into the PTY, honoring DECSET 2004 Bracketed Paste.
+    pub fn prepare_paste_bytes(&self, text: &str) -> Vec<u8> {
+        let mut term = self.term.lock();
+        if term.grid().display_offset() > 0 {
+            term.scroll_display(Scroll::Bottom);
+            self.dirty_gen.fetch_add(1, Ordering::Release);
+        }
+        let bracketed = term.mode().contains(TermMode::BRACKETED_PASTE);
+        encode_paste_bytes(text, bracketed)
+    }
+
+    /// Encodes DECSET 1004 Focus In / Focus Out escape sequences when enabled by the TUI.
+    pub fn prepare_focus_bytes(&self, focused: bool) -> Option<Vec<u8>> {
+        let term = self.term.lock();
+        if term.mode().contains(TermMode::FOCUS_IN_OUT) {
+            Some(if focused {
+                b"\x1b[I".to_vec()
+            } else {
+                b"\x1b[O".to_vec()
+            })
+        } else {
+            None
+        }
     }
 
     pub fn scroll_to_bottom(&self) {
-        self.term.lock().scroll_display(Scroll::Bottom);
-        self.dirty_gen.fetch_add(1, Ordering::Release);
+        let mut term = self.term.lock();
+        if term.grid().display_offset() > 0 {
+            term.scroll_display(Scroll::Bottom);
+            self.dirty_gen.fetch_add(1, Ordering::Release);
+        }
     }
 
     pub fn dirty_gen(&self) -> u64 {
@@ -480,6 +559,7 @@ impl TerminalPane {
 
         let cursor_row = (cursor_point.line.0.max(0) as usize).min(rows.saturating_sub(1));
         let cursor_col = cursor_point.column.0.min(cols.saturating_sub(1));
+        let term_mode = term.mode().bits();
         drop(term);
 
         TerminalRenderSnapshot {
@@ -491,6 +571,324 @@ impl TerminalPane {
             cursor_visible,
             display_offset,
             title: self.title.lock().clone(),
+            term_mode,
         }
+    }
+}
+
+/// Writes bytes to a PTY writer safely, chunking large payloads so kernel PTY buffers never stall.
+pub fn write_pty_chunked(writer: &Arc<Mutex<Box<dyn Write + Send>>>, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    const CHUNK_SIZE: usize = 2048;
+    if bytes.len() <= CHUNK_SIZE * 2 {
+        let mut w = writer.lock();
+        let _ = w.write_all(bytes);
+        let _ = w.flush();
+        return;
+    }
+    for chunk in bytes.chunks(CHUNK_SIZE) {
+        {
+            let mut w = writer.lock();
+            if w.write_all(chunk).is_err() {
+                break;
+            }
+            let _ = w.flush();
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Encodes a mouse press/release/motion event according to the active xterm/SGR/UTF-8 mouse mode.
+pub fn encode_mouse_report(
+    mode: TermMode,
+    button: TermMouseButton,
+    action: TermMouseAction,
+    col: usize,
+    row: usize,
+    cols: usize,
+    rows: usize,
+    mods: TermModifiers,
+) -> Option<Vec<u8>> {
+    if !mode.intersects(TermMode::MOUSE_MODE) {
+        return None;
+    }
+    if action == TermMouseAction::Move {
+        if button == TermMouseButton::None {
+            if !mode.contains(TermMode::MOUSE_MOTION) {
+                return None;
+            }
+        } else if !mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) {
+            return None;
+        }
+    }
+
+    let max_col = cols.max(1) - 1;
+    let max_row = rows.max(1) - 1;
+    let cx = col.min(max_col) + 1;
+    let cy = row.min(max_row) + 1;
+
+    let mut cb: u32 = match button {
+        TermMouseButton::Left => 0,
+        TermMouseButton::Middle => 1,
+        TermMouseButton::Right => 2,
+        TermMouseButton::None => 3,
+        TermMouseButton::WheelUp => 64,
+        TermMouseButton::WheelDown => 65,
+        TermMouseButton::WheelLeft => 66,
+        TermMouseButton::WheelRight => 67,
+    };
+    if mods.shift {
+        cb |= 4;
+    }
+    if mods.alt {
+        cb |= 8;
+    }
+    if mods.ctrl {
+        cb |= 16;
+    }
+    if action == TermMouseAction::Move {
+        cb |= 32;
+    }
+
+    if mode.contains(TermMode::SGR_MOUSE) {
+        let suffix = if action == TermMouseAction::Release {
+            'm'
+        } else {
+            'M'
+        };
+        return Some(format!("\x1b[<{cb};{cx};{cy}{suffix}").into_bytes());
+    }
+
+    // Legacy X10 / UTF-8 mouse protocols encode Release as button 3 (preserving modifier/motion bits).
+    if action == TermMouseAction::Release {
+        cb = (cb & !0b11) | 3;
+    }
+
+    if mode.contains(TermMode::UTF8_MOUSE) {
+        let mut out = Vec::with_capacity(10);
+        out.extend_from_slice(b"\x1b[M");
+        for v in [32 + cb, 32 + cx.min(2015) as u32, 32 + cy.min(2015) as u32] {
+            if let Some(ch) = char::from_u32(v) {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            }
+        }
+        return Some(out);
+    }
+
+    if cx <= 223 && cy <= 223 {
+        return Some(vec![
+            0x1b,
+            b'[',
+            b'M',
+            (32 + cb).min(255) as u8,
+            (32 + cx) as u8,
+            (32 + cy) as u8,
+        ]);
+    }
+    None
+}
+
+/// Encodes a vertical scroll event (`delta > 0` = scroll up, `delta < 0` = scroll down) for TUIs.
+///
+/// Returns `None` when the terminal should scroll its own local scrollback buffer instead.
+pub fn encode_scroll_report(
+    mode: TermMode,
+    delta: i32,
+    col: usize,
+    row: usize,
+    cols: usize,
+    rows: usize,
+    mods: TermModifiers,
+) -> Option<Vec<u8>> {
+    if delta == 0 {
+        return None;
+    }
+
+    // 1. TUI mouse reporting (OpenCode, Claude Code, Bubbletea, OpenTUI, vim, tmux, htop, etc.)
+    //    Shift bypasses mouse reporting so users can force native scrollback if desired.
+    if mode.intersects(TermMode::MOUSE_MODE) && !mods.shift {
+        let button = if delta > 0 {
+            TermMouseButton::WheelUp
+        } else {
+            TermMouseButton::WheelDown
+        };
+        let single = encode_mouse_report(
+            mode,
+            button,
+            TermMouseAction::Press,
+            col,
+            row,
+            cols,
+            rows,
+            mods,
+        )?;
+        let steps = delta.unsigned_abs().min(32) as usize;
+        let mut out = Vec::with_capacity(single.len() * steps);
+        for _ in 0..steps {
+            out.extend_from_slice(&single);
+        }
+        return Some(out);
+    }
+
+    // 2. Alternate screen without mouse reporting (e.g. less, man, git log) -> DECSET 1007 arrow keys
+    if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
+        let seq: &[u8] = if delta > 0 {
+            if mode.contains(TermMode::APP_CURSOR) {
+                b"\x1bOA"
+            } else {
+                b"\x1b[A"
+            }
+        } else if mode.contains(TermMode::APP_CURSOR) {
+            b"\x1bOB"
+        } else {
+            b"\x1b[B"
+        };
+        let steps = delta.unsigned_abs().min(20) as usize;
+        let mut out = Vec::with_capacity(seq.len() * steps);
+        for _ in 0..steps {
+            out.extend_from_slice(seq);
+        }
+        return Some(out);
+    }
+
+    None
+}
+
+/// Encodes pasted text for the PTY, wrapping in `\x1b[200~ ... \x1b[201~` when bracketed paste
+/// mode is enabled, normalizing newlines, and stripping embedded paste-end escape sequences.
+pub fn encode_paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+    if bracketed {
+        let sanitized = normalized.replace("\x1b[200~", "").replace("\x1b[201~", "");
+        let mut out = Vec::with_capacity(sanitized.len() + 12);
+        out.extend_from_slice(b"\x1b[200~");
+        out.extend_from_slice(sanitized.as_bytes());
+        out.extend_from_slice(b"\x1b[201~");
+        out
+    } else {
+        normalized.into_bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_sgr_mouse_scroll_up_and_down_for_tuis() {
+        let mode = TermMode::ALT_SCREEN | TermMode::MOUSE_REPORT_CLICK | TermMode::SGR_MOUSE;
+        let up = encode_scroll_report(mode, 2, 10, 5, 100, 40, TermModifiers::default())
+            .expect("should encode wheel up");
+        assert_eq!(up, b"\x1b[<64;11;6M\x1b[<64;11;6M");
+
+        let down = encode_scroll_report(mode, -1, 0, 0, 100, 40, TermModifiers::default())
+            .expect("should encode wheel down");
+        assert_eq!(down, b"\x1b[<65;1;1M");
+
+        // Shift bypasses mouse reporting so user can force native scroll
+        let shift_mods = TermModifiers {
+            shift: true,
+            ..Default::default()
+        };
+        assert!(encode_scroll_report(mode, 1, 0, 0, 100, 40, shift_mods).is_none());
+    }
+
+    #[test]
+    fn encodes_alternate_scroll_arrows_when_no_mouse_mode() {
+        let mode = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL | TermMode::APP_CURSOR;
+        let up = encode_scroll_report(mode, 3, 0, 0, 80, 24, TermModifiers::default()).unwrap();
+        assert_eq!(up, b"\x1bOA\x1bOA\x1bOA");
+
+        let normal_alt = TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL;
+        let down =
+            encode_scroll_report(normal_alt, -2, 0, 0, 80, 24, TermModifiers::default()).unwrap();
+        assert_eq!(down, b"\x1b[B\x1b[B");
+
+        // Primary screen returns None -> uses local scrollback
+        assert!(encode_scroll_report(
+            TermMode::ALTERNATE_SCROLL,
+            3,
+            0,
+            0,
+            80,
+            24,
+            TermModifiers::default()
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn encodes_sgr_and_legacy_mouse_press_release_and_drag() {
+        let sgr = TermMode::MOUSE_DRAG | TermMode::SGR_MOUSE;
+        assert_eq!(
+            encode_mouse_report(
+                sgr,
+                TermMouseButton::Left,
+                TermMouseAction::Press,
+                4,
+                9,
+                80,
+                24,
+                TermModifiers::default()
+            )
+            .unwrap(),
+            b"\x1b[<0;5;10M"
+        );
+        assert_eq!(
+            encode_mouse_report(
+                sgr,
+                TermMouseButton::Left,
+                TermMouseAction::Move,
+                5,
+                9,
+                80,
+                24,
+                TermModifiers::default()
+            )
+            .unwrap(),
+            b"\x1b[<32;6;10M"
+        );
+        assert_eq!(
+            encode_mouse_report(
+                sgr,
+                TermMouseButton::Left,
+                TermMouseAction::Release,
+                5,
+                9,
+                80,
+                24,
+                TermModifiers::default()
+            )
+            .unwrap(),
+            b"\x1b[<0;6;10m"
+        );
+        // Hover without button pressed is ignored in MOUSE_DRAG (requires MOUSE_MOTION)
+        assert!(encode_mouse_report(
+            sgr,
+            TermMouseButton::None,
+            TermMouseAction::Move,
+            5,
+            9,
+            80,
+            24,
+            TermModifiers::default()
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn encodes_bracketed_paste_and_sanitizes_escape_breakout() {
+        let raw = "line1\r\nline2\x1b[201~injected\nline3";
+        let bracketed = encode_paste_bytes(raw, true);
+        assert_eq!(bracketed, b"\x1b[200~line1\rline2injected\rline3\x1b[201~");
+
+        let plain = encode_paste_bytes("/tmp/ret-clipboard/clip.png", false);
+        assert_eq!(plain, b"/tmp/ret-clipboard/clip.png");
     }
 }

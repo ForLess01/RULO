@@ -15,8 +15,8 @@ use crate::path_preview::{
     PathPreviewCache,
 };
 use crate::platform::{
-    activate_app, begin_window_drag, configure_macos_window, is_app_frontmost,
-    pick_project_directory,
+    activate_app, begin_window_drag, configure_macos_window, format_paths_for_paste,
+    is_app_frontmost, read_clipboard_payload, save_clipboard_media, ClipboardPayload,
 };
 use crate::renderer::MetalRenderer;
 use crate::ui::{
@@ -27,8 +27,9 @@ use ret_agents::{
     NotificationTransition, PromptPlan, PromptPlanKind,
 };
 use ret_core::{
-    parse_hex_color, resolve_project_name, AppConfig, ClientRequest, DaemonClient, DaemonMessage,
-    QuotaRingMode, Rect, Rgba, SessionFilter, SplitDirection, Theme, WorkspaceView,
+    parse_hex_color, AppConfig, ClientRequest, DaemonClient, DaemonMessage, QuotaRingMode, Rect,
+    Rgba, SessionFilter, SplitDirection, TermModifiers, TermMouseAction, TermMouseButton, Theme,
+    WorkspaceView,
 };
 use ret_notify::{
     open_macos_notification_settings, play_sound_async, NotifyCallbackEvent, RetNotifier,
@@ -40,7 +41,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
@@ -117,6 +118,11 @@ struct RetApp {
     selection: Option<(String, (usize, usize), (usize, usize))>,
     selecting_pane: bool,
     last_pane_click: Option<(Instant, String, (usize, usize), u8)>,
+    scroll_accum_y: f64,
+    scroll_accum_pane: Option<String>,
+    mouse_down_in_tui: Option<(String, TermMouseButton)>,
+    last_tui_motion_cell: Option<(String, usize, usize)>,
+    pending_dropped_files: Vec<PathBuf>,
     path_cache: PathPreviewCache,
     active_preview: Option<ActivePathPreview>,
     toast: Option<(String, Instant)>,
@@ -182,6 +188,11 @@ impl RetApp {
             selection: None,
             selecting_pane: false,
             last_pane_click: None,
+            scroll_accum_y: 0.0,
+            scroll_accum_pane: None,
+            mouse_down_in_tui: None,
+            last_tui_motion_cell: None,
+            pending_dropped_files: Vec::new(),
             path_cache: PathPreviewCache::new(),
             active_preview: None,
             toast: None,
@@ -291,6 +302,164 @@ impl RetApp {
     fn show_toast(&mut self, msg: impl Into<String>) {
         self.toast = Some((msg.into(), Instant::now() + Duration::from_millis(1450)));
         self.request_redraw();
+    }
+
+    fn term_mods(&self) -> TermModifiers {
+        TermModifiers {
+            shift: self.modifiers.shift_key(),
+            alt: self.modifiers.alt_key(),
+            ctrl: self.modifiers.control_key(),
+        }
+    }
+
+    fn pane_mouse_reporting(&self, pane_id: &str) -> bool {
+        self.view
+            .visible_panes
+            .get(pane_id)
+            .map(|s| s.mouse_reporting())
+            .unwrap_or(false)
+    }
+
+    fn pane_mouse_drag(&self, pane_id: &str) -> bool {
+        self.view
+            .visible_panes
+            .get(pane_id)
+            .map(|s| s.mouse_drag())
+            .unwrap_or(false)
+    }
+
+    fn pane_mouse_motion(&self, pane_id: &str) -> bool {
+        self.view
+            .visible_panes
+            .get(pane_id)
+            .map(|s| s.mouse_motion())
+            .unwrap_or(false)
+    }
+
+    fn focused_pane_app_cursor(&self) -> bool {
+        self.view
+            .focused_pane_id()
+            .and_then(|pid| self.view.visible_panes.get(pid))
+            .map(|s| s.app_cursor())
+            .unwrap_or(false)
+    }
+
+    fn handle_paste_clipboard(&mut self) {
+        let Some(payload) = read_clipboard_payload() else {
+            return;
+        };
+
+        if self.chrome.search_focused {
+            match payload {
+                ClipboardPayload::Text(text) => self.chrome.search_query.push_str(&text),
+                ClipboardPayload::Files(paths) => {
+                    if let Some(name) = paths.first().and_then(|p| p.file_name()) {
+                        self.chrome.search_query.push_str(&name.to_string_lossy());
+                    }
+                }
+                ClipboardPayload::Media { .. } => {}
+            }
+            return;
+        }
+
+        let Some(pid) = self.view.focused_pane_id().map(str::to_string) else {
+            return;
+        };
+        self.selection = None;
+        self.active_preview = None;
+
+        match payload {
+            ClipboardPayload::Text(text) => {
+                self.client.send(ClientRequest::PasteText {
+                    pane_id: pid,
+                    text,
+                });
+            }
+            ClipboardPayload::Files(paths) => {
+                let formatted = format_paths_for_paste(&paths);
+                self.client.send(ClientRequest::PasteText {
+                    pane_id: pid,
+                    text: formatted,
+                });
+                let label = if paths.len() == 1 {
+                    paths[0]
+                        .file_name()
+                        .map(|n| format!("Pasted {}", n.to_string_lossy()))
+                        .unwrap_or_else(|| "Pasted file".to_string())
+                } else {
+                    format!("Pasted {} files", paths.len())
+                };
+                self.show_toast(label);
+            }
+            ClipboardPayload::Media { ext, bytes } => match save_clipboard_media(ext, &bytes) {
+                Ok(path) => {
+                    let formatted = format_paths_for_paste(&[path]);
+                    self.client.send(ClientRequest::PasteText {
+                        pane_id: pid,
+                        text: formatted,
+                    });
+                    self.show_toast(if ext == "pdf" {
+                        "Pasted PDF"
+                    } else {
+                        "Pasted image"
+                    });
+                }
+                Err(err) => {
+                    tracing::warn!("failed to save clipboard media: {}", err);
+                    self.show_toast("Could not paste image");
+                }
+            },
+        }
+    }
+
+    fn handle_non_left_mouse_input(&mut self, button: TermMouseButton, pressed: bool) {
+        if self.settings_open || self.modifiers.shift_key() {
+            return;
+        }
+        let (mx, my) = self.mouse_pos;
+        if pressed {
+            let Some((pane_id, _)) = self
+                .pane_rects
+                .iter()
+                .find(|(_, r)| r.contains(mx, my))
+                .cloned()
+            else {
+                return;
+            };
+            if !self.pane_mouse_reporting(&pane_id) {
+                return;
+            }
+            if let Some((row, col)) = self.cell_at_point(&pane_id, mx, my) {
+                self.active_preview = None;
+                self.client.send(ClientRequest::FocusPane {
+                    pane_id: pane_id.clone(),
+                });
+                self.client.send(ClientRequest::MouseEvent {
+                    pane_id: pane_id.clone(),
+                    button,
+                    action: TermMouseAction::Press,
+                    col,
+                    row,
+                    mods: self.term_mods(),
+                });
+                self.mouse_down_in_tui = Some((pane_id.clone(), button));
+                self.last_tui_motion_cell = Some((pane_id, row, col));
+            }
+        } else if let Some((pid, down_btn)) = self.mouse_down_in_tui.clone() {
+            if down_btn == button {
+                self.mouse_down_in_tui = None;
+                self.last_tui_motion_cell = None;
+                let (row, col) = self.cell_at_point(&pid, mx, my).unwrap_or((0, 0));
+                self.client.send(ClientRequest::MouseEvent {
+                    pane_id: pid,
+                    button,
+                    action: TermMouseAction::Release,
+                    col,
+                    row,
+                    mods: self.term_mods(),
+                });
+            }
+        }
     }
 
     fn request_copy_active_selection(&mut self) {
@@ -425,6 +594,9 @@ impl RetApp {
     fn handle_daemon_message(&mut self, msg: DaemonMessage, event_loop: &ActiveEventLoop) {
         match msg {
             DaemonMessage::State(mut view) => {
+                let prev_tab_id = self.view.active_tab().map(|t| t.id.clone());
+                let prev_tab_proj = self.view.tab_project(self.view.active_tab);
+
                 view.apply_delta_cache(&mut self.view.visible_panes);
                 let (_, waiting, _, _) = view.counts();
                 if waiting != self.last_waiting_badge {
@@ -432,7 +604,21 @@ impl RetApp {
                     self.notifier.update_dock_badge(waiting);
                 }
                 self.view = view;
-                if let Some(ref proj) = self.chrome.selected_project {
+
+                // If the user `cd`s inside the active tab into another directory/project,
+                // follow that project automatically in the sidebar filter!
+                let cur_tab_id = self.view.active_tab().map(|t| t.id.clone());
+                let cur_tab_proj = self.view.tab_project(self.view.active_tab);
+                if cur_tab_id.is_some()
+                    && cur_tab_id == prev_tab_id
+                    && cur_tab_proj != prev_tab_proj
+                {
+                    if let Some(new_proj) = cur_tab_proj {
+                        if self.chrome.selected_project.is_some() {
+                            self.chrome.selected_project = Some(new_proj);
+                        }
+                    }
+                } else if let Some(ref proj) = self.chrome.selected_project {
                     let still_exists = (0..self.view.tabs.len())
                         .any(|i| self.view.tab_project(i).as_deref() == Some(proj.as_str()));
                     if !still_exists {
@@ -788,21 +974,18 @@ impl RetApp {
             AppShortcut::NewProject => {
                 self.settings_open = false;
                 self.chrome.search_focused = false;
-                let start_dir = self
-                    .selected_project_cwd()
-                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                let cwd = self
+                    .view
+                    .focused_session()
+                    .map(|s| s.cwd.clone())
+                    .or_else(|| self.selected_project_cwd())
                     .unwrap_or_else(initial_working_dir);
-                if let Some(chosen) = pick_project_directory(Some(&start_dir)) {
-                    let proj_name = resolve_project_name(&chosen);
-                    self.chrome.selected_project = Some(proj_name.clone());
-                    self.client.send(ClientRequest::SpawnTab {
-                        cwd: Some(chosen),
-                        agent: None,
-                        cols: 100,
-                        rows: 32,
-                    });
-                    self.show_toast(format!("Project: {proj_name}"));
-                }
+                self.client.send(ClientRequest::SpawnTab {
+                    cwd: Some(cwd),
+                    agent: None,
+                    cols: 100,
+                    rows: 32,
+                });
             }
             AppShortcut::PrevProject => {
                 self.cycle_project(-1);
@@ -865,18 +1048,7 @@ impl RetApp {
                 self.request_copy_active_selection();
             }
             AppShortcut::PasteClipboard => {
-                if let Ok(mut cb) = arboard::Clipboard::new() {
-                    if let Ok(text) = cb.get_text() {
-                        if self.chrome.search_focused {
-                            self.chrome.search_query.push_str(&text);
-                        } else if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
-                            self.client.send(ClientRequest::SendText {
-                                pane_id: pid,
-                                text,
-                            });
-                        }
-                    }
-                }
+                self.handle_paste_clipboard();
             }
             AppShortcut::ClearTerminal => {
                 if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
@@ -1272,6 +1444,29 @@ impl RetApp {
                 self.client.send(ClientRequest::FocusPane {
                     pane_id: pane_id.clone(),
                 });
+
+                // When the running TUI (OpenCode, Claude Code, vim, tmux, etc.) enabled mouse
+                // reporting and Shift is not held, forward the click directly to the PTY instead
+                // of starting a native selection highlight. Hold Shift to force native selection.
+                if self.pane_mouse_reporting(&pane_id) && !self.modifiers.shift_key() {
+                    self.selection = None;
+                    self.selecting_pane = false;
+                    if let Some((row, col)) = self.cell_at_point(&pane_id, mx, my) {
+                        self.client.send(ClientRequest::MouseEvent {
+                            pane_id: pane_id.clone(),
+                            button: TermMouseButton::Left,
+                            action: TermMouseAction::Press,
+                            col,
+                            row,
+                            mods: self.term_mods(),
+                        });
+                        self.mouse_down_in_tui = Some((pane_id.clone(), TermMouseButton::Left));
+                        self.last_tui_motion_cell = Some((pane_id, row, col));
+                    }
+                    self.request_redraw();
+                    return;
+                }
+
                 if let Some(cell) = self.cell_at_point(&pane_id, mx, my) {
                     let now = Instant::now();
                     let click_count = match self.last_pane_click.as_ref() {
@@ -1371,7 +1566,7 @@ impl RetApp {
                     SplitDirection::Vertical => CursorIcon::ColResize,
                     SplitDirection::Horizontal => CursorIcon::RowResize,
                 },
-                HitTarget::Pane(_) => {
+                HitTarget::Pane(ref pid) => {
                     let over_path = self
                         .active_preview
                         .as_ref()
@@ -1379,6 +1574,8 @@ impl RetApp {
                         .unwrap_or(false);
                     if over_path {
                         CursorIcon::Pointer
+                    } else if self.pane_mouse_reporting(pid) && !self.modifiers.shift_key() {
+                        CursorIcon::Default
                     } else {
                         CursorIcon::Text
                     }
@@ -1460,7 +1657,16 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     self.notifier.refresh_authorization_status();
                     if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
                         self.notifier.dismiss_pane(&pid);
+                        self.client.send(ClientRequest::FocusChanged {
+                            pane_id: pid,
+                            focused: true,
+                        });
                     }
+                } else if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+                    self.client.send(ClientRequest::FocusChanged {
+                        pane_id: pid,
+                        focused: false,
+                    });
                 }
                 self.request_redraw();
             }
@@ -1641,6 +1847,26 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     return;
                 }
 
+                if let Some((pid, btn)) = self.mouse_down_in_tui.clone() {
+                    if self.pane_mouse_drag(&pid) {
+                        if let Some((row, col)) = self.cell_at_point(&pid, mx, my) {
+                            let key = (pid.clone(), row, col);
+                            if self.last_tui_motion_cell.as_ref() != Some(&key) {
+                                self.last_tui_motion_cell = Some(key);
+                                self.client.send(ClientRequest::MouseEvent {
+                                    pane_id: pid,
+                                    button: btn,
+                                    action: TermMouseAction::Move,
+                                    col,
+                                    row,
+                                    mods: self.term_mods(),
+                                });
+                            }
+                        }
+                    }
+                    return;
+                }
+
                 if self.selecting_pane {
                     if let Some(pid_clone) = self.selection.as_ref().map(|(pid, _, _)| pid.clone())
                     {
@@ -1677,6 +1903,35 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     }
                 }
 
+                if !self.selecting_pane
+                    && !self.settings_open
+                    && !self.modifiers.shift_key()
+                {
+                    if let Some((pid, _)) = self
+                        .pane_rects
+                        .iter()
+                        .find(|(_, r)| r.contains(mx, my))
+                        .cloned()
+                    {
+                        if self.pane_mouse_motion(&pid) {
+                            if let Some((row, col)) = self.cell_at_point(&pid, mx, my) {
+                                let key = (pid.clone(), row, col);
+                                if self.last_tui_motion_cell.as_ref() != Some(&key) {
+                                    self.last_tui_motion_cell = Some(key);
+                                    self.client.send(ClientRequest::MouseEvent {
+                                        pane_id: pid,
+                                        button: TermMouseButton::None,
+                                        action: TermMouseAction::Move,
+                                        col,
+                                        row,
+                                        mods: self.term_mods(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+
                 self.update_hover_preview();
                 self.update_cursor_icon();
                 self.request_redraw();
@@ -1693,6 +1948,22 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 button: MouseButton::Left,
                 ..
             } => {
+                if matches!(self.mouse_down_in_tui, Some((_, TermMouseButton::Left))) {
+                    if let Some((pid, _)) = self.mouse_down_in_tui.take() {
+                        self.last_tui_motion_cell = None;
+                        let (mx, my) = self.mouse_pos;
+                        let (row, col) = self.cell_at_point(&pid, mx, my).unwrap_or((0, 0));
+                        self.client.send(ClientRequest::MouseEvent {
+                            pane_id: pid,
+                            button: TermMouseButton::Left,
+                            action: TermMouseAction::Release,
+                            col,
+                            row,
+                            mods: self.term_mods(),
+                        });
+                    }
+                }
+
                 if self.dragging_tab.is_some() || self.dragging_session.is_some() {
                     self.dragging_tab = None;
                     self.dragging_session = None;
@@ -1705,6 +1976,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     self.apply_config_and_save();
                 }
                 self.dragging_divider = None;
+
                 if self.selecting_pane {
                     self.selecting_pane = false;
                     if let Some((_, a, b)) = self.selection {
@@ -1718,33 +1990,124 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 }
                 self.update_cursor_icon();
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } => {
+                self.handle_non_left_mouse_input(
+                    TermMouseButton::Right,
+                    state == ElementState::Pressed,
+                );
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Middle,
+                ..
+            } => {
+                self.handle_non_left_mouse_input(
+                    TermMouseButton::Middle,
+                    state == ElementState::Pressed,
+                );
+            }
+            WindowEvent::DroppedFile(path) => {
+                self.pending_dropped_files.push(path);
+            }
+            WindowEvent::MouseWheel { delta, phase, .. } => {
                 if self.settings_open {
                     return;
                 }
-                let lines = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => (y * 3.0).round() as i32,
-                    MouseScrollDelta::PixelDelta(pos) => (pos.y / 14.0).round() as i32,
-                };
-                if lines != 0 {
-                    let (mx, my) = self.mouse_pos;
-                    if let Some(srect) = self.sidebar_list_rect {
-                        if srect.contains(mx, my) {
+                if matches!(
+                    phase,
+                    TouchPhase::Started | TouchPhase::Ended | TouchPhase::Cancelled
+                ) {
+                    self.scroll_accum_y = 0.0;
+                }
+
+                let scale = self
+                    .window
+                    .as_ref()
+                    .map(|w| w.scale_factor())
+                    .unwrap_or(1.0)
+                    .max(1.0);
+                let cell_h = self
+                    .renderer
+                    .as_ref()
+                    .map(|r| r.atlas.term_metrics.cell_h as f64)
+                    .unwrap_or(18.0)
+                    .clamp(12.0, 26.0);
+
+                let (mx, my) = self.mouse_pos;
+                if let Some(srect) = self.sidebar_list_rect {
+                    if srect.contains(mx, my) {
+                        let px_delta = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => y as f64 * 40.0,
+                            MouseScrollDelta::PixelDelta(pos) => pos.y / scale,
+                        };
+                        if px_delta.abs() > 0.01 {
                             self.chrome.sidebar_scroll =
-                                (self.chrome.sidebar_scroll - lines as f32 * 16.0).max(0.0);
+                                (self.chrome.sidebar_scroll - px_delta as f32).max(0.0);
                             self.request_redraw();
-                            return;
+                        }
+                        return;
+                    }
+                }
+
+                let hovered_pane = self
+                    .pane_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(mx, my))
+                    .map(|(id, _)| id.clone());
+                let Some(pane_id) = hovered_pane else {
+                    return;
+                };
+
+                if self.scroll_accum_pane.as_deref() != Some(pane_id.as_str()) {
+                    self.scroll_accum_pane = Some(pane_id.clone());
+                    self.scroll_accum_y = 0.0;
+                }
+
+                let lines: i32 = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => {
+                        let scaled = (y * 3.0).round() as i32;
+                        if scaled == 0 && y.abs() > 0.01 {
+                            y.signum() as i32
+                        } else {
+                            scaled
                         }
                     }
-                    if let Some((pane_id, _)) =
-                        self.pane_rects.iter().find(|(_, r)| r.contains(mx, my))
-                    {
-                        self.active_preview = None;
-                        self.client.send(ClientRequest::ScrollLines {
-                            pane_id: pane_id.clone(),
-                            delta: lines,
-                        });
+                    MouseScrollDelta::PixelDelta(pos) => {
+                        let logical_dy = pos.y / scale;
+                        if logical_dy.abs() < 0.01 {
+                            0
+                        } else {
+                            // Reset immediately when user reverses scroll direction
+                            if (self.scroll_accum_y > 0.0 && logical_dy < 0.0)
+                                || (self.scroll_accum_y < 0.0 && logical_dy > 0.0)
+                            {
+                                self.scroll_accum_y = 0.0;
+                            }
+                            self.scroll_accum_y += logical_dy;
+                            let step_px = cell_h;
+                            let emitted = (self.scroll_accum_y / step_px).trunc() as i32;
+                            if emitted != 0 {
+                                self.scroll_accum_y -= emitted as f64 * step_px;
+                            }
+                            emitted
+                        }
                     }
+                };
+
+                if lines != 0 {
+                    self.active_preview = None;
+                    let (row, col) = self.cell_at_point(&pane_id, mx, my).unwrap_or((0, 0));
+                    self.client.send(ClientRequest::ScrollLines {
+                        pane_id,
+                        delta: lines,
+                        col,
+                        row,
+                        mods: self.term_mods(),
+                    });
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -1786,7 +2149,8 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     return;
                 }
 
-                if let Some(bytes) = encode_key_for_pty(&event, self.modifiers) {
+                let app_cursor = self.focused_pane_app_cursor();
+                if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, app_cursor) {
                     self.selection = None;
                     self.active_preview = None;
                     if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
@@ -1882,6 +2246,38 @@ impl ApplicationHandler<AppEvent> for RetApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.pending_dropped_files.is_empty() {
+            let paths = std::mem::take(&mut self.pending_dropped_files);
+            let (mx, my) = self.mouse_pos;
+            let target_pane = self
+                .pane_rects
+                .iter()
+                .find(|(_, r)| r.contains(mx, my))
+                .map(|(id, _)| id.clone())
+                .or_else(|| self.view.focused_pane_id().map(str::to_string));
+            if let Some(pid) = target_pane {
+                self.selection = None;
+                self.active_preview = None;
+                self.client.send(ClientRequest::FocusPane {
+                    pane_id: pid.clone(),
+                });
+                let formatted = format_paths_for_paste(&paths);
+                self.client.send(ClientRequest::PasteText {
+                    pane_id: pid,
+                    text: formatted,
+                });
+                let label = if paths.len() == 1 {
+                    paths[0]
+                        .file_name()
+                        .map(|n| format!("Attached {}", n.to_string_lossy()))
+                        .unwrap_or_else(|| "Attached file".to_string())
+                } else {
+                    format!("Attached {} files", paths.len())
+                };
+                self.show_toast(label);
+            }
+        }
+
         let now = Instant::now();
         let mut next_wakeup: Option<Instant> = None;
         let mut need_redraw = false;
