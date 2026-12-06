@@ -16,7 +16,8 @@ use crate::path_preview::{
 };
 use crate::platform::{
     activate_app, begin_window_drag, configure_macos_window, format_paths_for_paste,
-    is_app_frontmost, read_clipboard_payload, save_clipboard_media, ClipboardPayload,
+    is_app_frontmost, pick_project_directory, read_clipboard_payload, save_clipboard_media,
+    ClipboardPayload,
 };
 use crate::renderer::{DrawList, MetalRenderer};
 use crate::ui::{
@@ -27,9 +28,9 @@ use ret_agents::{
     NotificationTransition, PromptPlan, PromptPlanKind,
 };
 use ret_core::{
-    parse_hex_color, AppConfig, ClientRequest, DaemonClient, DaemonMessage, QuotaRingMode, Rect,
-    Rgba, SessionFilter, SplitDirection, TermModifiers, TermMouseAction, TermMouseButton, Theme,
-    WorkspaceView, IPC_PROTOCOL_VERSION,
+    parse_hex_color, resolve_project_name, AppConfig, ClientRequest, DaemonClient, DaemonMessage,
+    QuotaRingMode, Rect, Rgba, SessionFilter, SplitDirection, TermModifiers, TermMouseAction,
+    TermMouseButton, Theme, WorkspaceView, IPC_PROTOCOL_VERSION,
 };
 use ret_notify::{
     open_macos_notification_settings, play_sound_async, NotifyCallbackEvent, RetNotifier,
@@ -127,6 +128,7 @@ struct RetApp {
     last_hover_cell: Option<(String, usize, usize)>,
     last_hovered_target: Option<HitTarget>,
     protocol_warned: bool,
+    pending_new_project: Option<String>,
     hovered_url: Option<DetectedUrl>,
     path_cache: PathPreviewCache,
     active_preview: Option<ActivePathPreview>,
@@ -202,6 +204,7 @@ impl RetApp {
             last_hover_cell: None,
             last_hovered_target: None,
             protocol_warned: false,
+            pending_new_project: None,
             hovered_url: None,
             path_cache: PathPreviewCache::new(),
             active_preview: None,
@@ -700,7 +703,11 @@ impl RetApp {
                 } else if let Some(ref proj) = self.chrome.selected_project {
                     let still_exists = (0..self.view.tabs.len())
                         .any(|i| self.view.tab_project(i).as_deref() == Some(proj.as_str()));
-                    if !still_exists {
+                    if still_exists {
+                        if self.pending_new_project.as_deref() == Some(proj.as_str()) {
+                            self.pending_new_project = None;
+                        }
+                    } else if self.pending_new_project.as_deref() != Some(proj.as_str()) {
                         self.chrome.selected_project = None;
                     }
                 }
@@ -1053,18 +1060,22 @@ impl RetApp {
             AppShortcut::NewProject => {
                 self.settings_open = false;
                 self.chrome.search_focused = false;
-                let cwd = self
-                    .view
-                    .focused_session()
-                    .map(|s| s.cwd.clone())
-                    .or_else(|| self.selected_project_cwd())
+                let start_dir = self
+                    .selected_project_cwd()
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
                     .unwrap_or_else(initial_working_dir);
-                self.client.send(ClientRequest::SpawnTab {
-                    cwd: Some(cwd),
-                    agent: None,
-                    cols: 100,
-                    rows: 32,
-                });
+                if let Some(chosen) = pick_project_directory(Some(&start_dir)) {
+                    let proj_name = resolve_project_name(&chosen);
+                    self.pending_new_project = Some(proj_name.clone());
+                    self.chrome.selected_project = Some(proj_name.clone());
+                    self.client.send(ClientRequest::SpawnTab {
+                        cwd: Some(chosen),
+                        agent: None,
+                        cols: 100,
+                        rows: 32,
+                    });
+                    self.show_toast(format!("Project: {proj_name}"));
+                }
             }
             AppShortcut::PrevProject => {
                 self.cycle_project(-1);

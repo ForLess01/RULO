@@ -2,11 +2,12 @@ use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication,
-    NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSPasteboard, NSPasteboardTypeFileURL,
-    NSPasteboardTypePDF, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF, NSView,
-    NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSModalResponseOK, NSOpenPanel,
+    NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePDF, NSPasteboardTypePNG,
+    NSPasteboardTypeString, NSPasteboardTypeTIFF, NSView, NSWindow, NSWindowButton,
+    NSWindowStyleMask, NSWindowTitleVisibility,
 };
-use objc2_foundation::{NSDictionary, NSURL};
+use objc2_foundation::{NSDictionary, NSString, NSURL};
 use objc2_quartz_core::CAMetalLayer;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::hash_map::DefaultHasher;
@@ -100,6 +101,38 @@ pub fn is_app_frontmost() -> bool {
         return app.isActive();
     }
     false
+}
+
+/// Opens a native macOS folder picker (supports creating new folders) for `⌘N` New Project.
+pub fn pick_project_directory(initial_dir: Option<&Path>) -> Option<PathBuf> {
+    let mtm = MainThreadMarker::new()?;
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseFiles(false);
+    panel.setCanChooseDirectories(true);
+    panel.setAllowsMultipleSelection(false);
+    panel.setCanCreateDirectories(true);
+    panel.setTitle(Some(&NSString::from_str("Open or Create Project Folder")));
+    panel.setPrompt(Some(&NSString::from_str("Open Project")));
+
+    if let Some(dir) = initial_dir {
+        if dir.is_dir() {
+            let url = NSURL::fileURLWithPath_isDirectory(
+                &NSString::from_str(&dir.to_string_lossy()),
+                true,
+            );
+            panel.setDirectoryURL(Some(&url));
+        }
+    }
+
+    let resp = panel.runModal();
+    if resp == NSModalResponseOK {
+        let url = panel.URL()?;
+        let path_str = url.path()?.to_string();
+        if !path_str.is_empty() {
+            return Some(PathBuf::from(path_str));
+        }
+    }
+    None
 }
 
 /// Content extracted from the native macOS general pasteboard (`NSPasteboard`).
