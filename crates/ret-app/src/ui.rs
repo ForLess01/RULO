@@ -3,6 +3,7 @@ use crate::icons::{IconAtlas, IconId};
 use crate::path_preview::{DetectedPath, FilePreviewData};
 use crate::renderer::DrawList;
 use ret_agents::{format_duration, AgentKind, AgentStatus};
+use std::collections::HashSet;
 use ret_core::{
     AppConfig, QuotaRingMode, QuotaView, Rect, Rgba, SessionFilter, SplitDirection, Theme,
     WorkspaceView,
@@ -28,6 +29,7 @@ pub struct UiChromeState {
     ///   0.0 = 50/50 resting icons, -1.0 = New session expanded, +1.0 = Search expanded.
     pub action_split: f32,
     pub archived_expanded: bool,
+    pub collapsed_agent_groups: HashSet<AgentKind>,
     pub sidebar_scroll: f32,
 }
 
@@ -43,6 +45,7 @@ impl UiChromeState {
             search_focused: false,
             action_split: 0.0,
             archived_expanded: false,
+            collapsed_agent_groups: HashSet::new(),
             sidebar_scroll: 0.0,
         }
     }
@@ -77,7 +80,9 @@ pub enum HitTarget {
     FilterCycle,
     SelectProject(Option<String>),
     NewProjectBtn,
+    ToggleAgentGroup(AgentKind),
     SessionRow(String),
+    ArchiveSession(String),
     ArchivedToggle,
     Tab(usize),
     NewTabBtn,
@@ -1522,153 +1527,348 @@ pub fn build_ui_frame(
             }
         }
 
+        let work_pulse = 0.52 + 0.43 * ((anim_time_secs * 3.2).sin() * 0.5 + 0.5);
+
         for group in groups {
-            // Circular CLI parent node + curved tree connectors into rounded chat cards!
             let [br, bg_c, bb] = group.agent.brand_rgb();
             let brand_col = Rgba::new(br, bg_c, bb, 1.0);
-            let circle_r = 13.0;
-            let circle_cx = pad + 14.0;
-            let circle_cy = sy + circle_r + 1.0;
+            let is_collapsed = chrome.collapsed_agent_groups.contains(&group.agent);
 
-            if sy + 28.0 > list_rect.y && sy < list_rect.y + list_rect.h {
-                dl.rounded_rect(
-                    Rect::new(
-                        circle_cx - circle_r,
-                        circle_cy - circle_r,
-                        circle_r * 2.0,
-                        circle_r * 2.0,
-                    ),
-                    circle_r,
-                    Rgba::from_hex(0x161620),
-                    brand_col.with_alpha(0.55),
-                    1.25,
-                    Some(list_rect),
-                );
-                dl.agent_icon(
-                    icons,
-                    circle_cx,
-                    circle_cy,
-                    14.5,
-                    group.agent,
-                    0.96,
-                    Some(list_rect),
-                );
-                let count_s = group.pane_ids.len().to_string();
-                let cw = atlas.measure_text(FontFace::UiTiny, &count_s);
-                dl.text_vcentered(
-                    atlas,
-                    sidebar_w - pad - cw - 4.0,
-                    circle_cy,
-                    &count_s,
-                    FontFace::UiTiny,
-                    theme.text_dim,
-                    Some(list_rect),
-                );
-                dl.text_vcentered_truncated(
-                    atlas,
-                    circle_cx + circle_r + 9.0,
-                    circle_cy,
-                    (sidebar_w - pad - cw - 12.0 - (circle_cx + circle_r + 9.0)).max(32.0),
-                    group.agent.display_name(),
-                    FontFace::UiSmall,
-                    theme.text_secondary,
-                    Some(list_rect),
-                );
+            // Flat, quiet CLI group header aligned to the exact PROJECTS vertical grid
+            let hdr_rect = Rect::new(pad - 2.0, sy, inner_w + 4.0, 24.0);
+            let hdr_cy = hdr_rect.y + hdr_rect.h * 0.5;
+            let icon_cx = hdr_rect.x + 15.0; // pixel-aligned with PROJECTS folder icons
+            let add_btn = Rect::new(sidebar_w - pad - 18.0, hdr_cy - 9.0, 18.0, 18.0);
+            let hdr_visible =
+                hdr_rect.y + hdr_rect.h >= list_rect.y && hdr_rect.y <= list_rect.y + list_rect.h;
+            let hdr_hover =
+                !settings_open && hdr_visible && hdr_rect.contains(mx, my) && list_rect.contains(mx, my);
+            let add_hover =
+                !settings_open && hdr_visible && add_btn.contains(mx, my) && list_rect.contains(mx, my);
+
+            // Aggregate status for collapsed-group awareness
+            let mut group_has_waiting = false;
+            let mut group_has_working = false;
+            for pid in &group.pane_ids {
+                if let Some(s) = view.session(pid) {
+                    if s.status.is_waiting() {
+                        group_has_waiting = true;
+                    } else if s.status == AgentStatus::Working {
+                        group_has_working = true;
+                    }
+                }
             }
 
-            let trunk_x = circle_cx;
-            let mut prev_connector_y = circle_cy + circle_r;
-            sy += circle_r * 2.0 + 9.0;
+            if hdr_visible {
+                if hdr_hover && !add_hover {
+                    dl.rounded_rect(
+                        hdr_rect,
+                        6.0,
+                        theme.row_hover_bg.with_alpha(0.75),
+                        Rgba::new(0.0, 0.0, 0.0, 0.0),
+                        0.0,
+                        Some(list_rect),
+                    );
+                }
 
-            let card_x = trunk_x + 17.0;
-            let card_w = (sidebar_w - pad - card_x).max(88.0);
-            let connector_col = brand_col.with_alpha(0.36);
+                dl.agent_icon(
+                    icons,
+                    icon_cx,
+                    hdr_cy,
+                    13.5,
+                    group.agent,
+                    if is_collapsed && !hdr_hover { 0.72 } else { 0.94 },
+                    Some(list_rect),
+                );
 
-            for pane_id in group.pane_ids {
-                let Some(s) = view.session(&pane_id) else {
+                // Inline name + subtle count (+ collapse cue when collapsed)
+                let count_s = if is_collapsed {
+                    format!("{} ›", group.pane_ids.len())
+                } else {
+                    group.pane_ids.len().to_string()
+                };
+                let count_w = atlas.measure_text(FontFace::UiTiny, &count_s);
+                let name_x = hdr_rect.x + 28.0; // pixel-aligned with PROJECTS labels
+                let max_name_w = (add_btn.x - 10.0 - count_w - name_x).max(32.0);
+                let name_str = group.agent.display_name();
+                let name_w = atlas.measure_text(FontFace::UiSmall, name_str).min(max_name_w);
+
+                dl.text_vcentered_truncated(
+                    atlas,
+                    name_x,
+                    hdr_cy,
+                    max_name_w,
+                    name_str,
+                    FontFace::UiSmall,
+                    if hdr_hover {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    },
+                    Some(list_rect),
+                );
+
+                let count_col = if is_collapsed && group_has_waiting {
+                    theme.status_waiting
+                } else if is_collapsed && group_has_working {
+                    theme.accent_orange
+                } else {
+                    theme.text_dim
+                };
+                dl.text_vcentered(
+                    atlas,
+                    name_x + name_w + 6.0,
+                    hdr_cy + 0.5,
+                    &count_s,
+                    FontFace::UiTiny,
+                    count_col,
+                    Some(list_rect),
+                );
+
+                // Quiet ghost `+` to launch a new chat for this CLI (click: tab, Shift+click: split)
+                if add_hover {
+                    dl.rounded_rect(
+                        add_btn,
+                        4.5,
+                        theme.pill_active_bg,
+                        theme.border,
+                        1.0,
+                        Some(list_rect),
+                    );
+                }
+                if hdr_hover || add_hover {
+                    dl.glyph_centered_in(
+                        atlas,
+                        add_btn,
+                        '+',
+                        FontFace::UiSmall,
+                        if add_hover {
+                            theme.text_primary
+                        } else {
+                            theme.text_muted
+                        },
+                        Some(add_btn),
+                    );
+                } else {
+                    dl.glyph_centered_in(
+                        atlas,
+                        add_btn,
+                        '+',
+                        FontFace::UiSmall,
+                        theme.text_dim.with_alpha(0.65),
+                        Some(add_btn),
+                    );
+                }
+
+                if add_hover {
+                    let l1 = format!("New {} chat", group.agent.display_name());
+                    let l2 = "Click: new tab · Shift+Click: split".to_string();
+                    let tw = (atlas.measure_text(FontFace::UiSmall, &l1)
+                        .max(atlas.measure_text(FontFace::UiTiny, &l2))
+                        + 22.0)
+                        .clamp(165.0, 240.0);
+                    let th = 40.0;
+                    let ty = (hdr_cy - th * 0.5)
+                        .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
+                    deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
+                }
+
+                // Header toggles collapse; `+` sits on top in hit order so last-pushed wins
+                hits.push(HitRegion {
+                    rect: hdr_rect,
+                    target: HitTarget::ToggleAgentGroup(group.agent),
+                });
+                hits.push(HitRegion {
+                    rect: add_btn,
+                    target: HitTarget::QuickAgent(group.agent),
+                });
+            }
+
+            sy += 26.0;
+
+            if is_collapsed {
+                sy += 4.0;
+                continue;
+            }
+
+            // Collect valid sessions first so the hairline guide spans exact top-to-bottom bounds
+            let row_x = pad + 21.0;
+            let row_right = hdr_rect.x + hdr_rect.w;
+            let row_w = (row_right - row_x).max(96.0);
+            let row_h = 38.0;
+            let row_stride = 40.0;
+            let guide_x = icon_cx;
+
+            let valid_panes: Vec<&str> = group
+                .pane_ids
+                .iter()
+                .map(String::as_str)
+                .filter(|pid| view.session(pid).is_some())
+                .collect();
+
+            if !valid_panes.is_empty() {
+                let guide_top = sy + 4.0;
+                let guide_bottom =
+                    sy + ((valid_panes.len() - 1) as f32 * row_stride) + row_h - 4.0;
+                let guide_h = (guide_bottom - guide_top).max(1.0);
+                if guide_bottom >= list_rect.y && guide_top <= list_rect.y + list_rect.h {
+                    dl.rect(
+                        Rect::new(guide_x - 0.5, guide_top, 1.0, guide_h),
+                        Rgba::from_hex(0x23232E),
+                        Some(list_rect),
+                    );
+                }
+            }
+
+            for pane_id in valid_panes {
+                let Some(s) = view.session(pane_id) else {
                     continue;
                 };
-                let base_row = Rect::new(card_x, sy, card_w, 46.0);
-                let is_dragged_row = dragging_session.map(|(id, _)| id == s.pane_id).unwrap_or(false);
-                let row_rect = if let Some((_, dy)) = dragging_session.filter(|(id, _)| *id == s.pane_id) {
-                    Rect::new(base_row.x, base_row.y + dy.clamp(-32.0, 32.0), base_row.w, base_row.h)
-                } else {
-                    base_row
-                };
+                let base_row = Rect::new(row_x, sy, row_w, row_h);
+                let is_dragged_row = dragging_session
+                    .map(|(id, _)| id == s.pane_id)
+                    .unwrap_or(false);
+                let row_rect =
+                    if let Some((_, dy)) = dragging_session.filter(|(id, _)| *id == s.pane_id) {
+                        Rect::new(
+                            base_row.x,
+                            base_row.y + dy.clamp(-32.0, 32.0),
+                            base_row.w,
+                            base_row.h,
+                        )
+                    } else {
+                        base_row
+                    };
                 session_row_rects.push((s.pane_id.clone(), group.agent, base_row));
-                let card_cy = base_row.y + base_row.h * 0.5;
-
-                // Draw smooth curved connector from CLI circle trunk -> left center of this chat card
-                let elbow_h = (card_cy - prev_connector_y + 1.0).max(10.0);
-                let elbow_rect = Rect::new(
-                    trunk_x - 0.7,
-                    prev_connector_y,
-                    (card_x - trunk_x + 1.4).max(10.0),
-                    elbow_h,
-                );
-                if elbow_rect.y + elbow_rect.h >= list_rect.y
-                    && elbow_rect.y <= list_rect.y + list_rect.h
-                {
-                    dl.tree_elbow(elbow_rect, 11.0, 1.4, connector_col, Some(list_rect));
-                }
-                prev_connector_y = card_cy - 10.0;
 
                 if row_rect.y + row_rect.h >= list_rect.y && row_rect.y <= list_rect.y + list_rect.h
                 {
                     let is_selected = s.pane_id == focused_pane;
                     let is_hover =
                         !settings_open && row_rect.contains(mx, my) && list_rect.contains(mx, my);
+
+                    // Subtle accent tick on the separate vertical guide rail for active / live state
+                    let rail_tick_col = if is_selected {
+                        Some(brand_col.with_alpha(0.85))
+                    } else if s.status.is_waiting() {
+                        Some(theme.status_waiting.with_alpha(0.88))
+                    } else if s.status == AgentStatus::Working {
+                        Some(theme.accent_orange.with_alpha(work_pulse))
+                    } else {
+                        None
+                    };
+                    if let Some(tick_col) = rail_tick_col {
+                        let tick_h = 20.0;
+                        let tick_y = row_rect.y + (row_rect.h - tick_h) * 0.5;
+                        dl.rounded_rect(
+                            Rect::new(guide_x - 1.0, tick_y, 2.0, tick_h),
+                            1.0,
+                            tick_col,
+                            Rgba::new(0.0, 0.0, 0.0, 0.0),
+                            0.0,
+                            Some(list_rect),
+                        );
+                    }
+
+                    // Flat, borderless row at rest; crisp minimal surface on hover/selection
                     let row_bg = if is_dragged_row || is_selected {
                         theme.row_selected_bg
                     } else if is_hover {
                         theme.row_hover_bg
                     } else {
-                        Rgba::from_hex(0x14141D)
+                        Rgba::new(0.0, 0.0, 0.0, 0.0)
                     };
-                    let row_border = if is_dragged_row {
-                        theme.accent_orange
-                    } else if is_selected {
-                        brand_col.with_alpha(0.65)
-                    } else if is_hover {
-                        Rgba::from_hex(0x323244)
-                    } else {
-                        Rgba::from_hex(0x242432)
-                    };
-                    dl.rounded_rect(
-                        row_rect,
-                        10.0,
-                        row_bg,
-                        row_border,
-                        if is_dragged_row {
-                            1.6
+                    if row_bg.a > 0.0 {
+                        let (border_col, border_w) = if is_dragged_row {
+                            (theme.accent_orange.with_alpha(0.85), 1.25)
                         } else if is_selected {
-                            1.25
+                            (Rgba::from_hex(0x2E2E3B), 1.0)
                         } else {
-                            1.0
-                        },
-                        Some(list_rect),
+                            (Rgba::new(0.0, 0.0, 0.0, 0.0), 0.0)
+                        };
+                        dl.rounded_rect(
+                            row_rect,
+                            6.5,
+                            row_bg,
+                            border_col,
+                            border_w,
+                            Some(list_rect),
+                        );
+                    }
+
+                    let top_line_cy = row_rect.y + 12.5;
+                    let bot_line_cy = row_rect.y + 27.0;
+                    let text_left = row_rect.x + 8.0;
+
+                    // Line 1 right: hover reveals quick Archive/Restore icon; rest shows quiet elapsed time
+                    let archive_btn = Rect::new(
+                        row_rect.x + row_rect.w - 24.0,
+                        top_line_cy - 9.0,
+                        18.0,
+                        18.0,
                     );
+                    let show_archive_btn = is_hover && !is_dragged_row;
+                    let archive_hover = show_archive_btn && archive_btn.contains(mx, my);
 
-                    let top_line_cy = row_rect.y + 15.0;
-                    let bot_line_cy = row_rect.y + 32.0;
-
-                    let elapsed = s.elapsed_secs;
-                    let time_str = if elapsed < 1.0 {
-                        "now".to_string()
+                    let top_right_reserved = if show_archive_btn {
+                        if archive_hover {
+                            dl.rounded_rect(
+                                archive_btn,
+                                4.5,
+                                theme.pill_active_bg,
+                                theme.border,
+                                1.0,
+                                Some(list_rect),
+                            );
+                            let (l1, l2) = if chrome.archived_expanded {
+                                ("Restore chat", "Move back to active AI chats")
+                            } else {
+                                ("Archive chat", "Hide from active list (reversible)")
+                            };
+                            let tw = (atlas.measure_text(FontFace::UiSmall, l1)
+                                .max(atlas.measure_text(FontFace::UiTiny, l2))
+                                + 22.0)
+                                .clamp(165.0, 235.0);
+                            let th = 40.0;
+                            let ty = (row_rect.y + row_rect.h * 0.5 - th * 0.5)
+                                .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
+                            deferred_tooltip = Some((
+                                Rect::new(sidebar_w + 8.0, ty, tw, th),
+                                l1.to_string(),
+                                l2.to_string(),
+                            ));
+                        }
+                        dl.icon_centered(
+                            icons,
+                            archive_btn.x + archive_btn.w * 0.5,
+                            archive_btn.y + archive_btn.h * 0.5,
+                            11.5,
+                            IconId::Archive,
+                            if archive_hover { 0.96 } else { 0.58 },
+                            Some(list_rect),
+                        );
+                        28.0
                     } else {
-                        format_duration(elapsed)
+                        let elapsed = s.elapsed_secs;
+                        let time_str = if elapsed < 1.0 {
+                            "now".to_string()
+                        } else {
+                            format_duration(elapsed)
+                        };
+                        let time_w = atlas.measure_text(FontFace::UiTiny, &time_str);
+                        dl.text_vcentered(
+                            atlas,
+                            row_rect.x + row_rect.w - time_w - 8.0,
+                            top_line_cy,
+                            &time_str,
+                            FontFace::UiTiny,
+                            theme.text_dim,
+                            Some(list_rect),
+                        );
+                        time_w + 14.0
                     };
-                    let time_w = atlas.measure_text(FontFace::UiTiny, &time_str);
-                    dl.text_vcentered(
-                        atlas,
-                        row_rect.x + row_rect.w - time_w - 9.0,
-                        top_line_cy,
-                        &time_str,
-                        FontFace::UiTiny,
-                        theme.text_muted,
-                        Some(list_rect),
-                    );
 
+                    // Line 1 left: clean primary title (weight mirrors PROJECTS hierarchy)
                     let display_title = if s.title == s.project || s.title.is_empty() {
                         s.project.clone()
                     } else {
@@ -1676,33 +1876,58 @@ pub fn build_ui_frame(
                     };
                     dl.text_vcentered_truncated(
                         atlas,
-                        row_rect.x + 11.0,
+                        text_left,
                         top_line_cy,
-                        (row_rect.w - 24.0 - time_w).max(24.0),
+                        (row_rect.w - 8.0 - top_right_reserved - 6.0).max(24.0),
                         &display_title,
-                        FontFace::UiMedium,
+                        if is_selected {
+                            FontFace::UiMedium
+                        } else {
+                            FontFace::UiSmall
+                        },
                         if is_selected {
                             theme.text_primary
                         } else {
-                            theme.text_primary.with_alpha(0.92)
+                            theme.text_primary.with_alpha(0.88)
                         },
                         Some(list_rect),
                     );
 
+                    // Line 2: restrained semantic status on left + quiet git branch on right when space allows
                     let sub_color = match s.status {
-                        AgentStatus::Done => theme.status_done,
+                        AgentStatus::Done => theme.status_done.with_alpha(0.75),
                         AgentStatus::Blocked => theme.status_waiting,
                         AgentStatus::Failed | AgentStatus::RateLimited => theme.status_failed,
-                        AgentStatus::Working => theme.status_working,
-                        AgentStatus::Idle => theme.text_muted,
+                        AgentStatus::Working => theme.accent_orange.with_alpha(0.90),
+                        AgentStatus::Idle => theme.text_dim,
                     };
+                    let mut bot_right_reserved = 8.0;
+                    if let Some(ref branch) = s.git_branch {
+                        if !branch.is_empty() && row_rect.w >= 160.0 {
+                            let max_branch_w = (row_rect.w * 0.36).clamp(36.0, 78.0);
+                            let bw = atlas
+                                .measure_text(FontFace::UiTiny, branch)
+                                .min(max_branch_w);
+                            dl.text_vcentered_truncated(
+                                atlas,
+                                row_rect.x + row_rect.w - bw - 8.0,
+                                bot_line_cy,
+                                max_branch_w,
+                                branch,
+                                FontFace::UiTiny,
+                                theme.text_dim,
+                                Some(list_rect),
+                            );
+                            bot_right_reserved = bw + 16.0;
+                        }
+                    }
                     dl.text_vcentered_truncated(
                         atlas,
-                        row_rect.x + 11.0,
+                        text_left,
                         bot_line_cy,
-                        (row_rect.w - 20.0).max(24.0),
+                        (row_rect.w - 8.0 - bot_right_reserved).max(24.0),
                         &s.status_detail,
-                        FontFace::UiSmall,
+                        FontFace::UiTiny,
                         sub_color,
                         Some(list_rect),
                     );
@@ -1711,8 +1936,14 @@ pub fn build_ui_frame(
                         rect: row_rect,
                         target: HitTarget::SessionRow(s.pane_id.clone()),
                     });
+                    if show_archive_btn {
+                        hits.push(HitRegion {
+                            rect: archive_btn,
+                            target: HitTarget::ArchiveSession(s.pane_id.clone()),
+                        });
+                    }
                 }
-                sy += 53.0;
+                sy += row_stride;
             }
             sy += 8.0;
         }

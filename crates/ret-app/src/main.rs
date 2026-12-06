@@ -1322,6 +1322,11 @@ impl RetApp {
                     self.chrome.show_all_tabs = !self.chrome.show_all_tabs;
                 }
             },
+            HitTarget::ToggleAgentGroup(agent) => {
+                if !self.chrome.collapsed_agent_groups.remove(&agent) {
+                    self.chrome.collapsed_agent_groups.insert(agent);
+                }
+            }
             HitTarget::SessionRow(pane_id) => {
                 if self.modifiers.alt_key() {
                     self.client.send(ClientRequest::ArchivePane { pane_id });
@@ -1338,6 +1343,9 @@ impl RetApp {
                     self.notifier.dismiss_pane(&pane_id);
                     self.client.send(ClientRequest::FocusPane { pane_id });
                 }
+            }
+            HitTarget::ArchiveSession(pane_id) => {
+                self.client.send(ClientRequest::ArchivePane { pane_id });
             }
             HitTarget::ArchivedToggle => {
                 self.chrome.archived_expanded = !self.chrome.archived_expanded;
