@@ -50,7 +50,7 @@ fn approval_hint_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?im)(?:do you want to (?:proceed|allow|run|make this edit)|allow once|allow always|approve|yes, allow|press enter to confirm|\[\s*[yY]\s*/\s*[nN]\s*\])",
+            r"(?im)(?:\b(?:do you want to (?:proceed|allow|run|make this edit)|allow once|allow always|yes, allow|waiting for approval|approve this|approval required|press enter to confirm)\b|\[\s*[yY]\s*/\s*[nN]\s*\])",
         )
         .expect("valid regex")
     })
@@ -153,32 +153,84 @@ pub fn last_n_lines(text: &str, n: usize) -> Vec<&str> {
     }
 }
 
+fn strip_box_and_block_art(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .map(|c| {
+            if "─━═│┃┌┐└┘├┤┬┴┼╭╮╰╯▀▄█▌▐░▒▓■□▪▫".contains(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_banner_or_chrome_line(cleaned: &str) -> bool {
+    if cleaned.is_empty() {
+        return true;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if lower.contains("esc to cancel")
+        || lower.contains("esc to dismiss")
+        || lower.contains("ctrl+c to interrupt")
+        || lower.contains("? for shortcuts")
+        || lower.contains("accept-edits")
+        || lower.contains("auto-approved")
+        || lower.contains("auto mode on")
+        || lower.contains("narrator off")
+        || lower.contains("shift+tab to cycle")
+        || lower.contains("shift+tab agents")
+        || lower.contains("ctrl+p commands")
+        || lower.contains("ctrl+f fullscreen")
+        || lower.starts_with("antigravity cli")
+        || lower.starts_with("claude code")
+        || lower.starts_with("opencode")
+        || lower.starts_with("/update to install")
+        || lower.starts_with("ask anything")
+        || lower.starts_with("ask codex")
+        || lower.starts_with("resume with")
+        || lower.starts_with("agy --conversation=")
+        || lower.starts_with("claude --resume")
+    {
+        return true;
+    }
+    // Skip email / account header lines (e.g. `user@gmail.com (Google AI Pro)`)
+    if cleaned.contains('@') && !cleaned.contains(' ') {
+        return true;
+    }
+    if lower.contains("@gmail.com")
+        || lower.contains("(google ai")
+        || lower.contains("(claude ")
+        || lower.contains("(chatgpt ")
+    {
+        return true;
+    }
+    // Skip bare workspace path banner lines (`~/Developer`, `~/Developer/ret`)
+    if (cleaned.starts_with("~/") || cleaned.starts_with('/')) && !cleaned.contains(' ') {
+        return true;
+    }
+    // Skip bare model spec banner lines (`Gemini 4 Neon (High)`, `GPT-5.2 ...`)
+    if (lower.starts_with("gemini ")
+        || lower.starts_with("gpt-")
+        || lower.starts_with("claude opus")
+        || lower.starts_with("claude sonnet"))
+        && cleaned.len() <= 48
+    {
+        return true;
+    }
+    false
+}
+
 pub fn strip_prompt_footer_chrome(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for raw in text.lines() {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
+        let cleaned = strip_box_and_block_art(raw);
+        if is_banner_or_chrome_line(&cleaned) {
             continue;
         }
-        // Skip box borders and footer status bars
-        if trimmed.chars().all(|c| "─━═│┃┌┐└┘├┤┬┴┼·• ▀▄█▌▐░▒▓".contains(c)) {
-            continue;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.contains("esc to cancel")
-            || lower.contains("esc to dismiss")
-            || lower.contains("ctrl+c to interrupt")
-            || lower.contains("? for shortcuts")
-            || lower.contains("accept-edits")
-            || lower.contains("auto mode on")
-            || lower.contains("narrator off")
-            || lower.contains("shift+tab to cycle")
-            || lower.contains("ctrl+f fullscreen")
-            || lower.starts_with("antigravity cli")
-        {
-            continue;
-        }
-        out.push(trimmed.to_string());
+        out.push(cleaned);
     }
     out
 }
@@ -305,7 +357,11 @@ pub fn infer_agent_status(
 
     let working_hint = working_hint_re().is_match(&tail);
 
-    if !working_hint && (approval_hint_re().is_match(&tail) || extract_tui_numbered_menu(&tail).is_some()) {
+    let approval_surface = strip_prompt_footer_chrome(&tail).join("\n");
+    if !working_hint
+        && (approval_hint_re().is_match(&approval_surface)
+            || extract_tui_numbered_menu(&approval_surface).is_some())
+    {
         return AgentStatus::Blocked;
     }
 
@@ -333,12 +389,16 @@ pub fn infer_agent_status(
 pub fn extract_live_status_line(agent: AgentKind, status: AgentStatus, screen_text: &str) -> String {
     match status {
         AgentStatus::Done => return "Done".to_string(),
-        AgentStatus::RateLimited => return "Rate limit reached".to_string(),
-        AgentStatus::Failed => return "Failed with error".to_string(),
+        AgentStatus::RateLimited => return "Rate limited".to_string(),
+        AgentStatus::Failed => return "Failed".to_string(),
         AgentStatus::Blocked => {
-            let (preview, question) = extract_smart_preview(screen_text, NotificationTransition::Blocked, agent);
+            let (preview, question) =
+                extract_smart_preview(screen_text, NotificationTransition::Blocked, agent);
             if let Some(q) = question.or(preview) {
-                return truncate_chars(&q, 42);
+                let clean = strip_box_and_block_art(&q);
+                if !clean.is_empty() && !is_banner_or_chrome_line(&clean) {
+                    return truncate_chars(&clean, 36);
+                }
             }
             return "Waiting for approval".to_string();
         }
@@ -352,19 +412,176 @@ pub fn extract_live_status_line(agent: AgentKind, status: AgentStatus, screen_te
         AgentStatus::Working => {}
     }
 
-    // For Working: inspect recent meaningful lines for active tool/action summary
-    let lines = strip_prompt_footer_chrome(screen_text);
-    for line in lines.iter().rev().take(12) {
-        let cleaned = line.trim_start_matches(|c: char| "●•◦⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✳✻✽ ".contains(c));
-        if cleaned.len() >= 4
-            && !cleaned.starts_with('>')
-            && !cleaned.starts_with('❯')
-            && !cleaned.starts_with('›')
-        {
-            return truncate_chars(cleaned, 44);
-        }
+    // For Working: classify the most recent semantic activity cleanly across all AI CLIs
+    if let Some(label) = classify_working_activity(screen_text) {
+        return label;
     }
     "Working".to_string()
+}
+
+/// Inspects recent visible lines to identify the live AI action (`Running command`, `Reading`,
+/// `Editing`, `Searching`, `Calling tool`, `Building`, `Running tests`, `Thinking`, `Responding`).
+pub fn classify_working_activity(screen_text: &str) -> Option<String> {
+    let lines = strip_prompt_footer_chrome(screen_text);
+    for raw in lines.iter().rev().take(16) {
+        let cleaned = raw
+            .trim_start_matches(|c: char| "●•◦○▸▹▶⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✳✻✽✶· ".contains(c))
+            .trim();
+        if cleaned.len() < 3
+            || cleaned.starts_with('>')
+            || cleaned.starts_with('❯')
+            || cleaned.starts_with('›')
+        {
+            continue;
+        }
+        let lower = cleaned.to_ascii_lowercase();
+
+        // 1. Testing & Building (high-signal command categories)
+        if lower.contains("cargo test")
+            || lower.contains("running tests")
+            || lower.contains("unit test")
+            || lower.contains("pytest")
+            || lower.contains("vitest")
+            || lower.contains("jest")
+        {
+            return Some("Running tests".to_string());
+        }
+        if lower.contains("cargo build")
+            || lower.contains("cargo check")
+            || lower.contains("compiling ")
+            || lower.contains("building ")
+            || lower.contains("bundling ")
+        {
+            return Some("Building".to_string());
+        }
+
+        // 2. Running shell / terminal commands
+        if lower.contains("run_command")
+            || lower.contains("running command")
+            || lower.contains("running shell")
+            || lower.contains("running 1 shell")
+            || lower.starts_with("bash(")
+            || lower.starts_with("shell(")
+            || lower.starts_with("exec(")
+            || lower.starts_with("ran ")
+            || lower.starts_with("executing ")
+            || lower.starts_with("running ")
+            || lower.starts_with("$ ")
+        {
+            return Some("Running command".to_string());
+        }
+
+        // 3. Editing / Writing files
+        if lower.contains("edit_file")
+            || lower.contains("write_file")
+            || lower.contains("replace_file")
+            || lower.contains("apply_patch")
+            || lower.starts_with("edit(")
+            || lower.starts_with("write(")
+            || lower.starts_with("editing ")
+            || lower.starts_with("edited ")
+            || lower.starts_with("writing ")
+            || lower.starts_with("wrote ")
+            || lower.starts_with("updating ")
+            || lower.starts_with("modifying ")
+            || lower.starts_with("patching ")
+            || lower.starts_with("creating ")
+        {
+            if let Some(file) = extract_short_filename(cleaned) {
+                return Some(truncate_chars(&format!("Editing {file}"), 28));
+            }
+            return Some("Editing".to_string());
+        }
+
+        // 4. Reading / Exploring files
+        if lower.contains("read_file")
+            || lower.contains("view_file")
+            || lower.starts_with("read(")
+            || lower.starts_with("reading ")
+            || lower.starts_with("read ")
+            || lower.starts_with("explored ")
+            || lower.starts_with("exploring ")
+            || lower.starts_with("viewing ")
+            || lower.starts_with("inspecting ")
+        {
+            if let Some(file) = extract_short_filename(cleaned) {
+                return Some(truncate_chars(&format!("Reading {file}"), 28));
+            }
+            return Some("Reading".to_string());
+        }
+
+        // 5. Searching codebase or web
+        if lower.contains("search_web")
+            || lower.contains("web search")
+            || lower.contains("fetching ")
+            || lower.contains("browsing ")
+        {
+            return Some("Searching web".to_string());
+        }
+        if lower.contains("grep")
+            || lower.contains("ripgrep")
+            || lower.contains("glob(")
+            || lower.contains("find_by_name")
+            || lower.starts_with("searching ")
+            || lower.starts_with("search(")
+            || lower.starts_with("finding ")
+        {
+            return Some("Searching".to_string());
+        }
+
+        // 6. MCP / Tool calls
+        if lower.contains("mcp tool")
+            || lower.contains("mcp/")
+            || lower.starts_with("called ")
+            || lower.starts_with("calling ")
+            || lower.starts_with("using tool")
+            || lower.contains("call_mcp_tool")
+        {
+            return Some("Calling tool".to_string());
+        }
+
+        // 7. Thinking / Planning / Reasoning
+        if lower.starts_with("thought for")
+            || lower.contains("thinking")
+            || lower.contains("reasoning")
+            || lower.contains("planning")
+            || lower.contains("cogitating")
+            || lower.contains("analyzing")
+            || lower.contains("evaluating")
+        {
+            return Some("Thinking".to_string());
+        }
+    }
+
+    // Fallback: if there's active streaming prose (not banner/chrome), label as Responding
+    if lines.iter().rev().take(6).any(|l| {
+        let s = l.trim();
+        s.len() >= 12 && !s.starts_with('>') && !s.starts_with('❯')
+    }) {
+        return Some("Responding".to_string());
+    }
+    None
+}
+
+fn extract_short_filename(line: &str) -> Option<String> {
+    for tok in line.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | '`' | ',')) {
+        let t = tok.trim_end_matches(':');
+        if t.len() < 3 || t.starts_with("http") || t.contains('@') {
+            continue;
+        }
+        let base = t.rsplit('/').next().unwrap_or(t);
+        if let Some(dot) = base.rfind('.') {
+            let ext = &base[dot + 1..];
+            if !ext.is_empty()
+                && ext.len() <= 6
+                && ext.chars().all(|c| c.is_ascii_alphanumeric())
+                && base[..dot].chars().any(|c| c.is_ascii_alphanumeric())
+            {
+                return Some(base.to_string());
+            }
+        }
+    }
+    None
 }
 
 pub fn extract_smart_preview(
@@ -737,5 +954,75 @@ Do you want to run `cargo test`?
         assert_eq!(format_duration(27.0), "27s");
         assert_eq!(format_duration(180.0), "3m");
         assert_eq!(format_duration(1265.0), "21m 05s");
+    }
+
+    #[test]
+    fn agy_welcome_screen_with_auto_approved_is_idle_not_blocked_and_strips_logo() {
+        let screen = "\
+    ▄▄██▄▄    Antigravity CLI 1.5.25
+   ████████   studentralfotar@gmail.com (Google AI Pro)
+  ███    ███  Gemini 4 Neon (High)
+  ▀▀      ▀▀  ~/Developer
+────────────────────────────────────────────────────────
+> Accept-edits mode: file edits auto-approved (shift+tab to cycle)
+────────────────────────────────────────────────────────
+? for shortcuts                         accept-edits · Gemini 4 Neon · high
+";
+        let status = infer_agent_status(AgentKind::Agy, screen, false, AgentStatus::Idle);
+        assert_eq!(status, AgentStatus::Idle);
+        let detail = extract_live_status_line(AgentKind::Agy, status, screen);
+        assert_eq!(detail, "Ready");
+    }
+
+    #[test]
+    fn classifies_live_ai_working_activities_cleanly() {
+        assert_eq!(
+            extract_live_status_line(
+                AgentKind::Agy,
+                AgentStatus::Working,
+                "● Explored 1 file (crates/ret-app/src/main.rs)\nesc to cancel"
+            ),
+            "Reading main.rs"
+        );
+        assert_eq!(
+            extract_live_status_line(
+                AgentKind::Claude,
+                AgentStatus::Working,
+                "● Bash(git status)\nRunning command..."
+            ),
+            "Running command"
+        );
+        assert_eq!(
+            extract_live_status_line(
+                AgentKind::OpenCode,
+                AgentStatus::Working,
+                "● Editing crates/ret-app/src/ui.rs"
+            ),
+            "Editing ui.rs"
+        );
+        assert_eq!(
+            extract_live_status_line(
+                AgentKind::Agy,
+                AgentStatus::Working,
+                "◦ Thought for 6.7s (analyzing workspace...)"
+            ),
+            "Thinking"
+        );
+        assert_eq!(
+            extract_live_status_line(
+                AgentKind::Agy,
+                AgentStatus::Working,
+                "● Called 1 MCP tool (engram/mem_current_project)"
+            ),
+            "Calling tool"
+        );
+        assert_eq!(
+            extract_live_status_line(
+                AgentKind::Claude,
+                AgentStatus::Working,
+                "● Running cargo test --workspace"
+            ),
+            "Running tests"
+        );
     }
 }

@@ -1893,12 +1893,13 @@ pub fn build_ui_frame(
                         Some(list_rect),
                     );
 
-                    // Line 2: restrained semantic status on left + quiet git branch on right when space allows
+                    // Line 2: TUI Nerd Font / animated Braille spinner + semantic status on left,
+                    //         quiet git branch on right when space allows
                     let sub_color = match s.status {
-                        AgentStatus::Done => theme.status_done.with_alpha(0.75),
+                        AgentStatus::Done => theme.status_done.with_alpha(0.82),
                         AgentStatus::Blocked => theme.status_waiting,
                         AgentStatus::Failed | AgentStatus::RateLimited => theme.status_failed,
-                        AgentStatus::Working => theme.accent_orange.with_alpha(0.90),
+                        AgentStatus::Working => theme.accent_orange.with_alpha(0.95),
                         AgentStatus::Idle => theme.text_dim,
                     };
                     let mut bot_right_reserved = 8.0;
@@ -1921,11 +1922,41 @@ pub fn build_ui_frame(
                             bot_right_reserved = bw + 16.0;
                         }
                     }
-                    dl.text_vcentered_truncated(
+
+                    // TUI / Nerd Font status glyph (animated 12fps Braille spinner when Working!)
+                    const TUI_SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+                    let status_glyph: char = match s.status {
+                        AgentStatus::Working => {
+                            filter_anim_interval_ms =
+                                Some(filter_anim_interval_ms.map_or(85, |cur| cur.min(85)));
+                            let frame = (anim_time_secs * 11.5) as usize % TUI_SPINNER.len();
+                            TUI_SPINNER[frame]
+                        }
+                        AgentStatus::Blocked => '\u{f071}',     // Nerd Font warning/approval
+                        AgentStatus::Done => '\u{f00c}',        // Nerd Font check
+                        AgentStatus::Failed => '\u{f00d}',      // Nerd Font cross
+                        AgentStatus::RateLimited => '\u{f017}', // Nerd Font clock/limit
+                        AgentStatus::Idle => '◦',
+                    };
+                    let mut glyph_buf = [0u8; 4];
+                    let glyph_str = status_glyph.encode_utf8(&mut glyph_buf);
+                    let glyph_w = atlas.measure_text(FontFace::UiTiny, glyph_str).max(9.0);
+                    dl.text_vcentered(
                         atlas,
                         text_left,
                         bot_line_cy,
-                        (row_rect.w - 8.0 - bot_right_reserved).max(24.0),
+                        glyph_str,
+                        FontFace::UiTiny,
+                        sub_color,
+                        Some(list_rect),
+                    );
+                    let status_text_x = text_left + glyph_w + 4.5;
+                    let status_max_w = (row_rect.x + row_rect.w - bot_right_reserved - status_text_x).max(20.0);
+                    dl.text_vcentered_truncated(
+                        atlas,
+                        status_text_x,
+                        bot_line_cy,
+                        status_max_w,
                         &s.status_detail,
                         FontFace::UiTiny,
                         sub_color,
