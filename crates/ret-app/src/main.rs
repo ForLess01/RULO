@@ -16,8 +16,7 @@ use crate::path_preview::{
 };
 use crate::platform::{
     activate_app, begin_window_drag, configure_macos_window, format_paths_for_paste,
-    is_app_frontmost, pick_project_directory, read_clipboard_payload, save_clipboard_media,
-    ClipboardPayload,
+    is_app_frontmost, read_clipboard_payload, save_clipboard_media, ClipboardPayload,
 };
 use crate::renderer::{DrawList, MetalRenderer};
 use crate::ui::{
@@ -28,9 +27,9 @@ use ret_agents::{
     NotificationTransition, PromptPlan, PromptPlanKind,
 };
 use ret_core::{
-    parse_hex_color, resolve_project_name, AppConfig, ClientRequest, DaemonClient, DaemonMessage,
-    QuotaRingMode, Rect, Rgba, SessionFilter, SplitDirection, TermModifiers, TermMouseAction,
-    TermMouseButton, Theme, WorkspaceView, IPC_PROTOCOL_VERSION,
+    parse_hex_color, AppConfig, ClientRequest, DaemonClient, DaemonMessage, QuotaRingMode, Rect,
+    Rgba, SessionFilter, SplitDirection, TermModifiers, TermMouseAction, TermMouseButton, Theme,
+    WorkspaceView, IPC_PROTOCOL_VERSION,
 };
 use ret_notify::{
     open_macos_notification_settings, play_sound_async, NotifyCallbackEvent, RetNotifier,
@@ -128,7 +127,6 @@ struct RetApp {
     last_hover_cell: Option<(String, usize, usize)>,
     last_hovered_target: Option<HitTarget>,
     protocol_warned: bool,
-    pending_new_project: Option<String>,
     hovered_url: Option<DetectedUrl>,
     path_cache: PathPreviewCache,
     active_preview: Option<ActivePathPreview>,
@@ -204,7 +202,6 @@ impl RetApp {
             last_hover_cell: None,
             last_hovered_target: None,
             protocol_warned: false,
-            pending_new_project: None,
             hovered_url: None,
             path_cache: PathPreviewCache::new(),
             active_preview: None,
@@ -240,35 +237,24 @@ impl RetApp {
     }
 
     fn cycle_project(&mut self, delta: isize) {
-        let projects = self.view.projects();
-        if projects.is_empty() {
-            return;
-        }
-        let cur_name = self
-            .chrome
-            .selected_project
-            .clone()
-            .or_else(|| self.view.tab_project(self.view.active_tab));
-        let cur_idx = cur_name
-            .as_deref()
-            .and_then(|name| projects.iter().position(|p| p.name == name))
-            .unwrap_or(0) as isize;
-        let next_idx = (cur_idx + delta).rem_euclid(projects.len() as isize) as usize;
-        let target = &projects[next_idx];
-        self.chrome.selected_project = Some(target.name.clone());
-        if let Some(&first_tab) = target.tab_indices.first() {
-            self.client
-                .send(ClientRequest::SelectTab { index: first_tab });
+        self.chrome.show_all_tabs = false;
+        self.client
+            .send(ClientRequest::SelectSpaceRelative { delta });
+    }
+
+    fn active_tab_space_filter(&self) -> Option<&str> {
+        if self.chrome.show_all_tabs {
+            None
+        } else {
+            self.view.active_space_id()
         }
     }
 
     fn cycle_visible_tab(&mut self, delta: isize) {
         let visible = self
             .view
-            .visible_tab_indices(self.chrome.selected_project.as_deref());
+            .visible_tab_indices(self.active_tab_space_filter());
         if visible.len() <= 1 {
-            self.client
-                .send(ClientRequest::SelectTabRelative { delta });
             return;
         }
         let pos = visible
@@ -301,15 +287,6 @@ impl RetApp {
             NotificationTransition::RateLimited => self.config.notify_on_rate_limit,
             NotificationTransition::Test => true,
         }
-    }
-
-    fn selected_project_cwd(&self) -> Option<PathBuf> {
-        let proj = self.chrome.selected_project.as_deref()?;
-        self.view
-            .projects()
-            .into_iter()
-            .find(|p| p.name == proj)
-            .map(|p| p.cwd)
     }
 
     fn show_toast(&mut self, msg: impl Into<String>) {
@@ -664,9 +641,6 @@ impl RetApp {
     fn handle_daemon_message(&mut self, msg: DaemonMessage, event_loop: &ActiveEventLoop) {
         match msg {
             DaemonMessage::State(mut view) => {
-                let prev_tab_id = self.view.active_tab().map(|t| t.id.clone());
-                let prev_tab_proj = self.view.tab_project(self.view.active_tab);
-
                 if !self.protocol_warned && view.protocol_version != IPC_PROTOCOL_VERSION {
                     self.protocol_warned = true;
                     tracing::warn!(
@@ -686,31 +660,6 @@ impl RetApp {
                     self.notifier.update_dock_badge(waiting);
                 }
                 self.view = view;
-
-                // If the user `cd`s inside the active tab into another directory/project,
-                // follow that project automatically in the sidebar filter!
-                let cur_tab_id = self.view.active_tab().map(|t| t.id.clone());
-                let cur_tab_proj = self.view.tab_project(self.view.active_tab);
-                if cur_tab_id.is_some()
-                    && cur_tab_id == prev_tab_id
-                    && cur_tab_proj != prev_tab_proj
-                {
-                    if let Some(new_proj) = cur_tab_proj {
-                        if self.chrome.selected_project.is_some() {
-                            self.chrome.selected_project = Some(new_proj);
-                        }
-                    }
-                } else if let Some(ref proj) = self.chrome.selected_project {
-                    let still_exists = (0..self.view.tabs.len())
-                        .any(|i| self.view.tab_project(i).as_deref() == Some(proj.as_str()));
-                    if still_exists {
-                        if self.pending_new_project.as_deref() == Some(proj.as_str()) {
-                            self.pending_new_project = None;
-                        }
-                    } else if self.pending_new_project.as_deref() != Some(proj.as_str()) {
-                        self.chrome.selected_project = None;
-                    }
-                }
                 self.request_redraw();
             }
             DaemonMessage::Selection { text } => {
@@ -982,7 +931,7 @@ impl RetApp {
                 self.chrome.search_focused = false;
                 self.selection = None;
                 self.client.send(ClientRequest::SpawnTab {
-                    cwd: self.selected_project_cwd(),
+                    cwd: None,
                     agent: None,
                     cols: 100,
                     rows: 32,
@@ -1060,22 +1009,16 @@ impl RetApp {
             AppShortcut::NewProject => {
                 self.settings_open = false;
                 self.chrome.search_focused = false;
-                let start_dir = self
-                    .selected_project_cwd()
-                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-                    .unwrap_or_else(initial_working_dir);
-                if let Some(chosen) = pick_project_directory(Some(&start_dir)) {
-                    let proj_name = resolve_project_name(&chosen);
-                    self.pending_new_project = Some(proj_name.clone());
-                    self.chrome.selected_project = Some(proj_name.clone());
-                    self.client.send(ClientRequest::SpawnTab {
-                        cwd: Some(chosen),
-                        agent: None,
-                        cols: 100,
-                        rows: 32,
-                    });
-                    self.show_toast(format!("Project: {proj_name}"));
-                }
+                self.selection = None;
+                self.chrome.show_all_tabs = false;
+                // Herdr / Ghostty Spaces style: immediately create a brand-new Space with its own
+                // isolated tab bar (following current CWD), with zero Finder modal interruption!
+                self.client.send(ClientRequest::NewSpace {
+                    cwd: None,
+                    agent: None,
+                    cols: 100,
+                    rows: 32,
+                });
             }
             AppShortcut::PrevProject => {
                 self.cycle_project(-1);
@@ -1109,11 +1052,6 @@ impl RetApp {
                     .flat_map(|g| g.pane_ids.into_iter())
                     .collect();
                 if let Some(pid) = flat.get(idx).cloned() {
-                    if let Some(sess_proj) = self.view.session(&pid).map(|s| s.project.clone()) {
-                        if self.chrome.selected_project.is_some() {
-                            self.chrome.selected_project = Some(sess_proj);
-                        }
-                    }
                     self.notifier.dismiss_pane(&pid);
                     self.client.send(ClientRequest::FocusPane { pane_id: pid });
                 }
@@ -1129,7 +1067,7 @@ impl RetApp {
             AppShortcut::SelectTab(idx) => {
                 let visible = self
                     .view
-                    .visible_tab_indices(self.chrome.selected_project.as_deref());
+                    .visible_tab_indices(self.active_tab_space_filter());
                 if let Some(&real_idx) = visible.get(idx) {
                     self.client.send(ClientRequest::SelectTab { index: real_idx });
                 }
@@ -1336,7 +1274,16 @@ impl RetApp {
             }
             HitTarget::NewSessionBtn | HitTarget::NewTabBtn => {
                 self.client.send(ClientRequest::SpawnTab {
-                    cwd: self.selected_project_cwd(),
+                    cwd: None,
+                    agent: None,
+                    cols: 100,
+                    rows: 32,
+                });
+            }
+            HitTarget::NewProjectBtn => {
+                self.chrome.show_all_tabs = false;
+                self.client.send(ClientRequest::NewSpace {
+                    cwd: None,
                     agent: None,
                     cols: 100,
                     rows: 32,
@@ -1366,38 +1313,20 @@ impl RetApp {
                     SessionFilter::Working => SessionFilter::All,
                 };
             }
-            HitTarget::SelectProject(proj) => {
-                self.chrome.selected_project = proj.clone();
-                if let Some(ref proj_name) = proj {
-                    let active_is_in_proj = self
-                        .view
-                        .tab_project(self.view.active_tab)
-                        .as_deref()
-                        == Some(proj_name.as_str());
-                    if !active_is_in_proj {
-                        if let Some(&first_tab) = self
-                            .view
-                            .visible_tab_indices(Some(proj_name.as_str()))
-                            .first()
-                        {
-                            self.client
-                                .send(ClientRequest::SelectTab { index: first_tab });
-                        }
-                    }
+            HitTarget::SelectProject(space_opt) => match space_opt {
+                Some(space_id) => {
+                    self.chrome.show_all_tabs = false;
+                    self.client.send(ClientRequest::SelectSpace { space_id });
                 }
-            }
+                None => {
+                    self.chrome.show_all_tabs = !self.chrome.show_all_tabs;
+                }
+            },
             HitTarget::SessionRow(pane_id) => {
                 if self.modifiers.alt_key() {
                     self.client.send(ClientRequest::ArchivePane { pane_id });
                 } else {
-                    if let Some((sess_proj, sess_agent)) = self
-                        .view
-                        .session(&pane_id)
-                        .map(|s| (s.project.clone(), s.agent))
-                    {
-                        if self.chrome.selected_project.is_some() {
-                            self.chrome.selected_project = Some(sess_proj);
-                        }
+                    if let Some(sess_agent) = self.view.session(&pane_id).map(|s| s.agent) {
                         self.dragging_session = Some(SessionDrag {
                             pane_id: pane_id.clone(),
                             agent: sess_agent,
@@ -1448,7 +1377,7 @@ impl RetApp {
                     });
                 } else {
                     self.client.send(ClientRequest::SpawnTab {
-                        cwd: self.selected_project_cwd(),
+                        cwd: None,
                         agent: Some(agent),
                         cols: 100,
                         rows: 32,

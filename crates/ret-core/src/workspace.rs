@@ -6,7 +6,7 @@ use ret_agents::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -328,6 +328,7 @@ pub enum RemoveResult {
 #[derive(Debug, Clone)]
 pub struct Tab {
     pub id: String,
+    pub space_id: String,
     pub root: SplitNode,
     pub focused_pane: String,
     pub zoomed: bool,
@@ -372,6 +373,7 @@ pub struct Workspace {
     pub sessions: Vec<SessionMeta>,
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
+    space_last_tab: HashMap<String, String>,
     pub sidebar_visible: bool,
     pub sidebar_width: f32,
     pub filter: SessionFilter,
@@ -392,6 +394,7 @@ impl Workspace {
             sessions: Vec::new(),
             tabs: Vec::new(),
             active_tab: 0,
+            space_last_tab: HashMap::new(),
             sidebar_visible: true,
             sidebar_width: 260.0,
             filter: SessionFilter::All,
@@ -420,8 +423,33 @@ impl Workspace {
         cols: usize,
         rows: usize,
     ) -> Result<String, String> {
+        let current_space = self.active_tab().map(|t| t.space_id.clone());
+        self.spawn_tab_in_space(current_space, cwd, agent_override, cols, rows)
+    }
+
+    /// Creates a brand-new Space (Project workspace) with a fresh tab inside it — no Finder popup.
+    pub fn spawn_new_space(
+        &mut self,
+        cwd: PathBuf,
+        agent_override: Option<AgentKind>,
+        cols: usize,
+        rows: usize,
+    ) -> Result<String, String> {
+        let space_id = self.alloc_id("space");
+        self.spawn_tab_in_space(Some(space_id), cwd, agent_override, cols, rows)
+    }
+
+    pub fn spawn_tab_in_space(
+        &mut self,
+        space_id: Option<String>,
+        cwd: PathBuf,
+        agent_override: Option<AgentKind>,
+        cols: usize,
+        rows: usize,
+    ) -> Result<String, String> {
         let pane_id = self.alloc_id("pane");
         let tab_id = self.alloc_id("tab");
+        let space_id = space_id.unwrap_or_else(|| self.alloc_id("space"));
         let cmd = agent_override.and_then(|a| a.launch_command());
         let pane = Arc::new(TerminalPane::spawn(
             cwd.clone(),
@@ -466,8 +494,10 @@ impl Workspace {
             pane,
         });
 
+        self.space_last_tab.insert(space_id.clone(), tab_id.clone());
         self.tabs.push(Tab {
             id: tab_id,
+            space_id,
             root: SplitNode::Leaf(pane_id.clone()),
             focused_pane: pane_id.clone(),
             zoomed: false,
@@ -571,9 +601,36 @@ impl Workspace {
         }
 
         if let Some(idx) = remove_tab_idx {
-            self.tabs.remove(idx);
-            if self.active_tab >= self.tabs.len() && !self.tabs.is_empty() {
-                self.active_tab = self.tabs.len() - 1;
+            let removed = self.tabs.remove(idx);
+            if !self.tabs.is_empty() {
+                // Prefer staying inside the same Space when closing one of its tabs
+                let same_space_tab = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(i, t)| t.space_id == removed.space_id && *i < idx)
+                    .or_else(|| {
+                        self.tabs
+                            .iter()
+                            .enumerate()
+                            .find(|(_, t)| t.space_id == removed.space_id)
+                    })
+                    .map(|(i, _)| i);
+                if let Some(next_in_space) = same_space_tab {
+                    self.active_tab = next_in_space;
+                } else {
+                    self.space_last_tab.remove(&removed.space_id);
+                    if self.active_tab >= self.tabs.len() {
+                        self.active_tab = self.tabs.len() - 1;
+                    }
+                }
+                if let Some(active) = self.tabs.get(self.active_tab) {
+                    self.space_last_tab
+                        .insert(active.space_id.clone(), active.id.clone());
+                }
+            } else {
+                self.space_last_tab.clear();
             }
         }
 
@@ -689,6 +746,9 @@ impl Workspace {
             if tab.root.pane_ids().iter().any(|id| id == pane_id) {
                 self.active_tab = idx;
                 tab.focused_pane = pane_id.to_string();
+                let space_id = tab.space_id.clone();
+                let tab_id = tab.id.clone();
+                self.space_last_tab.insert(space_id, tab_id);
                 return true;
             }
         }
@@ -698,7 +758,45 @@ impl Workspace {
     pub fn select_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
             self.active_tab = index;
+            let space_id = self.tabs[index].space_id.clone();
+            let tab_id = self.tabs[index].id.clone();
+            self.space_last_tab.insert(space_id, tab_id);
         }
+    }
+
+    pub fn select_space(&mut self, space_id: &str) -> bool {
+        if let Some(last_tid) = self.space_last_tab.get(space_id) {
+            if let Some(idx) = self
+                .tabs
+                .iter()
+                .position(|t| t.space_id == space_id && t.id == *last_tid)
+            {
+                self.select_tab(idx);
+                return true;
+            }
+        }
+        if let Some(idx) = self.tabs.iter().position(|t| t.space_id == space_id) {
+            self.select_tab(idx);
+            return true;
+        }
+        false
+    }
+
+    pub fn select_space_relative(&mut self, delta: isize) -> bool {
+        let mut order: Vec<String> = Vec::new();
+        for t in &self.tabs {
+            if !order.iter().any(|s| s == &t.space_id) {
+                order.push(t.space_id.clone());
+            }
+        }
+        if order.len() <= 1 {
+            return false;
+        }
+        let cur_space = self.active_tab().map(|t| t.space_id.as_str()).unwrap_or("");
+        let cur_idx = order.iter().position(|s| s == cur_space).unwrap_or(0) as isize;
+        let next_idx = (cur_idx + delta).rem_euclid(order.len() as isize) as usize;
+        let target = order[next_idx].clone();
+        self.select_space(&target)
     }
 
     pub fn move_tab(&mut self, from: usize, to: usize) {

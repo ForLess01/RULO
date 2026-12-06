@@ -18,8 +18,9 @@ pub struct UiChromeState {
     pub sidebar_expanded: bool,
     pub sidebar_width: f32,
     pub sidebar_dragging: bool,
-    /// When `Some(project)`, the top horizontal tab bar shows only tabs belonging to that project.
-    pub selected_project: Option<String>,
+    /// False (default, Herdr Spaces style): top tab bar shows only tabs of the active Space.
+    /// True: top tab bar shows tabs across all Spaces.
+    pub show_all_tabs: bool,
     pub filter: SessionFilter,
     pub search_query: String,
     pub search_focused: bool,
@@ -36,7 +37,7 @@ impl UiChromeState {
             sidebar_expanded: true,
             sidebar_width,
             sidebar_dragging: false,
-            selected_project: None,
+            show_all_tabs: false,
             filter: SessionFilter::All,
             search_query: String::new(),
             search_focused: false,
@@ -75,6 +76,7 @@ pub enum HitTarget {
     FilterWorking,
     FilterCycle,
     SelectProject(Option<String>),
+    NewProjectBtn,
     SessionRow(String),
     ArchivedToggle,
     Tab(usize),
@@ -274,11 +276,13 @@ pub fn build_ui_frame(
     let tab_start_x = term_card_rect.x + 12.0;
     let tab_area_max_x = (width - right_controls_w).max(tab_start_x + 40.0);
 
-    let active_project_filter = chrome.selected_project.as_deref().filter(|proj| {
-        (0..view.tabs.len()).any(|i| view.tab_project(i).as_deref() == Some(*proj))
-    });
-    let current_tab_project = view.tab_project(view.active_tab);
-    let visible_tab_indices = view.visible_tab_indices(active_project_filter);
+    let active_space_id = view.active_space_id();
+    let tab_space_filter = if chrome.show_all_tabs {
+        None
+    } else {
+        active_space_id
+    };
+    let visible_tab_indices = view.visible_tab_indices(tab_space_filter);
 
     let tab_count = visible_tab_indices.len().max(1);
     let avail_for_tabs = (tab_area_max_x - tab_start_x - 32.0).max(80.0);
@@ -644,8 +648,7 @@ pub fn build_ui_frame(
         for proj in &projects {
             let tile = Rect::new(rail_cx - 16.0, sy, 32.0, 32.0);
             if tile.y + tile.h >= list_rect.y && tile.y <= list_rect.y + list_rect.h {
-                let is_active_proj = active_project_filter == Some(proj.name.as_str())
-                    || current_tab_project.as_deref() == Some(proj.name.as_str());
+                let is_active_proj = active_space_id == Some(proj.id.as_str());
                 let is_hover =
                     !settings_open && tile.contains(mx, my) && list_rect.contains(mx, my);
                 dl.squircle(
@@ -696,7 +699,7 @@ pub fn build_ui_frame(
                 }
                 hits.push(HitRegion {
                     rect: tile,
-                    target: HitTarget::SelectProject(Some(proj.name.clone())),
+                    target: HitTarget::SelectProject(Some(proj.id.clone())),
                 });
             }
             sy += 38.0;
@@ -1269,19 +1272,54 @@ pub fn build_ui_frame(
                     theme.text_dim,
                     Some(list_rect),
                 );
-                if active_project_filter.is_some() {
-                    let all_btn = Rect::new(sidebar_w - pad - 34.0, sy + 2.0, 32.0, 16.0);
+                // Compact `+` button to spawn a new Space/Project (Cmd+N) without Finder popup
+                let add_btn = Rect::new(sidebar_w - pad - 18.0, sy + 1.0, 18.0, 18.0);
+                let add_hover =
+                    !settings_open && add_btn.contains(mx, my) && list_rect.contains(mx, my);
+                if add_hover {
+                    dl.rounded_rect(
+                        add_btn,
+                        4.5,
+                        theme.pill_active_bg,
+                        theme.border,
+                        1.0,
+                        Some(list_rect),
+                    );
+                }
+                dl.glyph_centered_in(
+                    atlas,
+                    add_btn,
+                    '+',
+                    FontFace::UiSmall,
+                    if add_hover {
+                        theme.text_primary
+                    } else {
+                        theme.text_muted
+                    },
+                    Some(add_btn),
+                );
+                hits.push(HitRegion {
+                    rect: add_btn,
+                    target: HitTarget::NewProjectBtn,
+                });
+
+                if projects.len() > 1 {
+                    let all_btn = Rect::new(add_btn.x - 36.0, sy + 2.0, 32.0, 16.0);
                     let all_hover =
                         !settings_open && all_btn.contains(mx, my) && list_rect.contains(mx, my);
                     dl.rounded_rect(
                         all_btn,
                         4.5,
-                        if all_hover {
+                        if chrome.show_all_tabs || all_hover {
                             theme.pill_active_bg
                         } else {
                             theme.pill_bg
                         },
-                        theme.border,
+                        if chrome.show_all_tabs {
+                            theme.accent_orange.with_alpha(0.55)
+                        } else {
+                            theme.border
+                        },
                         1.0,
                         Some(list_rect),
                     );
@@ -1290,7 +1328,9 @@ pub fn build_ui_frame(
                         all_btn,
                         "All",
                         FontFace::UiTiny,
-                        if all_hover {
+                        if chrome.show_all_tabs {
+                            theme.accent_orange
+                        } else if all_hover {
                             theme.text_primary
                         } else {
                             theme.text_secondary
@@ -1309,8 +1349,7 @@ pub fn build_ui_frame(
                 let row_rect = Rect::new(pad - 2.0, sy, inner_w + 4.0, 30.0);
                 if row_rect.y + row_rect.h >= list_rect.y && row_rect.y <= list_rect.y + list_rect.h
                 {
-                    let is_selected = active_project_filter == Some(proj.name.as_str())
-                        || current_tab_project.as_deref() == Some(proj.name.as_str());
+                    let is_selected = active_space_id == Some(proj.id.as_str());
                     let is_hover =
                         !settings_open && row_rect.contains(mx, my) && list_rect.contains(mx, my);
                     let row_bg = if is_selected {
@@ -1411,7 +1450,7 @@ pub fn build_ui_frame(
 
                     hits.push(HitRegion {
                         rect: row_rect,
-                        target: HitTarget::SelectProject(Some(proj.name.clone())),
+                        target: HitTarget::SelectProject(Some(proj.id.clone())),
                     });
                 }
                 sy += 33.0;

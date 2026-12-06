@@ -114,6 +114,7 @@ impl DaemonState {
         self.workspace.tabs.len().hash(&mut h);
         for t in &self.workspace.tabs {
             t.id.hash(&mut h);
+            t.space_id.hash(&mut h);
             t.focused_pane.hash(&mut h);
             t.zoomed.hash(&mut h);
         }
@@ -190,6 +191,7 @@ impl DaemonState {
             .iter()
             .map(|t| TabView {
                 id: t.id.clone(),
+                space_id: t.space_id.clone(),
                 root: t.root.clone(),
                 focused_pane: t.focused_pane.clone(),
                 zoomed: t.zoomed,
@@ -604,6 +606,25 @@ fn handle_client_connection(
                         PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".to_string()))
                     });
                 let _ = st.workspace.spawn_tab(target_cwd, agent, cols, rows);
+            }
+            ClientRequest::NewSpace {
+                cwd,
+                agent,
+                cols,
+                rows,
+            } => {
+                let target_cwd = cwd
+                    .or_else(|| st.workspace.focused_session().map(|s| s.cwd.clone()))
+                    .unwrap_or_else(|| {
+                        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".to_string()))
+                    });
+                let _ = st.workspace.spawn_new_space(target_cwd, agent, cols, rows);
+            }
+            ClientRequest::SelectSpace { space_id } => {
+                st.workspace.select_space(&space_id);
+            }
+            ClientRequest::SelectSpaceRelative { delta } => {
+                st.workspace.select_space_relative(delta);
             }
             ClientRequest::SplitFocused {
                 direction,

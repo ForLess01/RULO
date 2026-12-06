@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
-pub const IPC_PROTOCOL_VERSION: u32 = 2;
+pub const IPC_PROTOCOL_VERSION: u32 = 3;
 
 pub fn pack_rgba(c: Rgba) -> u32 {
     let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -241,6 +241,8 @@ pub struct SessionView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TabView {
     pub id: String,
+    #[serde(default)]
+    pub space_id: String,
     pub root: SplitNode,
     pub focused_pane: String,
     pub zoomed: bool,
@@ -281,6 +283,7 @@ impl QuotaView {
 
 #[derive(Debug, Clone)]
 pub struct ProjectSummary {
+    pub id: String,
     pub name: String,
     pub cwd: PathBuf,
     pub tab_indices: Vec<usize>,
@@ -403,9 +406,21 @@ impl WorkspaceView {
         None
     }
 
-    /// Returns all active projects derived from open tabs, with their tab indices & AI status.
+    pub fn active_space_id(&self) -> Option<&str> {
+        let tab = self.active_tab()?;
+        if tab.space_id.is_empty() {
+            None
+        } else {
+            Some(tab.space_id.as_str())
+        }
+    }
+
+    /// Returns all active Spaces (Projects) in creation order, each with its own tabs & AI status.
     pub fn projects(&self) -> Vec<ProjectSummary> {
-        let mut by_name: BTreeMap<String, ProjectSummary> = BTreeMap::new();
+        let mut order: Vec<String> = Vec::new();
+        let mut by_space: HashMap<String, ProjectSummary> = HashMap::new();
+        let mut tab_to_space: HashMap<String, String> = HashMap::new();
+
         for (idx, tab) in self.tabs.iter().enumerate() {
             let sess = self.session(&tab.focused_pane).or_else(|| {
                 tab.root
@@ -416,16 +431,29 @@ impl WorkspaceView {
             let Some(sess) = sess else {
                 continue;
             };
-            let entry = by_name
-                .entry(sess.project.clone())
-                .or_insert_with(|| ProjectSummary {
-                    name: sess.project.clone(),
-                    cwd: sess.cwd.clone(),
-                    tab_indices: Vec::new(),
-                    ai_chat_count: 0,
-                    has_waiting: false,
-                    has_working: false,
-                });
+            let key = if tab.space_id.is_empty() {
+                sess.project.clone()
+            } else {
+                tab.space_id.clone()
+            };
+            tab_to_space.insert(tab.id.clone(), key.clone());
+            if !by_space.contains_key(&key) {
+                order.push(key.clone());
+            }
+            let entry = by_space.entry(key.clone()).or_insert_with(|| ProjectSummary {
+                id: key,
+                name: sess.project.clone(),
+                cwd: sess.cwd.clone(),
+                tab_indices: Vec::new(),
+                ai_chat_count: 0,
+                has_waiting: false,
+                has_working: false,
+            });
+            // Keep the Space's displayed name/cwd synced to its active tab when user `cd`s
+            if idx == self.active_tab {
+                entry.name = sess.project.clone();
+                entry.cwd = sess.cwd.clone();
+            }
             entry.tab_indices.push(idx);
         }
 
@@ -433,7 +461,11 @@ impl WorkspaceView {
             if s.archived {
                 continue;
             }
-            if let Some(entry) = by_name.get_mut(&s.project) {
+            let space_key = tab_to_space
+                .get(&s.tab_id)
+                .map(String::as_str)
+                .unwrap_or(s.project.as_str());
+            if let Some(entry) = by_space.get_mut(space_key) {
                 if s.agent.is_ai_agent() {
                     entry.ai_chat_count += 1;
                     if s.status.is_waiting() {
@@ -446,14 +478,25 @@ impl WorkspaceView {
             }
         }
 
-        by_name.into_values().collect()
+        order
+            .into_iter()
+            .filter_map(|k| by_space.remove(&k))
+            .collect()
     }
 
     /// Returns the indices into `self.tabs` that should appear in the top horizontal tab bar.
-    pub fn visible_tab_indices(&self, selected_project: Option<&str>) -> Vec<usize> {
-        if let Some(proj) = selected_project {
+    /// Pass `Some(space_id)` to isolate a single Space's tabs, or `None` for all tabs.
+    pub fn visible_tab_indices(&self, selected_space: Option<&str>) -> Vec<usize> {
+        if let Some(space_id) = selected_space {
             let filtered: Vec<usize> = (0..self.tabs.len())
-                .filter(|&i| self.tab_project(i).as_deref() == Some(proj))
+                .filter(|&i| {
+                    let t = &self.tabs[i];
+                    if !t.space_id.is_empty() {
+                        t.space_id == space_id
+                    } else {
+                        self.tab_project(i).as_deref() == Some(space_id)
+                    }
+                })
                 .collect();
             if !filtered.is_empty() {
                 return filtered;
@@ -614,6 +657,18 @@ pub enum ClientRequest {
         agent: Option<AgentKind>,
         cols: usize,
         rows: usize,
+    },
+    NewSpace {
+        cwd: Option<PathBuf>,
+        agent: Option<AgentKind>,
+        cols: usize,
+        rows: usize,
+    },
+    SelectSpace {
+        space_id: String,
+    },
+    SelectSpaceRelative {
+        delta: isize,
     },
     SplitFocused {
         direction: SplitDirection,
@@ -807,10 +862,10 @@ mod tests {
                 make_session("p4", "t4", "websistemas", AgentKind::Agy, AgentStatus::Idle),
             ],
             tabs: vec![
-                TabView { id: "t1".into(), root: SplitNode::Leaf("p1".into()), focused_pane: "p1".into(), zoomed: false },
-                TabView { id: "t2".into(), root: SplitNode::Leaf("p2".into()), focused_pane: "p2".into(), zoomed: false },
-                TabView { id: "t3".into(), root: SplitNode::Leaf("p3".into()), focused_pane: "p3".into(), zoomed: false },
-                TabView { id: "t4".into(), root: SplitNode::Leaf("p4".into()), focused_pane: "p4".into(), zoomed: false },
+                TabView { id: "t1".into(), space_id: "space-1".into(), root: SplitNode::Leaf("p1".into()), focused_pane: "p1".into(), zoomed: false },
+                TabView { id: "t2".into(), space_id: "space-1".into(), root: SplitNode::Leaf("p2".into()), focused_pane: "p2".into(), zoomed: false },
+                TabView { id: "t3".into(), space_id: "space-2".into(), root: SplitNode::Leaf("p3".into()), focused_pane: "p3".into(), zoomed: false },
+                TabView { id: "t4".into(), space_id: "space-2".into(), root: SplitNode::Leaf("p4".into()), focused_pane: "p4".into(), zoomed: false },
             ],
             active_tab: 0,
             visible_panes: HashMap::new(),
@@ -820,15 +875,17 @@ mod tests {
 
         let projects = view.projects();
         assert_eq!(projects.len(), 2);
+        assert_eq!(projects[0].id, "space-1");
         assert_eq!(projects[0].name, "ReT");
         assert_eq!(projects[0].tab_indices, vec![0, 1]);
         assert!(projects[0].has_working);
+        assert_eq!(projects[1].id, "space-2");
         assert_eq!(projects[1].name, "websistemas");
         assert_eq!(projects[1].tab_indices, vec![2, 3]);
         assert!(projects[1].has_waiting);
 
-        assert_eq!(view.visible_tab_indices(Some("ReT")), vec![0, 1]);
-        assert_eq!(view.visible_tab_indices(Some("websistemas")), vec![2, 3]);
+        assert_eq!(view.visible_tab_indices(Some("space-1")), vec![0, 1]);
+        assert_eq!(view.visible_tab_indices(Some("space-2")), vec![2, 3]);
         assert_eq!(view.visible_tab_indices(None), vec![0, 1, 2, 3]);
 
         // Active AI chats excludes plain Shell (p1) and groups by CLI (Agy, Claude)
@@ -839,5 +896,35 @@ mod tests {
         assert_eq!(chats[1].agent, AgentKind::Claude);
         assert_eq!(chats[1].pane_ids, vec!["p3"]);
         assert_eq!(view.ai_chat_counts(), (3, 1, 1, 0));
+    }
+
+    #[test]
+    fn keeps_two_spaces_in_same_directory_distinct_with_isolated_tabs() {
+        let view = WorkspaceView {
+            protocol_version: IPC_PROTOCOL_VERSION,
+            sessions: vec![
+                make_session("p1", "t1", "ReT", AgentKind::Shell, AgentStatus::Idle),
+                make_session("p2", "t2", "ReT", AgentKind::Shell, AgentStatus::Idle),
+                make_session("p3", "t3", "ReT", AgentKind::Shell, AgentStatus::Idle),
+            ],
+            tabs: vec![
+                TabView { id: "t1".into(), space_id: "space-1".into(), root: SplitNode::Leaf("p1".into()), focused_pane: "p1".into(), zoomed: false },
+                TabView { id: "t2".into(), space_id: "space-1".into(), root: SplitNode::Leaf("p2".into()), focused_pane: "p2".into(), zoomed: false },
+                TabView { id: "t3".into(), space_id: "space-2".into(), root: SplitNode::Leaf("p3".into()), focused_pane: "p3".into(), zoomed: false },
+            ],
+            active_tab: 2,
+            visible_panes: HashMap::new(),
+            pane_gens: HashMap::new(),
+            quotas: HashMap::new(),
+        };
+
+        let spaces = view.projects();
+        assert_eq!(spaces.len(), 2);
+        assert_eq!(spaces[0].id, "space-1");
+        assert_eq!(spaces[0].tab_indices, vec![0, 1]);
+        assert_eq!(spaces[1].id, "space-2");
+        assert_eq!(spaces[1].tab_indices, vec![2]);
+        assert_eq!(view.active_space_id(), Some("space-2"));
+        assert_eq!(view.visible_tab_indices(view.active_space_id()), vec![2]);
     }
 }
