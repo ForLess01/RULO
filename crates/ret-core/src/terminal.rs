@@ -1,6 +1,7 @@
 use crate::ipc::{TermModifiers, TermMouseAction, TermMouseButton};
 use crate::process::{
-    inspect_pty_process, sample_pty_tree_usage, LiveProcessInfo, ResourceUsage,
+    inspect_and_sample_pty, inspect_pty_process, sample_pty_tree_usage, LiveProcessInfo,
+    ResourceUsage,
 };
 use crate::theme::{Rgba, Theme};
 use alacritty_terminal::event::{Event, EventListener};
@@ -567,6 +568,15 @@ impl TerminalPane {
     pub fn live_resource_usage(&self) -> ResourceUsage {
         let fg_pgid = self.master.lock().process_group_leader();
         sample_pty_tree_usage(fg_pgid, self.child_pid)
+    }
+
+    /// Inspects foreground process info and optionally samples CPU/RSS in a single tree traversal.
+    pub fn live_process_and_usage(
+        &self,
+        sample_resources: bool,
+    ) -> (LiveProcessInfo, Option<ResourceUsage>) {
+        let fg_pgid = self.master.lock().process_group_leader();
+        inspect_and_sample_pty(fg_pgid, self.child_pid, sample_resources)
     }
 
     /// Extracts text between two `(row, col)` visible grid coordinates for clipboard copy.

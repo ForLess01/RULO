@@ -170,7 +170,7 @@ mod macos_proc {
         if pid <= 0 {
             return None;
         }
-        let mut buf = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
+        let mut buf = [0u8; PROC_PIDPATHINFO_MAXSIZE];
         let ret = unsafe {
             proc_pidpath(
                 pid,
@@ -295,29 +295,51 @@ mod macos_proc {
     }
 
     pub fn inspect(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> LiveProcessInfo {
+        inspect_and_sample(fg_pgid, shell_pid, false).0
+    }
+
+    /// Walks the PTY process tree ONCE to collect both foreground process info and optional
+    /// aggregated CPU/RSS telemetry (avoids duplicate `proc_listchildpids` syscalls).
+    pub fn inspect_and_sample(
+        fg_pgid: Option<i32>,
+        shell_pid: Option<u32>,
+        sample_resources: bool,
+    ) -> (LiveProcessInfo, Option<ResourceUsage>) {
         let shell = shell_pid.map(|p| p as i32).unwrap_or(0);
         let fg = fg_pgid.filter(|&p| p > 0).unwrap_or(shell);
 
-        let mut candidate_pids = Vec::new();
-        if fg > 0 {
+        let mut seen: HashSet<i32> = HashSet::with_capacity(12);
+        let mut candidate_pids: Vec<i32> = Vec::with_capacity(12);
+        let mut queue: Vec<(i32, u8)> = Vec::with_capacity(12);
+
+        if fg > 0 && seen.insert(fg) {
             candidate_pids.push(fg);
-            for child in child_pids(fg) {
-                candidate_pids.push(child);
-                for grand in child_pids(child) {
-                    candidate_pids.push(grand);
+            queue.push((fg, 0));
+        }
+        if shell > 0 && shell != fg && seen.insert(shell) {
+            queue.push((shell, 0));
+        }
+
+        let mut idx = 0;
+        while idx < queue.len() && seen.len() < 48 {
+            let (pid, depth) = queue[idx];
+            idx += 1;
+            if depth < 3 {
+                for ch in child_pids(pid) {
+                    if seen.insert(ch) {
+                        if depth < 2 {
+                            candidate_pids.push(ch);
+                        }
+                        queue.push((ch, depth + 1));
+                    }
                 }
             }
         }
         if shell > 0 && shell != fg {
-            for child in child_pids(shell) {
-                if !candidate_pids.contains(&child) {
-                    candidate_pids.push(child);
-                }
-            }
             candidate_pids.push(shell);
         }
 
-        let mut cmd_parts = Vec::new();
+        let mut cmd_parts = Vec::with_capacity(candidate_pids.len() * 2);
         let mut primary_name = String::new();
         for &pid in &candidate_pids {
             if let Some(path) = pid_path(pid) {
@@ -338,11 +360,49 @@ mod macos_proc {
 
         let cwd = pid_cwd(fg).or_else(|| pid_cwd(shell));
 
-        LiveProcessInfo {
-            command_line: cmd_parts.join(" "),
-            process_name: primary_name,
-            cwd,
-        }
+        let usage = if sample_resources {
+            let mut total = ResourceUsage::default();
+            for pid in seen {
+                let u = sample_pid(pid);
+                total.rss_bytes = total.rss_bytes.saturating_add(u.rss_bytes);
+                total.cpu_time_ns = total.cpu_time_ns.saturating_add(u.cpu_time_ns);
+            }
+            Some(total)
+        } else {
+            None
+        };
+
+        (
+            LiveProcessInfo {
+                command_line: cmd_parts.join(" "),
+                process_name: primary_name,
+                cwd,
+            },
+            usage,
+        )
+    }
+}
+
+pub fn inspect_and_sample_pty(
+    fg_pgid: Option<i32>,
+    shell_pid: Option<u32>,
+    sample_resources: bool,
+) -> (LiveProcessInfo, Option<ResourceUsage>) {
+    #[cfg(target_os = "macos")]
+    {
+        macos_proc::inspect_and_sample(fg_pgid, shell_pid, sample_resources)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (fg_pgid, shell_pid, sample_resources, CStr::from_bytes_with_nul);
+        (
+            LiveProcessInfo::default(),
+            if sample_resources {
+                Some(ResourceUsage::default())
+            } else {
+                None
+            },
+        )
     }
 }
 

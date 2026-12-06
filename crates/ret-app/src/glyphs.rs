@@ -1,6 +1,7 @@
+use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFRange, TCFType};
-use core_foundation::data::{CFData, CFDataRef};
 use core_foundation::string::{CFString, CFStringRef};
+use core_foundation::url::{CFURLRef, CFURL};
 use core_graphics::color_space::CGColorSpace;
 use core_graphics::context::CGContext;
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
@@ -32,7 +33,7 @@ unsafe extern "C" {
         sym_trait_mask: CTFontSymbolicTraits,
     ) -> CTFontRef;
 
-    fn CTFontManagerCreateFontDescriptorFromData(data: CFDataRef) -> CTFontDescriptorRef;
+    fn CTFontManagerCreateFontDescriptorsFromURL(file_url: CFURLRef) -> CFArrayRef;
 
     fn CTFontCreateWithFontDescriptor(
         descriptor: CTFontDescriptorRef,
@@ -113,15 +114,22 @@ fn find_bundled_nerd_font_source() -> Option<NerdFontSource> {
     }
 
     for path in candidates {
-        if let Ok(bytes) = std::fs::read(&path) {
-            let cf_data = CFData::from_buffer(&bytes);
-            unsafe {
-                let desc_ptr =
-                    CTFontManagerCreateFontDescriptorFromData(cf_data.as_concrete_TypeRef());
-                if !desc_ptr.is_null() {
-                    let desc = CTFontDescriptor::wrap_under_create_rule(desc_ptr);
-                    tracing::info!("loaded bundled Nerd Font symbols from {:?}", path);
-                    return Some(NerdFontSource::Descriptor(desc));
+        if path.is_file() {
+            if let Some(cf_url) = CFURL::from_path(&path, false) {
+                unsafe {
+                    let arr_ptr =
+                        CTFontManagerCreateFontDescriptorsFromURL(cf_url.as_concrete_TypeRef());
+                    if !arr_ptr.is_null() {
+                        let arr: CFArray<CTFontDescriptor> =
+                            CFArray::wrap_under_create_rule(arr_ptr);
+                        if let Some(desc_ref) = arr.get(0) {
+                            tracing::info!(
+                                "memory-mapped bundled Nerd Font symbols from {:?}",
+                                path
+                            );
+                            return Some(NerdFontSource::Descriptor(desc_ref.clone()));
+                        }
+                    }
                 }
             }
         }
@@ -197,6 +205,14 @@ pub struct CellMetrics {
     pub ascent: f32,
 }
 
+pub struct PendingGlyphUpload {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+    pub pixels: Vec<u8>,
+}
+
 pub struct GlyphAtlas {
     fonts: [CTFont; FONT_FACE_COUNT],
     cap_heights: [f32; FONT_FACE_COUNT],
@@ -204,15 +220,14 @@ pub struct GlyphAtlas {
     /// O(1) zero-hash fast-path cache for ASCII characters across all 7 font faces.
     ascii_cache: [[Option<CachedGlyph>; 128]; FONT_FACE_COUNT],
     cache: HashMap<GlyphKey, CachedGlyph>,
-    pixels: Vec<u8>,
+    /// Direct per-glyph upload queue (eliminates permanent 4 MB CPU shadow buffer!).
+    pending_uploads: Vec<PendingGlyphUpload>,
+    needs_clear: bool,
     cursor_x: usize,
     cursor_y: usize,
     row_height: usize,
     pub scale: f32,
     pub term_metrics: CellMetrics,
-    pub dirty: bool,
-    dirty_min_y: usize,
-    dirty_max_y: usize,
 }
 
 impl GlyphAtlas {
@@ -305,7 +320,8 @@ impl GlyphAtlas {
             nerd_fonts,
             ascii_cache: [[None; 128]; FONT_FACE_COUNT],
             cache: HashMap::with_capacity(512),
-            pixels: vec![0u8; ATLAS_SIZE * ATLAS_SIZE],
+            pending_uploads: Vec::with_capacity(64),
+            needs_clear: true,
             cursor_x: 1,
             cursor_y: 1,
             row_height: 0,
@@ -315,31 +331,17 @@ impl GlyphAtlas {
                 cell_h,
                 ascent,
             },
-            dirty: true,
-            dirty_min_y: 0,
-            dirty_max_y: ATLAS_SIZE,
         }
     }
 
-    pub fn pixels(&self) -> &[u8] {
-        &self.pixels
+    pub fn take_needs_clear(&mut self) -> bool {
+        let was = self.needs_clear;
+        self.needs_clear = false;
+        was
     }
 
-    /// Returns `(min_y, height)` of the dirty row band to upload to Metal, and clears dirty state.
-    pub fn take_dirty_band(&mut self) -> Option<(usize, usize)> {
-        if !self.dirty {
-            return None;
-        }
-        self.dirty = false;
-        let min_y = self.dirty_min_y.min(ATLAS_SIZE);
-        let max_y = self.dirty_max_y.min(ATLAS_SIZE);
-        self.dirty_min_y = ATLAS_SIZE;
-        self.dirty_max_y = 0;
-        if max_y > min_y {
-            Some((min_y, max_y - min_y))
-        } else {
-            None
-        }
+    pub fn drain_pending_uploads(&mut self) -> std::vec::Drain<'_, PendingGlyphUpload> {
+        self.pending_uploads.drain(..)
     }
 
     #[inline]
@@ -533,29 +535,26 @@ impl GlyphAtlas {
             self.row_height = 0;
         }
         if self.cursor_y + bmp_h + 1 >= ATLAS_SIZE {
-            self.pixels.fill(0);
+            self.pending_uploads.clear();
+            self.needs_clear = true;
             self.ascii_cache = [[None; 128]; FONT_FACE_COUNT];
             self.cache.clear();
             self.cursor_x = 1;
             self.cursor_y = 1;
             self.row_height = 0;
-            self.dirty_min_y = 0;
-            self.dirty_max_y = ATLAS_SIZE;
         }
 
         let ax = self.cursor_x;
         let ay = self.cursor_y;
-        for row in 0..bmp_h {
-            let src_start = row * bmp_w;
-            let dst_start = (ay + row) * ATLAS_SIZE + ax;
-            self.pixels[dst_start..dst_start + bmp_w]
-                .copy_from_slice(&data[src_start..src_start + bmp_w]);
-        }
+        self.pending_uploads.push(PendingGlyphUpload {
+            x: ax,
+            y: ay,
+            w: bmp_w,
+            h: bmp_h,
+            pixels: data[..bmp_w * bmp_h].to_vec(),
+        });
         self.cursor_x += bmp_w + 1;
         self.row_height = self.row_height.max(bmp_h);
-        self.dirty = true;
-        self.dirty_min_y = self.dirty_min_y.min(ay);
-        self.dirty_max_y = self.dirty_max_y.max((ay + bmp_h).min(ATLAS_SIZE));
 
         let inv = 1.0 / ATLAS_SIZE as f32;
         CachedGlyph {

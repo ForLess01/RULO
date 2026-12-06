@@ -138,8 +138,10 @@ impl DaemonState {
             s.git_deleted.hash(&mut h);
             (s.rss_bytes / (1024 * 1024)).hash(&mut h);
             ((s.cpu_percent * 2.0).round() as u32).hash(&mut h);
-            let elapsed = now.saturating_duration_since(s.last_activity).as_secs_f64();
-            elapsed_display_bucket(elapsed).hash(&mut h);
+            if !s.archived && s.agent.is_ai_agent() {
+                let elapsed = now.saturating_duration_since(s.last_activity).as_secs_f64();
+                elapsed_display_bucket(elapsed).hash(&mut h);
+            }
         }
         (self.daemon_rss_bytes / (1024 * 1024)).hash(&mut h);
         ((self.daemon_cpu_percent * 2.0).round() as u32).hash(&mut h);

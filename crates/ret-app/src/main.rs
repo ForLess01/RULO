@@ -2019,8 +2019,9 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 let url_changed = self.update_hovered_url();
                 self.update_cursor_icon();
 
-                // Skip redundant 120Hz full GPU redraws when moving the cursor strictly inside the
-                // same terminal pane with no selection drag, hover preview change, or target change!
+                // Skip redundant 120Hz full GPU redraws when moving the cursor within the same
+                // static hit target (pane, tab, project, chat row, metrics pill, titlebar, etc.)
+                // with no selection drag, hover preview change, or target transition!
                 let current_target = self
                     .hit_regions
                     .iter()
@@ -2028,14 +2029,14 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     .find(|hr| hr.rect.contains(mx, my))
                     .map(|hr| hr.target.clone());
                 let target_changed = current_target != self.last_hovered_target;
-                let steady_pane_hover = !target_changed
+                let steady_hover = !target_changed
                     && !preview_changed
                     && !url_changed
                     && !self.selecting_pane
-                    && matches!(current_target, Some(HitTarget::Pane(_)) | None);
+                    && !self.settings_open;
                 self.last_hovered_target = current_target;
 
-                if !steady_pane_hover {
+                if !steady_hover {
                     self.request_redraw();
                 }
             }

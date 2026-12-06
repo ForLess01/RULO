@@ -964,30 +964,49 @@ impl MetalRenderer {
     }
 
     fn render_inner(&mut self, draw_list: &DrawList, clear: Rgba) {
-        if let Some((min_y, band_h)) = self.atlas.take_dirty_band() {
+        if self.atlas.take_needs_clear() {
+            let chunk_rows = 64usize;
+            let zeros = vec![0u8; ATLAS_SIZE * chunk_rows];
+            let ptr = NonNull::new(zeros.as_ptr() as *mut std::ffi::c_void)
+                .expect("atlas clear buffer non-null");
+            let mut y = 0usize;
+            while y < ATLAS_SIZE {
+                let h = chunk_rows.min(ATLAS_SIZE - y);
+                let region = MTLRegion {
+                    origin: MTLOrigin { x: 0, y, z: 0 },
+                    size: MTLSize {
+                        width: ATLAS_SIZE,
+                        height: h,
+                        depth: 1,
+                    },
+                };
+                unsafe {
+                    self.atlas_texture
+                        .replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                            region, 0, ptr, ATLAS_SIZE,
+                        );
+                }
+                y += h;
+            }
+        }
+        for up in self.atlas.drain_pending_uploads() {
             let region = MTLRegion {
                 origin: MTLOrigin {
-                    x: 0,
-                    y: min_y,
+                    x: up.x,
+                    y: up.y,
                     z: 0,
                 },
                 size: MTLSize {
-                    width: ATLAS_SIZE,
-                    height: band_h,
+                    width: up.w,
+                    height: up.h,
                     depth: 1,
                 },
             };
             unsafe {
-                let row_ptr = self.atlas.pixels().as_ptr().add(min_y * ATLAS_SIZE);
-                let ptr = NonNull::new(row_ptr as *mut std::ffi::c_void)
-                    .expect("atlas pixel buffer non-null");
+                let ptr = NonNull::new(up.pixels.as_ptr() as *mut std::ffi::c_void)
+                    .expect("glyph upload buffer non-null");
                 self.atlas_texture
-                    .replaceRegion_mipmapLevel_withBytes_bytesPerRow(
-                        region,
-                        0,
-                        ptr,
-                        ATLAS_SIZE,
-                    );
+                    .replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, ptr, up.w);
             }
         }
 

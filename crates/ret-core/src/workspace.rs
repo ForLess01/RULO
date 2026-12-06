@@ -470,7 +470,7 @@ impl Workspace {
         let title = project.clone();
         let now = Instant::now();
         let initial_change = now.checked_sub(Duration::from_secs(10)).unwrap_or(now);
-        let git = self.git_cache.get_for_cwd(&cwd, now);
+        let git = self.git_cache.get_for_cwd(&cwd, now, true);
 
         self.sessions.push(SessionMeta {
             pane_id: pane_id.clone(),
@@ -549,7 +549,7 @@ impl Workspace {
         let title = project.clone();
         let now = Instant::now();
         let initial_change = now.checked_sub(Duration::from_secs(10)).unwrap_or(now);
-        let git = self.git_cache.get_for_cwd(&cwd, now);
+        let git = self.git_cache.get_for_cwd(&cwd, now, true);
 
         self.sessions.push(SessionMeta {
             pane_id: pane_id.clone(),
@@ -997,7 +997,16 @@ impl Workspace {
             let gen_changed = cur_gen != s.last_inspected_gen;
             let settling = s.status == AgentStatus::Working
                 || now.saturating_duration_since(s.last_screen_change) <= Duration::from_secs(4);
-            let proc_due = now.saturating_duration_since(s.last_proc_check) >= Duration::from_secs(2);
+            // Throttle OS process-tree inspection: fast (500ms) only when a Shell tab just produced
+            // output (to catch launching `agy`/`claude` fast); 1.5s while an AI agent streams; 2s idle.
+            let proc_interval = if !s.agent.is_ai_agent() && gen_changed {
+                Duration::from_millis(500)
+            } else if gen_changed || settling {
+                Duration::from_millis(1500)
+            } else {
+                Duration::from_secs(2)
+            };
+            let proc_due = now.saturating_duration_since(s.last_proc_check) >= proc_interval;
             let res_due = sample_resources
                 && now.saturating_duration_since(s.last_res_sample) >= Duration::from_secs(2);
 
@@ -1014,37 +1023,59 @@ impl Workspace {
                 continue;
             }
 
-            if res_due {
-                let usage = s.pane.live_resource_usage();
-                let elapsed_secs = now.saturating_duration_since(s.last_res_sample).as_secs_f64();
-                s.cpu_percent = if s.last_cpu_ns > 0 {
-                    compute_cpu_percent(s.last_cpu_ns, usage.cpu_time_ns, elapsed_secs)
-                } else {
-                    0.0
-                };
-                s.rss_bytes = usage.rss_bytes;
-                s.last_cpu_ns = usage.cpu_time_ns;
-                s.last_res_sample = now;
-            }
+            let proc_info_opt = if proc_due {
+                let (info, usage_opt) = s.pane.live_process_and_usage(res_due);
+                s.last_proc_check = now;
+                if let Some(usage) = usage_opt {
+                    let elapsed_secs = now
+                        .saturating_duration_since(s.last_res_sample)
+                        .as_secs_f64();
+                    s.cpu_percent = if s.last_cpu_ns > 0 {
+                        compute_cpu_percent(s.last_cpu_ns, usage.cpu_time_ns, elapsed_secs)
+                    } else {
+                        0.0
+                    };
+                    s.rss_bytes = usage.rss_bytes;
+                    s.last_cpu_ns = usage.cpu_time_ns;
+                    s.last_res_sample = now;
+                }
+                Some(info)
+            } else {
+                if res_due {
+                    let usage = s.pane.live_resource_usage();
+                    let elapsed_secs = now
+                        .saturating_duration_since(s.last_res_sample)
+                        .as_secs_f64();
+                    s.cpu_percent = if s.last_cpu_ns > 0 {
+                        compute_cpu_percent(s.last_cpu_ns, usage.cpu_time_ns, elapsed_secs)
+                    } else {
+                        0.0
+                    };
+                    s.rss_bytes = usage.rss_bytes;
+                    s.last_cpu_ns = usage.cpu_time_ns;
+                    s.last_res_sample = now;
+                }
+                None
+            };
 
-            let old_project = s.project.clone();
-            let proc_info = s.pane.live_process_info();
-            s.last_proc_check = now;
-            if let Some(live_cwd) = proc_info.cwd {
-                if live_cwd != s.cwd {
-                    s.cwd = live_cwd;
-                    s.project = resolve_project_name(&s.cwd);
-                    if s.title == old_project || s.title.is_empty() {
-                        s.title = s.project.clone();
+            if let Some(ref proc_info) = proc_info_opt {
+                let old_project = s.project.clone();
+                if let Some(ref live_cwd) = proc_info.cwd {
+                    if live_cwd != &s.cwd {
+                        s.cwd = live_cwd.clone();
+                        s.project = resolve_project_name(&s.cwd);
+                        if s.title == old_project || s.title.is_empty() {
+                            s.title = s.project.clone();
+                        }
                     }
                 }
-            }
 
-            // Refresh cached Git branch & +/- diff line stats
-            let git = self.git_cache.get_for_cwd(&s.cwd, now);
-            s.git_branch = git.branch;
-            s.git_added = git.added;
-            s.git_deleted = git.deleted;
+                // Non-blocking Git cache lookup (~5us `.git/HEAD` + async background diff worker)
+                let git = self.git_cache.get_for_cwd(&s.cwd, now, sample_resources);
+                s.git_branch = git.branch;
+                s.git_added = git.added;
+                s.git_deleted = git.deleted;
+            }
 
             if gen_changed || s.cached_screen_text.is_empty() {
                 s.cached_screen_text = s.pane.extract_screen_text();
@@ -1052,36 +1083,40 @@ impl Workspace {
             }
             let screen = &s.cached_screen_text;
             let raw_title = s.pane.title();
-            let combined_cmd = format!(
-                "{} {} {}",
-                proc_info.process_name,
-                proc_info.command_line,
-                s.pane.command_hint()
-            );
 
-            // Detect live foreground agent (instant on macOS via libproc/sysctl!).
-            // Trust the live OS foreground process first: if the user exited an inline AI CLI
-            // back to zsh/bash/fish, revert to Shell immediately instead of letting stale banner
-            // text on screen keep the tab stuck as an AI agent!
-            let proc_is_shell = matches!(
-                proc_info.process_name.as_str(),
-                "zsh" | "-zsh" | "bash" | "-bash" | "fish" | "sh"
-            );
-            let proc_cmd_agent = detect_agent_kind(&proc_info.command_line, "", "");
+            if let Some(ref proc_info) = proc_info_opt {
+                let combined_cmd = format!(
+                    "{} {} {}",
+                    proc_info.process_name,
+                    proc_info.command_line,
+                    s.pane.command_hint()
+                );
 
-            if proc_cmd_agent.is_ai_agent() {
-                s.agent = proc_cmd_agent;
-            } else if proc_is_shell {
-                s.agent = AgentKind::Shell;
-                s.pane.restore_ai_overlay_if_at_shell();
-            } else {
-                let live_proc_agent = detect_agent_kind(&proc_info.command_line, &raw_title, screen);
-                if live_proc_agent.is_ai_agent() {
-                    s.agent = live_proc_agent;
+                // Detect live foreground agent (instant on macOS via libproc/sysctl!).
+                // Trust the live OS foreground process first: if the user exited an inline AI CLI
+                // back to zsh/bash/fish, revert to Shell immediately instead of letting stale banner
+                // text on screen keep the tab stuck as an AI agent!
+                let proc_is_shell = matches!(
+                    proc_info.process_name.as_str(),
+                    "zsh" | "-zsh" | "bash" | "-bash" | "fish" | "sh"
+                );
+                let proc_cmd_agent = detect_agent_kind(&proc_info.command_line, "", "");
+
+                if proc_cmd_agent.is_ai_agent() {
+                    s.agent = proc_cmd_agent;
+                } else if proc_is_shell {
+                    s.agent = AgentKind::Shell;
+                    s.pane.restore_ai_overlay_if_at_shell();
                 } else {
-                    let fallback = detect_agent_kind(&combined_cmd, &raw_title, screen);
-                    if fallback.is_ai_agent() {
-                        s.agent = fallback;
+                    let live_proc_agent =
+                        detect_agent_kind(&proc_info.command_line, &raw_title, screen);
+                    if live_proc_agent.is_ai_agent() {
+                        s.agent = live_proc_agent;
+                    } else {
+                        let fallback = detect_agent_kind(&combined_cmd, &raw_title, screen);
+                        if fallback.is_ai_agent() {
+                            s.agent = fallback;
+                        }
                     }
                 }
             }
