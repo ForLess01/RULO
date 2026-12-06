@@ -20,7 +20,8 @@ use crate::platform::{
 };
 use crate::renderer::{DrawList, MetalRenderer};
 use crate::ui::{
-    build_ui_frame, HitRegion, HitTarget, HoverPreviewView, SettingsTab, UiChromeState,
+    build_ui_frame, AppResourceMetrics, HitRegion, HitTarget, HoverPreviewView, SettingsTab,
+    UiChromeState,
 };
 use ret_agents::{
     ActionMode, AgentKind, AgentNotificationEvent, AgentStatus, NotificationAction,
@@ -134,6 +135,9 @@ struct RetApp {
     anim_epoch: Instant,
     last_anim_frame: Instant,
     last_waiting_badge: usize,
+    app_metrics: AppResourceMetrics,
+    last_gui_cpu_ns: u64,
+    last_metrics_sample: Instant,
 }
 
 impl RetApp {
@@ -156,6 +160,7 @@ impl RetApp {
         let keybinds = KeybindTable::from_config(&config.keybinds);
         let chrome = UiChromeState::new(config.sidebar_width);
         let theme = theme_from_config(&config);
+        let initial_usage = ret_core::sample_pid_usage(std::process::id() as i32);
 
         Self {
             proxy,
@@ -209,6 +214,14 @@ impl RetApp {
             anim_epoch: Instant::now(),
             last_anim_frame: Instant::now(),
             last_waiting_badge: 0,
+            app_metrics: AppResourceMetrics {
+                gui_rss_bytes: initial_usage.rss_bytes,
+                gui_cpu_percent: 0.0,
+                gpu_percent: 0.0,
+                gpu_vram_bytes: 0,
+            },
+            last_gui_cpu_ns: initial_usage.cpu_time_ns,
+            last_metrics_sample: Instant::now() - Duration::from_secs(1),
         }
     }
 
@@ -1244,7 +1257,7 @@ impl RetApp {
                 self.apply_config_and_save();
                 return;
             }
-            HitTarget::TitlebarDrag => {
+            HitTarget::TitlebarDrag | HitTarget::AppMetrics => {
                 if let Some(ref w) = self.window {
                     begin_window_drag(w);
                 }
@@ -1643,7 +1656,9 @@ impl RetApp {
                         CursorIcon::Text
                     }
                 }
-                HitTarget::PreviewCard | HitTarget::TitlebarDrag => CursorIcon::Default,
+                HitTarget::PreviewCard | HitTarget::TitlebarDrag | HitTarget::AppMetrics => {
+                    CursorIcon::Default
+                }
                 _ => CursorIcon::Pointer,
             };
             w.set_cursor(icon);
@@ -2322,6 +2337,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     anim_time,
                     dragging_tab_param,
                     dragging_session_param,
+                    self.app_metrics,
                 );
                 self.hit_regions = frame.hit_regions;
                 self.sidebar_list_rect = frame.sidebar_list_rect;
@@ -2484,6 +2500,57 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 next_wakeup = Some(match next_wakeup {
                     Some(cur) => cur.min(wake_at),
                     None => wake_at,
+                });
+            }
+        }
+
+        // Low-frequency (2s) native GUI + Metal GPU telemetry sampling (zero wakeups when occluded/unfocused)
+        if !self.window_occluded && self.window_focused && self.chrome.sidebar_expanded {
+            let metrics_interval = Duration::from_secs(2);
+            let next_sample = self.last_metrics_sample + metrics_interval;
+            if now >= next_sample {
+                let elapsed = now
+                    .saturating_duration_since(self.last_metrics_sample)
+                    .as_secs_f64();
+                let usage = ret_core::sample_pid_usage(std::process::id() as i32);
+                let gui_cpu = if self.last_gui_cpu_ns > 0 {
+                    ret_core::compute_cpu_percent(self.last_gui_cpu_ns, usage.cpu_time_ns, elapsed)
+                } else {
+                    0.0
+                };
+                let (gpu_pct, gpu_vram) = self
+                    .renderer
+                    .as_mut()
+                    .map(|r| r.sample_gpu_metrics(elapsed))
+                    .unwrap_or((0.0, 0));
+
+                let prev = self.app_metrics;
+                self.app_metrics = AppResourceMetrics {
+                    gui_rss_bytes: usage.rss_bytes,
+                    gui_cpu_percent: gui_cpu,
+                    gpu_percent: gpu_pct,
+                    gpu_vram_bytes: gpu_vram,
+                };
+                self.last_gui_cpu_ns = usage.cpu_time_ns;
+                self.last_metrics_sample = now;
+
+                let changed = (prev.gui_rss_bytes / (1024 * 1024))
+                    != (usage.rss_bytes / (1024 * 1024))
+                    || (prev.gui_cpu_percent.round() as u32) != (gui_cpu.round() as u32)
+                    || (prev.gpu_percent.round() as u32) != (gpu_pct.round() as u32)
+                    || (prev.gpu_vram_bytes / (1024 * 1024)) != (gpu_vram / (1024 * 1024));
+                if changed {
+                    need_redraw = true;
+                }
+                let wake_at = now + metrics_interval;
+                next_wakeup = Some(match next_wakeup {
+                    Some(cur) => cur.min(wake_at),
+                    None => wake_at,
+                });
+            } else {
+                next_wakeup = Some(match next_wakeup {
+                    Some(cur) => cur.min(next_sample),
+                    None => next_sample,
                 });
             }
         }

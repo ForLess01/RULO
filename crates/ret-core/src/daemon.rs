@@ -3,6 +3,7 @@ use crate::ipc::{
     CompactPaneSnapshot, DaemonMessage, QuotaView, SessionView, TabView, WorkspaceView,
     IPC_PROTOCOL_VERSION,
 };
+use crate::process::{compute_cpu_percent, sample_pid_usage};
 use crate::terminal::write_pty_chunked;
 use crate::theme::Theme;
 use crate::workspace::Workspace;
@@ -73,6 +74,10 @@ struct DaemonState {
     wake_signal: Arc<WakeSignal>,
     shutdown: Arc<AtomicBool>,
     last_broadcast_fingerprint: u64,
+    daemon_rss_bytes: u64,
+    daemon_cpu_percent: f32,
+    daemon_last_cpu_ns: u64,
+    daemon_last_res_sample: Instant,
     on_detached_notify: Option<Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync>>,
 }
 
@@ -131,9 +136,13 @@ impl DaemonState {
             s.git_branch.hash(&mut h);
             s.git_added.hash(&mut h);
             s.git_deleted.hash(&mut h);
+            (s.rss_bytes / (1024 * 1024)).hash(&mut h);
+            ((s.cpu_percent * 2.0).round() as u32).hash(&mut h);
             let elapsed = now.saturating_duration_since(s.last_activity).as_secs_f64();
             elapsed_display_bucket(elapsed).hash(&mut h);
         }
+        (self.daemon_rss_bytes / (1024 * 1024)).hash(&mut h);
+        ((self.daemon_cpu_percent * 2.0).round() as u32).hash(&mut h);
         if let Some(tab) = self.workspace.active_tab() {
             let ids = if tab.zoomed {
                 vec![tab.focused_pane.clone()]
@@ -182,6 +191,8 @@ impl DaemonState {
                 git_branch: s.git_branch.clone(),
                 git_added: s.git_added,
                 git_deleted: s.git_deleted,
+                rss_bytes: s.rss_bytes,
+                cpu_percent: s.cpu_percent,
             })
             .collect();
 
@@ -219,6 +230,8 @@ impl DaemonState {
             visible_panes: HashMap::new(),
             pane_gens,
             quotas,
+            daemon_rss_bytes: self.daemon_rss_bytes,
+            daemon_cpu_percent: self.daemon_cpu_percent,
         }
     }
 
@@ -385,6 +398,10 @@ pub fn run_daemon_at(
         wake_signal: Arc::clone(&wake_signal),
         shutdown: Arc::clone(&shutdown),
         last_broadcast_fingerprint: 0,
+        daemon_rss_bytes: 0,
+        daemon_cpu_percent: 0.0,
+        daemon_last_cpu_ns: 0,
+        daemon_last_res_sample: Instant::now() - Duration::from_secs(10),
         on_detached_notify,
     }));
 
@@ -429,8 +446,25 @@ pub fn run_daemon_at(
                     }
                     let now = Instant::now();
                     st.quotas.poll_disk_sources(now);
-                    let snapshots = st.workspace.refresh_agent_states();
                     let has_clients = !st.clients.is_empty();
+                    let snapshots = st.workspace.refresh_agent_states(has_clients);
+                    if has_clients
+                        && now.saturating_duration_since(st.daemon_last_res_sample)
+                            >= Duration::from_secs(2)
+                    {
+                        let usage = sample_pid_usage(std::process::id() as i32);
+                        let elapsed = now
+                            .saturating_duration_since(st.daemon_last_res_sample)
+                            .as_secs_f64();
+                        st.daemon_cpu_percent = if st.daemon_last_cpu_ns > 0 {
+                            compute_cpu_percent(st.daemon_last_cpu_ns, usage.cpu_time_ns, elapsed)
+                        } else {
+                            0.0
+                        };
+                        st.daemon_rss_bytes = usage.rss_bytes;
+                        st.daemon_last_cpu_ns = usage.cpu_time_ns;
+                        st.daemon_last_res_sample = now;
+                    }
                     let frontmost = has_clients && st.gui_frontmost;
                     let focused_pane = st.workspace.focused_pane_id().map(str::to_string);
 

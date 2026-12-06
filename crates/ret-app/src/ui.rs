@@ -67,9 +67,18 @@ pub enum SettingsTab {
     Shortcuts,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AppResourceMetrics {
+    pub gui_rss_bytes: u64,
+    pub gui_cpu_percent: f32,
+    pub gpu_percent: f32,
+    pub gpu_vram_bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum HitTarget {
     TitlebarDrag,
+    AppMetrics,
     SidebarToggle,
     SidebarResize,
     NewSessionBtn,
@@ -180,9 +189,11 @@ pub fn build_ui_frame(
     anim_time_secs: f32,
     dragging_tab: Option<(usize, f32)>,
     dragging_session: Option<(&str, f32)>,
+    app_metrics: AppResourceMetrics,
 ) -> UiFrameOutput {
     dl.clear();
     let mut hits: Vec<HitRegion> = Vec::with_capacity(80);
+    let mut deferred_tooltip: Option<(Rect, String, String)> = None;
     let (mx, my) = mouse_pos;
 
     let sidebar_w = chrome.effective_sidebar_width(width);
@@ -275,6 +286,114 @@ pub fn build_ui_frame(
         target: HitTarget::SidebarToggle,
     });
 
+    // Live ReT overall resource telemetry (CPU, RAM, GPU) in top-left sidebar titlebar
+    if chrome.sidebar_expanded {
+        let avail_left = toggle_rect.x + toggle_rect.w + 6.0;
+        let avail_right = sidebar_w - 8.0;
+        let avail_w = (avail_right - avail_left).max(0.0);
+        if avail_w >= 82.0 {
+            let ret_cpu = app_metrics.gui_cpu_percent + view.daemon_cpu_percent;
+            let ret_rss = app_metrics
+                .gui_rss_bytes
+                .saturating_add(view.daemon_rss_bytes);
+            let gpu_pct = app_metrics.gpu_percent;
+            let sessions_rss: u64 = view
+                .sessions
+                .iter()
+                .filter(|s| !s.archived)
+                .map(|s| s.rss_bytes)
+                .fold(0u64, |acc, v| acc.saturating_add(v));
+            let sessions_cpu: f32 = view
+                .sessions
+                .iter()
+                .filter(|s| !s.archived)
+                .map(|s| s.cpu_percent)
+                .sum();
+
+            let full_lbl = format!(
+                "CPU {} · {} · GPU {}",
+                format_cpu_compact(ret_cpu),
+                format_mem_compact(ret_rss),
+                format_cpu_compact(gpu_pct),
+            );
+            let med_lbl = format!(
+                "{} · {} · G {}",
+                format_cpu_compact(ret_cpu),
+                format_mem_compact(ret_rss),
+                format_cpu_compact(gpu_pct),
+            );
+            let short_lbl = format!(
+                "{} · {}",
+                format_cpu_compact(ret_cpu),
+                format_mem_compact(ret_rss),
+            );
+            let display_lbl = if atlas.measure_text(FontFace::UiTiny, &full_lbl) <= avail_w - 10.0 {
+                full_lbl
+            } else if atlas.measure_text(FontFace::UiTiny, &med_lbl) <= avail_w - 10.0 {
+                med_lbl
+            } else {
+                short_lbl
+            };
+            let lbl_w = atlas.measure_text(FontFace::UiTiny, &display_lbl);
+            let pill_w = (lbl_w + 12.0).min(avail_w);
+            let metrics_rect = Rect::new(avail_right - pill_w, topbar_cy - 10.5, pill_w, 21.0);
+            let metrics_hover = !settings_open && metrics_rect.contains(mx, my);
+            if metrics_hover {
+                dl.rounded_rect(
+                    metrics_rect,
+                    5.5,
+                    theme.pill_hover_bg,
+                    theme.border,
+                    1.0,
+                    None,
+                );
+            }
+            let text_col = if metrics_hover {
+                theme.text_primary
+            } else if ret_cpu >= 50.0 || gpu_pct >= 40.0 {
+                theme.status_waiting.with_alpha(0.92)
+            } else {
+                theme.text_dim
+            };
+            dl.text_vcentered_truncated(
+                atlas,
+                metrics_rect.x + 6.0,
+                topbar_cy,
+                (metrics_rect.w - 12.0).max(20.0),
+                &display_lbl,
+                FontFace::UiTiny,
+                text_col,
+                Some(metrics_rect),
+            );
+            if metrics_hover {
+                let l1 = format!(
+                    "ReT · CPU {} · RAM {} · GPU {}",
+                    format_cpu_detail(ret_cpu),
+                    format_mem_detail(ret_rss),
+                    format_cpu_detail(gpu_pct),
+                );
+                let l2 = format!(
+                    "GUI {} · Daemon {} · VRAM {} · Tabs {} ({})",
+                    format_mem_compact(app_metrics.gui_rss_bytes),
+                    format_mem_compact(view.daemon_rss_bytes),
+                    format_mem_compact(app_metrics.gpu_vram_bytes),
+                    format_mem_compact(sessions_rss),
+                    format_cpu_detail(sessions_cpu),
+                );
+                let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
+                let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
+                let tw = (w1.max(w2) + 22.0).clamp(210.0, 320.0);
+                let tip_x = (metrics_rect.x + metrics_rect.w * 0.5 - tw * 0.5)
+                    .clamp(8.0, (width - tw - 8.0).max(8.0));
+                deferred_tooltip = Some((Rect::new(tip_x, TOPBAR_H + 6.0, tw, 44.0), l1, l2));
+            }
+            hits.push(HitRegion {
+                rect: metrics_rect,
+                target: HitTarget::AppMetrics,
+            });
+        }
+    }
+
     // 3. Top Bar — Folder-Style Horizontal Tabs (NO 'x' button; keyboard-first Cmd+W)
     //    Z-order: inactive tabs behind -> rounded terminal container -> active tab fused on top!
     let right_controls_w = 104.0;
@@ -365,6 +484,41 @@ pub fn build_ui_frame(
             git_added,
             git_deleted,
         );
+        if is_hover && dragging_tab.is_none() {
+            let (tab_rss, tab_cpu) = view.tab_resource_usage(tab);
+            let pane_count = tab.root.pane_ids().len();
+            let l1 = if agent.is_ai_agent() {
+                format!("{}  ·  {}", agent.display_name(), title)
+            } else if let Some(ref b) = git_branch {
+                if !b.is_empty() {
+                    format!("{title}  ·  {b}")
+                } else {
+                    format!("{title}  ·  Shell")
+                }
+            } else {
+                format!("{title}  ·  Shell")
+            };
+            let l2 = if pane_count > 1 {
+                format!(
+                    "CPU {}  ·  RAM {}  ·  {} panes",
+                    format_cpu_detail(tab_cpu),
+                    format_mem_detail(tab_rss),
+                    pane_count
+                )
+            } else {
+                format!(
+                    "CPU {}  ·  RAM {}",
+                    format_cpu_detail(tab_cpu),
+                    format_mem_detail(tab_rss)
+                )
+            };
+            let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
+            let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
+            let tw = (w1.max(w2) + 22.0).clamp(150.0, 265.0);
+            let tip_x = (tab_rect.x + tab_rect.w * 0.5 - tw * 0.5)
+                .clamp(sidebar_w + 8.0, (width - tw - 8.0).max(sidebar_w + 8.0));
+            deferred_tooltip = Some((Rect::new(tip_x, TOPBAR_H + 6.0, tw, 42.0), l1, l2));
+        }
         hits.push(HitRegion {
             rect: tab_rect,
             target: HitTarget::Tab(idx),
@@ -445,6 +599,41 @@ pub fn build_ui_frame(
             git_added,
             git_deleted,
         );
+        if !settings_open && dragging_tab.is_none() && base_rect.contains(mx, my) {
+            let (tab_rss, tab_cpu) = view.tab_resource_usage(tab);
+            let pane_count = tab.root.pane_ids().len();
+            let l1 = if agent.is_ai_agent() {
+                format!("{}  ·  {}", agent.display_name(), title)
+            } else if let Some(ref b) = git_branch {
+                if !b.is_empty() {
+                    format!("{title}  ·  {b}")
+                } else {
+                    format!("{title}  ·  Shell")
+                }
+            } else {
+                format!("{title}  ·  Shell")
+            };
+            let l2 = if pane_count > 1 {
+                format!(
+                    "CPU {}  ·  RAM {}  ·  {} panes",
+                    format_cpu_detail(tab_cpu),
+                    format_mem_detail(tab_rss),
+                    pane_count
+                )
+            } else {
+                format!(
+                    "CPU {}  ·  RAM {}",
+                    format_cpu_detail(tab_cpu),
+                    format_mem_detail(tab_rss)
+                )
+            };
+            let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
+            let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
+            let tw = (w1.max(w2) + 22.0).clamp(150.0, 265.0);
+            let tip_x = (base_rect.x + base_rect.w * 0.5 - tw * 0.5)
+                .clamp(sidebar_w + 8.0, (width - tw - 8.0).max(sidebar_w + 8.0));
+            deferred_tooltip = Some((Rect::new(tip_x, TOPBAR_H + 6.0, tw, 42.0), l1, l2));
+        }
         hits.push(HitRegion {
             rect: base_rect,
             target: HitTarget::Tab(idx),
@@ -521,7 +710,6 @@ pub fn build_ui_frame(
     let mut action_row_rects = None;
     let mut session_row_rects: Vec<(String, AgentKind, Rect)> = Vec::new();
     let mut filter_anim_interval_ms: Option<u64> = None;
-    let mut deferred_tooltip: Option<(Rect, String, String)> = None;
 
     if !chrome.sidebar_expanded {
         // --- MINIMIZED COMPACT RAIL (~48px) ---
@@ -688,15 +876,24 @@ pub fn build_ui_frame(
                 );
                 if is_hover {
                     let tab_word = if proj.tab_indices.len() == 1 { "tab" } else { "tabs" };
-                    let l1 = format!("{}  ·  {} {tab_word}", proj.name, proj.tab_indices.len());
-                    let l2 = if proj.ai_chat_count > 0 {
-                        format!("{} active AI chat(s) · Click to view tabs", proj.ai_chat_count)
+                    let l1 = if proj.ai_chat_count > 0 {
+                        format!(
+                            "{}  ·  {} {tab_word}  ·  {} AI",
+                            proj.name,
+                            proj.tab_indices.len(),
+                            proj.ai_chat_count
+                        )
                     } else {
-                        "Click to show this project's tabs".to_string()
+                        format!("{}  ·  {} {tab_word}", proj.name, proj.tab_indices.len())
                     };
+                    let l2 = format!(
+                        "CPU {}  ·  RAM {}",
+                        format_cpu_detail(proj.cpu_percent),
+                        format_mem_detail(proj.rss_bytes),
+                    );
                     let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
                     let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
-                    let tw = (w1.max(w2) + 22.0).clamp(160.0, 250.0);
+                    let tw = (w1.max(w2) + 22.0).clamp(160.0, 265.0);
                     let th = 42.0;
                     let ty = (tile.y + tile.h * 0.5 - th * 0.5)
                         .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
@@ -776,16 +973,16 @@ pub fn build_ui_frame(
                     );
 
                     if is_hover {
-                        let elapsed = if s.elapsed_secs < 1.0 {
-                            "now".to_string()
-                        } else {
-                            format_duration(s.elapsed_secs)
-                        };
                         let l1 = format!("{}  ·  {}", s.agent.display_name(), s.title);
-                        let l2 = format!("{} · {}", s.status_detail, elapsed);
+                        let l2 = format!(
+                            "CPU {}  ·  RAM {}  ·  {}",
+                            format_cpu_detail(s.cpu_percent),
+                            format_mem_detail(s.rss_bytes),
+                            s.status_detail,
+                        );
                         let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
                         let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
-                        let tw = (w1.max(w2) + 22.0).clamp(150.0, 240.0);
+                        let tw = (w1.max(w2) + 22.0).clamp(165.0, 275.0);
                         let th = 42.0;
                         let ty = (tile.y + tile.h * 0.5 - th * 0.5).clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
                         deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
@@ -1453,6 +1650,37 @@ pub fn build_ui_frame(
                         Some(list_rect),
                     );
 
+                    if is_hover {
+                        let tab_word = if proj.tab_indices.len() == 1 {
+                            "tab"
+                        } else {
+                            "tabs"
+                        };
+                        let l1 = if proj.ai_chat_count > 0 {
+                            format!(
+                                "{}  ·  {} {tab_word}  ·  {} AI",
+                                proj.name,
+                                proj.tab_indices.len(),
+                                proj.ai_chat_count
+                            )
+                        } else {
+                            format!("{}  ·  {} {tab_word}", proj.name, proj.tab_indices.len())
+                        };
+                        let l2 = format!(
+                            "CPU {}  ·  RAM {}",
+                            format_cpu_detail(proj.cpu_percent),
+                            format_mem_detail(proj.rss_bytes),
+                        );
+                        let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
+                        let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
+                        let tw = (w1.max(w2) + 22.0).clamp(160.0, 265.0);
+                        let th = 42.0;
+                        let ty = (row_cy - th * 0.5)
+                            .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
+                        deferred_tooltip =
+                            Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
+                    }
+
                     hits.push(HitRegion {
                         rect: row_rect,
                         target: HitTarget::SelectProject(Some(proj.id.clone())),
@@ -1671,6 +1899,39 @@ pub fn build_ui_frame(
                     let ty = (hdr_cy - th * 0.5)
                         .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
                     deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
+                } else if hdr_hover {
+                    let mut group_rss = 0u64;
+                    let mut group_cpu = 0.0f32;
+                    for pid in &group.pane_ids {
+                        if let Some(s) = view.session(pid) {
+                            group_rss = group_rss.saturating_add(s.rss_bytes);
+                            group_cpu += s.cpu_percent;
+                        }
+                    }
+                    let chat_word = if group.pane_ids.len() == 1 {
+                        "chat"
+                    } else {
+                        "chats"
+                    };
+                    let l1 = format!(
+                        "{}  ·  {} {chat_word}",
+                        group.agent.display_name(),
+                        group.pane_ids.len()
+                    );
+                    let l2 = format!(
+                        "CPU {}  ·  RAM {}",
+                        format_cpu_detail(group_cpu),
+                        format_mem_detail(group_rss),
+                    );
+                    let tw = (atlas
+                        .measure_text(FontFace::UiSmall, &l1)
+                        .max(atlas.measure_text(FontFace::UiTiny, &l2))
+                        + 22.0)
+                        .clamp(160.0, 255.0);
+                    let th = 42.0;
+                    let ty = (hdr_cy - th * 0.5)
+                        .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
+                    deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
                 }
 
                 // Header toggles collapse; `+` sits on top in hit order so last-pushed wins
@@ -1837,6 +2098,29 @@ pub fn build_ui_frame(
                                 l1.to_string(),
                                 l2.to_string(),
                             ));
+                        } else {
+                            let elapsed = if s.elapsed_secs < 1.0 {
+                                "now".to_string()
+                            } else {
+                                format_duration(s.elapsed_secs)
+                            };
+                            let l1 = format!("{}  ·  {}", s.agent.display_name(), s.status_detail);
+                            let l2 = format!(
+                                "CPU {}  ·  RAM {}  ·  {}",
+                                format_cpu_detail(s.cpu_percent),
+                                format_mem_detail(s.rss_bytes),
+                                elapsed,
+                            );
+                            let tw = (atlas
+                                .measure_text(FontFace::UiSmall, &l1)
+                                .max(atlas.measure_text(FontFace::UiTiny, &l2))
+                                + 22.0)
+                                .clamp(170.0, 285.0);
+                            let th = 42.0;
+                            let ty = (row_rect.y + row_rect.h * 0.5 - th * 0.5)
+                                .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
+                            deferred_tooltip =
+                                Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
                         }
                         dl.icon_centered(
                             icons,
@@ -3871,5 +4155,51 @@ fn project_initials(name: &str) -> String {
                 format!("{}{}", chars[0], chars[1]).to_ascii_uppercase()
             }
         }
+    }
+}
+
+fn format_mem_compact(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0M".to_string();
+    }
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b < MB {
+        "<1M".to_string()
+    } else if b < GB {
+        format!("{}M", (b / MB).round() as u64)
+    } else {
+        format!("{:.1}G", b / GB)
+    }
+}
+
+fn format_mem_detail(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0 MB".to_string();
+    }
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b < MB {
+        "<1 MB".to_string()
+    } else if b < GB {
+        format!("{} MB", (b / MB).round() as u64)
+    } else {
+        format!("{:.2} GB", b / GB)
+    }
+}
+
+fn format_cpu_compact(pct: f32) -> String {
+    let p = pct.max(0.0);
+    format!("{:.0}%", p)
+}
+
+fn format_cpu_detail(pct: f32) -> String {
+    let p = pct.max(0.0);
+    if p < 10.0 {
+        format!("{:.1}%", p)
+    } else {
+        format!("{:.0}%", p)
     }
 }

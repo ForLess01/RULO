@@ -1,6 +1,14 @@
 use std::ffi::CStr;
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ResourceUsage {
+    /// Resident physical memory (RSS) in bytes.
+    pub rss_bytes: u64,
+    /// Cumulative CPU time (user + system) in nanoseconds.
+    pub cpu_time_ns: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct LiveProcessInfo {
     /// Combined executable path + command arguments for the foreground process tree.
@@ -13,13 +21,98 @@ pub struct LiveProcessInfo {
 
 #[cfg(target_os = "macos")]
 mod macos_proc {
-    use super::LiveProcessInfo;
+    use super::{LiveProcessInfo, ResourceUsage};
+    use std::collections::HashSet;
     use std::ffi::CStr;
     use std::path::PathBuf;
+    use std::sync::OnceLock;
 
+    const PROC_PIDTASKINFO: libc::c_int = 4;
     const PROC_PIDVNODEPATHINFO: libc::c_int = 9;
     const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
     const MAXPATHLEN: usize = 1024;
+
+    #[repr(C)]
+    struct MachTimebaseInfo {
+        numer: u32,
+        denom: u32,
+    }
+
+    unsafe extern "C" {
+        fn mach_timebase_info(info: *mut MachTimebaseInfo) -> libc::c_int;
+    }
+
+    fn mach_ticks_to_ns(ticks: u64) -> u64 {
+        static TIMEBASE: OnceLock<(u64, u64)> = OnceLock::new();
+        let &(numer, denom) = TIMEBASE.get_or_init(|| {
+            let mut info = MachTimebaseInfo { numer: 1, denom: 1 };
+            unsafe {
+                mach_timebase_info(&mut info);
+            }
+            (info.numer.max(1) as u64, info.denom.max(1) as u64)
+        });
+        ((ticks as u128 * numer as u128) / denom as u128) as u64
+    }
+
+    pub fn sample_pid(pid: i32) -> ResourceUsage {
+        if pid <= 0 {
+            return ResourceUsage::default();
+        }
+        let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+        let sz = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+        let ret = unsafe {
+            proc_pidinfo(
+                pid,
+                PROC_PIDTASKINFO,
+                0,
+                (&mut info as *mut libc::proc_taskinfo).cast::<libc::c_void>(),
+                sz,
+            )
+        };
+        if ret <= 0 {
+            return ResourceUsage::default();
+        }
+        let ticks = info.pti_total_user.saturating_add(info.pti_total_system);
+        ResourceUsage {
+            rss_bytes: info.pti_resident_size,
+            cpu_time_ns: mach_ticks_to_ns(ticks),
+        }
+    }
+
+    pub fn sample_tree(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> ResourceUsage {
+        let mut seen: HashSet<i32> = HashSet::with_capacity(12);
+        let mut queue: Vec<(i32, u8)> = Vec::with_capacity(12);
+        if let Some(sh) = shell_pid.filter(|&p| p > 0) {
+            let p = sh as i32;
+            if seen.insert(p) {
+                queue.push((p, 0));
+            }
+        }
+        if let Some(fg) = fg_pgid.filter(|&p| p > 0) {
+            if seen.insert(fg) {
+                queue.push((fg, 0));
+            }
+        }
+        let mut idx = 0;
+        while idx < queue.len() && seen.len() < 48 {
+            let (pid, depth) = queue[idx];
+            idx += 1;
+            if depth < 3 {
+                for ch in child_pids(pid) {
+                    if seen.insert(ch) {
+                        queue.push((ch, depth + 1));
+                    }
+                }
+            }
+        }
+        let mut total = ResourceUsage::default();
+        for pid in seen {
+            let u = sample_pid(pid);
+            total.rss_bytes = total.rss_bytes.saturating_add(u.rss_bytes);
+            total.cpu_time_ns = total.cpu_time_ns.saturating_add(u.cpu_time_ns);
+        }
+        total
+    }
 
     #[repr(C)]
     struct VinfoStat {
@@ -265,5 +358,55 @@ pub fn inspect_pty_process(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> Live
     }
 }
 
+/// Samples resident memory (RSS) and cumulative CPU time for a single OS PID (~2us via libproc).
+pub fn sample_pid_usage(pid: i32) -> ResourceUsage {
+    #[cfg(target_os = "macos")]
+    {
+        macos_proc::sample_pid(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        ResourceUsage::default()
+    }
+}
+
+/// Samples aggregated RSS and cumulative CPU time across a PTY's shell + foreground process tree.
+pub fn sample_pty_tree_usage(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> ResourceUsage {
+    #[cfg(target_os = "macos")]
+    {
+        macos_proc::sample_tree(fg_pgid, shell_pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (fg_pgid, shell_pid);
+        ResourceUsage::default()
+    }
+}
+
+/// Computes percentage CPU utilization between two cumulative nanosecond CPU samples.
+pub fn compute_cpu_percent(prev_cpu_ns: u64, cur_cpu_ns: u64, elapsed_secs: f64) -> f32 {
+    if elapsed_secs <= 0.05 || cur_cpu_ns < prev_cpu_ns {
+        return 0.0;
+    }
+    let delta_ns = (cur_cpu_ns - prev_cpu_ns) as f64;
+    let pct = (delta_ns / (elapsed_secs * 1_000_000_000.0)) * 100.0;
+    (pct as f32).clamp(0.0, 1600.0)
+}
+
 #[allow(dead_code)]
 fn _keep_cstr(_: Option<&CStr>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_current_process_memory_and_computes_cpu_pct() {
+        let usage = sample_pid_usage(std::process::id() as i32);
+        #[cfg(target_os = "macos")]
+        assert!(usage.rss_bytes > 0);
+        let pct = compute_cpu_percent(1_000_000_000, 1_500_000_000, 2.0);
+        assert!((pct - 25.0).abs() < 0.01);
+    }
+}

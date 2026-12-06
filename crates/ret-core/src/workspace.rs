@@ -1,4 +1,5 @@
 use crate::git::GitStatsCache;
+use crate::process::compute_cpu_percent;
 use crate::terminal::TerminalPane;
 use ret_agents::{
     detect_agent_kind, extract_live_status_line, infer_agent_status, AgentKind, AgentStatus,
@@ -361,6 +362,10 @@ pub struct SessionMeta {
     pub git_branch: Option<String>,
     pub git_added: u32,
     pub git_deleted: u32,
+    pub rss_bytes: u64,
+    pub cpu_percent: f32,
+    pub last_cpu_ns: u64,
+    pub last_res_sample: Instant,
     pub pane: Arc<TerminalPane>,
 }
 
@@ -491,6 +496,10 @@ impl Workspace {
             git_branch: git.branch,
             git_added: git.added,
             git_deleted: git.deleted,
+            rss_bytes: 0,
+            cpu_percent: 0.0,
+            last_cpu_ns: 0,
+            last_res_sample: now - Duration::from_secs(10),
             pane,
         });
 
@@ -566,6 +575,10 @@ impl Workspace {
             git_branch: git.branch,
             git_added: git.added,
             git_deleted: git.deleted,
+            rss_bytes: 0,
+            cpu_percent: 0.0,
+            last_cpu_ns: 0,
+            last_res_sample: now - Duration::from_secs(10),
             pane,
         });
 
@@ -974,7 +987,7 @@ impl Workspace {
 
     /// Scans all sessions using LIVE macOS PTY process inspection + CWD + Git stats + screen state.
     /// Skips screen extraction and process syscalls on completely idle tabs (O(active) scaling!).
-    pub fn refresh_agent_states(&mut self) -> Vec<PaneAgentSnapshot> {
+    pub fn refresh_agent_states(&mut self, sample_resources: bool) -> Vec<PaneAgentSnapshot> {
         let mut snapshots = Vec::with_capacity(self.sessions.len());
         let active_window = Duration::from_millis(1800);
         let now = Instant::now();
@@ -985,9 +998,11 @@ impl Workspace {
             let settling = s.status == AgentStatus::Working
                 || now.saturating_duration_since(s.last_screen_change) <= Duration::from_secs(4);
             let proc_due = now.saturating_duration_since(s.last_proc_check) >= Duration::from_secs(2);
+            let res_due = sample_resources
+                && now.saturating_duration_since(s.last_res_sample) >= Duration::from_secs(2);
 
             // Fast path: completely idle tab whose PTY hasn't changed and process check isn't due.
-            if !gen_changed && !settling && !proc_due {
+            if !gen_changed && !settling && !proc_due && !res_due {
                 snapshots.push(PaneAgentSnapshot {
                     pane_id: s.pane_id.clone(),
                     agent: s.agent,
@@ -997,6 +1012,19 @@ impl Workspace {
                     title: s.title.clone(),
                 });
                 continue;
+            }
+
+            if res_due {
+                let usage = s.pane.live_resource_usage();
+                let elapsed_secs = now.saturating_duration_since(s.last_res_sample).as_secs_f64();
+                s.cpu_percent = if s.last_cpu_ns > 0 {
+                    compute_cpu_percent(s.last_cpu_ns, usage.cpu_time_ns, elapsed_secs)
+                } else {
+                    0.0
+                };
+                s.rss_bytes = usage.rss_bytes;
+                s.last_cpu_ns = usage.cpu_time_ns;
+                s.last_res_sample = now;
             }
 
             let old_project = s.project.clone();

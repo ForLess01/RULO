@@ -16,7 +16,10 @@ pub use ipc::{
     DaemonMessage, ProjectSummary, QuotaView, SessionView, TabView, TermModifiers,
     TermMouseAction, TermMouseButton, WorkspaceView, IPC_PROTOCOL_VERSION,
 };
-pub use process::{inspect_pty_process, LiveProcessInfo};
+pub use process::{
+    compute_cpu_percent, inspect_pty_process, sample_pid_usage, sample_pty_tree_usage,
+    LiveProcessInfo, ResourceUsage,
+};
 pub use terminal::{CellFlags, RenderCell, TerminalPane, TerminalRenderSnapshot};
 pub use theme::{Rgba, Theme};
 pub use workspace::{

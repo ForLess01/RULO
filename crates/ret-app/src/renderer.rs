@@ -784,6 +784,8 @@ pub struct MetalRenderer {
     ring_buffers: [Option<Retained<ProtocolObject<dyn MTLBuffer>>>; 2],
     ring_caps: [usize; 2],
     frame_slot: usize,
+    pending_cmd_bufs: Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+    gpu_active_secs: f64,
     pub atlas: GlyphAtlas,
     pub icons: IconAtlas,
     font_family: String,
@@ -887,6 +889,8 @@ impl MetalRenderer {
             ring_buffers: [None, None],
             ring_caps: [0, 0],
             frame_slot: 0,
+            pending_cmd_bufs: Vec::with_capacity(4),
+            gpu_active_secs: 0.0,
             atlas,
             icons,
             font_family: font_family.to_string(),
@@ -921,6 +925,36 @@ impl MetalRenderer {
 
     pub fn logical_size(&self) -> (f32, f32) {
         self.logical_size
+    }
+
+    fn harvest_gpu_timing(&mut self) {
+        self.pending_cmd_bufs.retain(|buf| {
+            let start = buf.GPUStartTime();
+            let end = buf.GPUEndTime();
+            if start > 0.0 && end >= start {
+                self.gpu_active_secs += end - start;
+                false
+            } else {
+                true
+            }
+        });
+        if self.pending_cmd_bufs.len() > 8 {
+            let drop_n = self.pending_cmd_bufs.len() - 4;
+            self.pending_cmd_bufs.drain(0..drop_n);
+        }
+    }
+
+    /// Samples Metal GPU utilization percentage over `elapsed_secs` and current GPU-allocated bytes.
+    pub fn sample_gpu_metrics(&mut self, elapsed_secs: f64) -> (f32, u64) {
+        self.harvest_gpu_timing();
+        let gpu_pct = if elapsed_secs > 0.05 {
+            ((self.gpu_active_secs / elapsed_secs) * 100.0).clamp(0.0, 100.0) as f32
+        } else {
+            0.0
+        };
+        self.gpu_active_secs = 0.0;
+        let vram_bytes = self.device.currentAllocatedSize() as u64;
+        (gpu_pct, vram_bytes)
     }
 
     pub fn render(&mut self, draw_list: &DrawList, clear: Rgba) {
@@ -1096,6 +1130,8 @@ impl MetalRenderer {
         let drawable_obj = ProtocolObject::from_ref(&*drawable);
         cmd_buf.presentDrawable(drawable_obj);
         cmd_buf.commit();
+        self.harvest_gpu_timing();
+        self.pending_cmd_bufs.push(cmd_buf);
     }
 }
 

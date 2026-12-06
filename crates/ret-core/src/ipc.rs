@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
-pub const IPC_PROTOCOL_VERSION: u32 = 3;
+pub const IPC_PROTOCOL_VERSION: u32 = 4;
 
 pub fn pack_rgba(c: Rgba) -> u32 {
     let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -236,6 +236,10 @@ pub struct SessionView {
     pub git_added: u32,
     #[serde(default)]
     pub git_deleted: u32,
+    #[serde(default)]
+    pub rss_bytes: u64,
+    #[serde(default)]
+    pub cpu_percent: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -290,6 +294,8 @@ pub struct ProjectSummary {
     pub ai_chat_count: usize,
     pub has_waiting: bool,
     pub has_working: bool,
+    pub rss_bytes: u64,
+    pub cpu_percent: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -309,6 +315,10 @@ pub struct WorkspaceView {
     #[serde(default)]
     pub pane_gens: HashMap<String, u64>,
     pub quotas: HashMap<AgentKind, QuotaView>,
+    #[serde(default)]
+    pub daemon_rss_bytes: u64,
+    #[serde(default)]
+    pub daemon_cpu_percent: f32,
 }
 
 impl WorkspaceView {
@@ -448,6 +458,8 @@ impl WorkspaceView {
                 ai_chat_count: 0,
                 has_waiting: false,
                 has_working: false,
+                rss_bytes: 0,
+                cpu_percent: 0.0,
             });
             // Keep the Space's displayed name/cwd synced to its active tab when user `cd`s
             if idx == self.active_tab {
@@ -466,6 +478,8 @@ impl WorkspaceView {
                 .map(String::as_str)
                 .unwrap_or(s.project.as_str());
             if let Some(entry) = by_space.get_mut(space_key) {
+                entry.rss_bytes = entry.rss_bytes.saturating_add(s.rss_bytes);
+                entry.cpu_percent += s.cpu_percent;
                 if s.agent.is_ai_agent() {
                     entry.ai_chat_count += 1;
                     if s.status.is_waiting() {
@@ -616,6 +630,19 @@ impl WorkspaceView {
             .into_iter()
             .map(|(project, pane_ids)| SessionGroup { project, pane_ids })
             .collect()
+    }
+
+    /// Aggregates live RSS memory and CPU % across every pane inside `tab`.
+    pub fn tab_resource_usage(&self, tab: &TabView) -> (u64, f32) {
+        let mut rss = 0u64;
+        let mut cpu = 0.0f32;
+        for pid in tab.root.pane_ids() {
+            if let Some(s) = self.session(&pid) {
+                rss = rss.saturating_add(s.rss_bytes);
+                cpu += s.cpu_percent;
+            }
+        }
+        (rss, cpu)
     }
 
     pub fn tab_display_info(
@@ -848,6 +875,8 @@ mod tests {
             git_branch: None,
             git_added: 0,
             git_deleted: 0,
+            rss_bytes: 0,
+            cpu_percent: 0.0,
         }
     }
 
@@ -871,6 +900,8 @@ mod tests {
             visible_panes: HashMap::new(),
             pane_gens: HashMap::new(),
             quotas: HashMap::new(),
+            daemon_rss_bytes: 0,
+            daemon_cpu_percent: 0.0,
         };
 
         let projects = view.projects();
@@ -916,6 +947,8 @@ mod tests {
             visible_panes: HashMap::new(),
             pane_gens: HashMap::new(),
             quotas: HashMap::new(),
+            daemon_rss_bytes: 0,
+            daemon_cpu_percent: 0.0,
         };
 
         let spaces = view.projects();
