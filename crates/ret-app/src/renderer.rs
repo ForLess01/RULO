@@ -140,37 +140,6 @@ fragment float4 quad_fragment(QuadOut in [[stage_in]]) {
         return col;
     }
 
-    // Mode 4: Smooth curved tree elbow connector (vertical drop -> quarter-circle curve -> right arm)
-    if (in.mode > 3.5) {
-        float2 lp = in.local_pos;
-        float stroke = max(in.border_width, 1.2);
-        float half_s = stroke * 0.5;
-        float r = max(min(in.radius, min(in.rect_size.x - stroke, in.rect_size.y - stroke)), 2.0);
-        float cx = half_s + r;
-        float cy = in.rect_size.y - half_s - r;
-
-        // 1. Vertical segment from top (half_s, 0) to (half_s, cy)
-        float dist_v = length(float2(lp.x - half_s, lp.y - clamp(lp.y, 0.0, cy)));
-        // 2. Horizontal segment from (cx, h - half_s) to (w, h - half_s)
-        float dist_h = length(float2(lp.x - clamp(lp.x, cx, in.rect_size.x), lp.y - (in.rect_size.y - half_s)));
-        // 3. Quarter-circle arc centered at (cx, cy) in bottom-left quadrant (lp.x <= cx, lp.y >= cy)
-        float2 dvec = lp - float2(cx, cy);
-        float2 clamped_dir = float2(min(dvec.x, 0.0), max(dvec.y, 0.0));
-        float clen = length(clamped_dir);
-        float2 arc_pt = (clen > 1e-4) ? (float2(cx, cy) + (clamped_dir / clen) * r) : float2(half_s, in.rect_size.y - half_s);
-        float dist_a = length(lp - arc_pt);
-
-        float dist = min(dist_v, min(dist_h, dist_a)) - half_s;
-        float aa = 0.65;
-        float alpha = 1.0 - smoothstep(-aa, aa, dist);
-        if (alpha <= 0.001) {
-            discard_fragment();
-        }
-        float4 col = in.color;
-        col.a *= alpha;
-        return col;
-    }
-
     // Mode 2 & 3: Apple continuous-corner squircle (mode 3 adds smooth animated loading border)
     if (in.mode > 1.5) {
         float d = sd_squircle(p, half_size, 4.6);
@@ -497,28 +466,6 @@ impl DrawList {
             clip_rect: clip_arr,
             params: [radius, border_width],
             ring_params: [0.0, 0.0],
-        });
-    }
-
-    /// Renders a smooth curved tree-elbow connector from top-left `(r.x, r.y)` to bottom-right `(r.x+r.w, r.y+r.h)`.
-    pub fn tree_elbow(
-        &mut self,
-        r: Rect,
-        radius: f32,
-        stroke_width: f32,
-        color: Rgba,
-        clip: Option<Rect>,
-    ) {
-        let clip_arr = clip
-            .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
-        self.push_quad(QuadInstance {
-            rect: [r.x, r.y, r.w, r.h],
-            color: color.to_array(),
-            border_color: [0.0, 0.0, 0.0, 0.0],
-            clip_rect: clip_arr,
-            params: [radius, stroke_width],
-            ring_params: [4.0, 0.0],
         });
     }
 
