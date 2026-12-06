@@ -1031,21 +1031,30 @@ impl Workspace {
                 s.pane.command_hint()
             );
 
-            // Detect live foreground agent (instant on macOS via libproc/sysctl!)
-            let live_proc_agent = detect_agent_kind(&proc_info.command_line, &raw_title, screen);
+            // Detect live foreground agent (instant on macOS via libproc/sysctl!).
+            // Trust the live OS foreground process first: if the user exited an inline AI CLI
+            // back to zsh/bash/fish, revert to Shell immediately instead of letting stale banner
+            // text on screen keep the tab stuck as an AI agent!
             let proc_is_shell = matches!(
                 proc_info.process_name.as_str(),
                 "zsh" | "-zsh" | "bash" | "-bash" | "fish" | "sh"
             );
+            let proc_cmd_agent = detect_agent_kind(&proc_info.command_line, "", "");
 
-            if live_proc_agent.is_ai_agent() {
-                s.agent = live_proc_agent;
+            if proc_cmd_agent.is_ai_agent() {
+                s.agent = proc_cmd_agent;
             } else if proc_is_shell {
                 s.agent = AgentKind::Shell;
+                s.pane.restore_ai_overlay_if_at_shell();
             } else {
-                let fallback = detect_agent_kind(&combined_cmd, &raw_title, screen);
-                if fallback.is_ai_agent() {
-                    s.agent = fallback;
+                let live_proc_agent = detect_agent_kind(&proc_info.command_line, &raw_title, screen);
+                if live_proc_agent.is_ai_agent() {
+                    s.agent = live_proc_agent;
+                } else {
+                    let fallback = detect_agent_kind(&combined_cmd, &raw_title, screen);
+                    if fallback.is_ai_agent() {
+                        s.agent = fallback;
+                    }
                 }
             }
 

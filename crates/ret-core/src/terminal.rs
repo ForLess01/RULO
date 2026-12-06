@@ -67,6 +67,7 @@ impl Dimensions for TermDimensions {
     }
 }
 
+#[derive(Clone)]
 struct TermEventProxy {
     title: Arc<Mutex<String>>,
     pty_writer: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -107,10 +108,18 @@ impl EventListener for TermEventProxy {
     }
 }
 
+struct AiOverlayState {
+    saved_shell: Term<TermEventProxy>,
+    child_seen: bool,
+    started_at: Instant,
+}
+
 pub struct TerminalPane {
     term: Arc<Mutex<Term<TermEventProxy>>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    proxy: TermEventProxy,
+    ai_overlay: Arc<Mutex<Option<AiOverlayState>>>,
     title: Arc<Mutex<String>>,
     cwd: PathBuf,
     command_hint: String,
@@ -118,7 +127,7 @@ pub struct TerminalPane {
     last_output: Arc<Mutex<Instant>>,
     exited: Arc<AtomicBool>,
     dirty_gen: Arc<AtomicU64>,
-    size: Mutex<(usize, usize)>,
+    size: Arc<Mutex<(usize, usize)>>,
 }
 
 impl TerminalPane {
@@ -196,11 +205,17 @@ impl TerminalPane {
         let mut config = TermConfig::default();
         config.scrolling_history = 4_000;
         let dims = TermDimensions { cols, rows };
-        let term = Arc::new(Mutex::new(Term::new(config, &dims, proxy)));
+        let term = Arc::new(Mutex::new(Term::new(config, &dims, proxy.clone())));
+        let master: Arc<Mutex<Box<dyn MasterPty + Send>>> = Arc::new(Mutex::new(pair.master));
+        let ai_overlay: Arc<Mutex<Option<AiOverlayState>>> = Arc::new(Mutex::new(None));
+        let size = Arc::new(Mutex::new((cols, rows)));
 
         // Background PTY reader thread
         {
             let term = Arc::clone(&term);
+            let master = Arc::clone(&master);
+            let ai_overlay = Arc::clone(&ai_overlay);
+            let size = Arc::clone(&size);
             let wake = Arc::clone(&wake);
             let exited = Arc::clone(&exited);
             let dirty_gen = Arc::clone(&dirty_gen);
@@ -214,9 +229,45 @@ impl TerminalPane {
                         match reader.read(&mut buf) {
                             Ok(0) => break,
                             Ok(n) => {
+                                let chunk = &buf[..n];
+                                // If an inline AI CLI overlay buffer is active, track the live
+                                // foreground PGID (`tcgetpgrp`, ~1us) and seamlessly restore the
+                                // saved shell buffer the instant the AI CLI exits back to the shell!
+                                let mut restore_now = false;
+                                {
+                                    let mut ov_guard = ai_overlay.lock();
+                                    if let Some(ref mut ov) = *ov_guard {
+                                        let fg = master.lock().process_group_leader();
+                                        let at_shell = match (fg, child_pid) {
+                                            (Some(fg_pid), Some(sh_pid)) if fg_pid > 0 => {
+                                                fg_pid as u32 == sh_pid
+                                            }
+                                            _ => false,
+                                        };
+                                        if !at_shell {
+                                            ov.child_seen = true;
+                                        } else if ov.child_seen
+                                            || ov.started_at.elapsed() > Duration::from_secs(2)
+                                        {
+                                            restore_now = true;
+                                        }
+                                    }
+                                }
+
                                 {
                                     let mut guard = term.lock();
-                                    parser.advance(&mut *guard, &buf[..n]);
+                                    if restore_now {
+                                        if let Some(ov) = ai_overlay.lock().take() {
+                                            restore_shell_term(
+                                                &mut *guard,
+                                                ov.saved_shell,
+                                                *size.lock(),
+                                                Some(chunk),
+                                            );
+                                            parser = ansi::Processor::new();
+                                        }
+                                    }
+                                    parser.advance(&mut *guard, chunk);
                                 }
                                 *last_output.lock() = Instant::now();
                                 dirty_gen.fetch_add(1, Ordering::Release);
@@ -235,8 +286,10 @@ impl TerminalPane {
 
         Ok(Self {
             term,
-            master: Mutex::new(pair.master),
+            master,
             writer,
+            proxy,
+            ai_overlay,
             title,
             cwd,
             command_hint: initial_command.unwrap_or("zsh").to_string(),
@@ -244,7 +297,7 @@ impl TerminalPane {
             last_output,
             exited,
             dirty_gen,
-            size: Mutex::new((cols, rows)),
+            size,
         })
     }
 
@@ -401,21 +454,29 @@ impl TerminalPane {
         }
     }
 
-    /// When the user presses Enter in a normal shell prompt to launch an inline AI CLI
-    /// (`agy`, `claude`, `codex`, `gemini`, `opencode`, etc.), pushes all prior visible lines
-    /// cleanly up into scrollback (WITHOUT deleting history!) and resets the cursor to `(0, 0)`
-    /// so the AI TUI starts cleanly at the top of the viewport instead of cramped at the bottom.
-    pub fn push_viewport_if_launching_ai_cli(&self) -> bool {
-        use alacritty_terminal::vte::ansi::Handler;
+    /// When the user presses Enter in a shell prompt to launch an inline AI CLI
+    /// (`agy`, `claude`, `codex`, `gemini`, `aider`, `goose`), saves the entire shell buffer
+    /// (preserving all prior commands + the exact launch line) and swaps in a clean full-scrollback
+    /// terminal buffer starting at `(0, 0)` for the AI TUI. When the AI CLI exits (`Ctrl+C` x2),
+    /// the original shell buffer is automatically restored right below the launch line!
+    pub fn enter_ai_overlay_if_launching(&self) -> bool {
+        if self.ai_overlay.lock().is_some() {
+            return false;
+        }
+        // Only trigger when the shell itself is the foreground process (never inside vim/AI chats)
+        if let (Some(fg), Some(sh)) = (self.master.lock().process_group_leader(), self.child_pid) {
+            if fg > 0 && fg as u32 != sh {
+                return false;
+            }
+        }
+
         let mut term = self.term.lock();
         if term.mode().contains(TermMode::ALT_SCREEN) {
             return false;
         }
         let cursor_line = term.grid().cursor.point.line.0;
-        if cursor_line <= 1 {
-            return false;
-        }
         let cols = term.grid().columns();
+        let rows = term.grid().screen_lines();
         let mut line_str = String::with_capacity(cols);
         for col in 0..cols {
             let cell = &term.grid()[Point::new(Line(cursor_line), Column(col))];
@@ -427,10 +488,47 @@ impl TerminalPane {
         if !is_ai_cli_launch_command(&line_str) {
             return false;
         }
-        term.clear_screen(ansi::ClearMode::All);
-        term.goto(0, 0);
+
+        let mut config = TermConfig::default();
+        config.scrolling_history = 4_000;
+        let dims = TermDimensions { cols, rows };
+        let fresh_ai_term = Term::new(config, &dims, self.proxy.clone());
+        let saved_shell = std::mem::replace(&mut *term, fresh_ai_term);
+        *self.ai_overlay.lock() = Some(AiOverlayState {
+            saved_shell,
+            child_seen: false,
+            started_at: Instant::now(),
+        });
         self.dirty_gen.fetch_add(1, Ordering::Release);
         true
+    }
+
+    /// Safety-net restore called by the workspace monitor if the foreground process returned to the
+    /// shell without a subsequent PTY read chunk yet.
+    pub fn restore_ai_overlay_if_at_shell(&self) -> bool {
+        let should_restore = {
+            let ov_guard = self.ai_overlay.lock();
+            if let Some(ref ov) = *ov_guard {
+                let fg = self.master.lock().process_group_leader();
+                let at_shell = match (fg, self.child_pid) {
+                    (Some(fg_pid), Some(sh_pid)) if fg_pid > 0 => fg_pid as u32 == sh_pid,
+                    _ => false,
+                };
+                at_shell && (ov.child_seen || ov.started_at.elapsed() > Duration::from_secs(2))
+            } else {
+                false
+            }
+        };
+        if !should_restore {
+            return false;
+        }
+        let mut term = self.term.lock();
+        if let Some(ov) = self.ai_overlay.lock().take() {
+            restore_shell_term(&mut *term, ov.saved_shell, *self.size.lock(), None);
+            self.dirty_gen.fetch_add(1, Ordering::Release);
+            return true;
+        }
+        false
     }
 
     pub fn dirty_gen(&self) -> u64 {
@@ -849,7 +947,7 @@ pub fn is_ai_cli_launch_command(line: &str) -> bool {
         .to_ascii_lowercase();
     let is_ai = matches!(
         bin.as_str(),
-        "agy" | "antigravity" | "claude" | "codex" | "gemini" | "opencode" | "aider" | "goose"
+        "agy" | "antigravity" | "claude" | "codex" | "gemini" | "aider" | "goose"
     );
     if !is_ai {
         return false;
@@ -862,6 +960,89 @@ pub fn is_ai_cli_launch_command(line: &str) -> bool {
         }
     }
     true
+}
+
+/// Restores the saved shell `Term` after an inline AI CLI exits, preserving all prior commands
+/// and the exact launch line, plus carrying over any `Resume with ...` exit hint printed by the AI CLI.
+fn restore_shell_term(
+    active_term: &mut Term<TermEventProxy>,
+    mut saved_shell: Term<TermEventProxy>,
+    (cols, rows): (usize, usize),
+    incoming_chunk: Option<&[u8]>,
+) {
+    let chunk_has_resume = incoming_chunk
+        .map(|b| {
+            let s = String::from_utf8_lossy(b);
+            s.contains("Resume with")
+                || s.contains("Resume this session")
+                || s.contains("--conversation=")
+                || s.contains("--resume")
+        })
+        .unwrap_or(false);
+
+    let resume_lines = if chunk_has_resume {
+        Vec::new()
+    } else {
+        extract_exit_resume_lines(active_term)
+    };
+
+    if saved_shell.grid().columns() != cols || saved_shell.grid().screen_lines() != rows {
+        saved_shell.resize(TermDimensions { cols, rows });
+    }
+    saved_shell.scroll_display(Scroll::Bottom);
+
+    // Move cursor to the next line right below the user's `╰─❯ agy` launch line
+    let mut feed: ansi::Processor = ansi::Processor::new();
+    feed.advance(&mut saved_shell, b"\r\n");
+    for line in resume_lines {
+        feed.advance(&mut saved_shell, line.as_bytes());
+        feed.advance(&mut saved_shell, b"\r\n");
+    }
+
+    *active_term = saved_shell;
+}
+
+/// Extracts trailing `Resume with -c ...` / `--conversation=` / `--resume` lines printed by
+/// inline AI CLIs on exit so the user keeps the resume command visible on the restored shell.
+fn extract_exit_resume_lines(term: &Term<TermEventProxy>) -> Vec<String> {
+    let grid = term.grid();
+    let cols = grid.columns();
+    let rows = grid.screen_lines();
+    let mut non_empty: Vec<String> = Vec::new();
+    for r in 0..rows {
+        let mut s = String::with_capacity(cols);
+        for c in 0..cols {
+            let cell = &grid[Point::new(Line(r as i32), Column(c))];
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            s.push(cell.c);
+        }
+        let trimmed = s.trim_end().to_string();
+        if !trimmed.is_empty() {
+            non_empty.push(trimmed);
+        }
+    }
+    let tail_start = non_empty.len().saturating_sub(8);
+    let tail = &non_empty[tail_start..];
+    if let Some(pos) = tail.iter().position(|l| {
+        l.contains("Resume with")
+            || l.contains("Resume this session")
+            || l.contains("--conversation=")
+            || l.contains("--resume ")
+    }) {
+        return tail[pos..]
+            .iter()
+            .take(3)
+            .filter(|l| {
+                !l.contains("╰─")
+                    && !l.contains("╭─")
+                    && !l.trim_start().starts_with('❯')
+            })
+            .cloned()
+            .collect();
+    }
+    Vec::new()
 }
 
 /// Encodes pasted text for the PTY, wrapping in `\x1b[200~ ... \x1b[201~` when bracketed paste
@@ -1005,7 +1186,8 @@ mod tests {
         assert!(is_ai_cli_launch_command("❯ claude --resume"));
         assert!(is_ai_cli_launch_command("user@mac ~/ret % z ret && agy"));
         assert!(is_ai_cli_launch_command("$ ANTHROPIC_LOG=debug claude"));
-        assert!(is_ai_cli_launch_command("❯ opencode ."));
+        // opencode manages its own native ALT_SCREEN (\x1b[?1049h)
+        assert!(!is_ai_cli_launch_command("❯ opencode ."));
         assert!(!is_ai_cli_launch_command("❯ agy --version"));
         assert!(!is_ai_cli_launch_command("❯ claude --help"));
         assert!(!is_ai_cli_launch_command("❯ echo agy"));
