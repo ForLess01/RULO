@@ -67,7 +67,32 @@ fn derive_font_with_trait(base: &CTFont, trait_bits: CTFontSymbolicTraits) -> Op
     }
 }
 
-fn load_bundled_nerd_font(size: f64) -> Option<CTFont> {
+enum NerdFontSource {
+    Descriptor(CTFontDescriptor),
+    SystemName(&'static str),
+}
+
+impl NerdFontSource {
+    fn at_size(&self, size: f64) -> Option<CTFont> {
+        match self {
+            Self::Descriptor(desc) => unsafe {
+                let ptr = CTFontCreateWithFontDescriptor(
+                    desc.as_concrete_TypeRef(),
+                    size,
+                    ptr::null(),
+                );
+                if ptr.is_null() {
+                    None
+                } else {
+                    Some(CTFont::wrap_under_create_rule(ptr))
+                }
+            },
+            Self::SystemName(name) => new_from_name(name, size).ok(),
+        }
+    }
+}
+
+fn find_bundled_nerd_font_source() -> Option<NerdFontSource> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
@@ -91,32 +116,26 @@ fn load_bundled_nerd_font(size: f64) -> Option<CTFont> {
         if let Ok(bytes) = std::fs::read(&path) {
             let cf_data = CFData::from_buffer(&bytes);
             unsafe {
-                let desc_ptr = CTFontManagerCreateFontDescriptorFromData(cf_data.as_concrete_TypeRef());
+                let desc_ptr =
+                    CTFontManagerCreateFontDescriptorFromData(cf_data.as_concrete_TypeRef());
                 if !desc_ptr.is_null() {
                     let desc = CTFontDescriptor::wrap_under_create_rule(desc_ptr);
-                    let font_ptr = CTFontCreateWithFontDescriptor(
-                        desc.as_concrete_TypeRef(),
-                        size,
-                        ptr::null(),
-                    );
-                    if !font_ptr.is_null() {
-                        tracing::info!("loaded bundled Nerd Font symbols from {:?}", path);
-                        return Some(CTFont::wrap_under_create_rule(font_ptr));
-                    }
+                    tracing::info!("loaded bundled Nerd Font symbols from {:?}", path);
+                    return Some(NerdFontSource::Descriptor(desc));
                 }
             }
         }
     }
 
     // Fallback: try system-installed Symbols Nerd Font if present
-    for name in &[
+    for &name in &[
         "SymbolsNerdFontMono-Regular",
         "Symbols Nerd Font Mono",
         "CaskaydiaCoveNFM-Regular",
         "MesloLGS NF",
     ] {
-        if let Ok(f) = new_from_name(name, size) {
-            return Some(f);
+        if new_from_name(name, 12.0).is_ok() {
+            return Some(NerdFontSource::SystemName(name));
         }
     }
     None
@@ -181,7 +200,7 @@ pub struct CellMetrics {
 pub struct GlyphAtlas {
     fonts: [CTFont; FONT_FACE_COUNT],
     cap_heights: [f32; FONT_FACE_COUNT],
-    nerd_font: Option<CTFont>,
+    nerd_fonts: [Option<CTFont>; FONT_FACE_COUNT],
     /// O(1) zero-hash fast-path cache for ASCII characters across all 7 font faces.
     ascii_cache: [[Option<CachedGlyph>; 128]; FONT_FACE_COUNT],
     cache: HashMap<GlyphKey, CachedGlyph>,
@@ -218,7 +237,20 @@ impl GlyphAtlas {
         let term_italic = derive_font_with_trait(&term_regular, kCTFontItalicTrait)
             .unwrap_or_else(|| term_regular.clone());
 
-        let nerd_font = load_bundled_nerd_font(term_pt * 1.02);
+        let nf_src = find_bundled_nerd_font_source();
+        let nf_term = nf_src.as_ref().and_then(|s| s.at_size(term_pt * 1.02));
+        let nf_ui_reg = nf_src.as_ref().and_then(|s| s.at_size(13.5 * scale as f64));
+        let nf_ui_small = nf_src.as_ref().and_then(|s| s.at_size(12.5 * scale as f64));
+        let nf_ui_tiny = nf_src.as_ref().and_then(|s| s.at_size(12.0 * scale as f64));
+        let nerd_fonts = [
+            nf_term.clone(),
+            nf_term.clone(),
+            nf_term,
+            nf_ui_reg.clone(),
+            nf_ui_reg,
+            nf_ui_small,
+            nf_ui_tiny,
+        ];
 
         let ui_regular = load_font_chain(
             &["SF Pro Text", "Helvetica Neue", "Arial"],
@@ -270,7 +302,7 @@ impl GlyphAtlas {
         Self {
             fonts,
             cap_heights,
-            nerd_font,
+            nerd_fonts,
             ascii_cache: [[None; 128]; FONT_FACE_COUNT],
             cache: HashMap::with_capacity(512),
             pixels: vec![0u8; ATLAS_SIZE * ATLAS_SIZE],
@@ -348,14 +380,16 @@ impl GlyphAtlas {
         glyph
     }
 
-    fn resolve_glyph_font(&self, base_font: &CTFont, ch: char) -> Option<(CTFont, u16)> {
+    fn resolve_glyph_font(&self, face: FontFace, ch: char) -> Option<(CTFont, u16)> {
+        let base_font = &self.fonts[face as usize];
+        let nerd_font = self.nerd_fonts[face as usize].as_ref();
         let mut utf16 = [0u16; 2];
         let units = ch.encode_utf16(&mut utf16);
         let mut glyphs = [0u16; 2];
 
-        // 1. For Nerd Font / Powerline PUA icons, prefer bundled SymbolsNerdFontMono first!
+        // 1. For Nerd Font / Powerline PUA icons, prefer bundled SymbolsNerdFontMono sized to `face`!
         if is_nerd_symbol(ch) {
-            if let Some(ref nf) = self.nerd_font {
+            if let Some(nf) = nerd_font {
                 let ok = unsafe {
                     nf.get_glyphs_for_characters(
                         units.as_ptr(),
@@ -382,7 +416,7 @@ impl GlyphAtlas {
         }
 
         // 3. Try bundled Nerd Font even for non-PUA glyphs missing from base font
-        if let Some(ref nf) = self.nerd_font {
+        if let Some(nf) = nerd_font {
             let ok = unsafe {
                 nf.get_glyphs_for_characters(
                     units.as_ptr(),
@@ -413,9 +447,7 @@ impl GlyphAtlas {
     }
 
     fn rasterize_glyph(&mut self, face: FontFace, ch: char) -> CachedGlyph {
-        let base_font = self.fonts[face as usize].clone();
-
-        let Some((font, glyph_id)) = self.resolve_glyph_font(&base_font, ch) else {
+        let Some((font, glyph_id)) = self.resolve_glyph_font(face, ch) else {
             return CachedGlyph {
                 uv_x: 0.0,
                 uv_y: 0.0,
@@ -569,4 +601,28 @@ fn measure_char_advance(font: &CTFont, ch: char, scale: f32) -> f32 {
         );
     }
     (advance.width as f32) / scale
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_nerd_font_rasterizes_real_cpu_ram_gpu_glyphs() {
+        let mut atlas = GlyphAtlas::new(2.0, "Menlo", 14.0);
+        for (name, ch) in [
+            ("nf-oct-cpu", '\u{f4bc}'),
+            ("nf-fa-memory", '\u{efc5}'),
+            ("nf-md-expansion_card", '\u{f08ae}'),
+        ] {
+            let g = atlas.get_or_rasterize(FontFace::UiTiny, ch);
+            assert!(
+                g.width > 4.0 && g.height > 4.0,
+                "Nerd Font glyph {name} (U+{:X}) failed to rasterize ({}x{})",
+                ch as u32,
+                g.width,
+                g.height
+            );
+        }
+    }
 }

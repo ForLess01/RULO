@@ -13,6 +13,14 @@ pub const TOPBAR_H: f32 = 38.0;
 /// Minimized/compact left sidebar rail width (~18% of 260px — adapts all controls cleanly).
 pub const SIDEBAR_COMPACT_W: f32 = 48.0;
 
+/// Authentic Nerd Font hardware telemetry symbols from bundled `SymbolsNerdFontMono-Regular.ttf`:
+/// - `nf-oct-cpu` (`U+F4BC`): square CPU processor die with pins
+/// - `nf-fa-memory` (`U+EFC5`): RAM DIMM module stick with memory chips & pins
+/// - `nf-md-expansion_card` (`U+F08AE`): PCIe GPU graphics card with fan
+const NF_CPU: char = '\u{f4bc}';
+const NF_RAM: char = '\u{efc5}';
+const NF_GPU: char = '\u{f08ae}';
+
 #[derive(Debug, Clone)]
 pub struct UiChromeState {
     /// True = full expanded sidebar (`sidebar_width`), False = minimized compact icon rail (`SIDEBAR_COMPACT_W`).
@@ -310,32 +318,38 @@ pub fn build_ui_frame(
                 .map(|s| s.cpu_percent)
                 .sum();
 
-            let full_lbl = format!(
-                "CPU {} · {} · GPU {}",
-                format_cpu_compact(ret_cpu),
-                format_mem_compact(ret_rss),
-                format_cpu_compact(gpu_pct),
-            );
-            let med_lbl = format!(
-                "{} · {} · G {}",
-                format_cpu_compact(ret_cpu),
-                format_mem_compact(ret_rss),
-                format_cpu_compact(gpu_pct),
-            );
-            let short_lbl = format!(
-                "{} · {}",
-                format_cpu_compact(ret_cpu),
-                format_mem_compact(ret_rss),
-            );
-            let display_lbl = if atlas.measure_text(FontFace::UiTiny, &full_lbl) <= avail_w - 10.0 {
-                full_lbl
-            } else if atlas.measure_text(FontFace::UiTiny, &med_lbl) <= avail_w - 10.0 {
-                med_lbl
+            let cpu_val = format_cpu_compact(ret_cpu);
+            let ram_val = format_mem_compact(ret_rss);
+            let gpu_val = format_cpu_compact(gpu_pct);
+
+            let cpu_gw = atlas.get_or_rasterize(FontFace::UiTiny, NF_CPU).advance;
+            let ram_gw = atlas.get_or_rasterize(FontFace::UiTiny, NF_RAM).advance;
+            let gpu_gw = atlas.get_or_rasterize(FontFace::UiTiny, NF_GPU).advance;
+            let cpu_vw = atlas.measure_text(FontFace::UiTiny, &cpu_val);
+            let ram_vw = atlas.measure_text(FontFace::UiTiny, &ram_val);
+            let gpu_vw = atlas.measure_text(FontFace::UiTiny, &gpu_val);
+
+            let icon_gap = 3.0f32;
+            let item_gap = 9.0f32;
+            let seg_cpu_w = cpu_gw + icon_gap + cpu_vw;
+            let seg_ram_w = ram_gw + icon_gap + ram_vw;
+            let seg_gpu_w = gpu_gw + icon_gap + gpu_vw;
+
+            let all3_w = seg_cpu_w + item_gap + seg_ram_w + item_gap + seg_gpu_w;
+            let tight_gap = 6.0f32;
+            let all3_tight_w = seg_cpu_w + tight_gap + seg_ram_w + tight_gap + seg_gpu_w;
+            let two_w = seg_cpu_w + item_gap + seg_ram_w;
+
+            let (show_gpu, gap, content_w) = if all3_w + 12.0 <= avail_w {
+                (true, item_gap, all3_w)
+            } else if all3_tight_w + 10.0 <= avail_w {
+                (true, tight_gap, all3_tight_w)
             } else {
-                short_lbl
+                (false, item_gap, two_w)
             };
-            let lbl_w = atlas.measure_text(FontFace::UiTiny, &display_lbl);
-            let pill_w = (lbl_w + 12.0).min(avail_w);
+
+            let pad_x = 6.0f32;
+            let pill_w = (content_w + pad_x * 2.0).min(avail_w);
             let metrics_rect = Rect::new(avail_right - pill_w, topbar_cy - 10.5, pill_w, 21.0);
             let metrics_hover = !settings_open && metrics_rect.contains(mx, my);
             if metrics_hover {
@@ -348,26 +362,66 @@ pub fn build_ui_frame(
                     None,
                 );
             }
-            let text_col = if metrics_hover {
+
+            let val_col = if metrics_hover {
                 theme.text_primary
-            } else if ret_cpu >= 50.0 || gpu_pct >= 40.0 {
-                theme.status_waiting.with_alpha(0.92)
+            } else {
+                theme.text_secondary
+            };
+            let cpu_icon_col = if ret_cpu >= 50.0 {
+                theme.status_waiting
+            } else if metrics_hover {
+                theme.accent_orange
             } else {
                 theme.text_dim
             };
-            dl.text_vcentered_truncated(
-                atlas,
-                metrics_rect.x + 6.0,
-                topbar_cy,
-                (metrics_rect.w - 12.0).max(20.0),
-                &display_lbl,
-                FontFace::UiTiny,
-                text_col,
-                Some(metrics_rect),
-            );
+            let ram_icon_col = if metrics_hover {
+                theme.accent_orange
+            } else {
+                theme.text_dim
+            };
+            let gpu_icon_col = if gpu_pct >= 40.0 {
+                theme.status_waiting
+            } else if metrics_hover {
+                theme.accent_orange
+            } else {
+                theme.text_dim
+            };
+
+            let mut cx = metrics_rect.x + pad_x;
+            let items: [(char, f32, &str, f32, Rgba, bool); 3] = [
+                (NF_CPU, cpu_gw, &cpu_val, cpu_vw, cpu_icon_col, true),
+                (NF_RAM, ram_gw, &ram_val, ram_vw, ram_icon_col, true),
+                (NF_GPU, gpu_gw, &gpu_val, gpu_vw, gpu_icon_col, show_gpu),
+            ];
+            for (icon_ch, gw, val_s, vw, icol, visible) in items {
+                if !visible {
+                    continue;
+                }
+                let icon_box = Rect::new(cx, topbar_cy - 7.0, gw, 14.0);
+                dl.glyph_centered_in(
+                    atlas,
+                    icon_box,
+                    icon_ch,
+                    FontFace::UiTiny,
+                    icol,
+                    Some(metrics_rect),
+                );
+                dl.text_vcentered(
+                    atlas,
+                    cx + gw + icon_gap,
+                    topbar_cy,
+                    val_s,
+                    FontFace::UiTiny,
+                    val_col,
+                    Some(metrics_rect),
+                );
+                cx += gw + icon_gap + vw + gap;
+            }
+
             if metrics_hover {
                 let l1 = format!(
-                    "ReT · CPU {} · RAM {} · GPU {}",
+                    "ReT   {NF_CPU} {}   {NF_RAM} {}   {NF_GPU} {}",
                     format_cpu_detail(ret_cpu),
                     format_mem_detail(ret_rss),
                     format_cpu_detail(gpu_pct),
@@ -382,7 +436,7 @@ pub fn build_ui_frame(
                 );
                 let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
                 let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
-                let tw = (w1.max(w2) + 22.0).clamp(210.0, 320.0);
+                let tw = (w1.max(w2) + 22.0).clamp(220.0, 330.0);
                 let tip_x = (metrics_rect.x + metrics_rect.w * 0.5 - tw * 0.5)
                     .clamp(8.0, (width - tw - 8.0).max(8.0));
                 deferred_tooltip = Some((Rect::new(tip_x, TOPBAR_H + 6.0, tw, 44.0), l1, l2));
@@ -500,14 +554,14 @@ pub fn build_ui_frame(
             };
             let l2 = if pane_count > 1 {
                 format!(
-                    "CPU {}  ·  RAM {}  ·  {} panes",
+                    "{NF_CPU} {}   {NF_RAM} {}   ·  {} panes",
                     format_cpu_detail(tab_cpu),
                     format_mem_detail(tab_rss),
                     pane_count
                 )
             } else {
                 format!(
-                    "CPU {}  ·  RAM {}",
+                    "{NF_CPU} {}   {NF_RAM} {}",
                     format_cpu_detail(tab_cpu),
                     format_mem_detail(tab_rss)
                 )
@@ -615,14 +669,14 @@ pub fn build_ui_frame(
             };
             let l2 = if pane_count > 1 {
                 format!(
-                    "CPU {}  ·  RAM {}  ·  {} panes",
+                    "{NF_CPU} {}   {NF_RAM} {}   ·  {} panes",
                     format_cpu_detail(tab_cpu),
                     format_mem_detail(tab_rss),
                     pane_count
                 )
             } else {
                 format!(
-                    "CPU {}  ·  RAM {}",
+                    "{NF_CPU} {}   {NF_RAM} {}",
                     format_cpu_detail(tab_cpu),
                     format_mem_detail(tab_rss)
                 )
@@ -887,7 +941,7 @@ pub fn build_ui_frame(
                         format!("{}  ·  {} {tab_word}", proj.name, proj.tab_indices.len())
                     };
                     let l2 = format!(
-                        "CPU {}  ·  RAM {}",
+                        "{NF_CPU} {}   {NF_RAM} {}",
                         format_cpu_detail(proj.cpu_percent),
                         format_mem_detail(proj.rss_bytes),
                     );
@@ -975,7 +1029,7 @@ pub fn build_ui_frame(
                     if is_hover {
                         let l1 = format!("{}  ·  {}", s.agent.display_name(), s.title);
                         let l2 = format!(
-                            "CPU {}  ·  RAM {}  ·  {}",
+                            "{NF_CPU} {}   {NF_RAM} {}   ·  {}",
                             format_cpu_detail(s.cpu_percent),
                             format_mem_detail(s.rss_bytes),
                             s.status_detail,
@@ -1667,7 +1721,7 @@ pub fn build_ui_frame(
                             format!("{}  ·  {} {tab_word}", proj.name, proj.tab_indices.len())
                         };
                         let l2 = format!(
-                            "CPU {}  ·  RAM {}",
+                            "{NF_CPU} {}   {NF_RAM} {}",
                             format_cpu_detail(proj.cpu_percent),
                             format_mem_detail(proj.rss_bytes),
                         );
@@ -1919,7 +1973,7 @@ pub fn build_ui_frame(
                         group.pane_ids.len()
                     );
                     let l2 = format!(
-                        "CPU {}  ·  RAM {}",
+                        "{NF_CPU} {}   {NF_RAM} {}",
                         format_cpu_detail(group_cpu),
                         format_mem_detail(group_rss),
                     );
@@ -2106,7 +2160,7 @@ pub fn build_ui_frame(
                             };
                             let l1 = format!("{}  ·  {}", s.agent.display_name(), s.status_detail);
                             let l2 = format!(
-                                "CPU {}  ·  RAM {}  ·  {}",
+                                "{NF_CPU} {}   {NF_RAM} {}   ·  {}",
                                 format_cpu_detail(s.cpu_percent),
                                 format_mem_detail(s.rss_bytes),
                                 elapsed,
