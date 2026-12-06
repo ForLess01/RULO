@@ -401,6 +401,38 @@ impl TerminalPane {
         }
     }
 
+    /// When the user presses Enter in a normal shell prompt to launch an inline AI CLI
+    /// (`agy`, `claude`, `codex`, `gemini`, `opencode`, etc.), pushes all prior visible lines
+    /// cleanly up into scrollback (WITHOUT deleting history!) and resets the cursor to `(0, 0)`
+    /// so the AI TUI starts cleanly at the top of the viewport instead of cramped at the bottom.
+    pub fn push_viewport_if_launching_ai_cli(&self) -> bool {
+        use alacritty_terminal::vte::ansi::Handler;
+        let mut term = self.term.lock();
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return false;
+        }
+        let cursor_line = term.grid().cursor.point.line.0;
+        if cursor_line <= 1 {
+            return false;
+        }
+        let cols = term.grid().columns();
+        let mut line_str = String::with_capacity(cols);
+        for col in 0..cols {
+            let cell = &term.grid()[Point::new(Line(cursor_line), Column(col))];
+            if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                continue;
+            }
+            line_str.push(cell.c);
+        }
+        if !is_ai_cli_launch_command(&line_str) {
+            return false;
+        }
+        term.clear_screen(ansi::ClearMode::All);
+        term.goto(0, 0);
+        self.dirty_gen.fetch_add(1, Ordering::Release);
+        true
+    }
+
     pub fn dirty_gen(&self) -> u64 {
         self.dirty_gen.load(Ordering::Acquire)
     }
@@ -757,6 +789,81 @@ pub fn encode_scroll_report(
     None
 }
 
+/// Detects whether a shell prompt line is launching an interactive AI CLI TUI.
+/// Handles prompt prefixes (`❯`, `➜`, `$`, `%`, `λ`, `>`), chained commands (`z ret && agy`),
+/// and leading `KEY=VAL` env vars, while skipping non-interactive flags like `--version`/`--help`.
+pub fn is_ai_cli_launch_command(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("bck-i-search")
+        || trimmed.contains("fwd-i-search")
+    {
+        return false;
+    }
+
+    // Strip prompt prefix up to the last prompt indicator glyph
+    let after_prompt = if let Some(pos) = trimmed.rfind(['❯', '➜', 'λ']) {
+        let ch = trimmed[pos..].chars().next().unwrap();
+        trimmed[pos + ch.len_utf8()..].trim()
+    } else if let Some(pos) = trimmed.rfind("$ ") {
+        trimmed[pos + 2..].trim()
+    } else if let Some(pos) = trimmed.rfind("% ") {
+        trimmed[pos + 2..].trim()
+    } else if let Some(pos) = trimmed.rfind("> ") {
+        trimmed[pos + 2..].trim()
+    } else {
+        trimmed
+    };
+
+    if after_prompt.is_empty() {
+        return false;
+    }
+
+    // Inspect the last command in chained pipelines (`z ret && agy`, `cd foo; claude`)
+    let last_cmd = after_prompt
+        .rsplit("&&")
+        .next()
+        .unwrap_or(after_prompt)
+        .rsplit(';')
+        .next()
+        .unwrap_or(after_prompt)
+        .trim();
+
+    let mut tokens = last_cmd.split_whitespace();
+    let mut cmd_tok = None;
+    for tok in tokens.by_ref() {
+        if tok.contains('=') && !tok.starts_with('-') && !tok.starts_with('/') {
+            continue;
+        }
+        cmd_tok = Some(tok);
+        break;
+    }
+    let Some(raw_cmd) = cmd_tok else {
+        return false;
+    };
+
+    let bin = raw_cmd
+        .rsplit('/')
+        .next()
+        .unwrap_or(raw_cmd)
+        .to_ascii_lowercase();
+    let is_ai = matches!(
+        bin.as_str(),
+        "agy" | "antigravity" | "claude" | "codex" | "gemini" | "opencode" | "aider" | "goose"
+    );
+    if !is_ai {
+        return false;
+    }
+
+    // Skip quick-exit info commands (`agy --version`, `claude -h`)
+    for arg in tokens {
+        if matches!(arg, "-h" | "--help" | "-v" | "-V" | "--version" | "version" | "help") {
+            return false;
+        }
+    }
+    true
+}
+
 /// Encodes pasted text for the PTY, wrapping in `\x1b[200~ ... \x1b[201~` when bracketed paste
 /// mode is enabled, normalizing newlines, and stripping embedded paste-end escape sequences.
 pub fn encode_paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
@@ -890,5 +997,19 @@ mod tests {
 
         let plain = encode_paste_bytes("/tmp/ret-clipboard/clip.png", false);
         assert_eq!(plain, b"/tmp/ret-clipboard/clip.png");
+    }
+
+    #[test]
+    fn detects_ai_cli_launch_commands_for_clean_viewport_push() {
+        assert!(is_ai_cli_launch_command("╰─❯ agy"));
+        assert!(is_ai_cli_launch_command("❯ claude --resume"));
+        assert!(is_ai_cli_launch_command("user@mac ~/ret % z ret && agy"));
+        assert!(is_ai_cli_launch_command("$ ANTHROPIC_LOG=debug claude"));
+        assert!(is_ai_cli_launch_command("❯ opencode ."));
+        assert!(!is_ai_cli_launch_command("❯ agy --version"));
+        assert!(!is_ai_cli_launch_command("❯ claude --help"));
+        assert!(!is_ai_cli_launch_command("❯ echo agy"));
+        assert!(!is_ai_cli_launch_command("❯ git status"));
+        assert!(!is_ai_cli_launch_command("bck-i-search: agy"));
     }
 }

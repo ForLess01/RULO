@@ -373,14 +373,20 @@ pub fn encode_key_for_pty(
     mods: ModifiersState,
     mode: TermMode,
 ) -> Option<Vec<u8>> {
-    if mods.super_key() {
-        return None;
-    }
-
     let report_types = mode.contains(TermMode::REPORT_EVENT_TYPES);
     if event.state == ElementState::Released && !report_types {
         return None;
     }
+
+    // Native macOS text-editing shortcuts (Cmd+Arrows / Cmd+Backspace / Cmd+Delete) when not
+    // claimed by an AppShortcut in KeybindTable.
+    if mods.super_key() {
+        if event.state != ElementState::Pressed || mods.control_key() || mods.alt_key() {
+            return None;
+        }
+        return encode_macos_cmd_edit_key(&event.logical_key, mods.shift_key());
+    }
+
     let event_type: Option<u8> = if report_types {
         match event.state {
             ElementState::Released => Some(3),
@@ -456,12 +462,32 @@ pub fn encode_key_for_pty(
             }
             NamedKey::ArrowUp => Some(encode_csi_final('A', app_cursor, mod_param, event_type)),
             NamedKey::ArrowDown => Some(encode_csi_final('B', app_cursor, mod_param, event_type)),
-            NamedKey::ArrowRight => Some(encode_csi_final('C', app_cursor, mod_param, event_type)),
-            NamedKey::ArrowLeft => Some(encode_csi_final('D', app_cursor, mod_param, event_type)),
+            NamedKey::ArrowRight => {
+                // In non-Kitty shells (default macOS zsh/bash/readline), Option+Right is ESC f
+                if alt && !ctrl && !shift && !kitty_disambig {
+                    Some(b"\x1bf".to_vec())
+                } else {
+                    Some(encode_csi_final('C', app_cursor, mod_param, event_type))
+                }
+            }
+            NamedKey::ArrowLeft => {
+                // In non-Kitty shells (default macOS zsh/bash/readline), Option+Left is ESC b
+                if alt && !ctrl && !shift && !kitty_disambig {
+                    Some(b"\x1bb".to_vec())
+                } else {
+                    Some(encode_csi_final('D', app_cursor, mod_param, event_type))
+                }
+            }
             NamedKey::Home => Some(encode_csi_final('H', app_cursor, mod_param, event_type)),
             NamedKey::End => Some(encode_csi_final('F', app_cursor, mod_param, event_type)),
             NamedKey::Insert => Some(encode_csi_tilde(2, mod_param, event_type)),
-            NamedKey::Delete => Some(encode_csi_tilde(3, mod_param, event_type)),
+            NamedKey::Delete => {
+                if alt && !ctrl && !shift && !kitty_disambig {
+                    Some(b"\x1bd".to_vec())
+                } else {
+                    Some(encode_csi_tilde(3, mod_param, event_type))
+                }
+            }
             NamedKey::PageUp => Some(encode_csi_tilde(5, mod_param, event_type)),
             NamedKey::PageDown => Some(encode_csi_tilde(6, mod_param, event_type)),
             NamedKey::F1 => Some(encode_ss3_or_csi('P', mod_param, event_type)),
@@ -535,6 +561,38 @@ pub fn encode_key_for_pty(
                 .filter(|t| !t.is_empty())
                 .map(|t| t.as_bytes().to_vec())
         }
+    }
+}
+
+fn encode_macos_cmd_edit_key(key: &Key, shift: bool) -> Option<Vec<u8>> {
+    match key {
+        Key::Named(NamedKey::ArrowLeft) => {
+            if shift {
+                // Shift+Home: select to beginning of line in TUIs (OpenCode, Agy, editors)
+                Some(b"\x1b[1;2H".to_vec())
+            } else {
+                // Ctrl+A: beginning of line (works universally in zsh, bash, Agy, Claude, OpenCode, Codex)
+                Some(vec![0x01])
+            }
+        }
+        Key::Named(NamedKey::ArrowRight) => {
+            if shift {
+                // Shift+End: select to end of line in TUIs
+                Some(b"\x1b[1;2F".to_vec())
+            } else {
+                // Ctrl+E: end of line
+                Some(vec![0x05])
+            }
+        }
+        Key::Named(NamedKey::Backspace) if !shift => {
+            // Ctrl+U: delete to beginning of line
+            Some(vec![0x15])
+        }
+        Key::Named(NamedKey::Delete) if !shift => {
+            // Ctrl+K: delete to end of line
+            Some(vec![0x0b])
+        }
+        _ => None,
     }
 }
 
@@ -626,5 +684,33 @@ mod tests {
         assert_eq!(encode_ss3_or_csi('P', 2, None), b"\x1b[1;2P");
         assert_eq!(encode_csi_tilde(15, 1, None), b"\x1b[15~");
         assert_eq!(encode_csi_tilde(15, 5, Some(2)), b"\x1b[15;5:2~");
+    }
+
+    #[test]
+    fn encodes_macos_cmd_line_navigation_selection_and_deletion() {
+        assert_eq!(
+            encode_macos_cmd_edit_key(&Key::Named(NamedKey::ArrowLeft), false),
+            Some(vec![0x01])
+        );
+        assert_eq!(
+            encode_macos_cmd_edit_key(&Key::Named(NamedKey::ArrowRight), false),
+            Some(vec![0x05])
+        );
+        assert_eq!(
+            encode_macos_cmd_edit_key(&Key::Named(NamedKey::ArrowLeft), true),
+            Some(b"\x1b[1;2H".to_vec())
+        );
+        assert_eq!(
+            encode_macos_cmd_edit_key(&Key::Named(NamedKey::ArrowRight), true),
+            Some(b"\x1b[1;2F".to_vec())
+        );
+        assert_eq!(
+            encode_macos_cmd_edit_key(&Key::Named(NamedKey::Backspace), false),
+            Some(vec![0x15])
+        );
+        assert_eq!(
+            encode_macos_cmd_edit_key(&Key::Named(NamedKey::Delete), false),
+            Some(vec![0x0b])
+        );
     }
 }

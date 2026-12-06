@@ -725,6 +725,11 @@ fn handle_client_connection(
                     if s.pane.display_offset() > 0 {
                         s.pane.scroll_to_bottom();
                     }
+                    // When launching an inline AI CLI from a shell prompt, push prior clutter
+                    // into scrollback (without deleting history) so the AI TUI starts at row 0.
+                    if bytes == b"\r" && s.agent == AgentKind::Shell {
+                        s.pane.push_viewport_if_launching_ai_cli();
+                    }
                     deferred_pty_write = Some((s.pane.writer_arc(), bytes));
                 }
                 need_broadcast = false;
