@@ -168,6 +168,7 @@ pub fn build_ui_frame(
     settings_tab: SettingsTab,
     selection: Option<(&str, (usize, usize), (usize, usize))>,
     hover_preview: Option<HoverPreviewView<'_>>,
+    hovered_url: Option<(&str, usize, usize, usize)>,
     toast: Option<&str>,
     anim_time_secs: f32,
     dragging_tab: Option<(usize, f32)>,
@@ -2042,6 +2043,27 @@ pub fn build_ui_frame(
                     dl.rect(
                         Rect::new(hx, cy + cell_h - 1.5, w, 1.5),
                         theme.accent_orange.with_alpha(0.88),
+                        Some(*prect),
+                    );
+                }
+            }
+
+            // Single merged quad pair for Cmd+Hover clickable URL highlight & underline
+            if let Some((url_pid, u_row, u_c0, u_c1)) = hovered_url {
+                if url_pid == pane_id && u_row < snap_rows && u_c0 < snap_cols {
+                    let cy = origin_y + u_row as f32 * cell_h;
+                    let c1 = u_c1.min(snap_cols - 1);
+                    let w = (c1.saturating_sub(u_c0) + 1) as f32 * cell_w;
+                    let hx = origin_x + u_c0 as f32 * cell_w;
+                    let link_blue = Rgba::from_hex(0x60A5FA);
+                    dl.rect(
+                        Rect::new(hx, cy, w, cell_h),
+                        link_blue.with_alpha(0.12),
+                        Some(*prect),
+                    );
+                    dl.rect(
+                        Rect::new(hx, cy + cell_h - 1.5, w, 1.5),
+                        link_blue.with_alpha(0.92),
                         Some(*prect),
                     );
                 }

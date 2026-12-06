@@ -1,6 +1,7 @@
+use alacritty_terminal::term::TermMode;
 use ret_core::NavDirection;
 use std::collections::HashMap;
-use winit::event::KeyEvent;
+use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,121 +364,131 @@ fn unescape_ghostty_text(s: &str) -> Vec<u8> {
     out
 }
 
-/// Encodes a winit key event into standard xterm/VT bytes for the PTY.
+/// Encodes a winit key event into standard xterm/VT or Kitty Keyboard Protocol (`CSI u`) bytes.
+///
+/// Honors `TermMode::APP_CURSOR`, `TermMode::DISAMBIGUATE_ESC_CODES`,
+/// `TermMode::REPORT_ALL_KEYS_AS_ESC`, and `TermMode::REPORT_EVENT_TYPES`.
 pub fn encode_key_for_pty(
     event: &KeyEvent,
     mods: ModifiersState,
-    app_cursor: bool,
+    mode: TermMode,
 ) -> Option<Vec<u8>> {
     if mods.super_key() {
         return None;
     }
 
+    let report_types = mode.contains(TermMode::REPORT_EVENT_TYPES);
+    if event.state == ElementState::Released && !report_types {
+        return None;
+    }
+    let event_type: Option<u8> = if report_types {
+        match event.state {
+            ElementState::Released => Some(3),
+            ElementState::Pressed if event.repeat => Some(2),
+            ElementState::Pressed => None,
+        }
+    } else {
+        None
+    };
+
     let ctrl = mods.control_key();
     let alt = mods.alt_key();
     let shift = mods.shift_key();
+    let mod_param: u8 = 1 + (shift as u8) + ((alt as u8) << 1) + ((ctrl as u8) << 2);
+    let has_mod = mod_param > 1;
+    let app_cursor = mode.contains(TermMode::APP_CURSOR);
+    let kitty_disambig = mode.intersects(
+        TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC,
+    );
+    let kitty_all = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
 
     match &event.logical_key {
-        Key::Named(named) => {
-            let bytes: &[u8] = match named {
-                NamedKey::Enter => b"\r",
-                NamedKey::Backspace => {
-                    if alt {
-                        b"\x1b\x7f"
-                    } else {
-                        b"\x7f"
-                    }
+        Key::Named(named) => match named {
+            NamedKey::Enter => {
+                if kitty_disambig && (has_mod || kitty_all || event_type.is_some()) {
+                    Some(format_csi_u(13, mod_param, event_type))
+                } else if shift || alt {
+                    // Legacy multiline newline (Claude Code, Codex, Gemini CLI, zsh)
+                    Some(b"\x1b\r".to_vec())
+                } else if event.state == ElementState::Pressed {
+                    Some(b"\r".to_vec())
+                } else {
+                    None
                 }
-                NamedKey::Tab => {
-                    if shift {
-                        b"\x1b[Z"
-                    } else {
-                        b"\t"
-                    }
+            }
+            NamedKey::Backspace => {
+                if kitty_disambig && (has_mod || kitty_all || event_type.is_some()) {
+                    Some(format_csi_u(127, mod_param, event_type))
+                } else if event.state == ElementState::Pressed {
+                    Some(if alt { b"\x1b\x7f".to_vec() } else { b"\x7f".to_vec() })
+                } else {
+                    None
                 }
-                NamedKey::Escape => b"\x1b",
-                NamedKey::Space => {
-                    if ctrl {
-                        b"\x00"
-                    } else {
-                        b" "
-                    }
+            }
+            NamedKey::Tab => {
+                if kitty_all || (kitty_disambig && (ctrl || alt || event_type.is_some())) {
+                    Some(format_csi_u(9, mod_param, event_type))
+                } else if shift && !ctrl && !alt {
+                    Some(b"\x1b[Z".to_vec())
+                } else if event.state == ElementState::Pressed {
+                    Some(b"\t".to_vec())
+                } else {
+                    None
                 }
-                NamedKey::ArrowUp => {
-                    if alt {
-                        b"\x1b[1;3A"
-                    } else if ctrl {
-                        b"\x1b[1;5A"
-                    } else if shift {
-                        b"\x1b[1;2A"
-                    } else if app_cursor {
-                        b"\x1bOA"
-                    } else {
-                        b"\x1b[A"
-                    }
+            }
+            NamedKey::Escape => {
+                if kitty_disambig {
+                    Some(format_csi_u(27, mod_param, event_type))
+                } else if event.state == ElementState::Pressed {
+                    Some(b"\x1b".to_vec())
+                } else {
+                    None
                 }
-                NamedKey::ArrowDown => {
-                    if alt {
-                        b"\x1b[1;3B"
-                    } else if ctrl {
-                        b"\x1b[1;5B"
-                    } else if shift {
-                        b"\x1b[1;2B"
-                    } else if app_cursor {
-                        b"\x1bOB"
-                    } else {
-                        b"\x1b[B"
-                    }
+            }
+            NamedKey::Space => {
+                if kitty_disambig && (has_mod || kitty_all || event_type.is_some()) {
+                    Some(format_csi_u(32, mod_param, event_type))
+                } else if event.state == ElementState::Pressed {
+                    Some(if ctrl { b"\x00".to_vec() } else { b" ".to_vec() })
+                } else {
+                    None
                 }
-                NamedKey::ArrowRight => {
-                    if alt {
-                        b"\x1b[1;3C"
-                    } else if ctrl {
-                        b"\x1b[1;5C"
-                    } else if shift {
-                        b"\x1b[1;2C"
-                    } else if app_cursor {
-                        b"\x1bOC"
-                    } else {
-                        b"\x1b[C"
-                    }
-                }
-                NamedKey::ArrowLeft => {
-                    if alt {
-                        b"\x1b[1;3D"
-                    } else if ctrl {
-                        b"\x1b[1;5D"
-                    } else if shift {
-                        b"\x1b[1;2D"
-                    } else if app_cursor {
-                        b"\x1bOD"
-                    } else {
-                        b"\x1b[D"
-                    }
-                }
-                NamedKey::Home => {
-                    if app_cursor {
-                        b"\x1bOH"
-                    } else {
-                        b"\x1b[H"
-                    }
-                }
-                NamedKey::End => {
-                    if app_cursor {
-                        b"\x1bOF"
-                    } else {
-                        b"\x1b[F"
-                    }
-                }
-                NamedKey::PageUp => b"\x1b[5~",
-                NamedKey::PageDown => b"\x1b[6~",
-                NamedKey::Delete => b"\x1b[3~",
-                NamedKey::Insert => b"\x1b[2~",
-                _ => return None,
-            };
-            Some(bytes.to_vec())
-        }
+            }
+            NamedKey::ArrowUp => Some(encode_csi_final('A', app_cursor, mod_param, event_type)),
+            NamedKey::ArrowDown => Some(encode_csi_final('B', app_cursor, mod_param, event_type)),
+            NamedKey::ArrowRight => Some(encode_csi_final('C', app_cursor, mod_param, event_type)),
+            NamedKey::ArrowLeft => Some(encode_csi_final('D', app_cursor, mod_param, event_type)),
+            NamedKey::Home => Some(encode_csi_final('H', app_cursor, mod_param, event_type)),
+            NamedKey::End => Some(encode_csi_final('F', app_cursor, mod_param, event_type)),
+            NamedKey::Insert => Some(encode_csi_tilde(2, mod_param, event_type)),
+            NamedKey::Delete => Some(encode_csi_tilde(3, mod_param, event_type)),
+            NamedKey::PageUp => Some(encode_csi_tilde(5, mod_param, event_type)),
+            NamedKey::PageDown => Some(encode_csi_tilde(6, mod_param, event_type)),
+            NamedKey::F1 => Some(encode_ss3_or_csi('P', mod_param, event_type)),
+            NamedKey::F2 => Some(encode_ss3_or_csi('Q', mod_param, event_type)),
+            NamedKey::F3 => Some(encode_ss3_or_csi('R', mod_param, event_type)),
+            NamedKey::F4 => Some(encode_ss3_or_csi('S', mod_param, event_type)),
+            NamedKey::F5 => Some(encode_csi_tilde(15, mod_param, event_type)),
+            NamedKey::F6 => Some(encode_csi_tilde(17, mod_param, event_type)),
+            NamedKey::F7 => Some(encode_csi_tilde(18, mod_param, event_type)),
+            NamedKey::F8 => Some(encode_csi_tilde(19, mod_param, event_type)),
+            NamedKey::F9 => Some(encode_csi_tilde(20, mod_param, event_type)),
+            NamedKey::F10 => Some(encode_csi_tilde(21, mod_param, event_type)),
+            NamedKey::F11 => Some(encode_csi_tilde(23, mod_param, event_type)),
+            NamedKey::F12 => Some(encode_csi_tilde(24, mod_param, event_type)),
+            _ => None,
+        },
         Key::Character(s) => {
+            if kitty_disambig && (ctrl || alt || kitty_all || event_type.is_some()) {
+                let base_ch = match event_to_trigger_key(event) {
+                    Some(TriggerKey::Char(pc)) => pc,
+                    _ => s.chars().next()?.to_ascii_lowercase(),
+                };
+                return Some(format_csi_u(base_ch as u32, mod_param, event_type));
+            }
+            if event.state != ElementState::Pressed {
+                return None;
+            }
             if ctrl {
                 let ch = s.chars().next()?;
                 let lower = ch.to_ascii_lowercase();
@@ -514,11 +525,58 @@ pub fn encode_key_for_pty(
             }
             Some(s.as_bytes().to_vec())
         }
-        _ => event
-            .text
-            .as_ref()
-            .filter(|t| !t.is_empty())
-            .map(|t| t.as_bytes().to_vec()),
+        _ => {
+            if event.state != ElementState::Pressed {
+                return None;
+            }
+            event
+                .text
+                .as_ref()
+                .filter(|t| !t.is_empty())
+                .map(|t| t.as_bytes().to_vec())
+        }
+    }
+}
+
+fn format_csi_u(codepoint: u32, mod_param: u8, event_type: Option<u8>) -> Vec<u8> {
+    if let Some(et) = event_type {
+        format!("\x1b[{codepoint};{mod_param}:{et}u").into_bytes()
+    } else if mod_param > 1 {
+        format!("\x1b[{codepoint};{mod_param}u").into_bytes()
+    } else {
+        format!("\x1b[{codepoint}u").into_bytes()
+    }
+}
+
+fn encode_csi_final(final_ch: char, app_cursor: bool, mod_param: u8, event_type: Option<u8>) -> Vec<u8> {
+    if let Some(et) = event_type {
+        format!("\x1b[1;{mod_param}:{et}{final_ch}").into_bytes()
+    } else if mod_param > 1 {
+        format!("\x1b[1;{mod_param}{final_ch}").into_bytes()
+    } else if app_cursor {
+        format!("\x1bO{final_ch}").into_bytes()
+    } else {
+        format!("\x1b[{final_ch}").into_bytes()
+    }
+}
+
+fn encode_ss3_or_csi(final_ch: char, mod_param: u8, event_type: Option<u8>) -> Vec<u8> {
+    if let Some(et) = event_type {
+        format!("\x1b[1;{mod_param}:{et}{final_ch}").into_bytes()
+    } else if mod_param > 1 {
+        format!("\x1b[1;{mod_param}{final_ch}").into_bytes()
+    } else {
+        format!("\x1bO{final_ch}").into_bytes()
+    }
+}
+
+fn encode_csi_tilde(num: u8, mod_param: u8, event_type: Option<u8>) -> Vec<u8> {
+    if let Some(et) = event_type {
+        format!("\x1b[{num};{mod_param}:{et}~").into_bytes()
+    } else if mod_param > 1 {
+        format!("\x1b[{num};{mod_param}~").into_bytes()
+    } else {
+        format!("\x1b[{num}~").into_bytes()
     }
 }
 
@@ -554,5 +612,19 @@ mod tests {
             table.map.get(&parse_trigger("super+k").unwrap()),
             Some(&AppShortcut::SendText(vec![0x0c]))
         );
+    }
+
+    #[test]
+    fn encodes_kitty_csi_u_and_function_key_sequences() {
+        assert_eq!(format_csi_u(13, 2, None), b"\x1b[13;2u");
+        assert_eq!(format_csi_u(13, 2, Some(3)), b"\x1b[13;2:3u");
+        assert_eq!(format_csi_u(27, 1, None), b"\x1b[27u");
+        assert_eq!(format_csi_u('v' as u32, 5, None), b"\x1b[118;5u");
+        assert_eq!(encode_csi_final('A', true, 1, None), b"\x1bOA");
+        assert_eq!(encode_csi_final('A', true, 5, None), b"\x1b[1;5A");
+        assert_eq!(encode_ss3_or_csi('P', 1, None), b"\x1bOP");
+        assert_eq!(encode_ss3_or_csi('P', 2, None), b"\x1b[1;2P");
+        assert_eq!(encode_csi_tilde(15, 1, None), b"\x1b[15~");
+        assert_eq!(encode_csi_tilde(15, 5, Some(2)), b"\x1b[15;5:2~");
     }
 }

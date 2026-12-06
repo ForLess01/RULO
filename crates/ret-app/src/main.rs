@@ -10,9 +10,9 @@ mod ui;
 use crate::input::{encode_key_for_pty, AppShortcut, KeybindTable};
 use crate::menu::{MenuAction, NativeMenuBar};
 use crate::path_preview::{
-    copy_to_clipboard, extract_selection_from_snapshot, read_file_for_copy, reveal_in_finder,
-    select_line_bounds_in_snapshot, select_word_bounds_in_snapshot, DetectedPath, FilePreviewData,
-    PathPreviewCache,
+    copy_to_clipboard, detect_url_at, extract_selection_from_snapshot, open_target,
+    read_file_for_copy, reveal_in_finder, select_line_bounds_in_snapshot,
+    select_word_bounds_in_snapshot, DetectedPath, DetectedUrl, FilePreviewData, PathPreviewCache,
 };
 use crate::platform::{
     activate_app, begin_window_drag, configure_macos_window, format_paths_for_paste,
@@ -127,6 +127,7 @@ struct RetApp {
     last_hover_cell: Option<(String, usize, usize)>,
     last_hovered_target: Option<HitTarget>,
     protocol_warned: bool,
+    hovered_url: Option<DetectedUrl>,
     path_cache: PathPreviewCache,
     active_preview: Option<ActivePathPreview>,
     toast: Option<(String, Instant)>,
@@ -201,6 +202,7 @@ impl RetApp {
             last_hover_cell: None,
             last_hovered_target: None,
             protocol_warned: false,
+            hovered_url: None,
             path_cache: PathPreviewCache::new(),
             active_preview: None,
             toast: None,
@@ -344,12 +346,42 @@ impl RetApp {
             .unwrap_or(false)
     }
 
-    fn focused_pane_app_cursor(&self) -> bool {
+    fn focused_pane_term_mode(&self) -> alacritty_terminal::term::TermMode {
         self.view
             .focused_pane_id()
             .and_then(|pid| self.view.visible_panes.get(pid))
-            .map(|s| s.app_cursor())
-            .unwrap_or(false)
+            .map(|s| s.mode())
+            .unwrap_or_else(alacritty_terminal::term::TermMode::empty)
+    }
+
+    /// Updates Cmd+Hover URL detection under the cursor. Returns `true` if visual state changed.
+    fn update_hovered_url(&mut self) -> bool {
+        if !self.modifiers.super_key()
+            || self.settings_open
+            || self.dragging_sidebar
+            || self.dragging_divider.is_some()
+            || self.selecting_pane
+        {
+            let had = self.hovered_url.is_some();
+            self.hovered_url = None;
+            return had;
+        }
+        let (mx, my) = self.mouse_pos;
+        let next = self
+            .pane_rects
+            .iter()
+            .find(|(_, r)| r.contains(mx, my))
+            .and_then(|(pid, _)| {
+                let (row, col) = self.cell_at_point(pid, mx, my)?;
+                let snap = self.view.visible_panes.get(pid)?;
+                detect_url_at(pid, snap, row, col)
+            });
+        if next != self.hovered_url {
+            self.hovered_url = next;
+            true
+        } else {
+            false
+        }
     }
 
     fn handle_paste_clipboard(&mut self) {
@@ -1492,6 +1524,37 @@ impl RetApp {
                     pane_id: pane_id.clone(),
                 });
 
+                // Cmd+Click opens clickable URLs in the default browser or filesystem paths in macOS
+                if self.modifiers.super_key() {
+                    if let Some((row, col)) = self.cell_at_point(&pane_id, mx, my) {
+                        if let Some(snap) = self.view.visible_panes.get(&pane_id) {
+                            if let Some(detected_url) = detect_url_at(&pane_id, snap, row, col) {
+                                if open_target(&detected_url.url) {
+                                    self.show_toast("Opened URL");
+                                }
+                                return;
+                            }
+                            if let Some(cwd) = self.view.session(&pane_id).map(|s| s.cwd.clone()) {
+                                if let Some(detected_path) =
+                                    self.path_cache.detect_at(&pane_id, snap, row, col, &cwd)
+                                {
+                                    let path_str =
+                                        detected_path.resolved_path.display().to_string();
+                                    if open_target(&path_str) {
+                                        let label = detected_path
+                                            .resolved_path
+                                            .file_name()
+                                            .map(|n| format!("Opened {}", n.to_string_lossy()))
+                                            .unwrap_or_else(|| "Opened path".to_string());
+                                        self.show_toast(label);
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // When the running TUI (OpenCode, Claude Code, vim, tmux, etc.) enabled mouse
                 // reporting and Shift is not held, forward the click directly to the PTY instead
                 // of starting a native selection highlight. Hold Shift to force native selection.
@@ -1619,7 +1682,12 @@ impl RetApp {
                         .as_ref()
                         .map(|p| p.anchor_rect.contains(mx, my))
                         .unwrap_or(false);
-                    if over_path {
+                    let over_url = self
+                        .hovered_url
+                        .as_ref()
+                        .map(|u| u.pane_id == *pid)
+                        .unwrap_or(false);
+                    if over_path || over_url {
                         CursorIcon::Pointer
                     } else if self.pane_mouse_reporting(pid) && !self.modifiers.shift_key() {
                         CursorIcon::Default
@@ -1732,6 +1800,11 @@ impl ApplicationHandler<AppEvent> for RetApp {
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods.state();
+                let url_changed = self.update_hovered_url();
+                self.update_cursor_icon();
+                if url_changed {
+                    self.request_redraw();
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let scale = self
@@ -1980,6 +2053,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 }
 
                 let preview_changed = self.update_hover_preview();
+                let url_changed = self.update_hovered_url();
                 self.update_cursor_icon();
 
                 // Skip redundant 120Hz full GPU redraws when moving the cursor strictly inside the
@@ -1993,6 +2067,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 let target_changed = current_target != self.last_hovered_target;
                 let steady_pane_hover = !target_changed
                     && !preview_changed
+                    && !url_changed
                     && !self.selecting_pane
                     && matches!(current_target, Some(HitTarget::Pane(_)) | None);
                 self.last_hovered_target = current_target;
@@ -2176,7 +2251,22 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                let term_mode = self.focused_pane_term_mode();
                 if event.state != ElementState::Pressed {
+                    // Forward key release events only when Kitty REPORT_EVENT_TYPES is enabled
+                    if !self.settings_open
+                        && !self.chrome.search_focused
+                        && term_mode.contains(alacritty_terminal::term::TermMode::REPORT_EVENT_TYPES)
+                    {
+                        if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, term_mode) {
+                            if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+                                self.client.send(ClientRequest::WriteBytes {
+                                    pane_id: pid,
+                                    bytes,
+                                });
+                            }
+                        }
+                    }
                     return;
                 }
                 if let Some(shortcut) = self.keybinds.match_event(&event, self.modifiers) {
@@ -2214,8 +2304,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     return;
                 }
 
-                let app_cursor = self.focused_pane_app_cursor();
-                if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, app_cursor) {
+                if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, term_mode) {
                     self.selection = None;
                     self.active_preview = None;
                     if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
@@ -2260,6 +2349,10 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     .as_ref()
                     .filter(|d| d.active)
                     .map(|d| (d.pane_id.as_str(), d.current_y - d.start_y));
+                let hovered_url_ref = self
+                    .hovered_url
+                    .as_ref()
+                    .map(|u| (u.pane_id.as_str(), u.row, u.col_start, u.col_end));
                 let frame = build_ui_frame(
                     &mut self.draw_list,
                     &self.view,
@@ -2276,6 +2369,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     self.settings_tab,
                     sel_ref,
                     preview_ref,
+                    hovered_url_ref,
                     toast_ref,
                     anim_time,
                     dragging_tab_param,
