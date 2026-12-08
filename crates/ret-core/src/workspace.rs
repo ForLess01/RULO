@@ -592,6 +592,9 @@ impl Workspace {
 
     pub fn close_pane(&mut self, pane_id: &str) -> bool {
         self.sessions.retain(|s| s.pane_id != pane_id);
+        let active_cwds: std::collections::HashSet<PathBuf> =
+            self.sessions.iter().map(|s| s.cwd.clone()).collect();
+        self.git_cache.retain_cwds(&active_cwds);
 
         let mut remove_tab_idx = None;
         for (idx, tab) in self.tabs.iter_mut().enumerate() {

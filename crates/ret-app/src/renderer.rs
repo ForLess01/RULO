@@ -6,8 +6,8 @@ use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSSize, NSString};
 use objc2_metal::{
     MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLClearColor, MTLCommandBuffer,
-    MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary,
-    MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
+    MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice,
+    MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
     MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
     MTLRenderPipelineState, MTLResourceOptions, MTLSize, MTLStoreAction, MTLTexture,
     MTLTextureDescriptor, MTLTextureUsage,
@@ -789,8 +789,9 @@ pub struct MetalRenderer {
     /// Reusable per-frame-in-flight GPU vertex ring buffers (eliminates per-frame MTLBuffer churn!)
     ring_buffers: [Option<Retained<ProtocolObject<dyn MTLBuffer>>>; 2],
     ring_caps: [usize; 2],
+    /// Tracks the last committed command buffer for each ring slot so CPU writes never race with GPU reads.
+    slot_cmd_bufs: [Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>; 2],
     frame_slot: usize,
-    pending_cmd_bufs: Vec<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     gpu_active_secs: f64,
     pub atlas: GlyphAtlas,
     pub icons: IconAtlas,
@@ -894,8 +895,8 @@ impl MetalRenderer {
             icon_texture,
             ring_buffers: [None, None],
             ring_caps: [0, 0],
+            slot_cmd_bufs: [None, None],
             frame_slot: 0,
-            pending_cmd_bufs: Vec::with_capacity(4),
             gpu_active_secs: 0.0,
             atlas,
             icons,
@@ -934,19 +935,20 @@ impl MetalRenderer {
     }
 
     fn harvest_gpu_timing(&mut self) {
-        self.pending_cmd_bufs.retain(|buf| {
-            let start = buf.GPUStartTime();
-            let end = buf.GPUEndTime();
-            if start > 0.0 && end >= start {
-                self.gpu_active_secs += end - start;
-                false
-            } else {
-                true
+        for slot_buf in &mut self.slot_cmd_bufs {
+            let done = slot_buf
+                .as_ref()
+                .map(|b| b.status() == MTLCommandBufferStatus::Completed)
+                .unwrap_or(false);
+            if done {
+                if let Some(buf) = slot_buf.take() {
+                    let start = buf.GPUStartTime();
+                    let end = buf.GPUEndTime();
+                    if start > 0.0 && end >= start {
+                        self.gpu_active_secs += end - start;
+                    }
+                }
             }
-        });
-        if self.pending_cmd_bufs.len() > 8 {
-            let drop_n = self.pending_cmd_bufs.len() - 4;
-            self.pending_cmd_bufs.drain(0..drop_n);
         }
     }
 
@@ -1053,6 +1055,17 @@ impl MetalRenderer {
 
         let slot = self.frame_slot & 1;
         self.frame_slot = self.frame_slot.wrapping_add(1);
+        // Ensure the GPU finished reading this ring slot before the CPU overwrites it.
+        if let Some(prev_cmd) = self.slot_cmd_bufs[slot].take() {
+            if prev_cmd.status() != MTLCommandBufferStatus::Completed {
+                prev_cmd.waitUntilCompleted();
+            }
+            let start = prev_cmd.GPUStartTime();
+            let end = prev_cmd.GPUEndTime();
+            if start > 0.0 && end >= start {
+                self.gpu_active_secs += end - start;
+            }
+        }
         if ring_needed > self.ring_caps[slot] {
             let new_cap = ring_needed.max(256 * 1024).next_power_of_two();
             self.ring_buffers[slot] = self
@@ -1155,8 +1168,8 @@ impl MetalRenderer {
         let drawable_obj = ProtocolObject::from_ref(&*drawable);
         cmd_buf.presentDrawable(drawable_obj);
         cmd_buf.commit();
+        self.slot_cmd_bufs[slot] = Some(cmd_buf);
         self.harvest_gpu_timing();
-        self.pending_cmd_bufs.push(cmd_buf);
     }
 }
 

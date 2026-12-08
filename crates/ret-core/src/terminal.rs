@@ -722,6 +722,86 @@ impl TerminalPane {
             term_mode,
         }
     }
+
+    /// Captures a compact IPC-ready snapshot directly from the terminal grid in a single pass,
+    /// avoiding the intermediate `Vec<RenderCell>` allocation on every streamed frame.
+    pub fn snapshot_compact(&self, theme: &Theme) -> crate::ipc::CompactPaneSnapshot {
+        let term = self.term.lock();
+        let grid = term.grid();
+        let cols = grid.columns();
+        let rows = grid.screen_lines();
+        let display_offset = grid.display_offset();
+        let cursor_point = grid.cursor.point;
+        let content = term.renderable_content();
+        let cursor_visible = display_offset == 0
+            && !matches!(
+                content.cursor.shape,
+                alacritty_terminal::vte::ansi::CursorShape::Hidden
+            );
+
+        let mut cells = Vec::with_capacity(cols * rows);
+        let offset_i32 = display_offset as i32;
+        for row in 0..rows {
+            let grid_line = Line(row as i32 - offset_i32);
+            for col in 0..cols {
+                let cell = &grid[Point::new(grid_line, Column(col))];
+                let flags = cell.flags;
+                let mut fg = theme.resolve_color(cell.fg, true);
+                let mut bg = theme.resolve_color(cell.bg, false);
+                if flags.contains(Flags::INVERSE) {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+                if flags.contains(Flags::DIM) {
+                    fg = Rgba::new(fg.r * 0.65, fg.g * 0.65, fg.b * 0.65, fg.a);
+                }
+                if flags.contains(Flags::HIDDEN) {
+                    fg = bg;
+                }
+                let mut packed_flags = 0u8;
+                if flags.contains(Flags::BOLD) {
+                    packed_flags |= 1 << 0;
+                }
+                if flags.contains(Flags::ITALIC) {
+                    packed_flags |= 1 << 1;
+                }
+                if flags.contains(Flags::UNDERLINE) {
+                    packed_flags |= 1 << 2;
+                }
+                if flags.contains(Flags::DIM) {
+                    packed_flags |= 1 << 3;
+                }
+                if flags.contains(Flags::WIDE_CHAR) {
+                    packed_flags |= 1 << 4;
+                }
+                if flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    packed_flags |= 1 << 5;
+                }
+                cells.push(crate::ipc::CompactCell(
+                    cell.c,
+                    crate::ipc::pack_rgba(fg),
+                    crate::ipc::pack_rgba(bg),
+                    packed_flags,
+                ));
+            }
+        }
+
+        let cursor_row = (cursor_point.line.0.max(0) as usize).min(rows.saturating_sub(1));
+        let cursor_col = cursor_point.column.0.min(cols.saturating_sub(1));
+        let term_mode = term.mode().bits();
+        drop(term);
+
+        crate::ipc::CompactPaneSnapshot {
+            cols,
+            rows,
+            cells,
+            cursor_col,
+            cursor_row,
+            cursor_visible,
+            display_offset,
+            title: self.title.lock().clone(),
+            term_mode,
+        }
+    }
 }
 
 /// Writes bytes to a PTY writer safely, chunking large payloads so kernel PTY buffers never stall.

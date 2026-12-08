@@ -40,7 +40,7 @@ pub struct GitStatsCache {
     cwd_to_root: HashMap<PathBuf, Option<PathBuf>>,
     watched_roots: HashSet<PathBuf>,
     #[cfg(target_os = "macos")]
-    watchers: Vec<macos_fsevents::RepoWatcher>,
+    watchers: HashMap<PathBuf, macos_fsevents::RepoWatcher>,
     tx: Option<Sender<WorkerMsg>>,
 }
 
@@ -174,7 +174,7 @@ impl GitStatsCache {
             cwd_to_root: HashMap::new(),
             watched_roots: HashSet::new(),
             #[cfg(target_os = "macos")]
-            watchers: Vec::new(),
+            watchers: HashMap::new(),
             tx: if spawned { Some(tx) } else { None },
         }
     }
@@ -258,6 +258,23 @@ impl GitStatsCache {
         initial
     }
 
+    /// Drops cached entries and OS FSEvents watchers for repositories that no longer have any
+    /// active pane/session pointing to them, preventing resource growth over long daemon uptime.
+    pub fn retain_cwds(&mut self, active_cwds: &HashSet<PathBuf>) {
+        self.cwd_to_root.retain(|cwd, _| active_cwds.contains(cwd));
+        let active_roots: HashSet<PathBuf> = self
+            .cwd_to_root
+            .values()
+            .filter_map(|opt| opt.clone())
+            .collect();
+        self.watched_roots.retain(|root| active_roots.contains(root));
+        #[cfg(target_os = "macos")]
+        {
+            self.watchers.retain(|root, _| active_roots.contains(root));
+        }
+        self.entries.lock().retain(|root, _| active_roots.contains(root));
+    }
+
     fn ensure_watched(&mut self, repo_root: &Path, git_dir: &Path) -> bool {
         if self.watched_roots.contains(repo_root) {
             return true;
@@ -277,7 +294,7 @@ impl GitStatsCache {
                 external_git_dir,
                 tx.clone(),
             ) {
-                self.watchers.push(w);
+                self.watchers.insert(repo_root.to_path_buf(), w);
                 self.watched_roots.insert(repo_root.to_path_buf());
                 return true;
             }

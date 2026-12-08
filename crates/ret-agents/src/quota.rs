@@ -79,6 +79,24 @@ impl QuotaTracker {
         self.quotas.lock().get(&agent).cloned().unwrap_or_default()
     }
 
+    /// Reads local CLI telemetry files without locking any external daemon state.
+    pub fn read_disk_codex_quota(now: Instant) -> Option<AgentQuota> {
+        read_latest_codex_quota(now)
+    }
+
+    /// Applies a pre-read disk Codex quota snapshot if CodexBar hasn't updated it recently.
+    pub fn apply_disk_codex_quota(&self, now: Instant, codex_q: AgentQuota) {
+        let mut map = self.quotas.lock();
+        let prefer_disk = map
+            .get(&AgentKind::Codex)
+            .and_then(|q| q.updated_at)
+            .map(|t| now.saturating_duration_since(t) > Duration::from_secs(60))
+            .unwrap_or(true);
+        if prefer_disk {
+            map.insert(AgentKind::Codex, codex_q);
+        }
+    }
+
     /// Polls fast local CLI telemetry files (throttled to every 10 seconds).
     pub fn poll_disk_sources(&mut self, now: Instant) {
         if let Some(last) = self.last_disk_poll {
@@ -89,16 +107,7 @@ impl QuotaTracker {
         self.last_disk_poll = Some(now);
 
         if let Some(codex_q) = read_latest_codex_quota(now) {
-            let mut map = self.quotas.lock();
-            // Only overwrite Codex from local JSONL if CodexBar hasn't updated it recently
-            let prefer_disk = map
-                .get(&AgentKind::Codex)
-                .and_then(|q| q.updated_at)
-                .map(|t| now.saturating_duration_since(t) > Duration::from_secs(60))
-                .unwrap_or(true);
-            if prefer_disk {
-                map.insert(AgentKind::Codex, codex_q);
-            }
+            self.apply_disk_codex_quota(now, codex_q);
         }
     }
 

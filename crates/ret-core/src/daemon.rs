@@ -241,9 +241,8 @@ impl DaemonState {
         let mut view = self.build_base_view();
         for pid in view.pane_gens.keys() {
             if let Some(s) = self.workspace.session(pid) {
-                let snap = s.pane.snapshot(&self.theme);
                 view.visible_panes
-                    .insert(pid.clone(), CompactPaneSnapshot::from_snapshot(&snap));
+                    .insert(pid.clone(), s.pane.snapshot_compact(&self.theme));
             }
         }
         view
@@ -271,9 +270,13 @@ impl DaemonState {
         }
     }
 
-    fn broadcast_state(&mut self) {
+    /// Builds per-client delta `DaemonMessage::State` frames under the lock so all socket
+    /// writes can execute completely outside the `DaemonState` mutex.
+    fn prepare_state_broadcast(
+        &mut self,
+    ) -> Vec<(Arc<ClientWriter>, DaemonMessage, HashMap<String, u64>)> {
         if self.clients.is_empty() {
-            return;
+            return Vec::new();
         }
         self.workspace.sync_cached_git_stats();
         let base_view = self.build_base_view();
@@ -287,42 +290,30 @@ impl DaemonState {
             });
             if needed {
                 if let Some(s) = self.workspace.session(pid) {
-                    let snap = s.pane.snapshot(&self.theme);
-                    fresh_snaps.insert(pid.clone(), CompactPaneSnapshot::from_snapshot(&snap));
+                    fresh_snaps.insert(pid.clone(), s.pane.snapshot_compact(&self.theme));
                 }
             }
         }
 
         // Fast path for the common single-GUI-client case: move base_view & snapshots with ZERO cloning!
         if self.clients.len() == 1 {
-            let client = &self.clients[0];
+            let client = Arc::clone(&self.clients[0]);
             let mut view = base_view;
-            let mut sent_gens = client.last_sent_gens.lock();
+            let sent_gens = client.last_sent_gens.lock();
             for (pid, snap) in fresh_snaps {
                 if sent_gens.get(&pid).copied() != view.pane_gens.get(&pid).copied() {
                     view.visible_panes.insert(pid, snap);
                 }
             }
+            drop(sent_gens);
             let next_gens = view.pane_gens.clone();
-            let msg = DaemonMessage::State(view);
-            let write_res = {
-                let mut stream = client.stream.lock();
-                write_frame(&mut *stream, &msg)
-            };
-            if write_res.is_err() {
-                drop(sent_gens);
-                self.clients.clear();
-                self.gui_frontmost = false;
-            } else {
-                *sent_gens = next_gens;
-            }
-            return;
+            return vec![(client, DaemonMessage::State(view), next_gens)];
         }
 
-        let mut dead_ids = Vec::new();
+        let mut deliveries = Vec::with_capacity(self.clients.len());
         for client in &self.clients {
             let mut view = base_view.clone();
-            let mut sent_gens = client.last_sent_gens.lock();
+            let sent_gens = client.last_sent_gens.lock();
             for (pid, &pane_gen) in &base_view.pane_gens {
                 if sent_gens.get(pid).copied() != Some(pane_gen) {
                     if let Some(snap) = fresh_snaps.get(pid) {
@@ -330,23 +321,14 @@ impl DaemonState {
                     }
                 }
             }
-            let msg = DaemonMessage::State(view);
-            let write_res = {
-                let mut stream = client.stream.lock();
-                write_frame(&mut *stream, &msg)
-            };
-            if write_res.is_err() {
-                dead_ids.push(client.id);
-            } else {
-                *sent_gens = base_view.pane_gens.clone();
-            }
+            drop(sent_gens);
+            deliveries.push((
+                Arc::clone(client),
+                DaemonMessage::State(view),
+                base_view.pane_gens.clone(),
+            ));
         }
-        if !dead_ids.is_empty() {
-            self.clients.retain(|c| !dead_ids.contains(&c.id));
-            if self.clients.is_empty() {
-                self.gui_frontmost = false;
-            }
-        }
+        deliveries
     }
 
     fn remove_client(&mut self, id: u64) {
@@ -357,6 +339,36 @@ impl DaemonState {
                 "GUI client detached — keeping {} session(s) alive in background daemon",
                 self.workspace.sessions.len()
             );
+        }
+    }
+}
+
+/// Writes prepared `DaemonMessage::State` frames to client sockets completely outside the
+/// `DaemonState` mutex so slow or stalled clients never block PTY input or other daemon threads.
+fn deliver_state_broadcast(
+    state: &Arc<Mutex<DaemonState>>,
+    deliveries: Vec<(Arc<ClientWriter>, DaemonMessage, HashMap<String, u64>)>,
+) {
+    if deliveries.is_empty() {
+        return;
+    }
+    let mut dead_ids = Vec::new();
+    for (client, msg, next_gens) in deliveries {
+        let write_res = {
+            let mut stream = client.stream.lock();
+            write_frame(&mut *stream, &msg)
+        };
+        if write_res.is_err() {
+            dead_ids.push(client.id);
+        } else {
+            *client.last_sent_gens.lock() = next_gens;
+        }
+    }
+    if !dead_ids.is_empty() {
+        let mut st = state.lock();
+        st.clients.retain(|c| !dead_ids.contains(&c.id));
+        if st.clients.is_empty() {
+            st.gui_frontmost = false;
         }
     }
 }
@@ -420,8 +432,11 @@ pub fn run_daemon_at(
                     // Brief coalesce window to batch rapid PTY chunks into a single frame
                     thread::sleep(Duration::from_millis(8));
                     wake_signal.clear();
-                    let mut st = state.lock();
-                    st.broadcast_state();
+                    let deliveries = {
+                        let mut st = state.lock();
+                        st.prepare_state_broadcast()
+                    };
+                    deliver_state_broadcast(&state, deliveries);
                 }
             })
             .ok();
@@ -437,79 +452,101 @@ pub fn run_daemon_at(
             .name("ret-daemon-monitor".to_string())
             .spawn(move || {
                 let mut next_sleep = Duration::from_millis(250);
+                let mut last_disk_poll: Option<Instant> = None;
                 while !shutdown.load(Ordering::Acquire) {
                     thread::sleep(next_sleep);
                     if shutdown.load(Ordering::Acquire) {
                         break;
                     }
-                    let mut st = state.lock();
-                    if st.workspace.sessions.is_empty() {
-                        next_sleep = Duration::from_millis(1000);
-                        continue;
-                    }
                     let now = Instant::now();
-                    st.quotas.poll_disk_sources(now);
-                    let has_clients = !st.clients.is_empty();
-                    let snapshots = st.workspace.refresh_agent_states(has_clients);
-                    if has_clients
-                        && now.saturating_duration_since(st.daemon_last_res_sample)
-                            >= Duration::from_secs(2)
+                    // Poll local Codex JSONL telemetry OFF the DaemonState mutex!
+                    let disk_codex_q = if last_disk_poll
+                        .map(|t| now.saturating_duration_since(t) >= Duration::from_secs(10))
+                        .unwrap_or(true)
                     {
-                        let usage = sample_pid_usage(std::process::id() as i32);
-                        let elapsed = now
-                            .saturating_duration_since(st.daemon_last_res_sample)
-                            .as_secs_f64();
-                        st.daemon_cpu_percent = if st.daemon_last_cpu_ns > 0 {
-                            compute_cpu_percent(st.daemon_last_cpu_ns, usage.cpu_time_ns, elapsed)
-                        } else {
-                            0.0
-                        };
-                        st.daemon_rss_bytes = usage.rss_bytes;
-                        st.daemon_last_cpu_ns = usage.cpu_time_ns;
-                        st.daemon_last_res_sample = now;
-                    }
-                    let frontmost = has_clients && st.gui_frontmost;
-                    let focused_pane = st.workspace.focused_pane_id().map(str::to_string);
-
-                    let mut effects = Vec::new();
-                    for snap in &snapshots {
-                        st.quotas
-                            .observe_pane(snap.agent, snap.status, &snap.screen_text, now);
-                        let actively_viewed =
-                            frontmost && focused_pane.as_deref() == Some(snap.pane_id.as_str());
-                        effects.extend(st.monitor.evaluate_pane(snap, actively_viewed, now));
-                    }
-
-                    for effect in effects {
-                        match effect {
-                            MonitorEffect::Notify(ev) => {
-                                if !st.clients.is_empty() {
-                                    st.broadcast(&DaemonMessage::Notify(ev));
-                                } else if let Some(ref cb) = st.on_detached_notify {
-                                    cb(&ev);
-                                }
-                            }
-                            MonitorEffect::Dismiss(pid) => {
-                                if !st.clients.is_empty() {
-                                    st.broadcast(&DaemonMessage::Dismiss(pid));
-                                }
-                            }
-                        }
-                    }
-
-                    if !st.clients.is_empty() {
-                        st.workspace.sync_cached_git_stats();
-                        let fp = st.visual_fingerprint();
-                        if fp != st.last_broadcast_fingerprint {
-                            st.broadcast_state();
-                        }
-                    }
-
-                    next_sleep = if st.workspace.has_active_work() {
-                        Duration::from_millis(250)
+                        last_disk_poll = Some(now);
+                        QuotaTracker::read_disk_codex_quota(now)
                     } else {
-                        Duration::from_millis(1500)
+                        None
                     };
+
+                    let deliveries = {
+                        let mut st = state.lock();
+                        if let Some(codex_q) = disk_codex_q {
+                            st.quotas.apply_disk_codex_quota(now, codex_q);
+                        }
+                        if st.workspace.sessions.is_empty() {
+                            next_sleep = Duration::from_millis(1000);
+                            continue;
+                        }
+                        let has_clients = !st.clients.is_empty();
+                        let snapshots = st.workspace.refresh_agent_states(has_clients);
+                        if has_clients
+                            && now.saturating_duration_since(st.daemon_last_res_sample)
+                                >= Duration::from_secs(2)
+                        {
+                            let usage = sample_pid_usage(std::process::id() as i32);
+                            let elapsed = now
+                                .saturating_duration_since(st.daemon_last_res_sample)
+                                .as_secs_f64();
+                            st.daemon_cpu_percent = if st.daemon_last_cpu_ns > 0 {
+                                compute_cpu_percent(st.daemon_last_cpu_ns, usage.cpu_time_ns, elapsed)
+                            } else {
+                                0.0
+                            };
+                            st.daemon_rss_bytes = usage.rss_bytes;
+                            st.daemon_last_cpu_ns = usage.cpu_time_ns;
+                            st.daemon_last_res_sample = now;
+                        }
+                        let frontmost = has_clients && st.gui_frontmost;
+                        let focused_pane = st.workspace.focused_pane_id().map(str::to_string);
+
+                        let mut effects = Vec::new();
+                        for snap in &snapshots {
+                            st.quotas
+                                .observe_pane(snap.agent, snap.status, &snap.screen_text, now);
+                            let actively_viewed =
+                                frontmost && focused_pane.as_deref() == Some(snap.pane_id.as_str());
+                            effects.extend(st.monitor.evaluate_pane(snap, actively_viewed, now));
+                        }
+
+                        for effect in effects {
+                            match effect {
+                                MonitorEffect::Notify(ev) => {
+                                    if !st.clients.is_empty() {
+                                        st.broadcast(&DaemonMessage::Notify(ev));
+                                    } else if let Some(ref cb) = st.on_detached_notify {
+                                        cb(&ev);
+                                    }
+                                }
+                                MonitorEffect::Dismiss(pid) => {
+                                    if !st.clients.is_empty() {
+                                        st.broadcast(&DaemonMessage::Dismiss(pid));
+                                    }
+                                }
+                            }
+                        }
+
+                        let state_deliveries = if !st.clients.is_empty() {
+                            st.workspace.sync_cached_git_stats();
+                            let fp = st.visual_fingerprint();
+                            if fp != st.last_broadcast_fingerprint {
+                                st.prepare_state_broadcast()
+                            } else {
+                                Vec::new()
+                            }
+                        } else {
+                            Vec::new()
+                        };
+
+                        next_sleep = if st.workspace.has_active_work() {
+                            Duration::from_millis(250)
+                        } else {
+                            Duration::from_millis(1500)
+                        };
+                        state_deliveries
+                    };
+                    deliver_state_broadcast(&state, deliveries);
                 }
             })
             .ok();
@@ -537,6 +574,8 @@ pub fn run_daemon_at(
                 let Ok(write_clone) = stream.try_clone() else {
                     continue;
                 };
+                // Bound socket writes so a frozen/stalled GUI client can never block daemon threads.
+                let _ = write_clone.set_write_timeout(Some(Duration::from_millis(250)));
                 let client_id = {
                     let mut st = state.lock();
                     let id = st.next_client_id;
@@ -871,21 +910,28 @@ fn handle_client_connection(
             }
         }
 
-        if let Some(reply) = direct_reply {
-            if let Some(client) = st.clients.iter().find(|c| c.id == client_id).cloned() {
-                let mut stream = client.stream.lock();
-                if write_frame(&mut *stream, &reply).is_err() {
-                    break;
-                }
+        let reply_target = if direct_reply.is_some() {
+            st.clients.iter().find(|c| c.id == client_id).cloned()
+        } else {
+            None
+        };
+        let state_deliveries = if need_broadcast {
+            st.wake_signal.clear();
+            st.prepare_state_broadcast()
+        } else {
+            Vec::new()
+        };
+        // Release DaemonState lock BEFORE performing socket writes, PTY writes, or keystroke sleeps
+        // so the broadcaster & monitor threads are never stalled by I/O backpressure.
+        drop(st);
+
+        if let (Some(reply), Some(client)) = (direct_reply, reply_target) {
+            let mut stream = client.stream.lock();
+            if write_frame(&mut *stream, &reply).is_err() {
+                break;
             }
         }
-        if need_broadcast {
-            st.wake_signal.clear();
-            st.broadcast_state();
-        }
-        // Release DaemonState lock BEFORE performing PTY writes or keystroke sleeps
-        // so the broadcaster & monitor threads are never stalled by PTY backpressure.
-        drop(st);
+        deliver_state_broadcast(&state, state_deliveries);
 
         if let Some((writer, bytes)) = deferred_pty_write {
             write_pty_chunked(&writer, &bytes);
