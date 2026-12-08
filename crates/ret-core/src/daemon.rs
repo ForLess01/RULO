@@ -707,10 +707,10 @@ fn handle_client_connection(
                 }
             }
             ClientRequest::FocusPane { pane_id } => {
-                st.workspace.focus_pane(&pane_id);
+                need_broadcast = st.workspace.focus_pane(&pane_id);
             }
             ClientRequest::SelectTab { index } => {
-                st.workspace.select_tab(index);
+                need_broadcast = st.workspace.select_tab(index);
             }
             ClientRequest::MoveTab { from, to } => {
                 st.workspace.move_tab(from, to);

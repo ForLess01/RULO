@@ -752,29 +752,43 @@ impl Workspace {
     }
 
     pub fn focus_pane(&mut self, pane_id: &str) -> bool {
+        let mut changed = false;
         if let Some(s) = self.sessions.iter_mut().find(|s| s.pane_id == pane_id) {
-            s.archived = false;
+            if s.archived {
+                s.archived = false;
+                changed = true;
+            }
         }
         for (idx, tab) in self.tabs.iter_mut().enumerate() {
             if tab.root.pane_ids().iter().any(|id| id == pane_id) {
-                self.active_tab = idx;
-                tab.focused_pane = pane_id.to_string();
-                let space_id = tab.space_id.clone();
-                let tab_id = tab.id.clone();
-                self.space_last_tab.insert(space_id, tab_id);
-                return true;
+                if self.active_tab != idx {
+                    self.active_tab = idx;
+                    changed = true;
+                }
+                if tab.focused_pane != pane_id {
+                    tab.focused_pane = pane_id.to_string();
+                    changed = true;
+                }
+                if changed {
+                    let space_id = tab.space_id.clone();
+                    let tab_id = tab.id.clone();
+                    self.space_last_tab.insert(space_id, tab_id);
+                }
+                return changed;
             }
         }
-        false
+        changed
     }
 
-    pub fn select_tab(&mut self, index: usize) {
-        if index < self.tabs.len() {
+    pub fn select_tab(&mut self, index: usize) -> bool {
+        if index < self.tabs.len() && self.active_tab != index {
             self.active_tab = index;
             let space_id = self.tabs[index].space_id.clone();
             let tab_id = self.tabs[index].id.clone();
             self.space_last_tab.insert(space_id, tab_id);
+            return true;
         }
+        false
     }
 
     pub fn select_space(&mut self, space_id: &str) -> bool {

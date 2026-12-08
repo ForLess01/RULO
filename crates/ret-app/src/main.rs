@@ -540,6 +540,24 @@ impl RetApp {
         });
     }
 
+    /// Switches pane focus optimistically on the client for 0ms visual latency and
+    /// deduplicates redundant `FocusPane` IPC traffic during high-frequency mouse moves or clicks.
+    fn focus_pane_optimistic(&mut self, pane_id: &str) {
+        if self.view.focused_pane_id() == Some(pane_id) {
+            return;
+        }
+        if let Some(tab) = self.view.tabs.get_mut(self.view.active_tab) {
+            if tab.root.pane_ids().iter().any(|id| id == pane_id) {
+                tab.focused_pane = pane_id.to_string();
+                self.request_redraw();
+            }
+        }
+        self.notifier.dismiss_pane(pane_id);
+        self.client.send(ClientRequest::FocusPane {
+            pane_id: pane_id.to_string(),
+        });
+    }
+
     fn is_pane_warp_dock_active(&self, pane_id: &str) -> bool {
         self.config.input_mode == TerminalInputMode::Warp
             && self.warp_dock_layouts.iter().any(|l| l.pane_id == pane_id)
@@ -1556,10 +1574,7 @@ impl RetApp {
             }
             HitTarget::Pane(pane_id) => {
                 self.active_preview = None;
-                self.notifier.dismiss_pane(&pane_id);
-                self.client.send(ClientRequest::FocusPane {
-                    pane_id: pane_id.clone(),
-                });
+                self.focus_pane_optimistic(&pane_id);
 
                 // Cmd+Click opens clickable URLs in the default browser or filesystem paths in macOS
                 if self.modifiers.super_key() {
@@ -1679,10 +1694,7 @@ impl RetApp {
             HitTarget::WarpDock(pane_id) => {
                 self.selection = None;
                 self.active_preview = None;
-                self.notifier.dismiss_pane(&pane_id);
-                self.client.send(ClientRequest::FocusPane {
-                    pane_id: pane_id.clone(),
-                });
+                self.focus_pane_optimistic(&pane_id);
                 if let (Some(layout), Some(renderer)) = (
                     self.warp_dock_layouts
                         .iter()
@@ -2078,12 +2090,8 @@ impl ApplicationHandler<AppEvent> for RetApp {
                             .iter()
                             .find(|(_, r)| r.contains(mx, my))
                         {
-                            if self.view.focused_pane_id() != Some(pid.as_str()) {
-                                let pid_owned = pid.clone();
-                                self.notifier.dismiss_pane(&pid_owned);
-                                self.client
-                                    .send(ClientRequest::FocusPane { pane_id: pid_owned });
-                            }
+                            let pid_owned = pid.clone();
+                            self.focus_pane_optimistic(&pid_owned);
                         }
                     }
                 }
