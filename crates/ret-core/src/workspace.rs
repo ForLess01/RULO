@@ -409,7 +409,7 @@ impl Workspace {
             sound_enabled: true,
             notifications_enabled: true,
             sidebar_scroll: 0.0,
-            git_cache: GitStatsCache::new(),
+            git_cache: GitStatsCache::new(Some(Arc::clone(&wake))),
             next_id: 1,
             wake,
         }
@@ -983,6 +983,26 @@ impl Workspace {
                     || now.saturating_duration_since(s.last_screen_change) <= settle
                     || s.pane.is_recently_active(settle))
         })
+    }
+
+    /// Copies the latest in-memory Git stats computed by the background FSEvents worker
+    /// into every session without spawning any subprocesses or hitting disk.
+    pub fn sync_cached_git_stats(&mut self) -> bool {
+        let mut changed = false;
+        for s in &mut self.sessions {
+            if let Some(git) = self.git_cache.peek_for_cwd(&s.cwd) {
+                if s.git_branch != git.branch
+                    || s.git_added != git.added
+                    || s.git_deleted != git.deleted
+                {
+                    s.git_branch = git.branch;
+                    s.git_added = git.added;
+                    s.git_deleted = git.deleted;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// Scans all sessions using LIVE macOS PTY process inspection + CWD + Git stats + screen state.

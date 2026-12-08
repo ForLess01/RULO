@@ -275,6 +275,7 @@ impl DaemonState {
         if self.clients.is_empty() {
             return;
         }
+        self.workspace.sync_cached_git_stats();
         let base_view = self.build_base_view();
         self.last_broadcast_fingerprint = self.visual_fingerprint();
 
@@ -497,6 +498,7 @@ pub fn run_daemon_at(
                     }
 
                     if !st.clients.is_empty() {
+                        st.workspace.sync_cached_git_stats();
                         let fp = st.visual_fingerprint();
                         if fp != st.last_broadcast_fingerprint {
                             st.broadcast_state();
