@@ -2568,11 +2568,16 @@ pub fn build_ui_frame(
                 let snap_rows = compact.rows;
                 let snap_cols = compact.cols;
                 if snap_rows > 0 && snap_cols > 0 && compact.cells.len() >= snap_rows * snap_cols {
+                    let default_bg_packed = ret_core::ipc::pack_rgba(theme.terminal_bg);
                     let origin_x = output_rect.x + pad_x;
-                    // In Warp mode, anchor output rows flush above the bottom Command Dock so
-                    // commands grow UPWARD from the dock!
-                    let origin_y = if warp_active && compact.display_offset == 0 {
-                        let used_rows = (last_non_empty_row(compact) + 1).min(snap_rows);
+                    // In Warp mode, keep non-alt-screen output (both Shell above the Command Dock AND
+                    // inline AI TUIs like `agy`/`claude`) anchored to the bottom so content grows UPWARD
+                    // instead of jumping to the top when entering an inline AI session.
+                    let bottom_anchored =
+                        config.input_mode == TerminalInputMode::Warp && !is_alt_screen;
+                    let origin_y = if bottom_anchored && compact.display_offset == 0 {
+                        let used_rows =
+                            (last_non_empty_row(compact, default_bg_packed) + 1).min(snap_rows);
                         let avail_h = (output_rect.h - pad_y * 2.0).max(cell_h);
                         let used_h = (used_rows as f32 * cell_h).min(avail_h);
                         (output_rect.y + output_rect.h - pad_y - used_h)
@@ -2581,8 +2586,6 @@ pub fn build_ui_frame(
                         output_rect.y + pad_y
                     };
                     pane_output_layouts.push((pane_id.clone(), output_rect, origin_y));
-
-                    let default_bg_packed = ret_core::ipc::pack_rgba(theme.terminal_bg);
 
                     const FLAG_BOLD: u8 = 1 << 0;
                     const FLAG_ITALIC: u8 = 1 << 1;
@@ -4415,9 +4418,9 @@ fn format_cpu_detail(pct: f32) -> String {
     }
 }
 
-/// Scans a terminal snapshot bottom-up to find the last row containing any visible glyph
-/// (or the active cursor row), so Warp-mode output can anchor cleanly above the Command Dock.
-fn last_non_empty_row(compact: &CompactPaneSnapshot) -> usize {
+/// Scans a terminal snapshot bottom-up to find the last row containing any visible glyph,
+/// non-default background cell, or active cursor row, so Warp-mode output anchors cleanly at the bottom.
+fn last_non_empty_row(compact: &CompactPaneSnapshot, default_bg_packed: u32) -> usize {
     let cols = compact.cols;
     let rows = compact.rows;
     if cols == 0 || rows == 0 {
@@ -4425,7 +4428,10 @@ fn last_non_empty_row(compact: &CompactPaneSnapshot) -> usize {
     }
     for r in (0..rows).rev() {
         let slice = &compact.cells[r * cols..(r + 1) * cols];
-        if slice.iter().any(|c| c.0 != ' ' && c.0 != '\0') {
+        if slice
+            .iter()
+            .any(|c| (c.0 != ' ' && c.0 != '\0') || c.2 != default_bg_packed)
+        {
             return r.max(compact.cursor_row.min(rows - 1));
         }
     }
