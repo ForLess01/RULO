@@ -6,6 +6,7 @@ mod path_preview;
 mod platform;
 mod renderer;
 mod ui;
+mod warp_prompt;
 
 use crate::input::{encode_key_for_pty, AppShortcut, KeybindTable};
 use crate::menu::{MenuAction, NativeMenuBar};
@@ -21,21 +22,22 @@ use crate::platform::{
 use crate::renderer::{DrawList, MetalRenderer};
 use crate::ui::{
     build_ui_frame, AppResourceMetrics, HitRegion, HitTarget, HoverPreviewView, SettingsTab,
-    UiChromeState,
+    UiChromeState, WarpDockLayout,
 };
+use crate::warp_prompt::{WarpKeyAction, WarpPromptStore};
 use ret_agents::{
     ActionMode, AgentKind, AgentNotificationEvent, AgentStatus, NotificationAction,
     NotificationTransition, PromptPlan, PromptPlanKind,
 };
 use ret_core::{
     parse_hex_color, AppConfig, ClientRequest, DaemonClient, DaemonMessage, QuotaRingMode, Rect,
-    Rgba, SessionFilter, SplitDirection, TermModifiers, TermMouseAction, TermMouseButton, Theme,
-    WorkspaceView, IPC_PROTOCOL_VERSION,
+    Rgba, SessionFilter, SplitDirection, TermModifiers, TermMouseAction, TermMouseButton,
+    TerminalInputMode, Theme, WorkspaceView, IPC_PROTOCOL_VERSION,
 };
 use ret_notify::{
     open_macos_notification_settings, play_sound_async, NotifyCallbackEvent, RetNotifier,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
@@ -110,6 +112,9 @@ struct RetApp {
     filter_anim_interval_ms: Option<u64>,
     main_rect: Rect,
     pane_rects: Vec<(String, Rect)>,
+    pane_output_layouts: Vec<(String, Rect, f32)>,
+    warp_dock_layouts: Vec<WarpDockLayout>,
+    warp_prompts: WarpPromptStore,
     last_pane_sizes: HashMap<String, (usize, usize)>,
     dragging_divider: Option<DividerDrag>,
     last_divider_click: Option<Instant>,
@@ -189,6 +194,9 @@ impl RetApp {
             filter_anim_interval_ms: None,
             main_rect: Rect::new(260.0, 38.0, 1100.0, 800.0),
             pane_rects: Vec::new(),
+            pane_output_layouts: Vec::new(),
+            warp_dock_layouts: Vec::new(),
+            warp_prompts: WarpPromptStore::new(),
             last_pane_sizes: HashMap::new(),
             dragging_divider: None,
             last_divider_click: None,
@@ -400,20 +408,31 @@ impl RetApp {
         };
         self.selection = None;
         self.active_preview = None;
+        let to_warp_dock = self.is_pane_warp_dock_active(&pid);
 
         match payload {
             ClipboardPayload::Text(text) => {
-                self.client.send(ClientRequest::PasteText {
-                    pane_id: pid,
-                    text,
-                });
+                if to_warp_dock {
+                    self.warp_prompts.get_mut(&pid).insert_str(&text);
+                    self.request_redraw();
+                } else {
+                    self.client.send(ClientRequest::PasteText {
+                        pane_id: pid,
+                        text,
+                    });
+                }
             }
             ClipboardPayload::Files(paths) => {
                 let formatted = format_paths_for_paste(&paths);
-                self.client.send(ClientRequest::PasteText {
-                    pane_id: pid,
-                    text: formatted,
-                });
+                if to_warp_dock {
+                    self.warp_prompts.get_mut(&pid).insert_str(&formatted);
+                    self.request_redraw();
+                } else {
+                    self.client.send(ClientRequest::PasteText {
+                        pane_id: pid,
+                        text: formatted,
+                    });
+                }
                 let label = if paths.len() == 1 {
                     paths[0]
                         .file_name()
@@ -427,10 +446,15 @@ impl RetApp {
             ClipboardPayload::Media { ext, bytes } => match save_clipboard_media(ext, &bytes) {
                 Ok(path) => {
                     let formatted = format_paths_for_paste(&[path]);
-                    self.client.send(ClientRequest::PasteText {
-                        pane_id: pid,
-                        text: formatted,
-                    });
+                    if to_warp_dock {
+                        self.warp_prompts.get_mut(&pid).insert_str(&formatted);
+                        self.request_redraw();
+                    } else {
+                        self.client.send(ClientRequest::PasteText {
+                            pane_id: pid,
+                            text: formatted,
+                        });
+                    }
                     self.show_toast(if ext == "pdf" {
                         "Pasted PDF"
                     } else {
@@ -516,30 +540,53 @@ impl RetApp {
         });
     }
 
+    fn is_pane_warp_dock_active(&self, pane_id: &str) -> bool {
+        self.config.input_mode == TerminalInputMode::Warp
+            && self.warp_dock_layouts.iter().any(|l| l.pane_id == pane_id)
+    }
+
     fn cell_at_point(&self, pane_id: &str, px: f32, py: f32) -> Option<(usize, usize)> {
-        let (_, prect) = self.pane_rects.iter().find(|(id, _)| id == pane_id)?;
         let renderer = self.renderer.as_ref()?;
         let cell_w = renderer.atlas.term_metrics.cell_w;
         let cell_h = renderer.atlas.term_metrics.cell_h;
         let pad_x = self.config.pane_padding;
-        let pad_y = (self.config.pane_padding * 0.85).max(6.0);
-        let col = ((px - (prect.x + pad_x)) / cell_w).floor().max(0.0) as usize;
-        let row = ((py - (prect.y + pad_y)) / cell_h).floor().max(0.0) as usize;
+        let (origin_x, origin_y) = if let Some((_, out_rect, oy)) = self
+            .pane_output_layouts
+            .iter()
+            .find(|(id, _, _)| id == pane_id)
+        {
+            (out_rect.x + pad_x, *oy)
+        } else {
+            let (_, prect) = self.pane_rects.iter().find(|(id, _)| id == pane_id)?;
+            let pad_y = (self.config.pane_padding * 0.85).max(6.0);
+            (prect.x + pad_x, prect.y + pad_y)
+        };
+        let col = ((px - origin_x) / cell_w).floor().max(0.0) as usize;
+        let row = ((py - origin_y) / cell_h).floor().max(0.0) as usize;
         Some((row, col))
     }
 
     fn span_rect_for_path(&self, detected: &DetectedPath) -> Option<Rect> {
-        let (_, prect) = self
-            .pane_rects
-            .iter()
-            .find(|(id, _)| id == &detected.pane_id)?;
         let renderer = self.renderer.as_ref()?;
         let cell_w = renderer.atlas.term_metrics.cell_w;
         let cell_h = renderer.atlas.term_metrics.cell_h;
         let pad_x = self.config.pane_padding;
-        let pad_y = (self.config.pane_padding * 0.85).max(6.0);
-        let x = prect.x + pad_x + detected.col_start as f32 * cell_w;
-        let y = prect.y + pad_y + detected.row as f32 * cell_h;
+        let (origin_x, origin_y) = if let Some((_, out_rect, oy)) = self
+            .pane_output_layouts
+            .iter()
+            .find(|(id, _, _)| id == &detected.pane_id)
+        {
+            (out_rect.x + pad_x, *oy)
+        } else {
+            let (_, prect) = self
+                .pane_rects
+                .iter()
+                .find(|(id, _)| id == &detected.pane_id)?;
+            let pad_y = (self.config.pane_padding * 0.85).max(6.0);
+            (prect.x + pad_x, prect.y + pad_y)
+        };
+        let x = origin_x + detected.col_start as f32 * cell_w;
+        let y = origin_y + detected.row as f32 * cell_h;
         let cols = (detected.col_end.saturating_sub(detected.col_start) + 1) as f32;
         Some(Rect::new(x, y, (cols * cell_w).max(cell_w), cell_h))
     }
@@ -672,6 +719,9 @@ impl RetApp {
                     self.last_waiting_badge = waiting;
                     self.notifier.update_dock_badge(waiting);
                 }
+                let live_ids: HashSet<&str> =
+                    view.sessions.iter().map(|s| s.pane_id.as_str()).collect();
+                self.warp_prompts.retain_panes(&live_ids);
                 self.view = view;
                 self.request_redraw();
             }
@@ -1086,6 +1136,22 @@ impl RetApp {
                 }
             }
             AppShortcut::CopySelection => {
+                if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+                    if self.is_pane_warp_dock_active(&pid) {
+                        if let Some(sel) = self
+                            .warp_prompts
+                            .get(&pid)
+                            .and_then(|p| p.selected_text())
+                            .map(str::to_string)
+                        {
+                            if !sel.is_empty() && copy_to_clipboard(&sel) {
+                                self.show_toast("Copied");
+                            }
+                            self.request_redraw();
+                            return;
+                        }
+                    }
+                }
                 self.request_copy_active_selection();
             }
             AppShortcut::PasteClipboard => {
@@ -1172,6 +1238,16 @@ impl RetApp {
             }
             HitTarget::SettingsSidebarInc => {
                 self.config.sidebar_width += 15.0;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsInputClassic => {
+                self.config.input_mode = TerminalInputMode::Classic;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsInputWarp => {
+                self.config.input_mode = TerminalInputMode::Warp;
                 self.apply_config_and_save();
                 return;
             }
@@ -1600,6 +1676,31 @@ impl RetApp {
                 });
                 self.client.send(ClientRequest::FocusPane { pane_id });
             }
+            HitTarget::WarpDock(pane_id) => {
+                self.selection = None;
+                self.active_preview = None;
+                self.notifier.dismiss_pane(&pane_id);
+                self.client.send(ClientRequest::FocusPane {
+                    pane_id: pane_id.clone(),
+                });
+                if let (Some(layout), Some(renderer)) = (
+                    self.warp_dock_layouts
+                        .iter()
+                        .find(|l| l.pane_id == pane_id)
+                        .cloned(),
+                    self.renderer.as_ref(),
+                ) {
+                    let cell_w = renderer.atlas.term_metrics.cell_w;
+                    let cell_h = renderer.atlas.term_metrics.cell_h;
+                    let vis_line = ((my - layout.text_origin_y) / cell_h).floor().max(0.0) as usize;
+                    let col = ((mx - layout.text_origin_x) / cell_w).round().max(0.0) as usize;
+                    self.warp_prompts.get_mut(&pane_id).set_cursor_from_visual_pos(
+                        layout.max_cols,
+                        layout.scroll_line + vis_line,
+                        col,
+                    );
+                }
+            }
         }
         self.request_redraw();
     }
@@ -1656,6 +1757,7 @@ impl RetApp {
                         CursorIcon::Text
                     }
                 }
+                HitTarget::WarpDock(_) => CursorIcon::Text,
                 HitTarget::PreviewCard | HitTarget::TitlebarDrag | HitTarget::AppMetrics => {
                     CursorIcon::Default
                 }
@@ -2268,6 +2370,80 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     return;
                 }
 
+                // Route keyboard input to the Warp Command Dock when active for the focused Shell pane
+                if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+                    if self.is_pane_warp_dock_active(&pid) {
+                        if self.modifiers.super_key()
+                            && !self.modifiers.control_key()
+                            && !self.modifiers.alt_key()
+                        {
+                            if let Key::Character(ref s) = event.logical_key {
+                                if s.eq_ignore_ascii_case("x") {
+                                    if let Some(cut) =
+                                        self.warp_prompts.get_mut(&pid).cut_selection()
+                                    {
+                                        if copy_to_clipboard(&cut) {
+                                            self.show_toast("Cut");
+                                        }
+                                        self.request_redraw();
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+
+                        let cwd = self
+                            .view
+                            .session(&pid)
+                            .map(|s| s.cwd.clone())
+                            .unwrap_or_else(initial_working_dir);
+                        let action = self.warp_prompts.handle_key(
+                            &pid,
+                            &event,
+                            self.modifiers,
+                            &cwd,
+                        );
+                        match action {
+                            WarpKeyAction::Handled => {
+                                self.selection = None;
+                                self.active_preview = None;
+                                self.request_redraw();
+                                return;
+                            }
+                            WarpKeyAction::Submit(cmd) => {
+                                self.selection = None;
+                                self.active_preview = None;
+                                if cmd.is_empty() {
+                                    self.client.send(ClientRequest::WriteBytes {
+                                        pane_id: pid,
+                                        bytes: b"\r".to_vec(),
+                                    });
+                                } else {
+                                    self.client.send(ClientRequest::SubmitText {
+                                        pane_id: pid,
+                                        text: cmd,
+                                    });
+                                }
+                                self.request_redraw();
+                                return;
+                            }
+                            WarpKeyAction::PassThroughBytes(bytes) => {
+                                self.selection = None;
+                                self.active_preview = None;
+                                self.client.send(ClientRequest::WriteBytes {
+                                    pane_id: pid,
+                                    bytes,
+                                });
+                                self.request_redraw();
+                                return;
+                            }
+                            WarpKeyAction::Ignored => {
+                                return;
+                            }
+                        }
+                    }
+                }
+
                 if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, term_mode) {
                     self.selection = None;
                     self.active_preview = None;
@@ -2339,6 +2515,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     dragging_tab_param,
                     dragging_session_param,
                     self.app_metrics,
+                    &self.warp_prompts,
                 );
                 self.hit_regions = frame.hit_regions;
                 self.sidebar_list_rect = frame.sidebar_list_rect;
@@ -2348,6 +2525,8 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 self.filter_anim_interval_ms = frame.filter_anim_interval_ms;
                 self.main_rect = frame.main_rect;
                 self.pane_rects = frame.pane_rects;
+                self.pane_output_layouts = frame.pane_output_layouts;
+                self.warp_dock_layouts = frame.warp_dock_layouts;
                 if let Some(ref mut preview) = self.active_preview {
                     preview.popover_rect = frame.preview_popover_rect;
                 }
@@ -2387,10 +2566,15 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     pane_id: pid.clone(),
                 });
                 let formatted = format_paths_for_paste(&paths);
-                self.client.send(ClientRequest::PasteText {
-                    pane_id: pid,
-                    text: formatted,
-                });
+                if self.is_pane_warp_dock_active(&pid) {
+                    self.warp_prompts.get_mut(&pid).insert_str(&formatted);
+                    self.request_redraw();
+                } else {
+                    self.client.send(ClientRequest::PasteText {
+                        pane_id: pid,
+                        text: formatted,
+                    });
+                }
                 let label = if paths.len() == 1 {
                     paths[0]
                         .file_name()

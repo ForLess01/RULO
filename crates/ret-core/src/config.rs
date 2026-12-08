@@ -16,6 +16,21 @@ impl Default for QuotaRingMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalInputMode {
+    /// Classic top-down terminal with direct PTY input.
+    Classic,
+    /// Warp-style docked command bar pinned at the bottom with bottom-up command output.
+    Warp,
+}
+
+impl Default for TerminalInputMode {
+    fn default() -> Self {
+        Self::Classic
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -47,6 +62,9 @@ pub struct AppConfig {
     // Agent Quota Rings
     pub quota_ring_mode: QuotaRingMode,
 
+    // Terminal Input Mode (Classic direct PTY vs Warp-style bottom command bar)
+    pub input_mode: TerminalInputMode,
+
     // Ghostty-style editable keybinds: `"super+d=split_vertical"`, `"super+l=clear_terminal"`, `"super+x=unbind"`, `"super+k=text:\x0c"`
     pub keybinds: Vec<String>,
 }
@@ -74,6 +92,7 @@ impl Default for AppConfig {
             notify_on_failed: true,
             notify_on_rate_limit: true,
             quota_ring_mode: QuotaRingMode::Remaining,
+            input_mode: TerminalInputMode::Classic,
             keybinds: default_keybinds(),
         }
     }
@@ -318,6 +337,11 @@ impl AppConfig {
                     "remaining" => cfg.quota_ring_mode = QuotaRingMode::Remaining,
                     _ => {}
                 },
+                "input-mode" => match val.to_ascii_lowercase().as_str() {
+                    "warp" | "bottom" | "dock" => cfg.input_mode = TerminalInputMode::Warp,
+                    "classic" | "top" | "direct" => cfg.input_mode = TerminalInputMode::Classic,
+                    _ => {}
+                },
                 "keybind" => {
                     saw_keybind = true;
                     if !val.is_empty() {
@@ -385,10 +409,17 @@ impl AppConfig {
             self.notify_on_rate_limit
         ));
         out.push_str(&format!(
-            "quota-ring-mode = {}\n\n",
+            "quota-ring-mode = {}\n",
             match self.quota_ring_mode {
                 QuotaRingMode::Remaining => "remaining",
                 QuotaRingMode::Used => "used",
+            }
+        ));
+        out.push_str(&format!(
+            "input-mode = {}\n\n",
+            match self.input_mode {
+                TerminalInputMode::Classic => "classic",
+                TerminalInputMode::Warp => "warp",
             }
         ));
 
@@ -463,6 +494,7 @@ font-size = 15
 background = "#121217"
 copy-on-select = "clipboard"
 quota-ring-mode = used
+input-mode = warp
 keybind = super+d=split_vertical
 keybind = super+l=clear_terminal
 keybind = super+alt+digit_2=select_agent:2
@@ -473,11 +505,13 @@ keybind = super+alt+digit_2=select_agent:2
         assert_eq!(cfg.background, "#121217");
         assert!(cfg.copy_on_select);
         assert_eq!(cfg.quota_ring_mode, QuotaRingMode::Used);
+        assert_eq!(cfg.input_mode, TerminalInputMode::Warp);
         assert_eq!(cfg.keybinds.len(), 3);
 
         let serialized = cfg.to_ghostty_config();
         let reparsed = AppConfig::parse_ghostty_config(&serialized);
         assert_eq!(reparsed.font_family, "Menlo");
+        assert_eq!(reparsed.input_mode, TerminalInputMode::Warp);
         assert_eq!(reparsed.keybinds, cfg.keybinds);
     }
 }

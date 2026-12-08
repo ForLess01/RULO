@@ -4,7 +4,7 @@ use crate::ipc::{
     IPC_PROTOCOL_VERSION,
 };
 use crate::process::{compute_cpu_percent, sample_pid_usage};
-use crate::terminal::write_pty_chunked;
+use crate::terminal::{write_pty_chunked, TerminalPane};
 use crate::theme::Theme;
 use crate::workspace::Workspace;
 use parking_lot::{Condvar, Mutex};
@@ -592,8 +592,11 @@ fn handle_client_connection(
         let mut direct_reply: Option<DaemonMessage> = None;
         let mut deferred_pty_write: Option<(Arc<Mutex<Box<dyn std::io::Write + Send>>>, Vec<u8>)> =
             None;
-        let mut deferred_submit: Option<(Arc<Mutex<Box<dyn std::io::Write + Send>>>, Vec<u8>)> =
-            None;
+        let mut deferred_submit: Option<(
+            Arc<TerminalPane>,
+            Arc<Mutex<Box<dyn std::io::Write + Send>>>,
+            Vec<u8>,
+        )> = None;
         let mut deferred_named_keys: Option<(
             Arc<Mutex<Box<dyn std::io::Write + Send>>>,
             Vec<String>,
@@ -785,8 +788,11 @@ fn handle_client_connection(
             }
             ClientRequest::SubmitText { pane_id, text } => {
                 if let Some(s) = st.workspace.session(&pane_id) {
+                    if s.pane.display_offset() > 0 {
+                        s.pane.scroll_to_bottom();
+                    }
                     let bytes = s.pane.prepare_paste_bytes(&text);
-                    deferred_submit = Some((s.pane.writer_arc(), bytes));
+                    deferred_submit = Some((Arc::clone(&s.pane), s.pane.writer_arc(), bytes));
                 }
                 need_broadcast = false;
             }
@@ -882,9 +888,10 @@ fn handle_client_connection(
         if let Some((writer, bytes)) = deferred_pty_write {
             write_pty_chunked(&writer, &bytes);
         }
-        if let Some((writer, bytes)) = deferred_submit {
+        if let Some((pane, writer, bytes)) = deferred_submit {
             write_pty_chunked(&writer, &bytes);
             thread::sleep(Duration::from_millis(35));
+            pane.enter_ai_overlay_if_launching();
             write_pty_chunked(&writer, b"\r");
         }
         if let Some((writer, keys)) = deferred_named_keys {

@@ -2,11 +2,12 @@ use crate::glyphs::{FontFace, GlyphAtlas};
 use crate::icons::{IconAtlas, IconId};
 use crate::path_preview::{DetectedPath, FilePreviewData};
 use crate::renderer::DrawList;
+use crate::warp_prompt::{CommandHistory, WarpPromptState, WarpPromptStore};
 use ret_agents::{format_duration, AgentKind, AgentStatus};
 use std::collections::HashSet;
 use ret_core::{
-    AppConfig, QuotaRingMode, QuotaView, Rect, Rgba, SessionFilter, SplitDirection, Theme,
-    WorkspaceView,
+    AppConfig, CompactPaneSnapshot, QuotaRingMode, QuotaView, Rect, Rgba, SessionFilter,
+    SessionView, SplitDirection, TerminalInputMode, Theme, WorkspaceView,
 };
 
 pub const TOPBAR_H: f32 = 38.0;
@@ -20,6 +21,7 @@ pub const SIDEBAR_COMPACT_W: f32 = 48.0;
 const NF_CPU: char = '\u{f4bc}';
 const NF_RAM: char = '\u{efc5}';
 const NF_GPU: char = '\u{f08ae}';
+const NF_GIT_BRANCH: char = '\u{f418}';
 
 #[derive(Debug, Clone)]
 pub struct UiChromeState {
@@ -115,6 +117,7 @@ pub enum HitTarget {
         container_rect: Rect,
     },
     JumpToBottom(String),
+    WarpDock(String),
     // Settings Modal
     SettingsBackdrop,
     SettingsCard,
@@ -125,6 +128,8 @@ pub enum HitTarget {
     SettingsFontInc,
     SettingsSidebarDec,
     SettingsSidebarInc,
+    SettingsInputClassic,
+    SettingsInputWarp,
     SettingsQuotaRemaining,
     SettingsQuotaUsed,
     // Panes Settings
@@ -162,6 +167,15 @@ pub struct HoverPreviewView<'a> {
     pub anchor_rect: Rect,
 }
 
+#[derive(Debug, Clone)]
+pub struct WarpDockLayout {
+    pub pane_id: String,
+    pub text_origin_x: f32,
+    pub text_origin_y: f32,
+    pub max_cols: usize,
+    pub scroll_line: usize,
+}
+
 pub struct UiFrameOutput {
     pub hit_regions: Vec<HitRegion>,
     pub sidebar_list_rect: Option<Rect>,
@@ -171,6 +185,9 @@ pub struct UiFrameOutput {
     pub filter_anim_interval_ms: Option<u64>,
     pub main_rect: Rect,
     pub pane_rects: Vec<(String, Rect)>,
+    /// Per-pane `(pane_id, output_rect, origin_y)` for pixel-accurate hit-testing in Classic & Warp modes.
+    pub pane_output_layouts: Vec<(String, Rect, f32)>,
+    pub warp_dock_layouts: Vec<WarpDockLayout>,
     pub pane_sizes: Vec<(String, usize, usize)>,
     pub preview_popover_rect: Option<Rect>,
 }
@@ -198,6 +215,7 @@ pub fn build_ui_frame(
     dragging_tab: Option<(usize, f32)>,
     dragging_session: Option<(&str, f32)>,
     app_metrics: AppResourceMetrics,
+    warp_prompts: &WarpPromptStore,
 ) -> UiFrameOutput {
     dl.clear();
     let mut hits: Vec<HitRegion> = Vec::with_capacity(80);
@@ -2473,8 +2491,10 @@ pub fn build_ui_frame(
         });
     }
 
-    // 5. Main Terminal Split Panes
+    // 5. Main Terminal Split Panes (Classic direct PTY & Warp-style bottom-docked command bar)
     let mut pane_rects = Vec::new();
+    let mut pane_output_layouts: Vec<(String, Rect, f32)> = Vec::new();
+    let mut warp_dock_layouts: Vec<WarpDockLayout> = Vec::new();
     let mut pane_sizes = Vec::new();
     let pad_x = config.pane_padding;
     let pad_y = (config.pane_padding * 0.85).max(6.0);
@@ -2490,283 +2510,396 @@ pub fn build_ui_frame(
 
         let cell_w = atlas.term_metrics.cell_w;
         let cell_h = atlas.term_metrics.cell_h;
+        let empty_prompt = WarpPromptState::default();
 
         for (pane_id, prect) in &rects {
+            let is_focused = tab.focused_pane == *pane_id;
+            let session_opt = view.session(pane_id);
+            let is_ai_agent = session_opt.map(|s| s.agent.is_ai_agent()).unwrap_or(false);
+            let compact_opt = view.visible_panes.get(pane_id);
+            let is_alt_screen = compact_opt.map(|c| c.is_alt_screen()).unwrap_or(false);
+            // Warp Command Dock automatically yields full viewport to alt-screen TUIs & AI agent TUIs!
+            let warp_active = config.input_mode == TerminalInputMode::Warp
+                && !is_alt_screen
+                && !is_ai_agent
+                && prect.h >= 120.0;
+
+            let prompt_state = warp_prompts.get(pane_id).unwrap_or(&empty_prompt);
+            let dock_pad_x = 12.0f32;
+            let dock_top_pad = 8.0f32;
+            let dock_chips_h = 21.0f32;
+            let dock_chips_gap = 8.0f32;
+            let dock_bot_pad = 12.0f32;
+            let dock_header_h = dock_top_pad + dock_chips_h + dock_chips_gap;
+
+            let (output_rect, dock_card_rect, dock_max_cols) = if warp_active {
+                let text_area_w = (prect.w - dock_pad_x * 2.0).max(cell_w * 8.0);
+                let max_cols = (text_area_w / cell_w).floor().max(8.0) as usize;
+                let line_count = prompt_state.wrapped_lines(max_cols).len().clamp(1, 6);
+                let desired_dock_h =
+                    1.0 + dock_header_h + (line_count as f32 * cell_h) + dock_bot_pad;
+                let max_dock_h = (prect.h * 0.42).max(66.0);
+                let dock_h = desired_dock_h.min(max_dock_h);
+                let out_h = (prect.h - dock_h).max(cell_h * 3.0);
+                let out_r = Rect::new(prect.x, prect.y, prect.w, out_h);
+                let card_r = Rect::new(
+                    prect.x,
+                    out_r.y + out_r.h,
+                    prect.w.max(80.0),
+                    (prect.h - out_h).max(56.0),
+                );
+                (out_r, Some(card_r), max_cols)
+            } else {
+                (*prect, None, 80usize)
+            };
+
             hits.push(HitRegion {
-                rect: *prect,
+                rect: output_rect,
                 target: HitTarget::Pane(pane_id.clone()),
             });
 
-            let is_focused = tab.focused_pane == *pane_id;
-            let content_w = (prect.w - pad_x * 2.0).max(cell_w * 4.0);
-            let content_h = (prect.h - pad_y * 2.0).max(cell_h * 2.0);
+            let content_w = (output_rect.w - pad_x * 2.0).max(cell_w * 4.0);
+            let content_h = (output_rect.h - pad_y * 2.0).max(cell_h * 2.0);
             let cols = (content_w / cell_w).floor().max(10.0) as usize;
             let rows = (content_h / cell_h).floor().max(4.0) as usize;
             pane_sizes.push((pane_id.clone(), cols, rows));
 
-            let Some(compact) = view.visible_panes.get(pane_id) else {
-                continue;
-            };
-            let snap_rows = compact.rows;
-            let snap_cols = compact.cols;
-            if snap_rows == 0 || snap_cols == 0 || compact.cells.len() < snap_rows * snap_cols {
-                continue;
-            }
-            let origin_x = prect.x + pad_x;
-            let origin_y = prect.y + pad_y;
-            let default_bg_packed = ret_core::ipc::pack_rgba(theme.terminal_bg);
+            if let Some(compact) = compact_opt {
+                let snap_rows = compact.rows;
+                let snap_cols = compact.cols;
+                if snap_rows > 0 && snap_cols > 0 && compact.cells.len() >= snap_rows * snap_cols {
+                    let origin_x = output_rect.x + pad_x;
+                    // In Warp mode, anchor output rows flush above the bottom Command Dock so
+                    // commands grow UPWARD from the dock!
+                    let origin_y = if warp_active && compact.display_offset == 0 {
+                        let used_rows = (last_non_empty_row(compact) + 1).min(snap_rows);
+                        let avail_h = (output_rect.h - pad_y * 2.0).max(cell_h);
+                        let used_h = (used_rows as f32 * cell_h).min(avail_h);
+                        (output_rect.y + output_rect.h - pad_y - used_h)
+                            .max(output_rect.y + pad_y)
+                    } else {
+                        output_rect.y + pad_y
+                    };
+                    pane_output_layouts.push((pane_id.clone(), output_rect, origin_y));
 
-            const FLAG_BOLD: u8 = 1 << 0;
-            const FLAG_ITALIC: u8 = 1 << 1;
-            const FLAG_UNDERLINE: u8 = 1 << 2;
-            const FLAG_WIDE: u8 = 1 << 4;
-            const FLAG_WIDE_SPACER: u8 = 1 << 5;
+                    let default_bg_packed = ret_core::ipc::pack_rgba(theme.terminal_bg);
 
-            let pane_sel = selection.and_then(|(sel_pid, a, b)| {
-                if sel_pid == pane_id {
-                    Some(if a <= b { (a, b) } else { (b, a) })
-                } else {
-                    None
-                }
-            });
-            let pane_hovered_path = hover_preview
-                .as_ref()
-                .map(|hp| hp.detected)
-                .filter(|d| d.pane_id == *pane_id);
+                    const FLAG_BOLD: u8 = 1 << 0;
+                    const FLAG_ITALIC: u8 = 1 << 1;
+                    const FLAG_UNDERLINE: u8 = 1 << 2;
+                    const FLAG_WIDE: u8 = 1 << 4;
+                    const FLAG_WIDE_SPACER: u8 = 1 << 5;
 
-            // 1. Cell backgrounds & underlines — iterate CompactCell directly (zero Vec<RenderCell>
-            //    unpack allocation) and horizontally run-merge contiguous same-color cells into 1 quad!
-            for r in 0..snap_rows {
-                let cy = origin_y + r as f32 * cell_h;
-                let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
+                    let pane_sel = selection.and_then(|(sel_pid, a, b)| {
+                        if sel_pid == pane_id {
+                            Some(if a <= b { (a, b) } else { (b, a) })
+                        } else {
+                            None
+                        }
+                    });
+                    let pane_hovered_path = hover_preview
+                        .as_ref()
+                        .map(|hp| hp.detected)
+                        .filter(|d| d.pane_id == *pane_id);
 
-                let mut bg_run_start = 0usize;
-                let mut bg_run_color: u32 = default_bg_packed;
-                let mut ul_run_start = 0usize;
-                let mut ul_run_color: u32 = 0;
-                let mut ul_active = false;
+                    // 1. Cell backgrounds & underlines — iterate CompactCell directly (zero Vec<RenderCell>
+                    //    unpack allocation) and horizontally run-merge contiguous same-color cells into 1 quad!
+                    for r in 0..snap_rows {
+                        let cy = origin_y + r as f32 * cell_h;
+                        let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
 
-                for (c, cell) in row_slice.iter().enumerate() {
-                    let flags = cell.3;
-                    if (flags & FLAG_WIDE_SPACER) != 0 {
-                        // Extend any open background/underline run across the trailing spacer cell
-                        continue;
-                    }
+                        let mut bg_run_start = 0usize;
+                        let mut bg_run_color: u32 = default_bg_packed;
+                        let mut ul_run_start = 0usize;
+                        let mut ul_run_color: u32 = 0;
+                        let mut ul_active = false;
 
-                    // Background run merging
-                    let bg = cell.2;
-                    if bg != bg_run_color {
-                        if bg_run_color != default_bg_packed && c > bg_run_start {
+                        for (c, cell) in row_slice.iter().enumerate() {
+                            let flags = cell.3;
+                            if (flags & FLAG_WIDE_SPACER) != 0 {
+                                continue;
+                            }
+
+                            let bg = cell.2;
+                            if bg != bg_run_color {
+                                if bg_run_color != default_bg_packed && c > bg_run_start {
+                                    dl.rect(
+                                        Rect::new(
+                                            origin_x + bg_run_start as f32 * cell_w,
+                                            cy,
+                                            (c - bg_run_start) as f32 * cell_w,
+                                            cell_h,
+                                        ),
+                                        ret_core::ipc::unpack_rgba(bg_run_color),
+                                        Some(output_rect),
+                                    );
+                                }
+                                bg_run_start = c;
+                                bg_run_color = bg;
+                            }
+
+                            let has_ul = (flags & FLAG_UNDERLINE) != 0;
+                            if has_ul {
+                                let fg = cell.1;
+                                if !ul_active {
+                                    ul_active = true;
+                                    ul_run_start = c;
+                                    ul_run_color = fg;
+                                } else if fg != ul_run_color {
+                                    dl.rect(
+                                        Rect::new(
+                                            origin_x + ul_run_start as f32 * cell_w,
+                                            cy + cell_h - 1.5,
+                                            (c - ul_run_start) as f32 * cell_w,
+                                            1.0,
+                                        ),
+                                        ret_core::ipc::unpack_rgba(ul_run_color),
+                                        Some(output_rect),
+                                    );
+                                    ul_run_start = c;
+                                    ul_run_color = fg;
+                                }
+                            } else if ul_active {
+                                dl.rect(
+                                    Rect::new(
+                                        origin_x + ul_run_start as f32 * cell_w,
+                                        cy + cell_h - 1.5,
+                                        (c - ul_run_start) as f32 * cell_w,
+                                        1.0,
+                                    ),
+                                    ret_core::ipc::unpack_rgba(ul_run_color),
+                                    Some(output_rect),
+                                );
+                                ul_active = false;
+                            }
+                        }
+
+                        if bg_run_color != default_bg_packed && snap_cols > bg_run_start {
                             dl.rect(
                                 Rect::new(
                                     origin_x + bg_run_start as f32 * cell_w,
                                     cy,
-                                    (c - bg_run_start) as f32 * cell_w,
+                                    (snap_cols - bg_run_start) as f32 * cell_w,
                                     cell_h,
                                 ),
                                 ret_core::ipc::unpack_rgba(bg_run_color),
-                                Some(*prect),
+                                Some(output_rect),
                             );
                         }
-                        bg_run_start = c;
-                        bg_run_color = bg;
-                    }
-
-                    // Underline run merging
-                    let has_ul = (flags & FLAG_UNDERLINE) != 0;
-                    if has_ul {
-                        let fg = cell.1;
-                        if !ul_active {
-                            ul_active = true;
-                            ul_run_start = c;
-                            ul_run_color = fg;
-                        } else if fg != ul_run_color {
+                        if ul_active && snap_cols > ul_run_start {
                             dl.rect(
                                 Rect::new(
                                     origin_x + ul_run_start as f32 * cell_w,
                                     cy + cell_h - 1.5,
-                                    (c - ul_run_start) as f32 * cell_w,
+                                    (snap_cols - ul_run_start) as f32 * cell_w,
                                     1.0,
                                 ),
                                 ret_core::ipc::unpack_rgba(ul_run_color),
-                                Some(*prect),
+                                Some(output_rect),
                             );
-                            ul_run_start = c;
-                            ul_run_color = fg;
                         }
-                    } else if ul_active {
-                        dl.rect(
-                            Rect::new(
-                                origin_x + ul_run_start as f32 * cell_w,
-                                cy + cell_h - 1.5,
-                                (c - ul_run_start) as f32 * cell_w,
-                                1.0,
-                            ),
-                            ret_core::ipc::unpack_rgba(ul_run_color),
-                            Some(*prect),
-                        );
-                        ul_active = false;
-                    }
-                }
 
-                // Flush trailing runs at end of row
-                if bg_run_color != default_bg_packed && snap_cols > bg_run_start {
-                    dl.rect(
-                        Rect::new(
-                            origin_x + bg_run_start as f32 * cell_w,
-                            cy,
-                            (snap_cols - bg_run_start) as f32 * cell_w,
-                            cell_h,
-                        ),
-                        ret_core::ipc::unpack_rgba(bg_run_color),
-                        Some(*prect),
-                    );
-                }
-                if ul_active && snap_cols > ul_run_start {
-                    dl.rect(
-                        Rect::new(
-                            origin_x + ul_run_start as f32 * cell_w,
-                            cy + cell_h - 1.5,
-                            (snap_cols - ul_run_start) as f32 * cell_w,
-                            1.0,
-                        ),
-                        ret_core::ipc::unpack_rgba(ul_run_color),
-                        Some(*prect),
-                    );
-                }
-
-                // Single merged selection quad per selected row
-                if let Some(((r0, c0), (r1, c1))) = pane_sel {
-                    if r >= r0 && r <= r1 {
-                        let sc = if r == r0 { c0.min(snap_cols - 1) } else { 0 };
-                        let ec = if r == r1 {
-                            c1.min(snap_cols - 1)
-                        } else {
-                            snap_cols - 1
-                        };
-                        if ec >= sc {
-                            let extra_wide =
-                                if (row_slice[ec].3 & FLAG_WIDE) != 0 && ec + 1 < snap_cols {
-                                    1
+                        if let Some(((r0, c0), (r1, c1))) = pane_sel {
+                            if r >= r0 && r <= r1 {
+                                let sc = if r == r0 { c0.min(snap_cols - 1) } else { 0 };
+                                let ec = if r == r1 {
+                                    c1.min(snap_cols - 1)
                                 } else {
-                                    0
+                                    snap_cols - 1
                                 };
+                                if ec >= sc {
+                                    let extra_wide =
+                                        if (row_slice[ec].3 & FLAG_WIDE) != 0 && ec + 1 < snap_cols
+                                        {
+                                            1
+                                        } else {
+                                            0
+                                        };
+                                    dl.rect(
+                                        Rect::new(
+                                            origin_x + sc as f32 * cell_w,
+                                            cy,
+                                            (ec - sc + 1 + extra_wide) as f32 * cell_w,
+                                            cell_h,
+                                        ),
+                                        theme.selection_bg,
+                                        Some(output_rect),
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(hp) = pane_hovered_path {
+                        if hp.row < snap_rows && hp.col_start < snap_cols {
+                            let cy = origin_y + hp.row as f32 * cell_h;
+                            let c0 = hp.col_start;
+                            let c1 = hp.col_end.min(snap_cols - 1);
+                            let w = (c1.saturating_sub(c0) + 1) as f32 * cell_w;
+                            let hx = origin_x + c0 as f32 * cell_w;
                             dl.rect(
-                                Rect::new(
-                                    origin_x + sc as f32 * cell_w,
-                                    cy,
-                                    (ec - sc + 1 + extra_wide) as f32 * cell_w,
-                                    cell_h,
-                                ),
-                                theme.selection_bg,
-                                Some(*prect),
+                                Rect::new(hx, cy, w, cell_h),
+                                theme.accent_orange.with_alpha(0.11),
+                                Some(output_rect),
+                            );
+                            dl.rect(
+                                Rect::new(hx, cy + cell_h - 1.5, w, 1.5),
+                                theme.accent_orange.with_alpha(0.88),
+                                Some(output_rect),
                             );
                         }
                     }
-                }
-            }
 
-            // Single merged quad pair for hovered filesystem path highlight & underline
-            if let Some(hp) = pane_hovered_path {
-                if hp.row < snap_rows && hp.col_start < snap_cols {
-                    let cy = origin_y + hp.row as f32 * cell_h;
-                    let c0 = hp.col_start;
-                    let c1 = hp.col_end.min(snap_cols - 1);
-                    let w = (c1.saturating_sub(c0) + 1) as f32 * cell_w;
-                    let hx = origin_x + c0 as f32 * cell_w;
-                    dl.rect(
-                        Rect::new(hx, cy, w, cell_h),
-                        theme.accent_orange.with_alpha(0.11),
-                        Some(*prect),
-                    );
-                    dl.rect(
-                        Rect::new(hx, cy + cell_h - 1.5, w, 1.5),
-                        theme.accent_orange.with_alpha(0.88),
-                        Some(*prect),
-                    );
-                }
-            }
-
-            // Single merged quad pair for Cmd+Hover clickable URL highlight & underline
-            if let Some((url_pid, u_row, u_c0, u_c1)) = hovered_url {
-                if url_pid == pane_id && u_row < snap_rows && u_c0 < snap_cols {
-                    let cy = origin_y + u_row as f32 * cell_h;
-                    let c1 = u_c1.min(snap_cols - 1);
-                    let w = (c1.saturating_sub(u_c0) + 1) as f32 * cell_w;
-                    let hx = origin_x + u_c0 as f32 * cell_w;
-                    let link_blue = Rgba::from_hex(0x60A5FA);
-                    dl.rect(
-                        Rect::new(hx, cy, w, cell_h),
-                        link_blue.with_alpha(0.12),
-                        Some(*prect),
-                    );
-                    dl.rect(
-                        Rect::new(hx, cy + cell_h - 1.5, w, 1.5),
-                        link_blue.with_alpha(0.92),
-                        Some(*prect),
-                    );
-                }
-            }
-
-            // Cursor
-            let active_block_cursor = compact.cursor_visible
-                && is_focused
-                && window_focused
-                && !chrome.search_focused
-                && !settings_open;
-            if compact.cursor_visible
-                && compact.cursor_row < snap_rows
-                && compact.cursor_col < snap_cols
-            {
-                let cur_x = origin_x + compact.cursor_col as f32 * cell_w;
-                let cur_y = origin_y + compact.cursor_row as f32 * cell_h;
-                if active_block_cursor {
-                    dl.rounded_rect(
-                        Rect::new(cur_x, cur_y + 1.0, cell_w.max(2.0), cell_h - 2.0),
-                        1.5,
-                        theme.cursor_bg.with_alpha(0.88),
-                        Rgba::new(0.0, 0.0, 0.0, 0.0),
-                        0.0,
-                        Some(*prect),
-                    );
-                } else {
-                    dl.rounded_rect(
-                        Rect::new(cur_x, cur_y + 1.0, cell_w.max(2.0), cell_h - 2.0),
-                        1.5,
-                        Rgba::new(0.0, 0.0, 0.0, 0.0),
-                        theme.cursor_bg.with_alpha(0.55),
-                        1.0,
-                        Some(*prect),
-                    );
-                }
-            }
-
-            // 2. Cell glyphs — unpack fg color ONLY for non-blank visible characters!
-            for r in 0..snap_rows {
-                let cy = origin_y + r as f32 * cell_h;
-                let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
-                let cursor_on_row = active_block_cursor && r == compact.cursor_row;
-                for (c, cell) in row_slice.iter().enumerate() {
-                    let ch = cell.0;
-                    let flags = cell.3;
-                    if ch == ' ' || ch == '\0' || (flags & FLAG_WIDE_SPACER) != 0 {
-                        continue;
+                    if let Some((url_pid, u_row, u_c0, u_c1)) = hovered_url {
+                        if url_pid == pane_id && u_row < snap_rows && u_c0 < snap_cols {
+                            let cy = origin_y + u_row as f32 * cell_h;
+                            let c1 = u_c1.min(snap_cols - 1);
+                            let w = (c1.saturating_sub(u_c0) + 1) as f32 * cell_w;
+                            let hx = origin_x + u_c0 as f32 * cell_w;
+                            let link_blue = Rgba::from_hex(0x60A5FA);
+                            dl.rect(
+                                Rect::new(hx, cy, w, cell_h),
+                                link_blue.with_alpha(0.12),
+                                Some(output_rect),
+                            );
+                            dl.rect(
+                                Rect::new(hx, cy + cell_h - 1.5, w, 1.5),
+                                link_blue.with_alpha(0.92),
+                                Some(output_rect),
+                            );
+                        }
                     }
-                    let cx = origin_x + c as f32 * cell_w;
-                    let face = if (flags & FLAG_BOLD) != 0 {
-                        FontFace::TermBold
-                    } else if (flags & FLAG_ITALIC) != 0 {
-                        FontFace::TermItalic
-                    } else {
-                        FontFace::TermRegular
-                    };
-                    let fg = if cursor_on_row && c == compact.cursor_col {
-                        theme.cursor_fg
-                    } else {
-                        ret_core::ipc::unpack_rgba(cell.1)
-                    };
-                    dl.cell_char(atlas, cx, cy, ch, face, fg, *prect);
+
+                    // Cursor (suppressed in raw PTY output when Warp Command Dock owns focus)
+                    let active_block_cursor = !warp_active
+                        && compact.cursor_visible
+                        && is_focused
+                        && window_focused
+                        && !chrome.search_focused
+                        && !settings_open;
+                    if !warp_active
+                        && compact.cursor_visible
+                        && compact.cursor_row < snap_rows
+                        && compact.cursor_col < snap_cols
+                    {
+                        let cur_x = origin_x + compact.cursor_col as f32 * cell_w;
+                        let cur_y = origin_y + compact.cursor_row as f32 * cell_h;
+                        if active_block_cursor {
+                            dl.rounded_rect(
+                                Rect::new(cur_x, cur_y + 1.0, cell_w.max(2.0), cell_h - 2.0),
+                                1.5,
+                                theme.cursor_bg.with_alpha(0.88),
+                                Rgba::new(0.0, 0.0, 0.0, 0.0),
+                                0.0,
+                                Some(output_rect),
+                            );
+                        } else {
+                            dl.rounded_rect(
+                                Rect::new(cur_x, cur_y + 1.0, cell_w.max(2.0), cell_h - 2.0),
+                                1.5,
+                                Rgba::new(0.0, 0.0, 0.0, 0.0),
+                                theme.cursor_bg.with_alpha(0.55),
+                                1.0,
+                                Some(output_rect),
+                            );
+                        }
+                    }
+
+                    // 2. Cell glyphs — unpack fg color ONLY for non-blank visible characters!
+                    for r in 0..snap_rows {
+                        let cy = origin_y + r as f32 * cell_h;
+                        let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
+                        let cursor_on_row = active_block_cursor && r == compact.cursor_row;
+                        for (c, cell) in row_slice.iter().enumerate() {
+                            let ch = cell.0;
+                            let flags = cell.3;
+                            if ch == ' ' || ch == '\0' || (flags & FLAG_WIDE_SPACER) != 0 {
+                                continue;
+                            }
+                            let cx = origin_x + c as f32 * cell_w;
+                            let face = if (flags & FLAG_BOLD) != 0 {
+                                FontFace::TermBold
+                            } else if (flags & FLAG_ITALIC) != 0 {
+                                FontFace::TermItalic
+                            } else {
+                                FontFace::TermRegular
+                            };
+                            let fg = if cursor_on_row && c == compact.cursor_col {
+                                theme.cursor_fg
+                            } else {
+                                ret_core::ipc::unpack_rgba(cell.1)
+                            };
+                            dl.cell_char(atlas, cx, cy, ch, face, fg, output_rect);
+                        }
+                    }
+
+                    if compact.display_offset > 0 {
+                        let label = "Jump to bottom (click) ↓";
+                        let lw = atlas.measure_text(FontFace::UiSmall, label);
+                        let pw = lw + 24.0;
+                        let ph = 26.0;
+                        let pill_rect = Rect::new(
+                            output_rect.x + (output_rect.w - pw) * 0.5,
+                            output_rect.y + output_rect.h - ph - 12.0,
+                            pw,
+                            ph,
+                        );
+                        let hover = !settings_open && pill_rect.contains(mx, my);
+                        dl.rounded_rect(
+                            pill_rect,
+                            13.0,
+                            if hover {
+                                theme.pill_active_bg
+                            } else {
+                                theme.pill_bg.with_alpha(0.95)
+                            },
+                            theme.border,
+                            1.0,
+                            Some(output_rect),
+                        );
+                        dl.text_centered_in(
+                            atlas,
+                            pill_rect,
+                            label,
+                            FontFace::UiSmall,
+                            theme.text_primary,
+                            Some(pill_rect),
+                        );
+                        hits.push(HitRegion {
+                            rect: pill_rect,
+                            target: HitTarget::JumpToBottom(pane_id.clone()),
+                        });
+                    }
                 }
+            }
+
+            // 3. Pinned Bottom Command Bar
+            if let Some(dock_rect) = dock_card_rect {
+                let dock_focused =
+                    is_focused && window_focused && !chrome.search_focused && !settings_open;
+                let dock_layout = draw_warp_command_dock(
+                    dl,
+                    atlas,
+                    icons,
+                    theme,
+                    pane_id,
+                    dock_rect,
+                    dock_top_pad,
+                    dock_chips_h,
+                    dock_chips_gap,
+                    dock_pad_x,
+                    dock_bot_pad,
+                    dock_max_cols,
+                    dock_focused,
+                    session_opt,
+                    prompt_state,
+                    &warp_prompts.history,
+                );
+                warp_dock_layouts.push(dock_layout);
+                hits.push(HitRegion {
+                    rect: dock_rect,
+                    target: HitTarget::WarpDock(pane_id.clone()),
+                });
             }
 
             if multi_pane && !is_focused && config.unfocused_split_dim > 0.005 {
@@ -2783,45 +2916,6 @@ pub fn build_ui_frame(
                     theme.accent_orange.with_alpha(0.8),
                     Some(*prect),
                 );
-            }
-
-            // Floating "Jump to bottom (click) ↓" pill (optically centered!)
-            if compact.display_offset > 0 {
-                let label = "Jump to bottom (click) ↓";
-                let lw = atlas.measure_text(FontFace::UiSmall, label);
-                let pw = lw + 24.0;
-                let ph = 26.0;
-                let pill_rect = Rect::new(
-                    prect.x + (prect.w - pw) * 0.5,
-                    prect.y + prect.h - ph - 16.0,
-                    pw,
-                    ph,
-                );
-                let hover = !settings_open && pill_rect.contains(mx, my);
-                dl.rounded_rect(
-                    pill_rect,
-                    13.0,
-                    if hover {
-                        theme.pill_active_bg
-                    } else {
-                        theme.pill_bg.with_alpha(0.95)
-                    },
-                    theme.border,
-                    1.0,
-                    Some(*prect),
-                );
-                dl.text_centered_in(
-                    atlas,
-                    pill_rect,
-                    label,
-                    FontFace::UiSmall,
-                    theme.text_primary,
-                    Some(pill_rect),
-                );
-                hits.push(HitRegion {
-                    rect: pill_rect,
-                    target: HitTarget::JumpToBottom(pane_id.clone()),
-                });
             }
         }
 
@@ -2952,6 +3046,8 @@ pub fn build_ui_frame(
         filter_anim_interval_ms,
         main_rect,
         pane_rects,
+        pane_output_layouts,
+        warp_dock_layouts,
         pane_sizes,
         preview_popover_rect,
     }
@@ -3332,7 +3428,7 @@ fn draw_settings_modal(
     });
 
     let card_w = 510.0f32.min(width - 40.0);
-    let card_h = 446.0f32.min(height - 48.0);
+    let card_h = 492.0f32.min(height - 48.0);
     let card_x = ((width - card_w) * 0.5).round();
     let card_y = ((height - card_h) * 0.5).round();
     let card = Rect::new(card_x, card_y, card_w, card_h);
@@ -3528,7 +3624,68 @@ fn draw_settings_modal(
                 HitTarget::SettingsSidebarInc,
                 mouse_pos,
             );
-            y += 50.0;
+            y += 38.0;
+
+            // Terminal Input Mode: Classic direct PTY vs pinned bottom Command Bar
+            let im_w = 192.0;
+            let im_seg = Rect::new(right_edge - im_w, y, im_w, 28.0);
+            let im_cy = im_seg.y + im_seg.h * 0.5;
+            dl.text_vcentered(
+                atlas,
+                left_x,
+                im_cy,
+                "Input Mode",
+                FontFace::UiRegular,
+                theme.text_primary,
+                Some(card),
+            );
+            dl.rounded_rect(im_seg, 6.0, theme.input_bg, theme.border, 1.0, None);
+            let classic_r = Rect::new(im_seg.x + 2.0, im_seg.y + 2.0, im_w * 0.5 - 3.0, 24.0);
+            let warp_r = Rect::new(
+                im_seg.x + im_w * 0.5 + 1.0,
+                im_seg.y + 2.0,
+                im_w * 0.5 - 3.0,
+                24.0,
+            );
+            for (r, label, active, target) in [
+                (
+                    classic_r,
+                    "Classic",
+                    config.input_mode == TerminalInputMode::Classic,
+                    HitTarget::SettingsInputClassic,
+                ),
+                (
+                    warp_r,
+                    "Command Bar",
+                    config.input_mode == TerminalInputMode::Warp,
+                    HitTarget::SettingsInputWarp,
+                ),
+            ] {
+                if active {
+                    dl.rounded_rect(
+                        r,
+                        5.0,
+                        theme.pill_active_bg,
+                        Rgba::from_hex(0x363646),
+                        1.0,
+                        None,
+                    );
+                }
+                dl.text_centered_in(
+                    atlas,
+                    r,
+                    label,
+                    FontFace::UiSmall,
+                    if active {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    },
+                    Some(r),
+                );
+                hits.push(HitRegion { rect: r, target });
+            }
+            y += 48.0;
 
             dl.text_vcentered(
                 atlas,
@@ -3600,7 +3757,7 @@ fn draw_settings_modal(
                 atlas,
                 left_x,
                 y,
-                "SPLIT PANES (GHOSTTY / WARP STYLE)",
+                "SPLIT PANES",
                 FontFace::UiTiny,
                 theme.text_muted,
                 Some(card),
@@ -4255,5 +4412,399 @@ fn format_cpu_detail(pct: f32) -> String {
         format!("{:.1}%", p)
     } else {
         format!("{:.0}%", p)
+    }
+}
+
+/// Scans a terminal snapshot bottom-up to find the last row containing any visible glyph
+/// (or the active cursor row), so Warp-mode output can anchor cleanly above the Command Dock.
+fn last_non_empty_row(compact: &CompactPaneSnapshot) -> usize {
+    let cols = compact.cols;
+    let rows = compact.rows;
+    if cols == 0 || rows == 0 {
+        return 0;
+    }
+    for r in (0..rows).rev() {
+        let slice = &compact.cells[r * cols..(r + 1) * cols];
+        if slice.iter().any(|c| c.0 != ' ' && c.0 != '\0') {
+            return r.max(compact.cursor_row.min(rows - 1));
+        }
+    }
+    compact.cursor_row.min(rows - 1)
+}
+
+fn short_cwd_display(cwd: &std::path::Path) -> String {
+    let raw = cwd.display().to_string();
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() && raw.starts_with(&home) {
+            let rest = &raw[home.len()..];
+            if rest.is_empty() {
+                return "~".to_string();
+            } else if rest.starts_with('/') {
+                return format!("~{rest}");
+            }
+        }
+    }
+    raw
+}
+
+fn current_username() -> &'static str {
+    static USER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    USER.get_or_init(|| {
+        std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .unwrap_or_default()
+    })
+    .as_str()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_warp_command_dock(
+    dl: &mut DrawList,
+    atlas: &mut GlyphAtlas,
+    icons: &IconAtlas,
+    theme: &Theme,
+    pane_id: &str,
+    dock_rect: Rect,
+    top_pad: f32,
+    chips_h: f32,
+    chips_gap: f32,
+    pad_x: f32,
+    bot_pad: f32,
+    max_cols: usize,
+    focused: bool,
+    session: Option<&SessionView>,
+    prompt: &WarpPromptState,
+    history: &CommandHistory,
+) -> WarpDockLayout {
+    // Full-width docked bottom surface with a crisp 1px top hairline divider
+    let dock_bg = Rgba::from_hex(0x101015);
+    dl.rect(dock_rect, dock_bg, Some(dock_rect));
+    let top_hairline = if focused {
+        Rgba::from_hex(0x2D2D3A)
+    } else {
+        theme.border
+    };
+    dl.rect(
+        Rect::new(dock_rect.x, dock_rect.y, dock_rect.w, 1.0),
+        top_hairline,
+        Some(dock_rect),
+    );
+
+    // Row 1: Context chips — [user] [folder ~/path] [branch main]
+    let chips_y = dock_rect.y + 1.0 + top_pad;
+    let chips_cy = chips_y + chips_h * 0.5;
+    let chip_bg = Rgba::from_hex(0x1B1B23);
+    let chip_border = Rgba::from_hex(0x272733);
+    let chip_gap = 6.0f32;
+    let chip_pad_x = 7.0f32;
+
+    let ghost = prompt.ghost_suffix(history);
+    let lines = prompt.wrapped_lines(max_cols);
+    let right_hint: Option<&str> = if ghost.is_some() {
+        Some("Tab ↹")
+    } else if lines.len() > 1 {
+        Some("⏎ Run · ⇧⏎ Line")
+    } else {
+        None
+    };
+
+    let right_limit = if let Some(hint) = right_hint.filter(|_| dock_rect.w >= 320.0) {
+        let hw = atlas.measure_text(FontFace::UiTiny, hint);
+        let hx = dock_rect.x + dock_rect.w - pad_x - hw;
+        dl.text_vcentered(
+            atlas,
+            hx,
+            chips_cy,
+            hint,
+            FontFace::UiTiny,
+            theme.text_muted,
+            Some(dock_rect),
+        );
+        hx - 10.0
+    } else {
+        dock_rect.x + dock_rect.w - pad_x
+    };
+
+    let mut cur_x = dock_rect.x + pad_x;
+
+    // Chip 1: Username (emerald green)
+    let username = current_username();
+    if !username.is_empty() {
+        let uw = atlas.measure_text(FontFace::UiSmall, username);
+        let pill_w = uw + chip_pad_x * 2.0;
+        if cur_x + pill_w < right_limit {
+            let pill = Rect::new(cur_x, chips_y, pill_w, chips_h);
+            dl.rounded_rect(pill, 5.0, chip_bg, chip_border, 1.0, Some(dock_rect));
+            dl.text_centered_in(
+                atlas,
+                pill,
+                username,
+                FontFace::UiSmall,
+                if focused {
+                    Rgba::from_hex(0x4ADE80)
+                } else {
+                    Rgba::from_hex(0x4ADE80).with_alpha(0.70)
+                },
+                Some(pill),
+            );
+            cur_x += pill_w + chip_gap;
+        }
+    }
+
+    // Reserve space for Git branch chip so CWD truncates gracefully when narrow
+    let branch_info = session.and_then(|s| {
+        s.git_branch
+            .as_deref()
+            .filter(|b| !b.is_empty())
+            .map(|b| (b, s.git_added, s.git_deleted))
+    });
+    let git_icon_w = atlas
+        .get_or_rasterize(FontFace::UiSmall, NF_GIT_BRANCH)
+        .advance;
+    let branch_reserve = branch_info
+        .map(|(b, a, d)| {
+            let mut w = chip_pad_x * 2.0
+                + git_icon_w
+                + 4.0
+                + atlas.measure_text(FontFace::UiSmall, b)
+                + chip_gap;
+            if a > 0 {
+                w += atlas.measure_text(FontFace::UiTiny, &format!("+{a}")) + 6.0;
+            }
+            if d > 0 {
+                w += atlas.measure_text(FontFace::UiTiny, &format!("-{d}")) + 6.0;
+            }
+            w
+        })
+        .unwrap_or(0.0);
+
+    // Chip 2: Folder icon + CWD
+    let cwd_label = session
+        .map(|s| short_cwd_display(&s.cwd))
+        .unwrap_or_else(|| "~".to_string());
+    let folder_icon_w = 11.5f32;
+    let folder_gap = 5.0f32;
+    let cwd_text_natural = atlas.measure_text(FontFace::UiSmall, &cwd_label);
+    let cwd_max_pill_w = (right_limit - cur_x - branch_reserve).max(76.0);
+    let cwd_pill_w = (chip_pad_x * 2.0 + folder_icon_w + folder_gap + cwd_text_natural)
+        .min(cwd_max_pill_w)
+        .min((right_limit - cur_x).max(0.0));
+    if cwd_pill_w >= 44.0 {
+        let pill = Rect::new(cur_x, chips_y, cwd_pill_w, chips_h);
+        dl.rounded_rect(pill, 5.0, chip_bg, chip_border, 1.0, Some(dock_rect));
+        dl.icon_centered(
+            icons,
+            cur_x + chip_pad_x + folder_icon_w * 0.5,
+            chips_cy,
+            folder_icon_w,
+            IconId::Folder,
+            if focused { 0.85 } else { 0.58 },
+            Some(pill),
+        );
+        let text_x = cur_x + chip_pad_x + folder_icon_w + folder_gap;
+        let text_budget = (cwd_pill_w - chip_pad_x * 2.0 - folder_icon_w - folder_gap).max(16.0);
+        dl.text_vcentered_truncated(
+            atlas,
+            text_x,
+            chips_cy,
+            text_budget,
+            &cwd_label,
+            FontFace::UiSmall,
+            if focused {
+                theme.text_primary
+            } else {
+                theme.text_secondary
+            },
+            Some(pill),
+        );
+        cur_x += cwd_pill_w + chip_gap;
+    }
+
+    // Chip 3: Git branch icon + branch name (+ optional diff counts)
+    if let Some((branch, added, deleted)) = branch_info {
+        let bw = atlas.measure_text(FontFace::UiSmall, branch);
+        let natural_w = chip_pad_x * 2.0 + git_icon_w + 4.0 + bw;
+        let pill_w = natural_w.min((right_limit - cur_x).max(0.0));
+        if pill_w >= 36.0 {
+            let pill = Rect::new(cur_x, chips_y, pill_w, chips_h);
+            dl.rounded_rect(pill, 5.0, chip_bg, chip_border, 1.0, Some(dock_rect));
+            let icon_x = cur_x + chip_pad_x;
+            dl.text_vcentered(
+                atlas,
+                icon_x,
+                chips_cy,
+                &NF_GIT_BRANCH.to_string(),
+                FontFace::UiSmall,
+                theme.text_muted,
+                Some(pill),
+            );
+            let branch_x = icon_x + git_icon_w + 4.0;
+            let branch_budget = (pill_w - chip_pad_x * 2.0 - git_icon_w - 4.0).max(12.0);
+            dl.text_vcentered_truncated(
+                atlas,
+                branch_x,
+                chips_cy,
+                branch_budget,
+                branch,
+                FontFace::UiSmall,
+                if focused {
+                    theme.text_secondary
+                } else {
+                    theme.text_muted
+                },
+                Some(pill),
+            );
+            cur_x += pill_w + chip_gap;
+
+            if added > 0 && cur_x + 24.0 < right_limit {
+                let s = format!("+{added}");
+                let sw = atlas.measure_text(FontFace::UiTiny, &s);
+                dl.text_vcentered(
+                    atlas,
+                    cur_x,
+                    chips_cy,
+                    &s,
+                    FontFace::UiTiny,
+                    Rgba::from_hex(0x4ADE80),
+                    Some(dock_rect),
+                );
+                cur_x += sw + 5.0;
+            }
+            if deleted > 0 && cur_x + 24.0 < right_limit {
+                let s = format!("-{deleted}");
+                dl.text_vcentered(
+                    atlas,
+                    cur_x,
+                    chips_cy,
+                    &s,
+                    FontFace::UiTiny,
+                    Rgba::from_hex(0xF87171),
+                    Some(dock_rect),
+                );
+            }
+        }
+    }
+
+    // Row 2: Clean command editor directly below chips (aligned on the same left axis)
+    let cell_w = atlas.term_metrics.cell_w;
+    let cell_h = atlas.term_metrics.cell_h;
+    let text_origin_x = dock_rect.x + pad_x;
+    let text_origin_y = chips_y + chips_h + chips_gap;
+    let editor_clip = Rect::new(
+        dock_rect.x + 2.0,
+        text_origin_y - 2.0,
+        (dock_rect.w - 4.0).max(1.0),
+        (dock_rect.y + dock_rect.h - text_origin_y - bot_pad * 0.5 + 2.0).max(cell_h + 2.0),
+    );
+    let max_vis_lines = ((dock_rect.y + dock_rect.h - text_origin_y - bot_pad + 2.0) / cell_h)
+        .floor()
+        .max(1.0) as usize;
+
+    let (cur_line, cur_col) = prompt.cursor_visual_pos(max_cols);
+    let scroll_line = if cur_line >= max_vis_lines {
+        cur_line + 1 - max_vis_lines
+    } else {
+        0
+    };
+
+    if !prompt.is_empty() {
+        let sel = prompt.selection_range();
+        let end_line = (scroll_line + max_vis_lines).min(lines.len());
+        for (vis_i, line_idx) in (scroll_line..end_line).enumerate() {
+            let line = &lines[line_idx];
+            let ly = text_origin_y + vis_i as f32 * cell_h;
+
+            // Selection highlight quad
+            if let Some((sel_s, sel_e)) = sel {
+                if sel_e > line.byte_start && sel_s < line.byte_end {
+                    let cs = sel_s.max(line.byte_start);
+                    let ce = sel_e.min(line.byte_end);
+                    let col_start = prompt.text[line.byte_start..cs].chars().count();
+                    let col_end = prompt.text[line.byte_start..ce].chars().count();
+                    if col_end > col_start {
+                        dl.rounded_rect(
+                            Rect::new(
+                                text_origin_x + col_start as f32 * cell_w,
+                                ly,
+                                (col_end - col_start) as f32 * cell_w,
+                                cell_h,
+                            ),
+                            2.0,
+                            theme.selection_bg,
+                            Rgba::new(0.0, 0.0, 0.0, 0.0),
+                            0.0,
+                            Some(editor_clip),
+                        );
+                    }
+                }
+            }
+
+            let mut col_i = 0usize;
+            for ch in line.text.chars() {
+                if ch != ' ' && ch != '\0' {
+                    dl.cell_char(
+                        atlas,
+                        text_origin_x + col_i as f32 * cell_w,
+                        ly,
+                        ch,
+                        FontFace::TermRegular,
+                        theme.text_primary,
+                        editor_clip,
+                    );
+                }
+                col_i += 1;
+            }
+
+            // Dim ghost autosuggestion suffix right after the caret on the last line
+            if line_idx + 1 == lines.len() {
+                if let Some(suffix) = ghost {
+                    for ch in suffix.chars() {
+                        if col_i >= max_cols {
+                            break;
+                        }
+                        if ch != ' ' && ch != '\0' {
+                            dl.cell_char(
+                                atlas,
+                                text_origin_x + col_i as f32 * cell_w,
+                                ly,
+                                ch,
+                                FontFace::TermRegular,
+                                theme.text_dim.with_alpha(0.75),
+                                editor_clip,
+                            );
+                        }
+                        col_i += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // Crisp I-beam caret inside the bottom command editor
+    let caret_vis_row = cur_line.saturating_sub(scroll_line);
+    if caret_vis_row < max_vis_lines {
+        let caret_x = text_origin_x + cur_col as f32 * cell_w;
+        let caret_y = text_origin_y + caret_vis_row as f32 * cell_h + 1.0;
+        let caret_col = if focused {
+            theme.text_primary
+        } else {
+            theme.text_dim.with_alpha(0.45)
+        };
+        dl.rounded_rect(
+            Rect::new(caret_x, caret_y, 2.0, (cell_h - 2.0).max(8.0)),
+            1.0,
+            caret_col,
+            Rgba::new(0.0, 0.0, 0.0, 0.0),
+            0.0,
+            Some(editor_clip),
+        );
+    }
+
+    WarpDockLayout {
+        pane_id: pane_id.to_string(),
+        text_origin_x,
+        text_origin_y,
+        max_cols,
+        scroll_line,
     }
 }
