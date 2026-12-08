@@ -154,7 +154,7 @@ fragment float4 quad_fragment(QuadOut in [[stage_in]]) {
         float border_t = smoothstep(-aa, aa, inner_d);
 
         if (in.mode > 2.5) {
-            // Mode 3: Animated smooth loading squircle (comet sweep + gentle breathing inner glow)
+            // Mode 3: Refined animated loading squircle (smooth comet sweep + subtle counter-glint + breathing tint)
             float angle = atan2(p.x, -p.y);
             if (angle < 0.0) {
                 angle += 6.28318530718;
@@ -162,23 +162,29 @@ fragment float4 quad_fragment(QuadOut in [[stage_in]]) {
             float frac = angle / 6.28318530718;
             float phase = fract(in.progress);
 
-            // Distance behind the comet head in [0, 1)
+            // Primary comet behind the head in [0, 1) with smooth 48% tapering tail
             float behind = fract(phase - frac);
-            // Smooth ~42% glowing tail with soft leading cap
-            float tail = pow(clamp(1.0 - behind / 0.42, 0.0, 1.0), 1.65);
-            float head_soft = smoothstep(0.0, 0.025, behind) * 0.15 + 0.85;
-            float comet = tail * head_soft;
+            float tail = pow(clamp(1.0 - behind / 0.48, 0.0, 1.0), 1.85);
+            float head_cap = smoothstep(0.0, 0.018, behind);
+            float head_spark = exp(-pow(behind / 0.035, 2.0)) * 0.45;
+            float comet = clamp(tail * head_cap + head_spark, 0.0, 1.0);
+
+            // Subtle counter-glint 180° opposite so the full perimeter feels balanced and fluid
+            float opp_behind = fract(phase + 0.5 - frac);
+            float opp_tail = pow(clamp(1.0 - opp_behind / 0.24, 0.0, 1.0), 2.2) * 0.22;
+            float sweep = clamp(comet + opp_tail, 0.0, 1.0);
+
             float breath = 0.5 + 0.5 * sin(phase * 6.28318530718);
 
-            // Subtle tinted fill with gentle breathing glow
+            // Subtle brand-tinted inner fill with gentle breathing glow
             float4 fill_col = in.color;
-            fill_col.rgb = mix(fill_col.rgb, in.border_color.rgb, 0.06 + 0.06 * breath);
-            fill_col.a = max(fill_col.a, 0.92);
+            fill_col.rgb = mix(fill_col.rgb, in.border_color.rgb, 0.05 + 0.055 * breath);
+            fill_col.a = max(fill_col.a, 0.94);
 
-            // Base squircle track + bright comet highlight along perimeter
-            float4 track_col = float4(in.border_color.rgb * 0.45, 0.42);
-            float4 head_col = float4(mix(in.border_color.rgb, float3(1.0), 0.25 * comet), 0.98);
-            float4 edge_col = mix(track_col, head_col, comet);
+            // Refined base squircle track + luminous comet highlight along perimeter
+            float4 track_col = float4(in.border_color.rgb * 0.42, 0.34);
+            float4 head_col = float4(mix(in.border_color.rgb, float3(1.0), 0.32 * comet), 0.98);
+            float4 edge_col = mix(track_col, head_col, sweep);
 
             float4 col = mix(fill_col, edge_col, border_t);
             col.a *= outer_alpha;

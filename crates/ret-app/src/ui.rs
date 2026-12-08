@@ -312,163 +312,180 @@ pub fn build_ui_frame(
         target: HitTarget::SidebarToggle,
     });
 
-    // Live ReT overall resource telemetry (CPU, RAM, GPU) in top-left sidebar titlebar
-    if chrome.sidebar_expanded {
+    // Live ReT overall resource telemetry (CPU, RAM, GPU):
+    // - When sidebar is expanded: sits in the top-left sidebar titlebar.
+    // - When sidebar is minimized: moves seamlessly into the topbar just left of the right-side controls
+    //   so the overall KPIs remain visible at all times without crowding the 48px compact rail.
+    let base_right_controls_w = 104.0f32;
+    let mut right_controls_w = base_right_controls_w;
+    let (metrics_avail_right, metrics_avail_w) = if chrome.sidebar_expanded {
         let avail_left = toggle_rect.x + toggle_rect.w + 6.0;
         let avail_right = sidebar_w - 8.0;
-        let avail_w = (avail_right - avail_left).max(0.0);
-        if avail_w >= 82.0 {
-            let ret_cpu = app_metrics.gui_cpu_percent + view.daemon_cpu_percent;
-            let ret_rss = app_metrics
-                .gui_rss_bytes
-                .saturating_add(view.daemon_rss_bytes);
-            let gpu_pct = app_metrics.gpu_percent;
-            let sessions_rss: u64 = view
-                .sessions
-                .iter()
-                .filter(|s| !s.archived)
-                .map(|s| s.rss_bytes)
-                .fold(0u64, |acc, v| acc.saturating_add(v));
-            let sessions_cpu: f32 = view
-                .sessions
-                .iter()
-                .filter(|s| !s.archived)
-                .map(|s| s.cpu_percent)
-                .sum();
+        (avail_right, (avail_right - avail_left).max(0.0))
+    } else {
+        let avail_right = width - base_right_controls_w - 6.0;
+        let min_tabs_reserve = term_card_rect.x + 12.0 + 140.0;
+        (avail_right, (avail_right - min_tabs_reserve).max(0.0))
+    };
 
-            let cpu_val = format_cpu_compact(ret_cpu);
-            let ram_val = format_mem_compact(ret_rss);
-            let gpu_val = format_cpu_compact(gpu_pct);
+    if metrics_avail_w >= 82.0 {
+        let ret_cpu = app_metrics.gui_cpu_percent + view.daemon_cpu_percent;
+        let ret_rss = app_metrics
+            .gui_rss_bytes
+            .saturating_add(view.daemon_rss_bytes);
+        let gpu_pct = app_metrics.gpu_percent;
+        let sessions_rss: u64 = view
+            .sessions
+            .iter()
+            .filter(|s| !s.archived)
+            .map(|s| s.rss_bytes)
+            .fold(0u64, |acc, v| acc.saturating_add(v));
+        let sessions_cpu: f32 = view
+            .sessions
+            .iter()
+            .filter(|s| !s.archived)
+            .map(|s| s.cpu_percent)
+            .sum();
 
-            let cpu_gw = atlas.get_or_rasterize(FontFace::UiTiny, NF_CPU).advance;
-            let ram_gw = atlas.get_or_rasterize(FontFace::UiTiny, NF_RAM).advance;
-            let gpu_gw = atlas.get_or_rasterize(FontFace::UiTiny, NF_GPU).advance;
-            let cpu_vw = atlas.measure_text(FontFace::UiTiny, &cpu_val);
-            let ram_vw = atlas.measure_text(FontFace::UiTiny, &ram_val);
-            let gpu_vw = atlas.measure_text(FontFace::UiTiny, &gpu_val);
+        let cpu_val = format_cpu_compact(ret_cpu);
+        let ram_val = format_mem_compact(ret_rss);
+        let gpu_val = format_cpu_compact(gpu_pct);
 
-            let icon_gap = 3.0f32;
-            let item_gap = 9.0f32;
-            let seg_cpu_w = cpu_gw + icon_gap + cpu_vw;
-            let seg_ram_w = ram_gw + icon_gap + ram_vw;
-            let seg_gpu_w = gpu_gw + icon_gap + gpu_vw;
+        let cpu_gw = atlas.get_or_rasterize(FontFace::UiTiny, NF_CPU).advance;
+        let ram_gw = atlas.get_or_rasterize(FontFace::UiTiny, NF_RAM).advance;
+        let gpu_gw = atlas.get_or_rasterize(FontFace::UiTiny, NF_GPU).advance;
+        let cpu_vw = atlas.measure_text(FontFace::UiTiny, &cpu_val);
+        let ram_vw = atlas.measure_text(FontFace::UiTiny, &ram_val);
+        let gpu_vw = atlas.measure_text(FontFace::UiTiny, &gpu_val);
 
-            let all3_w = seg_cpu_w + item_gap + seg_ram_w + item_gap + seg_gpu_w;
-            let tight_gap = 6.0f32;
-            let all3_tight_w = seg_cpu_w + tight_gap + seg_ram_w + tight_gap + seg_gpu_w;
-            let two_w = seg_cpu_w + item_gap + seg_ram_w;
+        let icon_gap = 3.0f32;
+        let item_gap = 9.0f32;
+        let seg_cpu_w = cpu_gw + icon_gap + cpu_vw;
+        let seg_ram_w = ram_gw + icon_gap + ram_vw;
+        let seg_gpu_w = gpu_gw + icon_gap + gpu_vw;
 
-            let (show_gpu, gap, content_w) = if all3_w + 12.0 <= avail_w {
-                (true, item_gap, all3_w)
-            } else if all3_tight_w + 10.0 <= avail_w {
-                (true, tight_gap, all3_tight_w)
-            } else {
-                (false, item_gap, two_w)
-            };
+        let all3_w = seg_cpu_w + item_gap + seg_ram_w + item_gap + seg_gpu_w;
+        let tight_gap = 6.0f32;
+        let all3_tight_w = seg_cpu_w + tight_gap + seg_ram_w + tight_gap + seg_gpu_w;
+        let two_w = seg_cpu_w + item_gap + seg_ram_w;
 
-            let pad_x = 6.0f32;
-            let pill_w = (content_w + pad_x * 2.0).min(avail_w);
-            let metrics_rect = Rect::new(avail_right - pill_w, topbar_cy - 10.5, pill_w, 21.0);
-            let metrics_hover = !settings_open && metrics_rect.contains(mx, my);
-            if metrics_hover {
-                dl.rounded_rect(
-                    metrics_rect,
-                    5.5,
-                    theme.pill_hover_bg,
-                    theme.border,
-                    1.0,
-                    None,
-                );
-            }
+        let (show_gpu, gap, content_w) = if all3_w + 12.0 <= metrics_avail_w {
+            (true, item_gap, all3_w)
+        } else if all3_tight_w + 10.0 <= metrics_avail_w {
+            (true, tight_gap, all3_tight_w)
+        } else {
+            (false, item_gap, two_w)
+        };
 
-            let val_col = if metrics_hover {
-                theme.text_primary
-            } else {
-                theme.text_secondary
-            };
-            let cpu_icon_col = if ret_cpu >= 50.0 {
-                theme.status_waiting
-            } else if metrics_hover {
-                theme.accent_orange
-            } else {
-                theme.text_dim
-            };
-            let ram_icon_col = if metrics_hover {
-                theme.accent_orange
-            } else {
-                theme.text_dim
-            };
-            let gpu_icon_col = if gpu_pct >= 40.0 {
-                theme.status_waiting
-            } else if metrics_hover {
-                theme.accent_orange
-            } else {
-                theme.text_dim
-            };
-
-            let mut cx = metrics_rect.x + pad_x;
-            let items: [(char, f32, &str, f32, Rgba, bool); 3] = [
-                (NF_CPU, cpu_gw, &cpu_val, cpu_vw, cpu_icon_col, true),
-                (NF_RAM, ram_gw, &ram_val, ram_vw, ram_icon_col, true),
-                (NF_GPU, gpu_gw, &gpu_val, gpu_vw, gpu_icon_col, show_gpu),
-            ];
-            for (icon_ch, gw, val_s, vw, icol, visible) in items {
-                if !visible {
-                    continue;
-                }
-                let icon_box = Rect::new(cx, topbar_cy - 7.0, gw, 14.0);
-                dl.glyph_centered_in(
-                    atlas,
-                    icon_box,
-                    icon_ch,
-                    FontFace::UiTiny,
-                    icol,
-                    Some(metrics_rect),
-                );
-                dl.text_vcentered(
-                    atlas,
-                    cx + gw + icon_gap,
-                    topbar_cy,
-                    val_s,
-                    FontFace::UiTiny,
-                    val_col,
-                    Some(metrics_rect),
-                );
-                cx += gw + icon_gap + vw + gap;
-            }
-
-            if metrics_hover {
-                let l1 = format!(
-                    "ReT   {NF_CPU} {}   {NF_RAM} {}   {NF_GPU} {}",
-                    format_cpu_detail(ret_cpu),
-                    format_mem_detail(ret_rss),
-                    format_cpu_detail(gpu_pct),
-                );
-                let l2 = format!(
-                    "GUI {} · Daemon {} · VRAM {} · Tabs {} ({})",
-                    format_mem_compact(app_metrics.gui_rss_bytes),
-                    format_mem_compact(view.daemon_rss_bytes),
-                    format_mem_compact(app_metrics.gpu_vram_bytes),
-                    format_mem_compact(sessions_rss),
-                    format_cpu_detail(sessions_cpu),
-                );
-                let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
-                let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
-                let tw = (w1.max(w2) + 22.0).clamp(220.0, 330.0);
-                let tip_x = (metrics_rect.x + metrics_rect.w * 0.5 - tw * 0.5)
-                    .clamp(8.0, (width - tw - 8.0).max(8.0));
-                deferred_tooltip = Some((Rect::new(tip_x, TOPBAR_H + 6.0, tw, 44.0), l1, l2));
-            }
-            hits.push(HitRegion {
-                rect: metrics_rect,
-                target: HitTarget::AppMetrics,
-            });
+        let pad_x = 6.0f32;
+        let pill_w = (content_w + pad_x * 2.0).min(metrics_avail_w);
+        if !chrome.sidebar_expanded {
+            right_controls_w = base_right_controls_w + pill_w + 12.0;
         }
+        let metrics_rect = Rect::new(
+            metrics_avail_right - pill_w,
+            topbar_cy - 10.5,
+            pill_w,
+            21.0,
+        );
+        let metrics_hover = !settings_open && metrics_rect.contains(mx, my);
+        if metrics_hover {
+            dl.rounded_rect(
+                metrics_rect,
+                5.5,
+                theme.pill_hover_bg,
+                theme.border,
+                1.0,
+                None,
+            );
+        }
+
+        let val_col = if metrics_hover {
+            theme.text_primary
+        } else {
+            theme.text_secondary
+        };
+        let cpu_icon_col = if ret_cpu >= 50.0 {
+            theme.status_waiting
+        } else if metrics_hover {
+            theme.accent_orange
+        } else {
+            theme.text_dim
+        };
+        let ram_icon_col = if metrics_hover {
+            theme.accent_orange
+        } else {
+            theme.text_dim
+        };
+        let gpu_icon_col = if gpu_pct >= 40.0 {
+            theme.status_waiting
+        } else if metrics_hover {
+            theme.accent_orange
+        } else {
+            theme.text_dim
+        };
+
+        let mut cx = metrics_rect.x + pad_x;
+        let items: [(char, f32, &str, f32, Rgba, bool); 3] = [
+            (NF_CPU, cpu_gw, &cpu_val, cpu_vw, cpu_icon_col, true),
+            (NF_RAM, ram_gw, &ram_val, ram_vw, ram_icon_col, true),
+            (NF_GPU, gpu_gw, &gpu_val, gpu_vw, gpu_icon_col, show_gpu),
+        ];
+        for (icon_ch, gw, val_s, vw, icol, visible) in items {
+            if !visible {
+                continue;
+            }
+            let icon_box = Rect::new(cx, topbar_cy - 7.0, gw, 14.0);
+            dl.glyph_centered_in(
+                atlas,
+                icon_box,
+                icon_ch,
+                FontFace::UiTiny,
+                icol,
+                Some(metrics_rect),
+            );
+            dl.text_vcentered(
+                atlas,
+                cx + gw + icon_gap,
+                topbar_cy,
+                val_s,
+                FontFace::UiTiny,
+                val_col,
+                Some(metrics_rect),
+            );
+            cx += gw + icon_gap + vw + gap;
+        }
+
+        if metrics_hover {
+            let l1 = format!(
+                "ReT   {NF_CPU} {}   {NF_RAM} {}   {NF_GPU} {}",
+                format_cpu_detail(ret_cpu),
+                format_mem_detail(ret_rss),
+                format_cpu_detail(gpu_pct),
+            );
+            let l2 = format!(
+                "GUI {} · Daemon {} · VRAM {} · Tabs {} ({})",
+                format_mem_compact(app_metrics.gui_rss_bytes),
+                format_mem_compact(view.daemon_rss_bytes),
+                format_mem_compact(app_metrics.gpu_vram_bytes),
+                format_mem_compact(sessions_rss),
+                format_cpu_detail(sessions_cpu),
+            );
+            let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
+            let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
+            let tw = (w1.max(w2) + 22.0).clamp(220.0, 330.0);
+            let tip_x = (metrics_rect.x + metrics_rect.w * 0.5 - tw * 0.5)
+                .clamp(8.0, (width - tw - 8.0).max(8.0));
+            deferred_tooltip = Some((Rect::new(tip_x, TOPBAR_H + 6.0, tw, 44.0), l1, l2));
+        }
+        hits.push(HitRegion {
+            rect: metrics_rect,
+            target: HitTarget::AppMetrics,
+        });
     }
 
     // 3. Top Bar — Folder-Style Horizontal Tabs (NO 'x' button; keyboard-first Cmd+W)
     //    Z-order: inactive tabs behind -> rounded terminal container -> active tab fused on top!
-    let right_controls_w = 104.0;
     let tab_start_x = term_card_rect.x + 12.0;
     let tab_area_max_x = (width - right_controls_w).max(tab_start_x + 40.0);
 
@@ -990,9 +1007,43 @@ pub fn build_ui_frame(
             sy += 10.0;
         }
 
-        let load_phase = (anim_time_secs / 1.85).rem_euclid(1.0);
-        for group in groups {
-            for pane_id in group.pane_ids {
+        let load_phase = (anim_time_secs / 1.45).rem_euclid(1.0);
+        let mut tile_seq = 0usize;
+        for (group_idx, group) in groups.into_iter().enumerate() {
+            if group_idx > 0 && !group.pane_ids.is_empty() {
+                if sy >= list_rect.y && sy <= list_rect.y + list_rect.h {
+                    dl.rect(
+                        Rect::new(rail_cx - 7.0, sy + 1.0, 14.0, 1.0),
+                        theme.border.with_alpha(0.65),
+                        Some(list_rect),
+                    );
+                }
+                sy += 7.0;
+            }
+
+            // Compute per-chat discriminator badges when multiple chats exist under the same agent
+            // (project initials if distinct, otherwise compact 1-based ordinal so each chat is unmistakable).
+            let raw_tags: Vec<String> = group
+                .pane_ids
+                .iter()
+                .map(|pid| {
+                    view.session(pid)
+                        .map(|s| {
+                            let src = if !s.project.is_empty() {
+                                s.project.as_str()
+                            } else {
+                                s.title.as_str()
+                            };
+                            project_initials(src)
+                        })
+                        .unwrap_or_default()
+                })
+                .collect();
+            let unique_tags: HashSet<&str> = raw_tags.iter().map(String::as_str).collect();
+            let use_project_tags = group.pane_ids.len() > 1 && unique_tags.len() == raw_tags.len();
+            let show_badge = group.pane_ids.len() > 1;
+
+            for (idx_in_group, pane_id) in group.pane_ids.into_iter().enumerate() {
                 let Some(s) = view.session(&pane_id) else {
                     continue;
                 };
@@ -1001,8 +1052,15 @@ pub fn build_ui_frame(
                     let is_selected = s.pane_id == focused_pane;
                     let is_hover =
                         !settings_open && tile.contains(mx, my) && list_rect.contains(mx, my);
+                    let [br, bg, bb] = s.agent.brand_rgb();
+                    let brand = Rgba::new(br, bg, bb, 1.0);
                     let base_fill = if is_selected {
-                        theme.row_selected_bg
+                        Rgba::new(
+                            theme.row_selected_bg.r * 0.88 + br * 0.12,
+                            theme.row_selected_bg.g * 0.88 + bg * 0.12,
+                            theme.row_selected_bg.b * 0.88 + bb * 0.12,
+                            1.0,
+                        )
                     } else if is_hover {
                         theme.row_hover_bg
                     } else {
@@ -1010,42 +1068,125 @@ pub fn build_ui_frame(
                     };
 
                     if s.status == AgentStatus::Working {
-                        let [r, g, b] = s.agent.brand_rgb();
-                        let accent = Rgba::new(r, g, b, 1.0);
+                        // Drive smooth ~30fps GPU comet sweep while minimized AI chat is actively working
+                        filter_anim_interval_ms =
+                            Some(filter_anim_interval_ms.map_or(33, |cur| cur.min(33)));
+                        let staggered_phase =
+                            (load_phase + tile_seq as f32 * 0.27).rem_euclid(1.0);
                         dl.squircle_loading(
                             tile,
                             base_fill,
-                            accent,
-                            1.85,
-                            load_phase,
+                            brand,
+                            if is_selected { 2.0 } else { 1.75 },
+                            staggered_phase,
                             Some(list_rect),
                         );
                     } else {
                         let (border_col, border_w) = match s.status {
-                            AgentStatus::Done => (theme.status_done.with_alpha(0.60), 1.35),
-                            AgentStatus::Blocked => (theme.status_waiting.with_alpha(0.75), 1.5),
+                            AgentStatus::Done => (theme.status_done.with_alpha(0.65), 1.35),
+                            AgentStatus::Blocked => (theme.status_waiting.with_alpha(0.80), 1.5),
                             AgentStatus::Failed | AgentStatus::RateLimited => {
-                                (theme.status_failed.with_alpha(0.75), 1.5)
+                                (theme.status_failed.with_alpha(0.80), 1.5)
                             }
-                            _ if is_selected => (Rgba::from_hex(0x3B3B4D), 1.2),
+                            _ if is_selected => (brand.with_alpha(0.70), 1.35),
                             _ if is_hover => (theme.border, 1.0),
                             _ => (Rgba::from_hex(0x232330), 1.0),
                         };
                         dl.squircle(tile, base_fill, border_col, border_w, Some(list_rect));
                     }
 
+                    // Active focused left accent pill on rail edge
+                    if is_selected {
+                        dl.rounded_rect(
+                            Rect::new(1.5, tile.y + 8.0, 2.5, 18.0),
+                            1.25,
+                            brand.with_alpha(0.95),
+                            Rgba::new(0.0, 0.0, 0.0, 0.0),
+                            0.0,
+                            Some(list_rect),
+                        );
+                    }
+
+                    let icon_offset = if show_badge { -1.0 } else { 0.0 };
                     dl.agent_icon(
                         icons,
-                        rail_cx,
-                        tile.y + tile.h * 0.5,
-                        16.5,
+                        rail_cx + icon_offset,
+                        tile.y + tile.h * 0.5 + icon_offset,
+                        if show_badge { 15.5 } else { 16.5 },
                         s.agent,
                         1.0,
                         Some(list_rect),
                     );
 
+                    // Top-right micro status dot for non-working alert/completion states
+                    let dot_color = match s.status {
+                        AgentStatus::Blocked => Some(theme.status_waiting),
+                        AgentStatus::Done => Some(theme.status_done),
+                        AgentStatus::Failed | AgentStatus::RateLimited => {
+                            Some(theme.status_failed)
+                        }
+                        _ => None,
+                    };
+                    if let Some(dc) = dot_color {
+                        let dx = tile.x + tile.w - 4.0;
+                        let dy = tile.y + 4.5;
+                        dl.circle(dx, dy, 4.0, theme.sidebar_bg, Some(list_rect));
+                        dl.circle(dx, dy, 2.6, dc, Some(list_rect));
+                    }
+
+                    // Bottom-right discriminator micro-badge to distinguish multiple AI chats of the same agent
+                    if show_badge {
+                        let badge_label = if use_project_tags {
+                            raw_tags[idx_in_group].clone()
+                        } else {
+                            (idx_in_group + 1).to_string()
+                        };
+                        let bw = (atlas.measure_text(FontFace::UiTiny, &badge_label) + 6.0)
+                            .clamp(13.0, 20.0);
+                        let bh = 12.0;
+                        let badge_rect = Rect::new(
+                            tile.x + tile.w - bw + 1.5,
+                            tile.y + tile.h - bh + 1.5,
+                            bw,
+                            bh,
+                        );
+                        dl.rounded_rect(
+                            badge_rect,
+                            4.0,
+                            Rgba::from_hex(0x0E0E14).with_alpha(0.96),
+                            if is_selected {
+                                brand.with_alpha(0.80)
+                            } else {
+                                theme.border
+                            },
+                            1.0,
+                            Some(list_rect),
+                        );
+                        dl.text_centered_in(
+                            atlas,
+                            badge_rect,
+                            &badge_label,
+                            FontFace::UiTiny,
+                            if is_selected {
+                                theme.text_primary
+                            } else {
+                                theme.text_secondary
+                            },
+                            Some(badge_rect),
+                        );
+                    }
+
                     if is_hover {
-                        let l1 = format!("{}  ·  {}", s.agent.display_name(), s.title);
+                        let l1 = if show_badge {
+                            format!(
+                                "{} #{}  ·  {}",
+                                s.agent.display_name(),
+                                idx_in_group + 1,
+                                s.title
+                            )
+                        } else {
+                            format!("{}  ·  {}", s.agent.display_name(), s.title)
+                        };
                         let l2 = format!(
                             "{NF_CPU} {}   {NF_RAM} {}   ·  {}",
                             format_cpu_detail(s.cpu_percent),
@@ -1056,8 +1197,10 @@ pub fn build_ui_frame(
                         let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
                         let tw = (w1.max(w2) + 22.0).clamp(165.0, 275.0);
                         let th = 42.0;
-                        let ty = (tile.y + tile.h * 0.5 - th * 0.5).clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
-                        deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
+                        let ty = (tile.y + tile.h * 0.5 - th * 0.5)
+                            .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
+                        deferred_tooltip =
+                            Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
                     }
 
                     hits.push(HitRegion {
@@ -1065,6 +1208,7 @@ pub fn build_ui_frame(
                         target: HitTarget::SessionRow(s.pane_id.clone()),
                     });
                 }
+                tile_seq += 1;
                 sy += 40.0;
             }
         }
