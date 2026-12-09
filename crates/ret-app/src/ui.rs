@@ -14,14 +14,37 @@ pub const TOPBAR_H: f32 = 38.0;
 /// Minimized/compact left sidebar rail width (~18% of 260px — adapts all controls cleanly).
 pub const SIDEBAR_COMPACT_W: f32 = 48.0;
 
-/// Authentic Nerd Font hardware telemetry symbols from bundled `SymbolsNerdFontMono-Regular.ttf`:
+/// Authentic Nerd Font hardware telemetry & settings symbols from bundled `SymbolsNerdFontMono-Regular.ttf`:
 /// - `nf-oct-cpu` (`U+F4BC`): square CPU processor die with pins
 /// - `nf-fa-memory` (`U+EFC5`): RAM DIMM module stick with memory chips & pins
 /// - `nf-md-expansion_card` (`U+F08AE`): PCIe GPU graphics card with fan
+/// - `nf-fa-thermometer_half` (`U+F2C9`): SoC thermal sensor temperature
 const NF_CPU: char = '\u{f4bc}';
 const NF_RAM: char = '\u{efc5}';
 const NF_GPU: char = '\u{f08ae}';
+const NF_TEMP: char = '\u{f2c9}';
 const NF_GIT_BRANCH: char = '\u{f418}';
+
+// Settings panel Nerd Font icons
+const NF_GEAR: char = '\u{f013}';
+const NF_COLUMNS: char = '\u{f0db}';
+const NF_BELL: char = '\u{f0f3}';
+const NF_KEYBOARD: char = '\u{f11c}';
+const NF_FONT: char = '\u{f031}';
+const NF_TEXT_HEIGHT: char = '\u{f034}';
+const NF_SIDEBAR_W: char = '\u{f0c9}';
+const NF_TERMINAL: char = '\u{f120}';
+const NF_RING: char = '\u{f111}';
+const NF_SLIDERS: char = '\u{f1de}';
+const NF_MOUSE: char = '\u{f245}';
+const NF_COPY: char = '\u{f0c5}';
+const NF_BORDER: char = '\u{f2d0}';
+const NF_VOLUME: char = '\u{f028}';
+const NF_REPEAT: char = '\u{f01e}';
+const NF_MUSIC: char = '\u{f001}';
+const NF_PLAY: char = '\u{f04b}';
+const NF_RESET: char = '\u{f0e2}';
+const NF_BOLT: char = '\u{f0e7}';
 
 #[derive(Debug, Clone)]
 pub struct UiChromeState {
@@ -83,6 +106,7 @@ pub struct AppResourceMetrics {
     pub gui_cpu_percent: f32,
     pub gpu_percent: f32,
     pub gpu_vram_bytes: u64,
+    pub temp_celsius: Option<f32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -145,9 +169,16 @@ pub enum HitTarget {
     SettingsToggleSound,
     SettingsVolDec,
     SettingsVolInc,
+    SettingsRepeatDec,
+    SettingsRepeatInc,
+    SettingsCycleAgentSound(AgentKind),
+    SettingsPreviewAgentSound(AgentKind),
     SettingsToggleComplete,
     SettingsToggleBlocked,
     SettingsToggleFailed,
+    // Shortcuts Settings
+    SettingsStartRebind(String),
+    SettingsResetShortcuts,
     // Hover File Preview Popover
     PreviewCard,
     PreviewCopyContent,
@@ -207,6 +238,8 @@ pub fn build_ui_frame(
     window_focused: bool,
     settings_open: bool,
     settings_tab: SettingsTab,
+    capturing_shortcut: Option<&str>,
+    settings_scroll: f32,
     selection: Option<(&str, (usize, usize), (usize, usize))>,
     hover_preview: Option<HoverPreviewView<'_>>,
     hovered_url: Option<(&str, usize, usize, usize)>,
@@ -350,31 +383,53 @@ pub fn build_ui_frame(
         let cpu_val = format_cpu_compact(ret_cpu);
         let ram_val = format_mem_compact(ret_rss);
         let gpu_val = format_cpu_compact(gpu_pct);
+        let temp_opt = app_metrics.temp_celsius;
+        let temp_val = temp_opt
+            .map(|t| format!("{:.0}°", t.round()))
+            .unwrap_or_default();
 
         let cpu_gw = atlas.get_or_rasterize(FontFace::UiTiny, NF_CPU).advance;
         let ram_gw = atlas.get_or_rasterize(FontFace::UiTiny, NF_RAM).advance;
         let gpu_gw = atlas.get_or_rasterize(FontFace::UiTiny, NF_GPU).advance;
+        let temp_gw = atlas.get_or_rasterize(FontFace::UiTiny, NF_TEMP).advance;
         let cpu_vw = atlas.measure_text(FontFace::UiTiny, &cpu_val);
         let ram_vw = atlas.measure_text(FontFace::UiTiny, &ram_val);
         let gpu_vw = atlas.measure_text(FontFace::UiTiny, &gpu_val);
+        let temp_vw = if temp_opt.is_some() {
+            atlas.measure_text(FontFace::UiTiny, &temp_val)
+        } else {
+            0.0
+        };
 
         let icon_gap = 3.0f32;
         let item_gap = 9.0f32;
+        let tight_gap = 6.0f32;
         let seg_cpu_w = cpu_gw + icon_gap + cpu_vw;
         let seg_ram_w = ram_gw + icon_gap + ram_vw;
         let seg_gpu_w = gpu_gw + icon_gap + gpu_vw;
+        let seg_temp_w = if temp_opt.is_some() {
+            temp_gw + icon_gap + temp_vw
+        } else {
+            0.0
+        };
 
+        let all4_w = seg_cpu_w + item_gap + seg_ram_w + item_gap + seg_gpu_w + item_gap + seg_temp_w;
+        let all4_tight_w =
+            seg_cpu_w + tight_gap + seg_ram_w + tight_gap + seg_gpu_w + tight_gap + seg_temp_w;
         let all3_w = seg_cpu_w + item_gap + seg_ram_w + item_gap + seg_gpu_w;
-        let tight_gap = 6.0f32;
         let all3_tight_w = seg_cpu_w + tight_gap + seg_ram_w + tight_gap + seg_gpu_w;
         let two_w = seg_cpu_w + item_gap + seg_ram_w;
 
-        let (show_gpu, gap, content_w) = if all3_w + 12.0 <= metrics_avail_w {
-            (true, item_gap, all3_w)
+        let (show_gpu, show_temp, gap, content_w) = if temp_opt.is_some() && all4_w + 12.0 <= metrics_avail_w {
+            (true, true, item_gap, all4_w)
+        } else if temp_opt.is_some() && all4_tight_w + 10.0 <= metrics_avail_w {
+            (true, true, tight_gap, all4_tight_w)
+        } else if all3_w + 12.0 <= metrics_avail_w {
+            (true, false, item_gap, all3_w)
         } else if all3_tight_w + 10.0 <= metrics_avail_w {
-            (true, tight_gap, all3_tight_w)
+            (true, false, tight_gap, all3_tight_w)
         } else {
-            (false, item_gap, two_w)
+            (false, false, item_gap, two_w)
         };
 
         let pad_x = 6.0f32;
@@ -424,12 +479,19 @@ pub fn build_ui_frame(
         } else {
             theme.text_dim
         };
+        let temp_icon_col = match temp_opt {
+            Some(t) if t >= 88.0 => theme.status_failed,
+            Some(t) if t >= 72.0 => theme.status_waiting,
+            _ if metrics_hover => theme.accent_orange,
+            _ => theme.text_dim,
+        };
 
         let mut cx = metrics_rect.x + pad_x;
-        let items: [(char, f32, &str, f32, Rgba, bool); 3] = [
+        let items: [(char, f32, &str, f32, Rgba, bool); 4] = [
             (NF_CPU, cpu_gw, &cpu_val, cpu_vw, cpu_icon_col, true),
             (NF_RAM, ram_gw, &ram_val, ram_vw, ram_icon_col, true),
             (NF_GPU, gpu_gw, &gpu_val, gpu_vw, gpu_icon_col, show_gpu),
+            (NF_TEMP, temp_gw, &temp_val, temp_vw, temp_icon_col, show_temp),
         ];
         for (icon_ch, gw, val_s, vw, icol, visible) in items {
             if !visible {
@@ -457,12 +519,22 @@ pub fn build_ui_frame(
         }
 
         if metrics_hover {
-            let l1 = format!(
-                "ReT   {NF_CPU} {}   {NF_RAM} {}   {NF_GPU} {}",
-                format_cpu_detail(ret_cpu),
-                format_mem_detail(ret_rss),
-                format_cpu_detail(gpu_pct),
-            );
+            let l1 = if let Some(t) = temp_opt {
+                format!(
+                    "ReT   {NF_CPU} {}   {NF_RAM} {}   {NF_GPU} {}   {NF_TEMP} {:.1}°C",
+                    format_cpu_detail(ret_cpu),
+                    format_mem_detail(ret_rss),
+                    format_cpu_detail(gpu_pct),
+                    t,
+                )
+            } else {
+                format!(
+                    "ReT   {NF_CPU} {}   {NF_RAM} {}   {NF_GPU} {}",
+                    format_cpu_detail(ret_cpu),
+                    format_mem_detail(ret_rss),
+                    format_cpu_detail(gpu_pct),
+                )
+            };
             let l2 = format!(
                 "GUI {} · Daemon {} · VRAM {} · Tabs {} ({})",
                 format_mem_compact(app_metrics.gui_rss_bytes),
@@ -473,7 +545,7 @@ pub fn build_ui_frame(
             );
             let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
             let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
-            let tw = (w1.max(w2) + 22.0).clamp(220.0, 330.0);
+            let tw = (w1.max(w2) + 22.0).clamp(240.0, 380.0);
             let tip_x = (metrics_rect.x + metrics_rect.w * 0.5 - tw * 0.5)
                 .clamp(8.0, (width - tw - 8.0).max(8.0));
             deferred_tooltip = Some((Rect::new(tip_x, TOPBAR_H + 6.0, tw, 44.0), l1, l2));
@@ -3176,8 +3248,11 @@ pub fn build_ui_frame(
             &mut hits,
             config,
             settings_tab,
+            capturing_shortcut,
+            settings_scroll,
             theme,
             atlas,
+            icons,
             width,
             height,
             mouse_pos,
@@ -3560,8 +3635,11 @@ fn draw_settings_modal(
     hits: &mut Vec<HitRegion>,
     config: &AppConfig,
     tab: SettingsTab,
+    capturing_shortcut: Option<&str>,
+    settings_scroll: f32,
     theme: &Theme,
     atlas: &mut GlyphAtlas,
+    icons: &IconAtlas,
     width: f32,
     height: f32,
     mouse_pos: (f32, f32),
@@ -3574,8 +3652,8 @@ fn draw_settings_modal(
         target: HitTarget::SettingsBackdrop,
     });
 
-    let card_w = 510.0f32.min(width - 40.0);
-    let card_h = 492.0f32.min(height - 48.0);
+    let card_w = 556.0f32.min(width - 40.0);
+    let card_h = 544.0f32.min(height - 44.0);
     let card_x = ((width - card_w) * 0.5).round();
     let card_y = ((height - card_h) * 0.5).round();
     let card = Rect::new(card_x, card_y, card_w, card_h);
@@ -3593,11 +3671,20 @@ fn draw_settings_modal(
         target: HitTarget::SettingsCard,
     });
 
-    // Header (optically centered at card.y + 23)
+    // Header (optically centered at card.y + 23) with Nerd Font Gear icon
     let header_cy = card.y + 23.0;
+    let gear_box = Rect::new(card.x + 18.0, header_cy - 8.0, 16.0, 16.0);
+    dl.glyph_centered_in(
+        atlas,
+        gear_box,
+        NF_GEAR,
+        FontFace::UiSmall,
+        theme.accent_orange,
+        Some(card),
+    );
     dl.text_vcentered(
         atlas,
-        card.x + 20.0,
+        card.x + 39.0,
         header_cy,
         "Settings",
         FontFace::UiMedium,
@@ -3628,21 +3715,21 @@ fn draw_settings_modal(
         target: HitTarget::SettingsClose,
     });
 
-    // 4-Tab Bar: General | Panes | Notifications | Shortcuts
+    // 4-Tab Bar with Nerd Font Icons: General | Panes | Notifications | Shortcuts
     let left_x = card.x + 20.0;
     let right_edge = card.x + card.w - 20.0;
     let tab_bar_w = right_edge - left_x;
-    let tab_bar = Rect::new(left_x, card.y + 46.0, tab_bar_w, 30.0);
+    let tab_bar = Rect::new(left_x, card.y + 46.0, tab_bar_w, 32.0);
     dl.rounded_rect(tab_bar, 7.0, theme.input_bg, theme.border, 1.0, None);
 
     let tabs = [
-        (SettingsTab::General, "General"),
-        (SettingsTab::Panes, "Panes"),
-        (SettingsTab::Notifications, "Notifications"),
-        (SettingsTab::Shortcuts, "Shortcuts"),
+        (SettingsTab::General, NF_GEAR, "General"),
+        (SettingsTab::Panes, NF_COLUMNS, "Panes"),
+        (SettingsTab::Notifications, NF_BELL, "Notifications"),
+        (SettingsTab::Shortcuts, NF_KEYBOARD, "Shortcuts"),
     ];
     let seg_w = (tab_bar.w - 6.0) / 4.0;
-    for (i, (st, label)) in tabs.iter().enumerate() {
+    for (i, (st, icon_ch, label)) in tabs.iter().enumerate() {
         let r = Rect::new(
             tab_bar.x + 3.0 + i as f32 * seg_w,
             tab_bar.y + 3.0,
@@ -3669,9 +3756,28 @@ fn draw_settings_modal(
                 None,
             );
         }
-        dl.text_centered_in(
+        let gw = atlas.get_or_rasterize(FontFace::UiTiny, *icon_ch).advance;
+        let lw = atlas.measure_text(FontFace::UiSmall, label);
+        let gap = 5.0;
+        let total = gw + gap + lw;
+        let sx = r.x + (r.w - total) * 0.5;
+        let cy = r.y + r.h * 0.5;
+        dl.glyph_centered_in(
             atlas,
-            r,
+            Rect::new(sx, cy - 7.0, gw, 14.0),
+            *icon_ch,
+            FontFace::UiTiny,
+            if active {
+                theme.accent_orange
+            } else {
+                theme.text_dim
+            },
+            Some(r),
+        );
+        dl.text_vcentered(
+            atlas,
+            sx + gw + gap,
+            cy,
             label,
             FontFace::UiSmall,
             if active {
@@ -3687,32 +3793,18 @@ fn draw_settings_modal(
         });
     }
 
-    let mut y = card.y + 96.0;
+    let footer_y = card.y + card.h - 48.0;
+    let body_clip = Rect::new(card.x + 1.0, card.y + 84.0, card.w - 2.0, (footer_y - (card.y + 84.0)).max(1.0));
+    let mut y = card.y + 98.0;
 
     match tab {
         SettingsTab::General => {
-            dl.text_vcentered(
-                atlas,
-                left_x,
-                y,
-                "TERMINAL & TYPOGRAPHY",
-                FontFace::UiTiny,
-                theme.text_muted,
-                Some(card),
-            );
-            y += 18.0;
+            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, NF_TERMINAL, "TERMINAL & TYPOGRAPHY");
+            y += 20.0;
 
-            let font_btn = Rect::new(right_edge - 166.0, y, 166.0, 28.0);
+            let font_btn = Rect::new(right_edge - 172.0, y, 172.0, 28.0);
             let row_cy = font_btn.y + font_btn.h * 0.5;
-            dl.text_vcentered(
-                atlas,
-                left_x,
-                row_cy,
-                "Font Family",
-                FontFace::UiRegular,
-                theme.text_primary,
-                Some(card),
-            );
+            draw_settings_row_label(dl, atlas, theme, body_clip, left_x, row_cy, NF_FONT, "Font Family");
             dl.rounded_rect(
                 font_btn,
                 6.0,
@@ -3744,10 +3836,11 @@ fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
-                card,
+                body_clip,
                 left_x,
                 right_edge,
                 y,
+                NF_TEXT_HEIGHT,
                 "Font Size",
                 &format!("{:.1} pt", config.font_size),
                 HitTarget::SettingsFontDec,
@@ -3761,10 +3854,11 @@ fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
-                card,
+                body_clip,
                 left_x,
                 right_edge,
                 y,
+                NF_SIDEBAR_W,
                 "Sidebar Width",
                 &format!("{:.0} px", config.sidebar_width),
                 HitTarget::SettingsSidebarDec,
@@ -3774,18 +3868,10 @@ fn draw_settings_modal(
             y += 38.0;
 
             // Terminal Input Mode: Classic direct PTY vs pinned bottom Command Bar
-            let im_w = 192.0;
+            let im_w = 196.0;
             let im_seg = Rect::new(right_edge - im_w, y, im_w, 28.0);
             let im_cy = im_seg.y + im_seg.h * 0.5;
-            dl.text_vcentered(
-                atlas,
-                left_x,
-                im_cy,
-                "Input Mode",
-                FontFace::UiRegular,
-                theme.text_primary,
-                Some(card),
-            );
+            draw_settings_row_label(dl, atlas, theme, body_clip, left_x, im_cy, NF_TERMINAL, "Input Mode");
             dl.rounded_rect(im_seg, 6.0, theme.input_bg, theme.border, 1.0, None);
             let classic_r = Rect::new(im_seg.x + 2.0, im_seg.y + 2.0, im_w * 0.5 - 3.0, 24.0);
             let warp_r = Rect::new(
@@ -3834,29 +3920,13 @@ fn draw_settings_modal(
             }
             y += 48.0;
 
-            dl.text_vcentered(
-                atlas,
-                left_x,
-                y,
-                "AGENT QUOTA RINGS",
-                FontFace::UiTiny,
-                theme.text_muted,
-                Some(card),
-            );
-            y += 18.0;
+            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, NF_RING, "AGENT QUOTA RINGS");
+            y += 20.0;
 
-            let seg_w = 172.0;
+            let seg_w = 176.0;
             let seg = Rect::new(right_edge - seg_w, y, seg_w, 28.0);
             let seg_cy = seg.y + seg.h * 0.5;
-            dl.text_vcentered(
-                atlas,
-                left_x,
-                seg_cy,
-                "Ring Fill Mode",
-                FontFace::UiRegular,
-                theme.text_primary,
-                Some(card),
-            );
+            draw_settings_row_label(dl, atlas, theme, body_clip, left_x, seg_cy, NF_SLIDERS, "Ring Fill Mode");
             dl.rounded_rect(seg, 6.0, theme.input_bg, theme.border, 1.0, None);
             let rem_r = Rect::new(seg.x + 2.0, seg.y + 2.0, seg_w * 0.5 - 3.0, 24.0);
             let used_r = Rect::new(seg.x + seg_w * 0.5 + 1.0, seg.y + 2.0, seg_w * 0.5 - 3.0, 24.0);
@@ -3900,26 +3970,19 @@ fn draw_settings_modal(
             }
         }
         SettingsTab::Panes => {
-            dl.text_vcentered(
-                atlas,
-                left_x,
-                y,
-                "SPLIT PANES",
-                FontFace::UiTiny,
-                theme.text_muted,
-                Some(card),
-            );
-            y += 18.0;
+            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, NF_COLUMNS, "SPLIT PANES");
+            y += 20.0;
 
             draw_stepper_row(
                 dl,
                 hits,
                 theme,
                 atlas,
-                card,
+                body_clip,
                 left_x,
                 right_edge,
                 y,
+                NF_SLIDERS,
                 "Unfocused Pane Dimming",
                 &format!("{:.0}%", config.unfocused_split_dim * 100.0),
                 HitTarget::SettingsDimDec,
@@ -3933,10 +3996,11 @@ fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
-                card,
+                body_clip,
                 left_x,
                 right_edge,
                 y,
+                NF_MOUSE,
                 "Focus Follows Mouse Hover",
                 config.focus_follows_mouse,
                 HitTarget::SettingsToggleFocusMouse,
@@ -3949,10 +4013,11 @@ fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
-                card,
+                body_clip,
                 left_x,
                 right_edge,
                 y,
+                NF_COPY,
                 "Copy Selection to Clipboard",
                 config.copy_on_select,
                 HitTarget::SettingsToggleCopySelect,
@@ -3965,10 +4030,11 @@ fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
-                card,
+                body_clip,
                 left_x,
                 right_edge,
                 y,
+                NF_BORDER,
                 "Active Split Accent Indicator",
                 config.active_pane_border,
                 HitTarget::SettingsToggleActiveBorder,
@@ -3981,10 +4047,11 @@ fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
-                card,
+                body_clip,
                 left_x,
                 right_edge,
                 y,
+                NF_COLUMNS,
                 "Pane Inner Padding",
                 &format!("{:.0} px", config.pane_padding),
                 HitTarget::SettingsPaddingDec,
@@ -4000,18 +4067,19 @@ fn draw_settings_modal(
                 "Tip: Drag split dividers to resize, or double-click a divider to equalize.",
                 FontFace::UiTiny,
                 theme.text_muted,
-                Some(card),
+                Some(body_clip),
             );
         }
         SettingsTab::Notifications => {
-            dl.text_vcentered(
+            draw_settings_section_header(
+                dl,
                 atlas,
+                theme,
+                body_clip,
                 left_x,
                 y,
-                "NATIVE MACOS NOTIFICATIONS & SOUNDS",
-                FontFace::UiTiny,
-                theme.text_muted,
-                Some(card),
+                NF_BELL,
+                "NOTIFICATIONS, VOLUME & REPEAT",
             );
             y += 18.0;
 
@@ -4020,60 +4088,73 @@ fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
-                card,
+                body_clip,
                 left_x,
                 right_edge,
                 y,
+                NF_BELL,
                 "Interactive macOS Banners",
                 config.notifications_enabled,
                 HitTarget::SettingsToggleNotify,
                 mouse_pos,
             );
-            y += 38.0;
+            y += 34.0;
 
             draw_toggle_row(
                 dl,
                 hits,
                 theme,
                 atlas,
-                card,
+                body_clip,
                 left_x,
                 right_edge,
                 y,
-                "Per-Agent Custom Sounds",
+                NF_MUSIC,
+                "Notification Sounds",
                 config.sound_enabled,
                 HitTarget::SettingsToggleSound,
                 mouse_pos,
             );
-            y += 38.0;
+            y += 34.0;
 
             draw_stepper_row(
                 dl,
                 hits,
                 theme,
                 atlas,
-                card,
+                body_clip,
                 left_x,
                 right_edge,
                 y,
+                NF_VOLUME,
                 "Sound Volume",
                 &format!("{:.0}%", config.sound_volume * 100.0),
                 HitTarget::SettingsVolDec,
                 HitTarget::SettingsVolInc,
                 mouse_pos,
             );
-            y += 42.0;
+            y += 34.0;
 
-            let row_cy = y + 14.0;
-            dl.text_vcentered(
+            draw_stepper_row(
+                dl,
+                hits,
+                theme,
                 atlas,
+                body_clip,
                 left_x,
-                row_cy,
-                "Notify On",
-                FontFace::UiRegular,
-                theme.text_primary,
-                Some(card),
+                right_edge,
+                y,
+                NF_REPEAT,
+                "Sound Repeatability",
+                &format!("{}x", config.sound_repeat),
+                HitTarget::SettingsRepeatDec,
+                HitTarget::SettingsRepeatInc,
+                mouse_pos,
             );
+            y += 36.0;
+
+            let row_cy = y + 13.0;
+            draw_settings_row_label(dl, atlas, theme, body_clip, left_x, row_cy, NF_BOLT, "Notify On");
             let mut px = right_edge - 252.0;
             for (label, enabled, target) in [
                 ("Done", config.notify_on_complete, HitTarget::SettingsToggleComplete),
@@ -4081,7 +4162,7 @@ fn draw_settings_modal(
                 ("Error/Limit", config.notify_on_failed, HitTarget::SettingsToggleFailed),
             ] {
                 let pw = 80.0;
-                let pr = Rect::new(px, y, pw, 28.0);
+                let pr = Rect::new(px, y, pw, 26.0);
                 dl.rounded_rect(
                     pr,
                     6.0,
@@ -4113,53 +4194,327 @@ fn draw_settings_modal(
                 hits.push(HitRegion { rect: pr, target });
                 px += pw + 6.0;
             }
+            y += 40.0;
+
+            draw_settings_section_header(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                y,
+                NF_MUSIC,
+                "PER-AGENT SOUND TYPE (CLICK TO CYCLE · ▶ PREVIEW)",
+            );
+            y += 16.0;
+
+            let agents = [
+                AgentKind::Agy,
+                AgentKind::Claude,
+                AgentKind::Codex,
+                AgentKind::OpenCode,
+                AgentKind::Gemini,
+                AgentKind::Shell,
+            ];
+            let col_gap = 10.0f32;
+            let col_w = ((right_edge - left_x) - col_gap) * 0.5;
+            let card_row_h = 34.0f32;
+            for (idx, agent) in agents.iter().enumerate() {
+                let col = idx % 2;
+                let row = idx / 2;
+                let rx = left_x + col as f32 * (col_w + col_gap);
+                let ry = y + row as f32 * (card_row_h + 7.0);
+                let item_r = Rect::new(rx, ry, col_w, card_row_h);
+                if item_r.y + item_r.h > footer_y - 4.0 {
+                    continue;
+                }
+                dl.rounded_rect(
+                    item_r,
+                    7.0,
+                    Rgba::from_hex(0x181822),
+                    theme.border,
+                    1.0,
+                    Some(body_clip),
+                );
+                let ic_cy = item_r.y + item_r.h * 0.5;
+                dl.agent_icon(
+                    icons,
+                    item_r.x + 15.0,
+                    ic_cy,
+                    14.5,
+                    *agent,
+                    1.0,
+                    Some(item_r),
+                );
+                let short_name = match agent {
+                    AgentKind::Agy => "Antigravity",
+                    AgentKind::Claude => "Claude",
+                    AgentKind::Codex => "Codex",
+                    AgentKind::OpenCode => "OpenCode",
+                    AgentKind::Gemini => "Gemini",
+                    AgentKind::Shell => "Shell",
+                };
+                dl.text_vcentered(
+                    atlas,
+                    item_r.x + 28.0,
+                    ic_cy,
+                    short_name,
+                    FontFace::UiSmall,
+                    theme.text_primary,
+                    Some(item_r),
+                );
+
+                // Preview ▶ button
+                let play_r = Rect::new(item_r.x + item_r.w - 28.0, item_r.y + 5.0, 23.0, 24.0);
+                let play_hover = play_r.contains(mx, my);
+                dl.rounded_rect(
+                    play_r,
+                    5.0,
+                    if play_hover {
+                        theme.accent_orange.with_alpha(0.24)
+                    } else {
+                        theme.pill_bg
+                    },
+                    if play_hover {
+                        theme.accent_orange.with_alpha(0.70)
+                    } else {
+                        theme.border
+                    },
+                    1.0,
+                    Some(item_r),
+                );
+                dl.glyph_centered_in(
+                    atlas,
+                    play_r,
+                    NF_PLAY,
+                    FontFace::UiTiny,
+                    if play_hover {
+                        theme.accent_orange
+                    } else {
+                        theme.text_secondary
+                    },
+                    Some(play_r),
+                );
+                hits.push(HitRegion {
+                    rect: play_r,
+                    target: HitTarget::SettingsPreviewAgentSound(*agent),
+                });
+
+                // Sound preset cycle pill
+                let preset = config.sound_for_agent(agent.id());
+                let preset_label = if preset.eq_ignore_ascii_case("default") {
+                    "Default"
+                } else if preset.eq_ignore_ascii_case("none") {
+                    "Muted"
+                } else {
+                    preset.strip_prefix("ReT-").unwrap_or(preset)
+                };
+                let pill_w = 88.0f32;
+                let pill_r = Rect::new(play_r.x - pill_w - 5.0, item_r.y + 5.0, pill_w, 24.0);
+                let pill_hover = pill_r.contains(mx, my);
+                let is_custom = !preset.eq_ignore_ascii_case("default");
+                dl.rounded_rect(
+                    pill_r,
+                    5.0,
+                    if pill_hover {
+                        theme.pill_active_bg
+                    } else if is_custom {
+                        theme.accent_orange.with_alpha(0.14)
+                    } else {
+                        theme.pill_bg
+                    },
+                    if is_custom {
+                        theme.accent_orange.with_alpha(0.55)
+                    } else {
+                        theme.border
+                    },
+                    1.0,
+                    Some(item_r),
+                );
+                dl.text_centered_in(
+                    atlas,
+                    pill_r,
+                    preset_label,
+                    FontFace::UiTiny,
+                    if is_custom || pill_hover {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    },
+                    Some(pill_r),
+                );
+                hits.push(HitRegion {
+                    rect: pill_r,
+                    target: HitTarget::SettingsCycleAgentSound(*agent),
+                });
+            }
         }
         SettingsTab::Shortcuts => {
-            let shortcuts = [
-                ("New Tab / Close Pane / Tab", "⌘T  /  ⌘W  /  ⇧⌘W"),
-                ("Split Right / Split Down", "⌘D  /  ⇧⌘D"),
-                ("Focus Split Direction", "⌘⌥ ← ↑ ↓ →"),
-                ("Cycle Split / Zoom / Equal", "⌘[ ⌘]  /  ⇧⌘↩  /  ⇧⌘="),
-                ("Prev / Next Tab / Jump 1-9", "⇧⌘[  /  ⇧⌘]  /  ⌘1..9"),
-                ("New Project / Prev / Next", "⌘N  /  ⌃⌘↑  /  ⌃⌘↓"),
-                ("Prev / Next AI Chat / 1-9", "⌘⌥K  /  ⌘⌥J  /  ⌘⌥1..9"),
-                ("Jump to Waiting AI Agent", "⇧⌘A"),
-                ("Sidebar / Search", "⌘B  /  ⌘F"),
-                ("Clear Terminal", "⌘K  /  ⌘L"),
-                ("Fullscreen / Reload Config", "⌘↩  /  ⇧⌘,"),
-                ("Settings (Edit ~/.config/ret/config)", "⌘,"),
+            draw_settings_section_header(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                y,
+                NF_KEYBOARD,
+                "CLICK ANY SHORTCUT TO REBIND (SCROLL FOR MORE)",
+            );
+
+            // Reset Defaults button
+            let reset_r = Rect::new(right_edge - 112.0, y - 10.0, 112.0, 22.0);
+            let reset_hover = reset_r.contains(mx, my);
+            dl.rounded_rect(
+                reset_r,
+                5.5,
+                if reset_hover {
+                    theme.pill_active_bg
+                } else {
+                    theme.pill_bg
+                },
+                theme.border,
+                1.0,
+                Some(body_clip),
+            );
+            let rgw = atlas.get_or_rasterize(FontFace::UiTiny, NF_RESET).advance;
+            let rlw = atlas.measure_text(FontFace::UiTiny, "Reset Defaults");
+            let rsx = reset_r.x + (reset_r.w - (rgw + 4.0 + rlw)) * 0.5;
+            let rcy = reset_r.y + reset_r.h * 0.5;
+            dl.glyph_centered_in(
+                atlas,
+                Rect::new(rsx, rcy - 6.0, rgw, 12.0),
+                NF_RESET,
+                FontFace::UiTiny,
+                if reset_hover {
+                    theme.accent_orange
+                } else {
+                    theme.text_dim
+                },
+                Some(reset_r),
+            );
+            dl.text_vcentered(
+                atlas,
+                rsx + rgw + 4.0,
+                rcy,
+                "Reset Defaults",
+                FontFace::UiTiny,
+                if reset_hover {
+                    theme.text_primary
+                } else {
+                    theme.text_secondary
+                },
+                Some(reset_r),
+            );
+            hits.push(HitRegion {
+                rect: reset_r,
+                target: HitTarget::SettingsResetShortcuts,
+            });
+
+            let list_top = y + 18.0;
+            let list_clip = Rect::new(
+                left_x - 2.0,
+                list_top,
+                (right_edge - left_x) + 4.0,
+                (footer_y - list_top - 6.0).max(1.0),
+            );
+
+            let editable_shortcuts: [(char, &str, &str); 18] = [
+                (NF_TERMINAL, "New Tab", "new_tab"),
+                (NF_COLUMNS, "Close Active Pane", "close_pane"),
+                (NF_COLUMNS, "Close Tab", "close_tab"),
+                (NF_COLUMNS, "Split Right (Vertical)", "split_vertical"),
+                (NF_COLUMNS, "Split Down (Horizontal)", "split_horizontal"),
+                (NF_BORDER, "Toggle Pane Zoom", "toggle_zoom"),
+                (NF_SLIDERS, "Equalize Split Sizes", "equalize_splits"),
+                (NF_COLUMNS, "Cycle Split Next", "cycle_pane_next"),
+                (NF_COLUMNS, "Cycle Split Previous", "cycle_pane_prev"),
+                (NF_TERMINAL, "Previous Tab", "prev_tab"),
+                (NF_TERMINAL, "Next Tab", "next_tab"),
+                (NF_SIDEBAR_W, "Toggle Left Sidebar", "toggle_sidebar"),
+                (NF_BOLT, "Jump to Waiting AI Agent", "jump_waiting_agent"),
+                (NF_TERMINAL, "New Project / Space", "new_project"),
+                (NF_SLIDERS, "Focus Sidebar Search", "focus_search"),
+                (NF_TERMINAL, "Clear Terminal", "clear_terminal"),
+                (NF_GEAR, "Open Settings", "open_settings"),
+                (NF_RESET, "Reload Config", "reload_config"),
             ];
-            for (desc, keys) in shortcuts {
-                dl.text_vcentered(
-                    atlas,
-                    left_x,
-                    y,
-                    desc,
-                    FontFace::UiSmall,
-                    theme.text_secondary,
-                    Some(card),
-                );
-                let kw = atlas.measure_text(FontFace::UiTiny, keys);
-                dl.text_vcentered(
-                    atlas,
-                    right_edge - kw,
-                    y,
-                    keys,
-                    FontFace::UiTiny,
-                    theme.text_primary,
-                    Some(card),
-                );
-                y += 23.0;
+
+            let row_h = 28.0f32;
+            let row_gap = 4.0f32;
+            let total_h = editable_shortcuts.len() as f32 * (row_h + row_gap);
+            let max_scroll = (total_h - list_clip.h).max(0.0);
+            let scroll = settings_scroll.clamp(0.0, max_scroll);
+            let mut sy = list_top - scroll;
+
+            for (icon_ch, desc, action) in editable_shortcuts {
+                let row_r = Rect::new(left_x, sy, right_edge - left_x, row_h);
+                if row_r.y + row_r.h >= list_clip.y && row_r.y <= list_clip.y + list_clip.h {
+                    let is_capturing = capturing_shortcut == Some(action);
+                    let row_cy = row_r.y + row_r.h * 0.5;
+                    draw_settings_row_label(dl, atlas, theme, list_clip, left_x, row_cy, icon_ch, desc);
+
+                    let current_display = if is_capturing {
+                        "Press keys… (Esc)".to_string()
+                    } else {
+                        config
+                            .trigger_for_action(action)
+                            .map(|t| crate::input::format_trigger_display(&t))
+                            .unwrap_or_else(|| "Unbound".to_string())
+                    };
+                    let kw = atlas.measure_text(FontFace::UiTiny, &current_display);
+                    let pill_w = (kw + 20.0).clamp(58.0, 146.0);
+                    let pill_r = Rect::new(right_edge - pill_w, row_r.y + 2.0, pill_w, row_h - 4.0);
+                    let pill_hover = pill_r.contains(mx, my) && list_clip.contains(mx, my);
+
+                    dl.rounded_rect(
+                        pill_r,
+                        5.5,
+                        if is_capturing {
+                            theme.accent_orange.with_alpha(0.24)
+                        } else if pill_hover {
+                            theme.pill_active_bg
+                        } else {
+                            theme.pill_bg
+                        },
+                        if is_capturing {
+                            theme.accent_orange
+                        } else if pill_hover {
+                            theme.accent_orange.with_alpha(0.60)
+                        } else {
+                            theme.border
+                        },
+                        1.0,
+                        Some(list_clip),
+                    );
+                    dl.text_centered_in(
+                        atlas,
+                        pill_r,
+                        &current_display,
+                        FontFace::UiTiny,
+                        if is_capturing {
+                            theme.accent_orange
+                        } else {
+                            theme.text_primary
+                        },
+                        Some(pill_r),
+                    );
+                    if list_clip.contains(pill_r.x + 2.0, pill_r.y + pill_r.h * 0.5) {
+                        hits.push(HitRegion {
+                            rect: pill_r,
+                            target: HitTarget::SettingsStartRebind(action.to_string()),
+                        });
+                    }
+                }
+                sy += row_h + row_gap;
             }
         }
     }
 
     // Footer bar (optically centered!)
-    let footer_y = card.y + card.h - 48.0;
     let footer_cy = footer_y + 24.0;
     dl.rect(Rect::new(card.x, footer_y, card.w, 1.0), theme.border, None);
 
-    let test_btn = Rect::new(left_x, footer_cy - 14.0, 146.0, 28.0);
+    let test_btn = Rect::new(left_x, footer_cy - 14.0, 152.0, 28.0);
     dl.rounded_rect(
         test_btn,
         6.5,
@@ -4172,9 +4527,21 @@ fn draw_settings_modal(
         1.0,
         None,
     );
-    dl.text_centered_in(
+    let bgw = atlas.get_or_rasterize(FontFace::UiTiny, NF_BELL).advance;
+    let blw = atlas.measure_text(FontFace::UiSmall, "Test Notification");
+    let bsx = test_btn.x + (test_btn.w - (bgw + 5.0 + blw)) * 0.5;
+    dl.glyph_centered_in(
         atlas,
-        test_btn,
+        Rect::new(bsx, footer_cy - 6.0, bgw, 12.0),
+        NF_BELL,
+        FontFace::UiTiny,
+        theme.accent_orange,
+        Some(test_btn),
+    );
+    dl.text_vcentered(
+        atlas,
+        bsx + bgw + 5.0,
+        footer_cy,
         "Test Notification",
         FontFace::UiSmall,
         theme.text_primary,
@@ -4187,7 +4554,7 @@ fn draw_settings_modal(
 
     dl.text_vcentered(
         atlas,
-        left_x + 158.0,
+        left_x + 164.0,
         footer_cy,
         "~/.config/ret/config  (⇧⌘, reload)",
         FontFace::UiTiny,
@@ -4222,16 +4589,77 @@ fn draw_settings_modal(
     });
 }
 
+fn draw_settings_section_header(
+    dl: &mut DrawList,
+    atlas: &mut GlyphAtlas,
+    theme: &Theme,
+    clip: Rect,
+    x: f32,
+    y: f32,
+    icon: char,
+    title: &str,
+) {
+    let gw = atlas.get_or_rasterize(FontFace::UiTiny, icon).advance;
+    dl.glyph_centered_in(
+        atlas,
+        Rect::new(x, y - 6.0, gw, 12.0),
+        icon,
+        FontFace::UiTiny,
+        theme.accent_orange.with_alpha(0.85),
+        Some(clip),
+    );
+    dl.text_vcentered(
+        atlas,
+        x + gw + 6.0,
+        y,
+        title,
+        FontFace::UiTiny,
+        theme.text_muted,
+        Some(clip),
+    );
+}
+
+fn draw_settings_row_label(
+    dl: &mut DrawList,
+    atlas: &mut GlyphAtlas,
+    theme: &Theme,
+    clip: Rect,
+    x: f32,
+    cy: f32,
+    icon: char,
+    label: &str,
+) {
+    let icon_box = Rect::new(x, cy - 7.0, 15.0, 14.0);
+    dl.glyph_centered_in(
+        atlas,
+        icon_box,
+        icon,
+        FontFace::UiTiny,
+        theme.text_dim,
+        Some(clip),
+    );
+    dl.text_vcentered(
+        atlas,
+        x + 21.0,
+        cy,
+        label,
+        FontFace::UiRegular,
+        theme.text_primary,
+        Some(clip),
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_stepper_row(
     dl: &mut DrawList,
     hits: &mut Vec<HitRegion>,
     theme: &Theme,
     atlas: &mut GlyphAtlas,
-    card: Rect,
+    clip: Rect,
     left_x: f32,
     right_edge: f32,
     y: f32,
+    icon: char,
     label: &str,
     value: &str,
     dec_target: HitTarget,
@@ -4241,15 +4669,7 @@ fn draw_stepper_row(
     let (mx, my) = mouse_pos;
     let row_h = 28.0;
     let row_cy = y + row_h * 0.5;
-    dl.text_vcentered(
-        atlas,
-        left_x,
-        row_cy,
-        label,
-        FontFace::UiRegular,
-        theme.text_primary,
-        Some(card),
-    );
+    draw_settings_row_label(dl, atlas, theme, clip, left_x, row_cy, icon, label);
     let dec = Rect::new(right_edge - 122.0, y, 28.0, row_h);
     let val_r = Rect::new(right_edge - 92.0, y, 62.0, row_h);
     let inc = Rect::new(right_edge - 28.0, y, 28.0, row_h);
@@ -4286,10 +4706,11 @@ fn draw_toggle_row(
     hits: &mut Vec<HitRegion>,
     theme: &Theme,
     atlas: &mut GlyphAtlas,
-    card: Rect,
+    clip: Rect,
     left_x: f32,
     right_edge: f32,
     y: f32,
+    icon: char,
     label: &str,
     enabled: bool,
     target: HitTarget,
@@ -4297,15 +4718,7 @@ fn draw_toggle_row(
 ) {
     let (mx, my) = mouse_pos;
     let row_cy = y + 14.0;
-    dl.text_vcentered(
-        atlas,
-        left_x,
-        row_cy,
-        label,
-        FontFace::UiRegular,
-        theme.text_primary,
-        Some(card),
-    );
+    draw_settings_row_label(dl, atlas, theme, clip, left_x, row_cy, icon, label);
     let pill = Rect::new(right_edge - 44.0, row_cy - 11.0, 44.0, 22.0);
     let bg = if enabled {
         theme.accent_orange

@@ -454,6 +454,166 @@ pub fn compute_cpu_percent(prev_cpu_ns: u64, cur_cpu_ns: u64, elapsed_secs: f64)
     (pct as f32).clamp(0.0, 1600.0)
 }
 
+#[cfg(target_os = "macos")]
+mod macos_thermal {
+    use std::ffi::{c_char, c_int, c_void};
+    use std::ptr;
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const K_CF_NUMBER_SINT32_TYPE: isize = 3;
+    const K_IOHID_EVENT_TYPE_TEMPERATURE: i64 = 15;
+    const K_IOHID_EVENT_FIELD_TEMPERATURE_LEVEL: u32 = (15u32) << 16;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFTypeDictionaryKeyCallBacks: c_void;
+        static kCFTypeDictionaryValueCallBacks: c_void;
+        fn CFStringCreateWithCString(
+            alloc: *const c_void,
+            c_str: *const c_char,
+            encoding: u32,
+        ) -> *const c_void;
+        fn CFNumberCreate(
+            allocator: *const c_void,
+            the_type: isize,
+            value_ptr: *const c_void,
+        ) -> *const c_void;
+        fn CFDictionaryCreate(
+            allocator: *const c_void,
+            keys: *const *const c_void,
+            values: *const *const c_void,
+            num_values: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> *const c_void;
+        fn CFArrayGetCount(the_array: *const c_void) -> isize;
+        fn CFArrayGetValueAtIndex(the_array: *const c_void, idx: isize) -> *const c_void;
+        fn CFRelease(cf: *const c_void);
+    }
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOHIDEventSystemClientCreate(allocator: *const c_void) -> *mut c_void;
+        fn IOHIDEventSystemClientSetMatching(client: *mut c_void, matching: *const c_void);
+        fn IOHIDEventSystemClientCopyServices(client: *mut c_void) -> *const c_void;
+        fn IOHIDServiceClientCopyEvent(
+            service: *const c_void,
+            event_type: i64,
+            options: u32,
+            timestamp: i64,
+        ) -> *const c_void;
+        fn IOHIDEventGetFloatValue(event: *const c_void, field: u32) -> f64;
+    }
+
+    /// Reads the average Apple Silicon / macOS HID thermal sensor temperature in Celsius without root.
+    pub fn sample_temp_c() -> Option<f32> {
+        unsafe {
+            let k1 = CFStringCreateWithCString(
+                ptr::null(),
+                c"PrimaryUsagePage".as_ptr(),
+                K_CF_STRING_ENCODING_UTF8,
+            );
+            let k2 = CFStringCreateWithCString(
+                ptr::null(),
+                c"PrimaryUsage".as_ptr(),
+                K_CF_STRING_ENCODING_UTF8,
+            );
+            let page_val: c_int = 0xFF00;
+            let usage_val: c_int = 5;
+            let v1 = CFNumberCreate(
+                ptr::null(),
+                K_CF_NUMBER_SINT32_TYPE,
+                (&page_val as *const c_int).cast(),
+            );
+            let v2 = CFNumberCreate(
+                ptr::null(),
+                K_CF_NUMBER_SINT32_TYPE,
+                (&usage_val as *const c_int).cast(),
+            );
+            if k1.is_null() || k2.is_null() || v1.is_null() || v2.is_null() {
+                for cf in [k1, k2, v1, v2] {
+                    if !cf.is_null() {
+                        CFRelease(cf);
+                    }
+                }
+                return None;
+            }
+            let keys = [k1, k2];
+            let vals = [v1, v2];
+            let matching = CFDictionaryCreate(
+                ptr::null(),
+                keys.as_ptr(),
+                vals.as_ptr(),
+                2,
+                &kCFTypeDictionaryKeyCallBacks,
+                &kCFTypeDictionaryValueCallBacks,
+            );
+            for cf in [k1, k2, v1, v2] {
+                CFRelease(cf);
+            }
+            if matching.is_null() {
+                return None;
+            }
+
+            let client = IOHIDEventSystemClientCreate(ptr::null());
+            if client.is_null() {
+                CFRelease(matching);
+                return None;
+            }
+            IOHIDEventSystemClientSetMatching(client, matching);
+            CFRelease(matching);
+
+            let services = IOHIDEventSystemClientCopyServices(client);
+            let mut sum = 0.0f64;
+            let mut count = 0u32;
+            if !services.is_null() {
+                let n = CFArrayGetCount(services);
+                for i in 0..n {
+                    let svc = CFArrayGetValueAtIndex(services, i);
+                    if svc.is_null() {
+                        continue;
+                    }
+                    let ev = IOHIDServiceClientCopyEvent(
+                        svc,
+                        K_IOHID_EVENT_TYPE_TEMPERATURE,
+                        0,
+                        0,
+                    );
+                    if !ev.is_null() {
+                        let temp =
+                            IOHIDEventGetFloatValue(ev, K_IOHID_EVENT_FIELD_TEMPERATURE_LEVEL);
+                        CFRelease(ev);
+                        if temp > 10.0 && temp < 120.0 {
+                            sum += temp;
+                            count += 1;
+                        }
+                    }
+                }
+                CFRelease(services);
+            }
+            CFRelease(client.cast());
+
+            if count > 0 {
+                Some((sum / count as f64) as f32)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Samples the host SoC / system temperature in degrees Celsius (native IOKit HID thermal sensors on macOS).
+pub fn sample_soc_temperature_c() -> Option<f32> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_thermal::sample_temp_c()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 #[allow(dead_code)]
 fn _keep_cstr(_: Option<&CStr>) {}
 
@@ -468,5 +628,15 @@ mod tests {
         assert!(usage.rss_bytes > 0);
         let pct = compute_cpu_percent(1_000_000_000, 1_500_000_000, 2.0);
         assert!((pct - 25.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn samples_macos_soc_temperature_without_crashing() {
+        if let Some(temp) = sample_soc_temperature_c() {
+            assert!(
+                (10.0..=120.0).contains(&temp),
+                "unexpected SoC temperature reading: {temp}"
+            );
+        }
     }
 }

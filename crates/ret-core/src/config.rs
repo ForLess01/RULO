@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +55,10 @@ pub struct AppConfig {
     pub notifications_enabled: bool,
     pub sound_enabled: bool,
     pub sound_volume: f32,
+    /// Number of times to play a notification sound (1..=5).
+    pub sound_repeat: u8,
+    /// Per-agent custom sound overrides keyed by agent id (e.g. `"agy" => "Glass"`, `"claude" => "ReT-Claude"`).
+    pub agent_sounds: BTreeMap<String, String>,
     pub notify_on_complete: bool,
     pub notify_on_blocked: bool,
     pub notify_on_failed: bool,
@@ -87,6 +92,8 @@ impl Default for AppConfig {
             notifications_enabled: true,
             sound_enabled: true,
             sound_volume: 0.55,
+            sound_repeat: 1,
+            agent_sounds: BTreeMap::new(),
             notify_on_complete: true,
             notify_on_blocked: true,
             notify_on_failed: true,
@@ -312,6 +319,20 @@ impl AppConfig {
                         cfg.sound_volume = v;
                     }
                 }
+                "sound-repeat" => {
+                    if let Ok(v) = val.parse::<u8>() {
+                        cfg.sound_repeat = v;
+                    }
+                }
+                "agent-sound" => {
+                    if let Some((agent_key, sound_name)) = val.split_once('=') {
+                        let ak = agent_key.trim().to_ascii_lowercase();
+                        let sn = sound_name.trim().trim_matches('"').trim_matches('\'');
+                        if !ak.is_empty() && !sn.is_empty() && !sn.eq_ignore_ascii_case("default") {
+                            cfg.agent_sounds.insert(ak, sn.to_string());
+                        }
+                    }
+                }
                 "notify-on-complete" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.notify_on_complete = b;
@@ -398,6 +419,10 @@ impl AppConfig {
         ));
         out.push_str(&format!("sound-enabled = {}\n", self.sound_enabled));
         out.push_str(&format!("sound-volume = {:.2}\n", self.sound_volume));
+        out.push_str(&format!("sound-repeat = {}\n", self.sound_repeat));
+        for (agent_id, sound_name) in &self.agent_sounds {
+            out.push_str(&format!("agent-sound = {agent_id}={sound_name}\n"));
+        }
         out.push_str(&format!(
             "notify-on-complete = {}\n",
             self.notify_on_complete
@@ -441,8 +466,70 @@ impl AppConfig {
         self.font_size = self.font_size.clamp(10.0, 22.0);
         self.sidebar_width = self.sidebar_width.clamp(190.0, 440.0);
         self.sound_volume = self.sound_volume.clamp(0.0, 1.0);
+        self.sound_repeat = self.sound_repeat.clamp(1, 5);
         self.unfocused_split_dim = self.unfocused_split_dim.clamp(0.0, 0.55);
         self.pane_padding = self.pane_padding.clamp(6.0, 24.0);
+    }
+
+    /// Returns the configured sound preset for an agent id (`"default"` if not overridden).
+    pub fn sound_for_agent(&self, agent_id: &str) -> &str {
+        self.agent_sounds
+            .get(agent_id)
+            .map(String::as_str)
+            .unwrap_or("default")
+    }
+
+    /// Sets or clears (`"default"`) a per-agent sound override.
+    pub fn set_sound_for_agent(&mut self, agent_id: &str, sound: &str) {
+        if sound.is_empty() || sound.eq_ignore_ascii_case("default") {
+            self.agent_sounds.remove(agent_id);
+        } else {
+            self.agent_sounds
+                .insert(agent_id.to_ascii_lowercase(), sound.to_string());
+        }
+    }
+
+    /// Returns the first configured trigger string bound to `action`, if any.
+    pub fn trigger_for_action(&self, action: &str) -> Option<String> {
+        let mut found = None;
+        for line in &self.keybinds {
+            if let Some((trig, act)) = line.split_once('=') {
+                if act.trim().eq_ignore_ascii_case(action) {
+                    found = Some(trig.trim().to_string());
+                }
+            }
+        }
+        found
+    }
+
+    /// Rebinds `action` to `new_trigger`, removing any stale binding for `new_trigger` or `action`.
+    pub fn rebind_action(&mut self, action: &str, new_trigger: &str) {
+        let new_trig_norm = new_trigger.trim().to_ascii_lowercase();
+        let action_norm = action.trim().to_ascii_lowercase();
+        let mut replaced = false;
+        let mut next = Vec::with_capacity(self.keybinds.len() + 1);
+        for line in &self.keybinds {
+            if let Some((trig, act)) = line.split_once('=') {
+                let t = trig.trim().to_ascii_lowercase();
+                let a = act.trim().to_ascii_lowercase();
+                if a == action_norm {
+                    if !replaced {
+                        next.push(format!("{new_trig_norm}={action_norm}"));
+                        replaced = true;
+                    }
+                    continue;
+                }
+                if t == new_trig_norm {
+                    // Evict conflicting binding on the exact same trigger.
+                    continue;
+                }
+            }
+            next.push(line.clone());
+        }
+        if !replaced {
+            next.push(format!("{new_trig_norm}={action_norm}"));
+        }
+        self.keybinds = next;
     }
 
     pub fn cycle_font_family(&mut self) {
@@ -495,23 +582,38 @@ background = "#121217"
 copy-on-select = "clipboard"
 quota-ring-mode = used
 input-mode = warp
+sound-repeat = 3
+agent-sound = agy=Glass
+agent-sound = claude=Hero
 keybind = super+d=split_vertical
 keybind = super+l=clear_terminal
 keybind = super+alt+digit_2=select_agent:2
 "##;
-        let cfg = AppConfig::parse_ghostty_config(sample);
+        let mut cfg = AppConfig::parse_ghostty_config(sample);
         assert_eq!(cfg.font_family, "Menlo");
         assert_eq!(cfg.font_size, 15.0);
         assert_eq!(cfg.background, "#121217");
         assert!(cfg.copy_on_select);
         assert_eq!(cfg.quota_ring_mode, QuotaRingMode::Used);
         assert_eq!(cfg.input_mode, TerminalInputMode::Warp);
+        assert_eq!(cfg.sound_repeat, 3);
+        assert_eq!(cfg.sound_for_agent("agy"), "Glass");
+        assert_eq!(cfg.sound_for_agent("claude"), "Hero");
+        assert_eq!(cfg.sound_for_agent("codex"), "default");
         assert_eq!(cfg.keybinds.len(), 3);
+
+        cfg.rebind_action("split_vertical", "super+shift+v");
+        assert_eq!(
+            cfg.trigger_for_action("split_vertical").as_deref(),
+            Some("super+shift+v")
+        );
 
         let serialized = cfg.to_ghostty_config();
         let reparsed = AppConfig::parse_ghostty_config(&serialized);
         assert_eq!(reparsed.font_family, "Menlo");
         assert_eq!(reparsed.input_mode, TerminalInputMode::Warp);
+        assert_eq!(reparsed.sound_repeat, 3);
+        assert_eq!(reparsed.sound_for_agent("agy"), "Glass");
         assert_eq!(reparsed.keybinds, cfg.keybinds);
     }
 }

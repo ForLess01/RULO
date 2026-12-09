@@ -8,7 +8,9 @@ mod renderer;
 mod ui;
 mod warp_prompt;
 
-use crate::input::{encode_key_for_pty, AppShortcut, KeybindTable};
+use crate::input::{
+    encode_key_for_pty, format_trigger_for_config, AppShortcut, KeybindTable,
+};
 use crate::menu::{MenuAction, NativeMenuBar};
 use crate::path_preview::{
     copy_to_clipboard, detect_url_at, extract_selection_from_snapshot, open_target,
@@ -35,7 +37,8 @@ use ret_core::{
     TerminalInputMode, Theme, WorkspaceView, IPC_PROTOCOL_VERSION,
 };
 use ret_notify::{
-    open_macos_notification_settings, play_sound_async, NotifyCallbackEvent, RetNotifier,
+    open_macos_notification_settings, play_sound_configured, NotifyCallbackEvent, RetNotifier,
+    AVAILABLE_SOUND_PRESETS,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -104,6 +107,8 @@ struct RetApp {
     window_occluded: bool,
     settings_open: bool,
     settings_tab: SettingsTab,
+    capturing_shortcut: Option<String>,
+    settings_scroll: f32,
     hit_regions: Vec<HitRegion>,
     sidebar_list_rect: Option<Rect>,
     action_row_rects: Option<(Rect, Rect)>,
@@ -186,6 +191,8 @@ impl RetApp {
             window_occluded: false,
             settings_open: false,
             settings_tab: SettingsTab::General,
+            capturing_shortcut: None,
+            settings_scroll: 0.0,
             hit_regions: Vec::new(),
             sidebar_list_rect: None,
             action_row_rects: None,
@@ -227,6 +234,7 @@ impl RetApp {
                 gui_cpu_percent: 0.0,
                 gpu_percent: 0.0,
                 gpu_vram_bytes: 0,
+                temp_celsius: ret_core::sample_soc_temperature_c(),
             },
             last_gui_cpu_ns: initial_usage.cpu_time_ns,
             last_metrics_sample: Instant::now() - Duration::from_secs(1),
@@ -750,19 +758,24 @@ impl RetApp {
             }
             DaemonMessage::Notify(event) => {
                 if self.should_notify(event.transition) {
+                    let custom_sound = self.config.sound_for_agent(event.agent.id()).to_string();
                     if event.sound_only {
                         if self.config.sound_enabled {
-                            play_sound_async(
+                            play_sound_configured(
                                 event.agent,
                                 event.transition,
                                 self.config.sound_volume,
+                                self.config.sound_repeat,
+                                Some(&custom_sound),
                             );
                         }
                     } else {
-                        self.notifier.deliver(
+                        self.notifier.deliver_with_sound_opts(
                             &event,
                             self.config.sound_enabled,
                             self.config.sound_volume,
+                            self.config.sound_repeat,
+                            Some(&custom_sound),
                         );
                     }
                 }
@@ -908,8 +921,14 @@ impl RetApp {
             duration_secs: None,
             sound_only: false,
         };
-        self.notifier
-            .deliver(&event, self.config.sound_enabled, self.config.sound_volume);
+        let custom_sound = self.config.sound_for_agent(event.agent.id()).to_string();
+        self.notifier.deliver_with_sound_opts(
+            &event,
+            self.config.sound_enabled,
+            self.config.sound_volume,
+            self.config.sound_repeat,
+            Some(&custom_sound),
+        );
     }
 
     fn handle_menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
@@ -1229,10 +1248,15 @@ impl RetApp {
         match target {
             HitTarget::SettingsBackdrop | HitTarget::SettingsClose => {
                 self.settings_open = false;
+                self.capturing_shortcut = None;
             }
-            HitTarget::SettingsCard => {}
+            HitTarget::SettingsCard => {
+                self.capturing_shortcut = None;
+            }
             HitTarget::SettingsTabSelect(t) => {
                 self.settings_tab = t;
+                self.capturing_shortcut = None;
+                self.settings_scroll = 0.0;
             }
             HitTarget::SettingsCycleFont => {
                 self.config.cycle_font_family();
@@ -1332,6 +1356,63 @@ impl RetApp {
             HitTarget::SettingsVolInc => {
                 self.config.sound_volume += 0.1;
                 self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsRepeatDec => {
+                self.config.sound_repeat = self.config.sound_repeat.saturating_sub(1).max(1);
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsRepeatInc => {
+                self.config.sound_repeat = (self.config.sound_repeat + 1).min(5);
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsCycleAgentSound(agent) => {
+                let current = self.config.sound_for_agent(agent.id());
+                let idx = AVAILABLE_SOUND_PRESETS
+                    .iter()
+                    .position(|p| p.eq_ignore_ascii_case(current))
+                    .unwrap_or(0);
+                let next = AVAILABLE_SOUND_PRESETS[(idx + 1) % AVAILABLE_SOUND_PRESETS.len()];
+                self.config.set_sound_for_agent(agent.id(), next);
+                self.apply_config_and_save();
+                if self.config.sound_enabled && !next.eq_ignore_ascii_case("none") {
+                    play_sound_configured(
+                        agent,
+                        NotificationTransition::Complete,
+                        self.config.sound_volume,
+                        1,
+                        Some(next),
+                    );
+                }
+                return;
+            }
+            HitTarget::SettingsPreviewAgentSound(agent) => {
+                let preset = self.config.sound_for_agent(agent.id()).to_string();
+                play_sound_configured(
+                    agent,
+                    NotificationTransition::Complete,
+                    self.config.sound_volume.max(0.25),
+                    self.config.sound_repeat,
+                    Some(&preset),
+                );
+                return;
+            }
+            HitTarget::SettingsStartRebind(action) => {
+                if self.capturing_shortcut.as_deref() == Some(action.as_str()) {
+                    self.capturing_shortcut = None;
+                } else {
+                    self.capturing_shortcut = Some(action);
+                }
+                self.request_redraw();
+                return;
+            }
+            HitTarget::SettingsResetShortcuts => {
+                self.capturing_shortcut = None;
+                self.config.keybinds = ret_core::config::default_keybinds();
+                self.apply_config_and_save();
+                self.show_toast("Shortcuts reset to defaults");
                 return;
             }
             HitTarget::SettingsToggleComplete => {
@@ -2229,6 +2310,14 @@ impl ApplicationHandler<AppEvent> for RetApp {
             }
             WindowEvent::MouseWheel { delta, phase, .. } => {
                 if self.settings_open {
+                    if self.settings_tab == SettingsTab::Shortcuts {
+                        let dy = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
+                            MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32),
+                        };
+                        self.settings_scroll = (self.settings_scroll + dy).clamp(0.0, 420.0);
+                        self.request_redraw();
+                    }
                     return;
                 }
                 if matches!(
@@ -2343,6 +2432,26 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     }
                     return;
                 }
+                // Interactive shortcut capture in Settings -> Shortcuts takes top priority!
+                if self.settings_open {
+                    if let Some(action) = self.capturing_shortcut.clone() {
+                        if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+                            self.capturing_shortcut = None;
+                            self.request_redraw();
+                            return;
+                        }
+                        if let Some(trigger) = format_trigger_for_config(&event, self.modifiers) {
+                            self.config.rebind_action(&action, &trigger);
+                            self.capturing_shortcut = None;
+                            self.apply_config_and_save();
+                            self.show_toast(&format!(
+                                "Shortcut updated: {}",
+                                crate::input::format_trigger_display(&trigger)
+                            ));
+                        }
+                        return;
+                    }
+                }
                 if let Some(shortcut) = self.keybinds.match_event(&event, self.modifiers) {
                     self.handle_shortcut(shortcut, event_loop);
                     return;
@@ -2351,6 +2460,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 if self.settings_open {
                     if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
                         self.settings_open = false;
+                        self.capturing_shortcut = None;
                         self.request_redraw();
                     }
                     return;
@@ -2515,6 +2625,8 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     self.window_focused,
                     self.settings_open,
                     self.settings_tab,
+                    self.capturing_shortcut.as_deref(),
+                    self.settings_scroll,
                     sel_ref,
                     preview_ref,
                     hovered_url_ref,
@@ -2717,12 +2829,15 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     .map(|r| r.sample_gpu_metrics(elapsed))
                     .unwrap_or((0.0, 0));
 
+                let temp_c = ret_core::sample_soc_temperature_c();
+
                 let prev = self.app_metrics;
                 self.app_metrics = AppResourceMetrics {
                     gui_rss_bytes: usage.rss_bytes,
                     gui_cpu_percent: gui_cpu,
                     gpu_percent: gpu_pct,
                     gpu_vram_bytes: gpu_vram,
+                    temp_celsius: temp_c,
                 };
                 self.last_gui_cpu_ns = usage.cpu_time_ns;
                 self.last_metrics_sample = now;
@@ -2731,7 +2846,9 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     != (usage.rss_bytes / (1024 * 1024))
                     || (prev.gui_cpu_percent.round() as u32) != (gui_cpu.round() as u32)
                     || (prev.gpu_percent.round() as u32) != (gpu_pct.round() as u32)
-                    || (prev.gpu_vram_bytes / (1024 * 1024)) != (gpu_vram / (1024 * 1024));
+                    || (prev.gpu_vram_bytes / (1024 * 1024)) != (gpu_vram / (1024 * 1024))
+                    || prev.temp_celsius.map(|t| t.round() as i32)
+                        != temp_c.map(|t| t.round() as i32);
                 if changed {
                     need_redraw = true;
                 }
@@ -2831,7 +2948,14 @@ fn main() {
             Arc::new(|ev| {
                 let cfg = AppConfig::load();
                 if cfg.notifications_enabled && cfg.sound_enabled {
-                    play_sound_async(ev.agent, ev.transition, cfg.sound_volume);
+                    let custom = cfg.sound_for_agent(ev.agent.id()).to_string();
+                    play_sound_configured(
+                        ev.agent,
+                        ev.transition,
+                        cfg.sound_volume,
+                        cfg.sound_repeat,
+                        Some(&custom),
+                    );
                 }
             });
         if let Err(err) = ret_core::daemon::run_default_daemon(Some(detached_notify)) {

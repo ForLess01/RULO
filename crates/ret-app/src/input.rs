@@ -209,6 +209,90 @@ fn event_to_trigger_key(event: &KeyEvent) -> Option<TriggerKey> {
     }
 }
 
+/// Formats a live `winit` key press + modifiers into a canonical Ghostty-compatible trigger string
+/// (e.g. `"super+shift+k"`, `"super+alt+left"`). Requires at least one primary modifier (`Cmd`/`Ctrl`/`Alt`).
+pub fn format_trigger_for_config(event: &KeyEvent, mods: ModifiersState) -> Option<String> {
+    if !mods.super_key() && !mods.control_key() && !mods.alt_key() {
+        return None;
+    }
+    let key_token: String = match &event.logical_key {
+        Key::Named(NamedKey::Enter) => "enter".to_string(),
+        Key::Named(NamedKey::ArrowLeft) => "left".to_string(),
+        Key::Named(NamedKey::ArrowRight) => "right".to_string(),
+        Key::Named(NamedKey::ArrowUp) => "up".to_string(),
+        Key::Named(NamedKey::ArrowDown) => "down".to_string(),
+        Key::Named(NamedKey::Tab) => "tab".to_string(),
+        Key::Named(NamedKey::Backspace) => "backspace".to_string(),
+        Key::Named(NamedKey::Escape) => return None,
+        Key::Character(s) => {
+            let ch = s.chars().next()?.to_ascii_lowercase();
+            match ch {
+                '[' => "left_bracket".to_string(),
+                ']' => "right_bracket".to_string(),
+                ',' => "comma".to_string(),
+                '.' => "period".to_string(),
+                '=' | '+' => "equal".to_string(),
+                '-' | '_' => "minus".to_string(),
+                '\\' => "backslash".to_string(),
+                '`' => "grave_accent".to_string(),
+                '/' => "slash".to_string(),
+                '0'..='9' => format!("digit_{ch}"),
+                'a'..='z' => ch.to_string(),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+
+    let mut parts: Vec<String> = Vec::with_capacity(5);
+    if mods.control_key() {
+        parts.push("ctrl".to_string());
+    }
+    if mods.alt_key() {
+        parts.push("alt".to_string());
+    }
+    if mods.shift_key() {
+        parts.push("shift".to_string());
+    }
+    if mods.super_key() {
+        parts.push("super".to_string());
+    }
+    parts.push(key_token);
+    Some(parts.join("+"))
+}
+
+/// Formats a Ghostty trigger string (e.g. `"super+shift+enter"`) into compact macOS keycap glyphs (`"⇧⌘↩"`).
+pub fn format_trigger_display(trigger: &str) -> String {
+    let Some(t) = parse_trigger(trigger) else {
+        return trigger.to_string();
+    };
+    let mut out = String::new();
+    if t.ctrl {
+        out.push('⌃');
+    }
+    if t.alt {
+        out.push('⌥');
+    }
+    if t.shift {
+        out.push('⇧');
+    }
+    if t.super_key {
+        out.push('⌘');
+    }
+    match t.key {
+        TriggerKey::Enter => out.push('↩'),
+        TriggerKey::ArrowLeft => out.push('←'),
+        TriggerKey::ArrowRight => out.push('→'),
+        TriggerKey::ArrowUp => out.push('↑'),
+        TriggerKey::ArrowDown => out.push('↓'),
+        TriggerKey::Tab => out.push('⇥'),
+        TriggerKey::Escape => out.push('⎋'),
+        TriggerKey::Backspace => out.push('⌫'),
+        TriggerKey::Char(c) => out.push(c.to_ascii_uppercase()),
+    }
+    out
+}
+
 fn parse_trigger(spec: &str) -> Option<KeyTrigger> {
     let mut super_key = false;
     let mut ctrl = false;

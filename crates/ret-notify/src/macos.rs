@@ -1,4 +1,4 @@
-use crate::sound::play_sound_async;
+use crate::sound::play_sound_configured;
 use crate::NotifyCallbackEvent;
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -271,8 +271,25 @@ impl RetNotifier {
     }
 
     pub fn deliver(&self, event: &AgentNotificationEvent, play_sound: bool, sound_volume: f32) {
+        self.deliver_with_sound_opts(event, play_sound, sound_volume, 1, None);
+    }
+
+    pub fn deliver_with_sound_opts(
+        &self,
+        event: &AgentNotificationEvent,
+        play_sound: bool,
+        sound_volume: f32,
+        sound_repeat: u8,
+        custom_sound: Option<&str>,
+    ) {
         if play_sound {
-            play_sound_async(event.agent, event.transition, sound_volume);
+            play_sound_configured(
+                event.agent,
+                event.transition,
+                sound_volume,
+                sound_repeat,
+                custom_sound,
+            );
         }
 
         if matches!(

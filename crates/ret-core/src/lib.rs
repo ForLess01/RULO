@@ -18,7 +18,7 @@ pub use ipc::{
 };
 pub use process::{
     compute_cpu_percent, inspect_pty_process, sample_pid_usage, sample_pty_tree_usage,
-    LiveProcessInfo, ResourceUsage,
+    sample_soc_temperature_c, LiveProcessInfo, ResourceUsage,
 };
 pub use terminal::{CellFlags, RenderCell, TerminalPane, TerminalRenderSnapshot};
 pub use theme::{Rgba, Theme};

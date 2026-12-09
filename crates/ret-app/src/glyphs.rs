@@ -613,6 +613,20 @@ mod tests {
             ("nf-oct-cpu", '\u{f4bc}'),
             ("nf-fa-memory", '\u{efc5}'),
             ("nf-md-expansion_card", '\u{f08ae}'),
+            ("nf-fa-thermometer_half", '\u{f2c9}'),
+            ("nf-fa-cog", '\u{f013}'),
+            ("nf-fa-columns", '\u{f0db}'),
+            ("nf-fa-bell", '\u{f0f3}'),
+            ("nf-fa-keyboard", '\u{f11c}'),
+            ("nf-fa-volume_up", '\u{f028}'),
+            ("nf-fa-repeat", '\u{f01e}'),
+            ("nf-fa-music", '\u{f001}'),
+            ("nf-fa-play", '\u{f04b}'),
+            ("nf-fa-undo", '\u{f0e2}'),
+            ("nf-fa-sliders", '\u{f1de}'),
+            ("nf-fa-mouse_pointer", '\u{f245}'),
+            ("nf-fa-copy", '\u{f0c5}'),
+            ("nf-fa-window_maximize", '\u{f2d0}'),
         ] {
             let g = atlas.get_or_rasterize(FontFace::UiTiny, ch);
             assert!(
