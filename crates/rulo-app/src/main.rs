@@ -32,17 +32,17 @@ use crate::ui::{
     UiChromeState, WarpDockLayout,
 };
 use crate::warp_prompt::{WarpKeyAction, WarpPromptStore};
-use ret_agents::{
+use rulo_agents::{
     ActionMode, AgentKind, AgentNotificationEvent, AgentStatus, NotificationAction,
     NotificationTransition, PromptPlan, PromptPlanKind,
 };
-use ret_core::{
+use rulo_core::{
     parse_hex_color, AppConfig, ClientRequest, DaemonClient, DaemonMessage, QuotaRingMode, Rect,
     Rgba, SessionFilter, SplitDirection, TermModifiers, TermMouseAction, TermMouseButton,
     TerminalInputMode, Theme, WorkspaceView, IPC_PROTOCOL_VERSION,
 };
-use ret_notify::{
-    open_macos_notification_settings, play_sound_configured, NotifyCallbackEvent, RetNotifier,
+use rulo_notify::{
+    open_macos_notification_settings, play_sound_configured, NotifyCallbackEvent, RuloNotifier,
     AVAILABLE_SOUND_PRESETS,
 };
 use std::collections::{HashMap, HashSet};
@@ -93,7 +93,7 @@ struct ActivePathPreview {
     left_at: Option<Instant>,
 }
 
-struct RetApp {
+struct RuloApp {
     proxy: EventLoopProxy<AppEvent>,
     window: Option<Arc<Window>>,
     renderer: Option<Renderer>,
@@ -104,7 +104,7 @@ struct RetApp {
     chrome: UiChromeState,
     config: AppConfig,
     keybinds: KeybindTable,
-    notifier: RetNotifier,
+    notifier: RuloNotifier,
     theme: Theme,
     modifiers: ModifiersState,
     mouse_pos: (f32, f32),
@@ -155,7 +155,7 @@ struct RetApp {
     last_metrics_sample: Instant,
 }
 
-impl RetApp {
+impl RuloApp {
     fn new(proxy: EventLoopProxy<AppEvent>) -> Self {
         let daemon_proxy = proxy.clone();
         let client = DaemonClient::connect_or_spawn(
@@ -167,7 +167,7 @@ impl RetApp {
         .expect("failed to attach to RULO persistent daemon");
 
         let notify_proxy = proxy.clone();
-        let notifier = RetNotifier::init(Arc::new(move |ev| {
+        let notifier = RuloNotifier::init(Arc::new(move |ev| {
             let _ = notify_proxy.send_event(AppEvent::NotifyCallback(ev));
         }));
 
@@ -175,7 +175,7 @@ impl RetApp {
         let keybinds = KeybindTable::from_config(&config.keybinds);
         let chrome = UiChromeState::new(config.sidebar_width);
         let theme = theme_from_config(&config);
-        let initial_usage = ret_core::sample_pid_usage(std::process::id() as i32);
+        let initial_usage = rulo_core::sample_pid_usage(std::process::id() as i32);
 
         Self {
             proxy,
@@ -239,7 +239,7 @@ impl RetApp {
                 gui_cpu_percent: 0.0,
                 gpu_percent: 0.0,
                 gpu_vram_bytes: 0,
-                temp_celsius: ret_core::sample_soc_temperature_c(),
+                temp_celsius: rulo_core::sample_soc_temperature_c(),
             },
             last_gui_cpu_ns: initial_usage.cpu_time_ns,
             last_metrics_sample: Instant::now() - Duration::from_secs(1),
@@ -885,7 +885,7 @@ impl RetApp {
         self.notifier.refresh_authorization_status();
         if self.notifier.is_permission_denied() {
             open_macos_notification_settings();
-            self.show_toast("Enable ReT in System Settings → Notifications");
+            self.show_toast("Enable RULO in System Settings → Notifications");
         }
         let pane_id = self
             .view
@@ -903,13 +903,13 @@ impl RetApp {
                 };
                 (a, s.project.clone())
             })
-            .unwrap_or((AgentKind::Claude, "ReT".to_string()));
+            .unwrap_or((AgentKind::Claude, "RULO".to_string()));
 
         let event = AgentNotificationEvent {
             pane_id,
             agent,
             transition: NotificationTransition::Test,
-            title: format!("{} · {} · ReT Nativo", agent.display_name(), project),
+            title: format!("{} · {} · RULO Nativo", agent.display_name(), project),
             subtitle: "🧪 Notificación interactiva nativa activa".to_string(),
             body: "Click para enfocar la sesión, o usá los botones / Responder directo al PTY."
                 .to_string(),
@@ -1427,7 +1427,7 @@ impl RetApp {
             }
             HitTarget::SettingsResetShortcuts => {
                 self.capturing_shortcut = None;
-                self.config.keybinds = ret_core::config::default_keybinds();
+                self.config.keybinds = rulo_core::config::default_keybinds();
                 self.apply_config_and_save();
                 self.show_toast("Shortcuts reset to defaults");
                 return;
@@ -1880,13 +1880,13 @@ impl RetApp {
     }
 }
 
-impl ApplicationHandler<AppEvent> for RetApp {
+impl ApplicationHandler<AppEvent> for RuloApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("ReT")
+            .with_title("RULO")
             .with_inner_size(LogicalSize::new(1360.0, 840.0))
             .with_min_inner_size(LogicalSize::new(720.0, 480.0));
 
@@ -2838,9 +2838,9 @@ impl ApplicationHandler<AppEvent> for RetApp {
                 let elapsed = now
                     .saturating_duration_since(self.last_metrics_sample)
                     .as_secs_f64();
-                let usage = ret_core::sample_pid_usage(std::process::id() as i32);
+                let usage = rulo_core::sample_pid_usage(std::process::id() as i32);
                 let gui_cpu = if self.last_gui_cpu_ns > 0 {
-                    ret_core::compute_cpu_percent(self.last_gui_cpu_ns, usage.cpu_time_ns, elapsed)
+                    rulo_core::compute_cpu_percent(self.last_gui_cpu_ns, usage.cpu_time_ns, elapsed)
                 } else {
                     0.0
                 };
@@ -2850,7 +2850,7 @@ impl ApplicationHandler<AppEvent> for RetApp {
                     .map(|r| r.sample_gpu_metrics(elapsed))
                     .unwrap_or((0.0, 0));
 
-                let temp_c = ret_core::sample_soc_temperature_c();
+                let temp_c = rulo_core::sample_soc_temperature_c();
 
                 let prev = self.app_metrics;
                 self.app_metrics = AppResourceMetrics {
@@ -2945,7 +2945,7 @@ fn initial_working_dir() -> PathBuf {
             return cwd;
         }
     }
-    let home = ret_core::home_dir();
+    let home = rulo_core::home_dir();
     let dev = home.join("Developer");
     if dev.is_dir() {
         return dev;
@@ -2977,7 +2977,7 @@ fn main() {
                     );
                 }
             });
-        if let Err(err) = ret_core::daemon::run_default_daemon(Some(detached_notify)) {
+        if let Err(err) = rulo_core::daemon::run_default_daemon(Some(detached_notify)) {
             tracing::error!("RULO daemon exited with error: {}", err);
             std::process::exit(1);
         }
@@ -2990,6 +2990,6 @@ fn main() {
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let proxy = event_loop.create_proxy();
-    let mut app = RetApp::new(proxy);
+    let mut app = RuloApp::new(proxy);
     event_loop.run_app(&mut app).expect("event loop error");
 }

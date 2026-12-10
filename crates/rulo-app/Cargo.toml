@@ -1,5 +1,5 @@
 [package]
-name = "ret-app"
+name = "rulo-app"
 version.workspace = true
 edition.workspace = true
 
@@ -13,9 +13,9 @@ wgpu-backend = ["dep:wgpu", "dep:pollster"]
 swash-glyphs = ["dep:fontdb", "dep:swash"]
 
 [dependencies]
-ret-core = { path = "../ret-core" }
-ret-agents = { path = "../ret-agents" }
-ret-notify = { path = "../ret-notify" }
+rulo-core = { path = "../rulo-core" }
+rulo-agents = { path = "../rulo-agents" }
+rulo-notify = { path = "../rulo-notify" }
 alacritty_terminal.workspace = true
 arboard.workspace = true
 bytemuck.workspace = true

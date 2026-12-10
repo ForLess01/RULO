@@ -1,5 +1,5 @@
 use parking_lot::Mutex;
-use ret_agents::{AgentKind, NotificationTransition};
+use rulo_agents::{AgentKind, NotificationTransition};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -134,16 +134,11 @@ fn system_sounds_dir() -> Option<PathBuf> {
 }
 
 fn find_sound_by_name(name: &str) -> Option<PathBuf> {
-    let trimmed = name
+    let clean = name
         .trim()
         .trim_end_matches(".aiff")
         .trim_end_matches(".wav")
         .trim_end_matches(".ogg");
-    // Pre-rebrand preset names (`ReT-Claude`) resolve to the RULO assets.
-    let migrated = trimmed
-        .strip_prefix("ReT-")
-        .map(|rest| format!("RULO-{rest}"));
-    let clean = migrated.as_deref().unwrap_or(trimmed);
     if clean.is_empty() || clean.eq_ignore_ascii_case("none") {
         return None;
     }
@@ -193,16 +188,14 @@ pub fn resolve_sound_path_with_override(
         NotificationTransition::RateLimited => {
             vec![
                 "RULO-Limit".to_string(),
-                "ReT-Limit".to_string(),
                 "Herdr-Limit".to_string(),
             ]
         }
         NotificationTransition::Failed => Vec::new(),
         _ => match agent.sound_stem() {
             Some(stem) => {
-                let ret = stem.replace("RULO-", "ReT-");
                 let legacy = stem.replace("RULO-", "Herdr-");
-                vec![stem.to_string(), ret, legacy]
+                vec![stem.to_string(), legacy]
             }
             None => Vec::new(),
         },

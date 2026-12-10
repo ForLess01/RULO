@@ -1,6 +1,6 @@
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{Options, Tree};
-use ret_agents::AgentKind;
+use rulo_agents::AgentKind;
 use std::collections::HashMap;
 
 pub const ICON_ATLAS_SIZE: usize = 512;

@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/ret-core",
-    "crates/ret-agents",
-    "crates/ret-notify",
-    "crates/ret-app",
+    "crates/rulo-core",
+    "crates/rulo-agents",
+    "crates/rulo-notify",
+    "crates/rulo-app",
 ]
 
 [workspace.package]

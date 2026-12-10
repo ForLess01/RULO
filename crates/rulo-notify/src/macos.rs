@@ -18,7 +18,7 @@ use objc2_user_notifications::{
     UNUserNotificationCenterDelegate,
 };
 use parking_lot::Mutex;
-use ret_agents::{AgentKind, AgentNotificationEvent, NotificationTransition, PromptPlan};
+use rulo_agents::{AgentKind, AgentNotificationEvent, NotificationTransition, PromptPlan};
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::path::PathBuf;
@@ -69,13 +69,13 @@ pub fn open_macos_notification_settings() -> bool {
 
 define_class!(
     #[unsafe(super(NSObject))]
-    #[name = "RetNotificationDelegate"]
+    #[name = "RuloNotificationDelegate"]
     #[ivars = ()]
-    struct RetNotificationDelegate;
+    struct RuloNotificationDelegate;
 
-    unsafe impl NSObjectProtocol for RetNotificationDelegate {}
+    unsafe impl NSObjectProtocol for RuloNotificationDelegate {}
 
-    unsafe impl UNUserNotificationCenterDelegate for RetNotificationDelegate {
+    unsafe impl UNUserNotificationCenterDelegate for RuloNotificationDelegate {
         #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
         fn will_present_notification(
             &self,
@@ -103,7 +103,7 @@ define_class!(
     }
 );
 
-impl RetNotificationDelegate {
+impl RuloNotificationDelegate {
     fn new() -> Retained<Self> {
         let this = Self::alloc().set_ivars(());
         unsafe { msg_send![super(this), init] }
@@ -181,13 +181,13 @@ fn handle_notification_response(response: &UNNotificationResponse) {
     }
 }
 
-pub struct RetNotifier {
+pub struct RuloNotifier {
     bundled: bool,
-    _delegate: Option<Retained<RetNotificationDelegate>>,
+    _delegate: Option<Retained<RuloNotificationDelegate>>,
     categories: Mutex<Vec<Retained<UNNotificationCategory>>>,
 }
 
-impl RetNotifier {
+impl RuloNotifier {
     pub fn init(callback: Arc<dyn Fn(NotifyCallbackEvent) + Send + Sync>) -> Self {
         *shared_state().callback.lock() = Some(callback);
 
@@ -204,7 +204,7 @@ impl RetNotifier {
         }
 
         let center = UNUserNotificationCenter::currentNotificationCenter();
-        let delegate = RetNotificationDelegate::new();
+        let delegate = RuloNotificationDelegate::new();
         let proto = ProtocolObject::from_ref(&*delegate);
         center.setDelegate(Some(proto));
 

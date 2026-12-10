@@ -6,10 +6,10 @@ PROFILE="${1:-release}"
 
 echo "Building RULO (${PROFILE})..."
 if [[ "${PROFILE}" == "release" ]]; then
-    cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" --release -p ret-app
+    cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" --release -p rulo-app
     BIN_PATH="${ROOT_DIR}/target/release/rulo"
 else
-    cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" -p ret-app
+    cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" -p rulo-app
     BIN_PATH="${ROOT_DIR}/target/debug/rulo"
 fi
 
@@ -34,7 +34,7 @@ fi
 
 # Rasterize high-res 256x256 dark-badge PNG avatars for native macOS Communication Notifications
 if command -v rsvg-convert >/dev/null 2>&1; then
-    ICON_SRC="${ROOT_DIR}/crates/ret-app/assets/icons"
+    ICON_SRC="${ROOT_DIR}/crates/rulo-app/assets/icons"
     ICON_DST="${APP_DIR}/Contents/Resources/AgentIcons"
     for pair in "claude:claude" "codex:codex" "agy:antigravity" "opencode:opencode" "gemini:gemini" "shell:shell"; do
         agent_id="${pair%%:*}"

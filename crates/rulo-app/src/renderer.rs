@@ -24,8 +24,8 @@ use objc2_metal::{
 };
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
-use ret_agents::AgentKind;
-use ret_core::{Rect, Rgba};
+use rulo_agents::AgentKind;
+use rulo_core::{Rect, Rgba};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use std::ptr::NonNull;
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]

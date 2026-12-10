@@ -50,7 +50,7 @@ jobs:
 
       - name: Verify wgpu + swash backend on macOS
         if: runner.os == 'macOS'
-        run: cargo test -p ret-app --features "wgpu-backend,swash-glyphs"
+        run: cargo test -p rulo-app --features "wgpu-backend,swash-glyphs"
 
       - name: Build release binary
-        run: cargo build --release -p ret-app
+        run: cargo build --release -p rulo-app

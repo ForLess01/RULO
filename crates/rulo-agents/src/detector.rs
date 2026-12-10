@@ -207,7 +207,7 @@ fn is_banner_or_chrome_line(cleaned: &str) -> bool {
     {
         return true;
     }
-    // Skip bare workspace path banner lines (`~/Developer`, `~/Developer/ret`)
+    // Skip bare workspace path banner lines (`~/Developer`, `~/Developer/rulo`)
     if (cleaned.starts_with("~/") || cleaned.starts_with('/')) && !cleaned.contains(' ') {
         return true;
     }
@@ -905,7 +905,7 @@ mod tests {
 
     #[test]
     fn detects_terminal_failure_and_ignores_resolved_prose() {
-        assert!(detect_terminal_failure("error: could not compile `ret-app`\ncargo error"));
+        assert!(detect_terminal_failure("error: could not compile `rulo-app`\ncargo error"));
         assert!(!detect_terminal_failure("All tests passed with 0 errors."));
     }
 
@@ -980,7 +980,7 @@ Do you want to run `cargo test`?
             extract_live_status_line(
                 AgentKind::Agy,
                 AgentStatus::Working,
-                "● Explored 1 file (crates/ret-app/src/main.rs)\nesc to cancel"
+                "● Explored 1 file (crates/rulo-app/src/main.rs)\nesc to cancel"
             ),
             "Reading main.rs"
         );
@@ -996,7 +996,7 @@ Do you want to run `cargo test`?
             extract_live_status_line(
                 AgentKind::OpenCode,
                 AgentStatus::Working,
-                "● Editing crates/ret-app/src/ui.rs"
+                "● Editing crates/rulo-app/src/ui.rs"
             ),
             "Editing ui.rs"
         );

@@ -1,4 +1,4 @@
-use ret_core::CompactPaneSnapshot;
+use rulo_core::CompactPaneSnapshot;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -225,9 +225,9 @@ impl PathPreviewCache {
             let decoded = percent_decode_spaces(rest);
             try_paths.push(PathBuf::from(decoded));
         } else if let Some(rest) = path_part.strip_prefix("~/") {
-            try_paths.push(ret_core::home_dir().join(rest));
+            try_paths.push(rulo_core::home_dir().join(rest));
         } else if path_part == "~" {
-            try_paths.push(ret_core::home_dir());
+            try_paths.push(rulo_core::home_dir());
         } else if path_part.starts_with('/') || Path::new(&path_part).is_absolute() {
             try_paths.push(PathBuf::from(&path_part));
         } else {
@@ -240,7 +240,7 @@ impl PathPreviewCache {
             {
                 try_paths.push(cwd.join(stripped));
             }
-            // Sometimes agent chats include the repo folder name (e.g. `ReT/crates/...`)
+            // Sometimes agent chats include the repo folder name (e.g. `RULO/crates/...`)
             if let Some(parent) = cwd.parent() {
                 try_paths.push(parent.join(&path_part));
             }
@@ -1008,7 +1008,7 @@ fn percent_decode_spaces(s: &str) -> String {
 
 fn shorten_home_path(path: &Path) -> String {
     let s = path.display().to_string();
-    let home = ret_core::home_dir().display().to_string();
+    let home = rulo_core::home_dir().display().to_string();
     if !home.is_empty() {
         if let Some(rest) = s.strip_prefix(&home) {
             return format!("~{rest}");
@@ -1030,7 +1030,7 @@ fn format_bytes(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ret_core::CompactCell;
+    use rulo_core::CompactCell;
 
     fn make_snap(lines: &[&str], cols: usize) -> CompactPaneSnapshot {
         let rows = lines.len();
@@ -1055,14 +1055,14 @@ mod tests {
 
     #[test]
     fn extracts_selection_and_word_bounds_from_snapshot() {
-        let snap = make_snap(&["hello crates/ret-app/src/ui.rs:42 world", "second line"], 48);
-        let sel = extract_selection_from_snapshot(&snap, (0, 6), (0, 32));
-        assert_eq!(sel, "crates/ret-app/src/ui.rs:42");
+        let snap = make_snap(&["hello crates/rulo-app/src/ui.rs:42 world", "second line"], 48);
+        let sel = extract_selection_from_snapshot(&snap, (0, 6), (0, 34));
+        assert_eq!(sel, "crates/rulo-app/src/ui.rs:42");
 
         let word = select_word_bounds_in_snapshot(&snap, 0, 12).expect("word bounds");
         assert_eq!(
             extract_selection_from_snapshot(&snap, word.0, word.1),
-            "crates/ret-app/src/ui.rs:42"
+            "crates/rulo-app/src/ui.rs:42"
         );
 
         let line = select_line_bounds_in_snapshot(&snap, 1).expect("line bounds");
@@ -1074,7 +1074,7 @@ mod tests {
 
     #[test]
     fn detects_relative_and_line_annotated_paths_in_terminal() {
-        let dir = std::env::temp_dir().join(format!("ret-path-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rulo-path-test-{}", std::process::id()));
         let _ = fs::create_dir_all(dir.join("src"));
         let file = dir.join("src/demo.rs");
         fs::write(&file, "fn one() {}\nfn two() {}\nfn three() {}\n").unwrap();
@@ -1099,8 +1099,8 @@ mod tests {
     #[test]
     fn splits_hash_line_ranges_and_git_diff_prefixes() {
         assert_eq!(
-            split_path_and_line("crates/ret-app/src/main.rs#L120-L140"),
-            ("crates/ret-app/src/main.rs".to_string(), Some(120))
+            split_path_and_line("crates/rulo-app/src/main.rs#L120-L140"),
+            ("crates/rulo-app/src/main.rs".to_string(), Some(120))
         );
         assert_eq!(
             split_path_and_line("/tmp/foo.rs:88:12"),

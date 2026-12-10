@@ -1,10 +1,10 @@
 [package]
-name = "ret-core"
+name = "rulo-core"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-ret-agents = { path = "../ret-agents" }
+rulo-agents = { path = "../rulo-agents" }
 alacritty_terminal.workspace = true
 parking_lot.workspace = true
 portable-pty.workspace = true

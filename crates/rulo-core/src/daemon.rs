@@ -9,7 +9,7 @@ use crate::theme::Theme;
 use crate::transport::{IpcListener, IpcStream};
 use crate::workspace::Workspace;
 use parking_lot::{Condvar, Mutex};
-use ret_agents::{AgentKind, AgentMonitor, AgentNotificationEvent, MonitorEffect, QuotaTracker};
+use rulo_agents::{AgentKind, AgentMonitor, AgentNotificationEvent, MonitorEffect, QuotaTracker};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs;

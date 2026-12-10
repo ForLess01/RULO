@@ -6,10 +6,10 @@ PROFILE="${1:-release}"
 
 echo "Building RULO for Linux (${PROFILE})..."
 if [[ "${PROFILE}" == "release" ]]; then
-    cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" --release -p ret-app
+    cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" --release -p rulo-app
     BIN_PATH="${ROOT_DIR}/target/release/rulo"
 else
-    cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" -p ret-app
+    cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" -p rulo-app
     BIN_PATH="${ROOT_DIR}/target/debug/rulo"
 fi
 

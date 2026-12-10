@@ -4,7 +4,7 @@ pub mod macos;
 pub mod desktop;
 pub mod sound;
 
-use ret_agents::NotificationAction;
+use rulo_agents::NotificationAction;
 
 #[derive(Debug, Clone)]
 pub enum NotifyCallbackEvent {
@@ -25,9 +25,9 @@ pub enum NotifyCallbackEvent {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{open_macos_notification_settings, RetNotifier};
+pub use macos::{open_macos_notification_settings, RuloNotifier};
 #[cfg(not(target_os = "macos"))]
-pub use desktop::{open_macos_notification_settings, RetNotifier};
+pub use desktop::{open_macos_notification_settings, RuloNotifier};
 
 pub use sound::{
     play_sound_async, play_sound_configured, resolve_sound_path, resolve_sound_path_with_override,

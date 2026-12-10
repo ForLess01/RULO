@@ -7,10 +7,10 @@ $RootDir = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 
 Write-Host "Building RULO for Windows 11 ($Profile)..."
 if ($Profile -eq "release") {
-    cargo build --manifest-path "$RootDir\Cargo.toml" --release -p ret-app
+    cargo build --manifest-path "$RootDir\Cargo.toml" --release -p rulo-app
     $BinPath = Join-Path $RootDir "target\release\rulo.exe"
 } else {
-    cargo build --manifest-path "$RootDir\Cargo.toml" -p ret-app
+    cargo build --manifest-path "$RootDir\Cargo.toml" -p rulo-app
     $BinPath = Join-Path $RootDir "target\debug\rulo.exe"
 }
 

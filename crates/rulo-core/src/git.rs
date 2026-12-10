@@ -806,7 +806,7 @@ mod tests {
         ));
         assert!(!is_relevant_repo_path(
             root,
-            Path::new("/repo/target/debug/ret")
+            Path::new("/repo/target/debug/rulo")
         ));
         assert!(!is_relevant_repo_path(
             root,
@@ -821,7 +821,7 @@ mod tests {
     #[test]
     fn updates_git_stats_in_real_time_on_file_edit_and_triggers_wake() {
         let tmp = std::env::temp_dir().join(format!(
-            "ret-git-realtime-test-{}",
+            "rulo-git-realtime-test-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&tmp);
@@ -840,7 +840,7 @@ mod tests {
         };
 
         run_git(&["init", "-b", "main"]);
-        run_git(&["config", "user.email", "test@ret.local"]);
+        run_git(&["config", "user.email", "test@rulo.local"]);
         run_git(&["config", "user.name", "RULO Test"]);
 
         let file = tmp.join("hello.txt");

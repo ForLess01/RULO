@@ -10,7 +10,7 @@ use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 #[cfg(target_os = "macos")]
 use parking_lot::Mutex;
-use ret_agents::AgentKind;
+use rulo_agents::AgentKind;
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
 use std::sync::OnceLock;
@@ -62,13 +62,13 @@ fn dispatch(action: MenuAction) {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "RetMenuTarget"]
+    #[name = "RuloMenuTarget"]
     #[ivars = ()]
-    pub struct RetMenuTarget;
+    pub struct RuloMenuTarget;
 
-    unsafe impl NSObjectProtocol for RetMenuTarget {}
+    unsafe impl NSObjectProtocol for RuloMenuTarget {}
 
-    impl RetMenuTarget {
+    impl RuloMenuTarget {
         #[unsafe(method(openSettings:))]
         fn open_settings(&self, _sender: Option<&AnyObject>) {
             dispatch(MenuAction::OpenSettings);
@@ -211,7 +211,7 @@ define_class!(
     }
 );
 
-impl RetMenuTarget {
+impl RuloMenuTarget {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         let this = mtm.alloc::<Self>().set_ivars(());
         unsafe { msg_send![super(this), init] }
@@ -219,7 +219,7 @@ impl RetMenuTarget {
 }
 
 pub struct NativeMenuBar {
-    _target: Retained<RetMenuTarget>,
+    _target: Retained<RuloMenuTarget>,
 }
 
 impl NativeMenuBar {
@@ -227,7 +227,7 @@ impl NativeMenuBar {
         *menu_callback_slot().lock() = Some(callback);
         let mtm = MainThreadMarker::new()?;
         let app = NSApplication::sharedApplication(mtm);
-        let target = RetMenuTarget::new(mtm);
+        let target = RuloMenuTarget::new(mtm);
 
         let main_menu = NSMenu::new(mtm);
 
@@ -323,7 +323,7 @@ fn attach_submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &str, submenu: &NS
 fn add_item(
     mtm: MainThreadMarker,
     menu: &NSMenu,
-    target: &RetMenuTarget,
+    target: &RuloMenuTarget,
     title: &str,
     action: objc2::runtime::Sel,
     key_eq: &str,

@@ -1066,7 +1066,7 @@ pub fn encode_scroll_report(
 }
 
 /// Detects whether a shell prompt line is launching an interactive AI CLI TUI.
-/// Handles prompt prefixes (`❯`, `➜`, `$`, `%`, `λ`, `>`), chained commands (`z ret && agy`),
+/// Handles prompt prefixes (`❯`, `➜`, `$`, `%`, `λ`, `>`), chained commands (`z rulo && agy`),
 /// and leading `KEY=VAL` env vars, while skipping non-interactive flags like `--version`/`--help`.
 pub fn is_ai_cli_launch_command(line: &str) -> bool {
     let trimmed = line.trim();
@@ -1095,7 +1095,7 @@ pub fn is_ai_cli_launch_command(line: &str) -> bool {
         return false;
     }
 
-    // Inspect the last command in chained pipelines (`z ret && agy`, `cd foo; claude`)
+    // Inspect the last command in chained pipelines (`z rulo && agy`, `cd foo; claude`)
     let last_cmd = after_prompt
         .rsplit("&&")
         .next()
@@ -1354,15 +1354,15 @@ mod tests {
         let bracketed = encode_paste_bytes(raw, true);
         assert_eq!(bracketed, b"\x1b[200~line1\rline2injected\rline3\x1b[201~");
 
-        let plain = encode_paste_bytes("/tmp/ret-clipboard/clip.png", false);
-        assert_eq!(plain, b"/tmp/ret-clipboard/clip.png");
+        let plain = encode_paste_bytes("/tmp/rulo-clipboard/clip.png", false);
+        assert_eq!(plain, b"/tmp/rulo-clipboard/clip.png");
     }
 
     #[test]
     fn detects_ai_cli_launch_commands_for_clean_viewport_push() {
         assert!(is_ai_cli_launch_command("╰─❯ agy"));
         assert!(is_ai_cli_launch_command("❯ claude --resume"));
-        assert!(is_ai_cli_launch_command("user@mac ~/ret % z ret && agy"));
+        assert!(is_ai_cli_launch_command("user@mac ~/rulo % z rulo && agy"));
         assert!(is_ai_cli_launch_command("$ ANTHROPIC_LOG=debug claude"));
         // opencode manages its own native ALT_SCREEN (\x1b[?1049h)
         assert!(!is_ai_cli_launch_command("❯ opencode ."));

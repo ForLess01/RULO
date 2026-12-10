@@ -4,7 +4,7 @@ use crate::sound::play_sound_configured;
 use crate::NotifyCallbackEvent;
 use notify_rust::{Notification, Timeout, Urgency};
 use parking_lot::Mutex;
-use ret_agents::{AgentNotificationEvent, NotificationAction, NotificationTransition};
+use rulo_agents::{AgentNotificationEvent, NotificationAction, NotificationTransition};
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -48,13 +48,13 @@ pub fn open_macos_notification_settings() -> bool {
     }
 }
 
-pub struct RetNotifier {
+pub struct RuloNotifier {
     callback: Arc<dyn Fn(NotifyCallbackEvent) + Send + Sync>,
     active_ids: Arc<Mutex<HashMap<String, u64>>>,
     next_gen: Arc<Mutex<u64>>,
 }
 
-impl RetNotifier {
+impl RuloNotifier {
     pub fn init(callback: Arc<dyn Fn(NotifyCallbackEvent) + Send + Sync>) -> Self {
         Self {
             callback,

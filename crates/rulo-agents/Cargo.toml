@@ -1,5 +1,5 @@
 [package]
-name = "ret-agents"
+name = "rulo-agents"
 version.workspace = true
 edition.workspace = true
 

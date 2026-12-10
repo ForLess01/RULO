@@ -2,7 +2,7 @@ use alacritty_terminal::term::TermMode;
 use crate::terminal::{CellFlags, RenderCell, TerminalRenderSnapshot};
 use crate::theme::Rgba;
 use crate::workspace::{NavDirection, Rect, SessionFilter, SessionGroup, SplitDirection, SplitNode};
-use ret_agents::{AgentKind, AgentNotificationEvent, AgentQuota, AgentStatus};
+use rulo_agents::{AgentKind, AgentNotificationEvent, AgentQuota, AgentStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};

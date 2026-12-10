@@ -102,20 +102,20 @@ RULO/
 ├── scripts/
 │   └── bundle-macos.sh             # Builds & ad-hoc signs dist/RULO.app
 └── crates/
-    ├── ret-core/                   # Terminal grid (alacritty_terminal), PTY (portable-pty),
+    ├── rulo-core/                   # Terminal grid (alacritty_terminal), PTY (portable-pty),
     │                               # workspace/tabs/split tree, Kanagawa Wave theme, config
-    ├── ret-agents/                 # Agent detector, state machine, smart preview extractor,
+    ├── rulo-agents/                 # Agent detector, state machine, smart preview extractor,
     │                               # PromptPlan builder, failure/rate-limit classifiers
-    ├── ret-notify/                 # Native macOS UNUserNotificationCenter bridge (objc2),
+    ├── rulo-notify/                 # Native macOS UNUserNotificationCenter bridge (objc2),
     │                               # interactive action/reply router, native sound player
-    └── ret-app/                    # Native macOS app entry point: winit + AppKit chrome,
+    └── rulo-app/                    # Native macOS app entry point: winit + AppKit chrome,
                                     # CoreText glyph atlas, Metal shader renderer, full UI
 ```
 
 ### Key Dependencies & Principles
 - **Rendering**: `winit` + `objc2` / `objc2-metal` / `objc2-quartz-core` / `objc2-app-kit` + `core-text` / `core-graphics` with custom MSL shaders compiled at startup (zero external shader compiler step required).
 - **Terminal Emulation**: `alacritty_terminal` (full xterm/VT100/256-color/TrueColor/alternate-screen/mouse/scrollback) + `portable-pty` (real POSIX PTY with resize and process inspection).
-- **Zero Unsafe Leak**: FFI / Objective-C calls strictly isolated in platform adapter modules (`ret-notify::macos`, `ret-app::platform`, `ret-app::renderer`).
+- **Zero Unsafe Leak**: FFI / Objective-C calls strictly isolated in platform adapter modules (`rulo-notify::macos`, `rulo-app::platform`, `rulo-app::renderer`).
 - **Config & Keybindings**: Mirrors Ghostty/Herdr workflow ergonomics (`Cmd+T` new session, `Cmd+W` close pane, `Cmd+D` / `Cmd+Shift+D` splits, `Cmd+B` toggle sidebar, `Cmd+1..9` tabs, `Cmd+Alt+Arrows` pane focus, `Cmd+K` clear, `Cmd+F` search agents).
 
 ---
@@ -123,7 +123,7 @@ RULO/
 ## 5. Development Roadmap
 
 - [x] **Phase 0**: Project bootstrap, Git initialization, bundled sounds, architecture specification (`CONTEXT.md`).
-- [x] **Phase 1**: Workspace crates (`ret-core`, `ret-agents`, `ret-notify`, `ret-app`), real PTY + `alacritty_terminal` integration, unit-tested agent state machine & prompt-plan extractor.
+- [x] **Phase 1**: Workspace crates (`rulo-core`, `rulo-agents`, `rulo-notify`, `rulo-app`), real PTY + `alacritty_terminal` integration, unit-tested agent state machine & prompt-plan extractor.
 - [x] **Phase 2**: Native macOS Metal GPU renderer + CoreText Retina glyph atlas + full reference UI (unified titlebar, collapsible repo-grouped sidebar, filter pills, search, tabs, splits, `Jump to bottom` pill).
 - [x] **Phase 3**: Native `UNUserNotificationCenter` interactive notifications (actions, quick-reply, click-to-focus, focus suppression, auto-dismiss, bundled `.aiff` sounds) + `scripts/bundle-macos.sh` producing a signed `dist/RULO.app`.
 - [ ] **Phase 4**: Session persistence, archived sessions restore, mouse drag text selection, custom shell integration (`zsh` prompt/CWD OSC 7 tracking), performance tuning & 120Hz frame pacing.

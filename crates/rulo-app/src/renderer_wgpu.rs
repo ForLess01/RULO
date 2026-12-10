@@ -7,7 +7,7 @@
 use crate::glyphs::{GlyphAtlas, ATLAS_SIZE};
 use crate::icons::{IconAtlas, ICON_ATLAS_SIZE};
 use crate::renderer::{DrawBatchKind, DrawList, GlyphInstance, QuadInstance, ViewportUniform};
-use ret_core::Rgba;
+use rulo_core::Rgba;
 use std::sync::Arc;
 use winit::window::Window;
 

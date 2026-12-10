@@ -1,5 +1,5 @@
 use alacritty_terminal::term::TermMode;
-use ret_core::NavDirection;
+use rulo_core::NavDirection;
 use std::collections::HashMap;
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};

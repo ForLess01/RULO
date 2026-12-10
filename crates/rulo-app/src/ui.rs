@@ -3,9 +3,9 @@ use crate::icons::{IconAtlas, IconId};
 use crate::path_preview::{DetectedPath, FilePreviewData};
 use crate::renderer::DrawList;
 use crate::warp_prompt::{CommandHistory, WarpPromptState, WarpPromptStore};
-use ret_agents::{format_duration, AgentKind, AgentStatus};
+use rulo_agents::{format_duration, AgentKind, AgentStatus};
 use std::collections::HashSet;
-use ret_core::{
+use rulo_core::{
     AppConfig, CompactPaneSnapshot, QuotaRingMode, QuotaView, Rect, Rgba, SessionFilter,
     SessionView, SplitDirection, TerminalInputMode, Theme, WorkspaceView,
 };
@@ -362,8 +362,8 @@ pub fn build_ui_frame(
     };
 
     if metrics_avail_w >= 82.0 {
-        let ret_cpu = app_metrics.gui_cpu_percent + view.daemon_cpu_percent;
-        let ret_rss = app_metrics
+        let rulo_cpu = app_metrics.gui_cpu_percent + view.daemon_cpu_percent;
+        let rulo_rss = app_metrics
             .gui_rss_bytes
             .saturating_add(view.daemon_rss_bytes);
         let gpu_pct = app_metrics.gpu_percent;
@@ -380,8 +380,8 @@ pub fn build_ui_frame(
             .map(|s| s.cpu_percent)
             .sum();
 
-        let cpu_val = format_cpu_compact(ret_cpu);
-        let ram_val = format_mem_compact(ret_rss);
+        let cpu_val = format_cpu_compact(rulo_cpu);
+        let ram_val = format_mem_compact(rulo_rss);
         let gpu_val = format_cpu_compact(gpu_pct);
         let temp_opt = app_metrics.temp_celsius;
         let temp_val = temp_opt
@@ -460,7 +460,7 @@ pub fn build_ui_frame(
         } else {
             theme.text_secondary
         };
-        let cpu_icon_col = if ret_cpu >= 50.0 {
+        let cpu_icon_col = if rulo_cpu >= 50.0 {
             theme.status_waiting
         } else if metrics_hover {
             theme.accent_orange
@@ -522,16 +522,16 @@ pub fn build_ui_frame(
             let l1 = if let Some(t) = temp_opt {
                 format!(
                     "RULO   {NF_CPU} {}   {NF_RAM} {}   {NF_GPU} {}   {NF_TEMP} {:.1}°C",
-                    format_cpu_detail(ret_cpu),
-                    format_mem_detail(ret_rss),
+                    format_cpu_detail(rulo_cpu),
+                    format_mem_detail(rulo_rss),
                     format_cpu_detail(gpu_pct),
                     t,
                 )
             } else {
                 format!(
                     "RULO   {NF_CPU} {}   {NF_RAM} {}   {NF_GPU} {}",
-                    format_cpu_detail(ret_cpu),
-                    format_mem_detail(ret_rss),
+                    format_cpu_detail(rulo_cpu),
+                    format_mem_detail(rulo_rss),
                     format_cpu_detail(gpu_pct),
                 )
             };
@@ -2785,7 +2785,7 @@ pub fn build_ui_frame(
                 let snap_rows = compact.rows;
                 let snap_cols = compact.cols;
                 if snap_rows > 0 && snap_cols > 0 && compact.cells.len() >= snap_rows * snap_cols {
-                    let default_bg_packed = ret_core::ipc::pack_rgba(theme.terminal_bg);
+                    let default_bg_packed = rulo_core::ipc::pack_rgba(theme.terminal_bg);
                     let origin_x = output_rect.x + pad_x;
                     // In Warp mode, keep non-alt-screen output (both Shell above the Command Dock AND
                     // inline AI TUIs like `agy`/`claude`) anchored to the bottom so content grows UPWARD
@@ -2850,7 +2850,7 @@ pub fn build_ui_frame(
                                             (c - bg_run_start) as f32 * cell_w,
                                             cell_h,
                                         ),
-                                        ret_core::ipc::unpack_rgba(bg_run_color),
+                                        rulo_core::ipc::unpack_rgba(bg_run_color),
                                         Some(output_rect),
                                     );
                                 }
@@ -2873,7 +2873,7 @@ pub fn build_ui_frame(
                                             (c - ul_run_start) as f32 * cell_w,
                                             1.0,
                                         ),
-                                        ret_core::ipc::unpack_rgba(ul_run_color),
+                                        rulo_core::ipc::unpack_rgba(ul_run_color),
                                         Some(output_rect),
                                     );
                                     ul_run_start = c;
@@ -2887,7 +2887,7 @@ pub fn build_ui_frame(
                                         (c - ul_run_start) as f32 * cell_w,
                                         1.0,
                                     ),
-                                    ret_core::ipc::unpack_rgba(ul_run_color),
+                                    rulo_core::ipc::unpack_rgba(ul_run_color),
                                     Some(output_rect),
                                 );
                                 ul_active = false;
@@ -2902,7 +2902,7 @@ pub fn build_ui_frame(
                                     (snap_cols - bg_run_start) as f32 * cell_w,
                                     cell_h,
                                 ),
-                                ret_core::ipc::unpack_rgba(bg_run_color),
+                                rulo_core::ipc::unpack_rgba(bg_run_color),
                                 Some(output_rect),
                             );
                         }
@@ -2914,7 +2914,7 @@ pub fn build_ui_frame(
                                     (snap_cols - ul_run_start) as f32 * cell_w,
                                     1.0,
                                 ),
-                                ret_core::ipc::unpack_rgba(ul_run_color),
+                                rulo_core::ipc::unpack_rgba(ul_run_color),
                                 Some(output_rect),
                             );
                         }
@@ -3047,7 +3047,7 @@ pub fn build_ui_frame(
                             let fg = if cursor_on_row && c == compact.cursor_col {
                                 theme.cursor_fg
                             } else {
-                                ret_core::ipc::unpack_rgba(cell.1)
+                                rulo_core::ipc::unpack_rgba(cell.1)
                             };
                             dl.cell_char(atlas, cx, cy, ch, face, fg, output_rect);
                         }
@@ -4314,10 +4314,7 @@ fn draw_settings_modal(
                 } else if preset.eq_ignore_ascii_case("none") {
                     "Muted"
                 } else {
-                    preset
-                        .strip_prefix("RULO-")
-                        .or_else(|| preset.strip_prefix("ReT-"))
-                        .unwrap_or(preset)
+                    preset.strip_prefix("RULO-").unwrap_or(preset)
                 };
                 let pill_w = 88.0f32;
                 let pill_r = Rect::new(play_r.x - pill_w - 5.0, item_r.y + 5.0, pill_w, 24.0);
@@ -4934,7 +4931,7 @@ fn project_initials(name: &str) -> String {
         0 => "PR".to_string(),
         1 => chars[0].to_ascii_uppercase().to_string(),
         _ => {
-            // Prefer CamelCase initials (e.g. "ReT" -> "RT") when present
+            // Prefer CamelCase initials (e.g. "RULO" -> "RT") when present
             let uppers: Vec<char> = chars.iter().copied().filter(|c| c.is_uppercase()).collect();
             if uppers.len() >= 2 {
                 format!("{}{}", uppers[0], uppers[1])
@@ -5013,7 +5010,7 @@ fn last_non_empty_row(compact: &CompactPaneSnapshot, default_bg_packed: u32) -> 
 
 fn short_cwd_display(cwd: &std::path::Path) -> String {
     let raw = cwd.display().to_string();
-    let home = ret_core::home_dir().display().to_string();
+    let home = rulo_core::home_dir().display().to_string();
     if !home.is_empty() && raw.starts_with(&home) {
         let rest = &raw[home.len()..];
         if rest.is_empty() {

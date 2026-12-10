@@ -710,7 +710,7 @@ pub struct CommandHistory {
 impl CommandHistory {
     pub fn load_from_shell() -> Self {
         let mut hist = Self::default();
-        let home = ret_core::home_dir();
+        let home = rulo_core::home_dir();
         let zsh_path = home.join(".zsh_history");
         if let Ok(bytes) = fs::read(&zsh_path) {
             hist.ingest_zsh_history(&bytes);
@@ -905,9 +905,9 @@ fn complete_filesystem_token(cwd: &Path, token: &str) -> Vec<String> {
     let search_dir = if dir_prefix.is_empty() {
         cwd.to_path_buf()
     } else if let Some(rest) = dir_prefix.strip_prefix("~/") {
-        ret_core::home_dir().join(rest)
+        rulo_core::home_dir().join(rest)
     } else if dir_prefix == "~" {
-        ret_core::home_dir()
+        rulo_core::home_dir()
     } else {
         let p = Path::new(dir_prefix);
         if p.is_absolute() {

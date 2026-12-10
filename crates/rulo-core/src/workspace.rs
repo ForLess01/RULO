@@ -1,7 +1,7 @@
 use crate::git::GitStatsCache;
 use crate::process::compute_cpu_percent;
 use crate::terminal::TerminalPane;
-use ret_agents::{
+use rulo_agents::{
     detect_agent_kind, extract_live_status_line, infer_agent_status, AgentKind, AgentStatus,
     PaneAgentSnapshot,
 };
