@@ -101,7 +101,7 @@ impl RuloNotifier {
             NotificationTransition::Failed
             | NotificationTransition::RateLimited
             | NotificationTransition::Blocked => Urgency::Critical,
-            NotificationTransition::Complete => Urgency::Normal,
+            NotificationTransition::Complete | NotificationTransition::Test => Urgency::Normal,
         };
         let timeout = match event.transition {
             NotificationTransition::Blocked => Timeout::Never,
