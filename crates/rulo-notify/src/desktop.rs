@@ -110,17 +110,13 @@ impl RuloNotifier {
 
         let is_blocked_plan = event.transition == NotificationTransition::Blocked;
         let actions: Vec<(String, NotificationAction)> = event
-            .prompt_plan
-            .as_ref()
-            .map(|plan| {
-                plan.actions
-                    .iter()
-                    .take(4)
-                    .enumerate()
-                    .map(|(idx, act)| (format!("act_{idx}"), act.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
+            .plan
+            .actions
+            .iter()
+            .take(4)
+            .enumerate()
+            .map(|(idx, act)| (format!("act_{idx}"), act.clone()))
+            .collect();
 
         let my_gen = {
             let mut g = self.next_gen.lock();
