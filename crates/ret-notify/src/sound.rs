@@ -7,15 +7,15 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::Duration;
 
-/// Ordered sound presets selectable per-agent in Settings (and `~/.config/ret/config`).
+/// Ordered sound presets selectable per-agent in Settings (and `~/.config/rulo/config`).
 pub const AVAILABLE_SOUND_PRESETS: &[&str] = &[
     "default",
-    "ReT-Agy",
-    "ReT-Claude",
-    "ReT-Codex",
-    "ReT-OpenCode",
-    "ReT-Gemini",
-    "ReT-Limit",
+    "RULO-Agy",
+    "RULO-Claude",
+    "RULO-Codex",
+    "RULO-OpenCode",
+    "RULO-Gemini",
+    "RULO-Limit",
     "Glass",
     "Ping",
     "Hero",
@@ -38,14 +38,14 @@ fn active_sound_proc() -> &'static Mutex<Option<Child>> {
 fn bundle_sounds_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let exe_dir = exe.parent()?;
-    // macOS bundle: ReT.app/Contents/MacOS/ret -> ReT.app/Contents/Resources/Sounds
+    // macOS bundle: RULO.app/Contents/MacOS/rulo -> RULO.app/Contents/Resources/Sounds
     if let Some(contents_dir) = exe_dir.parent() {
         let mac_sounds = contents_dir.join("Resources").join("Sounds");
         if mac_sounds.is_dir() {
             return Some(mac_sounds);
         }
-        // Linux prefix install: /usr/bin/ret -> /usr/share/ret/sounds
-        let unix_share = contents_dir.join("share").join("ret").join("sounds");
+        // Linux prefix install: /usr/bin/rulo -> /usr/share/rulo/sounds
+        let unix_share = contents_dir.join("share").join("rulo").join("sounds");
         if unix_share.is_dir() {
             return Some(unix_share);
         }
@@ -83,7 +83,7 @@ fn user_sounds_dir() -> Option<PathBuf> {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".local").join("share")))?;
-        let dir = base.join("ret").join("sounds");
+        let dir = base.join("rulo").join("sounds");
         return dir.is_dir().then_some(dir);
     }
     #[cfg(target_os = "windows")]
@@ -92,7 +92,7 @@ fn user_sounds_dir() -> Option<PathBuf> {
             .ok()
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)?;
-        let dir = base.join("ReT").join("sounds");
+        let dir = base.join("RULO").join("sounds");
         return dir.is_dir().then_some(dir);
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -134,11 +134,16 @@ fn system_sounds_dir() -> Option<PathBuf> {
 }
 
 fn find_sound_by_name(name: &str) -> Option<PathBuf> {
-    let clean = name
+    let trimmed = name
         .trim()
         .trim_end_matches(".aiff")
         .trim_end_matches(".wav")
         .trim_end_matches(".ogg");
+    // Pre-rebrand preset names (`ReT-Claude`) resolve to the RULO assets.
+    let migrated = trimmed
+        .strip_prefix("ReT-")
+        .map(|rest| format!("RULO-{rest}"));
+    let clean = migrated.as_deref().unwrap_or(trimmed);
     if clean.is_empty() || clean.eq_ignore_ascii_case("none") {
         return None;
     }
@@ -186,13 +191,18 @@ pub fn resolve_sound_path_with_override(
 
     let stems: Vec<String> = match transition {
         NotificationTransition::RateLimited => {
-            vec!["ReT-Limit".to_string(), "Herdr-Limit".to_string()]
+            vec![
+                "RULO-Limit".to_string(),
+                "ReT-Limit".to_string(),
+                "Herdr-Limit".to_string(),
+            ]
         }
         NotificationTransition::Failed => Vec::new(),
         _ => match agent.sound_stem() {
             Some(stem) => {
-                let legacy = stem.replace("ReT-", "Herdr-");
-                vec![stem.to_string(), legacy]
+                let ret = stem.replace("RULO-", "ReT-");
+                let legacy = stem.replace("RULO-", "Herdr-");
+                vec![stem.to_string(), ret, legacy]
             }
             None => Vec::new(),
         },
@@ -375,7 +385,7 @@ pub fn play_sound_configured(
             return;
         }
         let _ = thread::Builder::new()
-            .name("ret-sound-repeat".to_string())
+            .name("rulo-sound-repeat".to_string())
             .spawn(move || {
                 for i in 0..count {
                     if SOUND_GEN.load(Ordering::SeqCst) != my_gen {
@@ -404,7 +414,7 @@ pub fn play_sound_configured(
         }
 
         let _ = thread::Builder::new()
-            .name("ret-sound-repeat".to_string())
+            .name("rulo-sound-repeat".to_string())
             .spawn(move || {
                 for i in 0..count {
                     if SOUND_GEN.load(Ordering::SeqCst) != my_gen {

@@ -852,32 +852,32 @@ pub fn default_state_dir() -> PathBuf {
     {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             if !local.is_empty() {
-                return PathBuf::from(local).join("ReT").join("state");
+                return PathBuf::from(local).join("RULO").join("state");
             }
         }
         return crate::home_dir()
             .join("AppData")
             .join("Local")
-            .join("ReT")
+            .join("RULO")
             .join("state");
     }
     #[cfg(target_os = "linux")]
     {
         if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
             if !xdg.is_empty() {
-                return PathBuf::from(xdg).join("ret");
+                return PathBuf::from(xdg).join("rulo");
             }
         }
-        return crate::home_dir().join(".local").join("state").join("ret");
+        return crate::home_dir().join(".local").join("state").join("rulo");
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
-        crate::home_dir().join(".local").join("state").join("ret")
+        crate::home_dir().join(".local").join("state").join("rulo")
     }
 }
 
 pub fn default_socket_path() -> PathBuf {
-    default_state_dir().join("ret.sock")
+    default_state_dir().join("rulo.sock")
 }
 
 #[cfg(test)]
@@ -909,8 +909,8 @@ mod tests {
         let view = WorkspaceView {
             protocol_version: IPC_PROTOCOL_VERSION,
             sessions: vec![
-                make_session("p1", "t1", "ReT", AgentKind::Shell, AgentStatus::Idle),
-                make_session("p2", "t2", "ReT", AgentKind::Agy, AgentStatus::Working),
+                make_session("p1", "t1", "RULO", AgentKind::Shell, AgentStatus::Idle),
+                make_session("p2", "t2", "RULO", AgentKind::Agy, AgentStatus::Working),
                 make_session("p3", "t3", "websistemas", AgentKind::Claude, AgentStatus::Blocked),
                 make_session("p4", "t4", "websistemas", AgentKind::Agy, AgentStatus::Idle),
             ],
@@ -931,7 +931,7 @@ mod tests {
         let projects = view.projects();
         assert_eq!(projects.len(), 2);
         assert_eq!(projects[0].id, "space-1");
-        assert_eq!(projects[0].name, "ReT");
+        assert_eq!(projects[0].name, "RULO");
         assert_eq!(projects[0].tab_indices, vec![0, 1]);
         assert!(projects[0].has_working);
         assert_eq!(projects[1].id, "space-2");
@@ -958,9 +958,9 @@ mod tests {
         let view = WorkspaceView {
             protocol_version: IPC_PROTOCOL_VERSION,
             sessions: vec![
-                make_session("p1", "t1", "ReT", AgentKind::Shell, AgentStatus::Idle),
-                make_session("p2", "t2", "ReT", AgentKind::Shell, AgentStatus::Idle),
-                make_session("p3", "t3", "ReT", AgentKind::Shell, AgentStatus::Idle),
+                make_session("p1", "t1", "RULO", AgentKind::Shell, AgentStatus::Idle),
+                make_session("p2", "t2", "RULO", AgentKind::Shell, AgentStatus::Idle),
+                make_session("p3", "t3", "RULO", AgentKind::Shell, AgentStatus::Idle),
             ],
             tabs: vec![
                 TabView { id: "t1".into(), space_id: "space-1".into(), root: SplitNode::Leaf("p1".into()), focused_pane: "p1".into(), zoomed: false },

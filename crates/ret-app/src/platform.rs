@@ -306,13 +306,13 @@ pub fn read_clipboard_payload() -> Option<ClipboardPayload> {
     None
 }
 
-/// Saves clipboard image/media bytes into a private temp directory (`<temp>/ret-clipboard`) with
+/// Saves clipboard image/media bytes into a private temp directory (`<temp>/rulo-clipboard`) with
 /// content-hash deduplication and lazy cleanup of files older than 24 hours.
 pub fn save_clipboard_media(ext: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     if bytes.is_empty() {
         return Err("empty clipboard media".to_string());
     }
-    let dir = std::env::temp_dir().join("ret-clipboard");
+    let dir = std::env::temp_dir().join("rulo-clipboard");
     fs::create_dir_all(&dir).map_err(|e| format!("failed to create clipboard dir: {e}"))?;
 
     #[cfg(unix)]
@@ -457,8 +457,8 @@ mod tests {
     #[test]
     fn formats_simple_and_spaced_paths_cleanly() {
         assert_eq!(
-            format_paths_for_paste(&[PathBuf::from("/tmp/ret-clipboard/clip-0123abcd.png")]),
-            "/tmp/ret-clipboard/clip-0123abcd.png"
+            format_paths_for_paste(&[PathBuf::from("/tmp/rulo-clipboard/clip-0123abcd.png")]),
+            "/tmp/rulo-clipboard/clip-0123abcd.png"
         );
         #[cfg(not(windows))]
         assert_eq!(

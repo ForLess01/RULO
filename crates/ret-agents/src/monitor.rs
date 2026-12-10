@@ -201,7 +201,7 @@ impl AgentMonitor {
             NotificationTransition::RateLimited => "API rate limit or quota exceeded.".to_string(),
             NotificationTransition::Failed => "The task or command failed with an error.".to_string(),
             NotificationTransition::Complete => "The response is ready to review.".to_string(),
-            NotificationTransition::Test => "Native ReT notification test.".to_string(),
+            NotificationTransition::Test => "Native RULO notification test.".to_string(),
         });
 
         AgentNotificationEvent {
@@ -231,7 +231,7 @@ mod tests {
             pane_id: "pane-1".to_string(),
             agent: AgentKind::Claude,
             status: AgentStatus::Working,
-            project: "ReT".to_string(),
+            project: "RULO".to_string(),
             screen_text: "Running cargo build...\nesc to cancel".to_string(),
             title: "Claude Code".to_string(),
         };
@@ -254,7 +254,7 @@ mod tests {
             MonitorEffect::Notify(ev) => {
                 assert_eq!(ev.transition, NotificationTransition::Complete);
                 assert!(ev.title.contains("Claude Code"));
-                assert!(ev.title.contains("ReT"));
+                assert!(ev.title.contains("RULO"));
             }
             _ => panic!("expected Notify"),
         }
@@ -273,7 +273,7 @@ mod tests {
             pane_id: "pane-2".to_string(),
             agent: AgentKind::Claude,
             status: AgentStatus::Working,
-            project: "ReT".to_string(),
+            project: "RULO".to_string(),
             screen_text: "Working...".to_string(),
             title: "Claude Code".to_string(),
         };

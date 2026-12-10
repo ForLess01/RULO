@@ -239,7 +239,7 @@ impl TerminalPane {
         cmd.cwd(&cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "ReT");
+        cmd.env("TERM_PROGRAM", "RULO");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
         #[cfg(unix)]
         {
@@ -304,7 +304,7 @@ impl TerminalPane {
             let dirty_gen = Arc::clone(&dirty_gen);
             let last_output = Arc::clone(&last_output);
             thread::Builder::new()
-                .name("ret-pty-reader".to_string())
+                .name("rulo-pty-reader".to_string())
                 .spawn(move || {
                     let mut parser: ansi::Processor = ansi::Processor::new();
                     let mut buf = [0u8; 16384];

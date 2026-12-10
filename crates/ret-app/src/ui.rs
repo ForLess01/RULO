@@ -345,7 +345,7 @@ pub fn build_ui_frame(
         target: HitTarget::SidebarToggle,
     });
 
-    // Live ReT overall resource telemetry (CPU, RAM, GPU):
+    // Live RULO overall resource telemetry (CPU, RAM, GPU):
     // - When sidebar is expanded: sits in the top-left sidebar titlebar.
     // - When sidebar is minimized: moves seamlessly into the topbar just left of the right-side controls
     //   so the overall KPIs remain visible at all times without crowding the 48px compact rail.
@@ -521,7 +521,7 @@ pub fn build_ui_frame(
         if metrics_hover {
             let l1 = if let Some(t) = temp_opt {
                 format!(
-                    "ReT   {NF_CPU} {}   {NF_RAM} {}   {NF_GPU} {}   {NF_TEMP} {:.1}°C",
+                    "RULO   {NF_CPU} {}   {NF_RAM} {}   {NF_GPU} {}   {NF_TEMP} {:.1}°C",
                     format_cpu_detail(ret_cpu),
                     format_mem_detail(ret_rss),
                     format_cpu_detail(gpu_pct),
@@ -529,7 +529,7 @@ pub fn build_ui_frame(
                 )
             } else {
                 format!(
-                    "ReT   {NF_CPU} {}   {NF_RAM} {}   {NF_GPU} {}",
+                    "RULO   {NF_CPU} {}   {NF_RAM} {}   {NF_GPU} {}",
                     format_cpu_detail(ret_cpu),
                     format_mem_detail(ret_rss),
                     format_cpu_detail(gpu_pct),
@@ -4314,7 +4314,10 @@ fn draw_settings_modal(
                 } else if preset.eq_ignore_ascii_case("none") {
                     "Muted"
                 } else {
-                    preset.strip_prefix("ReT-").unwrap_or(preset)
+                    preset
+                        .strip_prefix("RULO-")
+                        .or_else(|| preset.strip_prefix("ReT-"))
+                        .unwrap_or(preset)
                 };
                 let pill_w = 88.0f32;
                 let pill_r = Rect::new(play_r.x - pill_w - 5.0, item_r.y + 5.0, pill_w, 24.0);
@@ -4564,11 +4567,11 @@ fn draw_settings_modal(
         left_x + 164.0,
         footer_cy,
         if cfg!(target_os = "macos") {
-            "~/.config/ret/config  (⇧⌘, reload)"
+            "~/.config/rulo/config  (⇧⌘, reload)"
         } else if cfg!(target_os = "windows") {
-            "%APPDATA%\\ReT\\config  (Ctrl+Shift+, reload)"
+            "%APPDATA%\\RULO\\config  (Ctrl+Shift+, reload)"
         } else {
-            "~/.config/ret/config  (Ctrl+Shift+, reload)"
+            "~/.config/rulo/config  (Ctrl+Shift+, reload)"
         },
         FontFace::UiTiny,
         theme.text_dim,

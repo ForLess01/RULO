@@ -58,7 +58,7 @@ impl GitStatsCache {
 
         let worker_entries = Arc::clone(&entries);
         let spawned = thread::Builder::new()
-            .name("ret-git-stats".to_string())
+            .name("rulo-git-stats".to_string())
             .spawn(move || {
                 let mut pending_deadlines: HashMap<PathBuf, Instant> = HashMap::new();
                 loop {
@@ -525,7 +525,7 @@ mod macos_fsevents {
                     return None;
                 }
 
-                let label = c"dev.ret.git-fsevents";
+                let label = c"dev.rendo.rulo.git-fsevents";
                 let queue = dispatch_queue_create(label.as_ptr(), ptr::null());
                 if queue.is_null() {
                     FSEventStreamRelease(stream);
@@ -841,7 +841,7 @@ mod tests {
 
         run_git(&["init", "-b", "main"]);
         run_git(&["config", "user.email", "test@ret.local"]);
-        run_git(&["config", "user.name", "ReT Test"]);
+        run_git(&["config", "user.name", "RULO Test"]);
 
         let file = tmp.join("hello.txt");
         fs::write(&file, "line1\nline2\n").unwrap();

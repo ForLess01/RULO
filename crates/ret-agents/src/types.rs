@@ -36,11 +36,11 @@ impl AgentKind {
 
     pub fn sound_stem(self) -> Option<&'static str> {
         match self {
-            Self::Claude => Some("ReT-Claude"),
-            Self::Codex => Some("ReT-Codex"),
-            Self::Agy => Some("ReT-Agy"),
-            Self::Gemini => Some("ReT-Gemini"),
-            Self::OpenCode => Some("ReT-OpenCode"),
+            Self::Claude => Some("RULO-Claude"),
+            Self::Codex => Some("RULO-Codex"),
+            Self::Agy => Some("RULO-Agy"),
+            Self::Gemini => Some("RULO-Gemini"),
+            Self::OpenCode => Some("RULO-OpenCode"),
             Self::Shell => None,
         }
     }

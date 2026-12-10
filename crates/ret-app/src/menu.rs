@@ -231,8 +231,8 @@ impl NativeMenuBar {
 
         let main_menu = NSMenu::new(mtm);
 
-        // 1. ReT Application Menu
-        let app_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("ReT"));
+        // 1. RULO Application Menu
+        let app_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("RULO"));
         add_item(mtm, &app_menu, &target, "Settings…", sel!(openSettings:), ",", NSEventModifierFlags::Command);
         add_item(mtm, &app_menu, &target, "Reload Configuration", sel!(reloadConfig:), ",", NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
         add_item(mtm, &app_menu, &target, "Send Test Notification", sel!(testNotification:), "n", NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
@@ -241,7 +241,7 @@ impl NativeMenuBar {
         let hide_item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 mtm.alloc(),
-                &NSString::from_str("Hide ReT"),
+                &NSString::from_str("Hide RULO"),
                 Some(sel!(hide:)),
                 &NSString::from_str("h"),
             )
@@ -252,14 +252,14 @@ impl NativeMenuBar {
         let quit_item = unsafe {
             NSMenuItem::initWithTitle_action_keyEquivalent(
                 mtm.alloc(),
-                &NSString::from_str("Quit ReT"),
+                &NSString::from_str("Quit RULO"),
                 Some(sel!(terminate:)),
                 &NSString::from_str("q"),
             )
         };
         quit_item.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
         app_menu.addItem(&quit_item);
-        attach_submenu(mtm, &main_menu, "ReT", &app_menu);
+        attach_submenu(mtm, &main_menu, "RULO", &app_menu);
 
         // 2. Panes & Sessions Menu (Ghostty / Warp style)
         let session_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("Panes"));

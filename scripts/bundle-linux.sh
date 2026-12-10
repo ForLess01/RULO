@@ -4,45 +4,45 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROFILE="${1:-release}"
 
-echo "Building ReT for Linux (${PROFILE})..."
+echo "Building RULO for Linux (${PROFILE})..."
 if [[ "${PROFILE}" == "release" ]]; then
     cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" --release -p ret-app
-    BIN_PATH="${ROOT_DIR}/target/release/ret"
+    BIN_PATH="${ROOT_DIR}/target/release/rulo"
 else
     cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" -p ret-app
-    BIN_PATH="${ROOT_DIR}/target/debug/ret"
+    BIN_PATH="${ROOT_DIR}/target/debug/rulo"
 fi
 
-BUNDLE_DIR="${ROOT_DIR}/dist/ret-linux"
+BUNDLE_DIR="${ROOT_DIR}/dist/rulo-linux"
 rm -rf "${BUNDLE_DIR}"
-mkdir -p "${BUNDLE_DIR}/bin" "${BUNDLE_DIR}/share/ret/sounds" "${BUNDLE_DIR}/share/ret/fonts" "${BUNDLE_DIR}/share/applications" "${BUNDLE_DIR}/share/icons/hicolor/512x512/apps"
+mkdir -p "${BUNDLE_DIR}/bin" "${BUNDLE_DIR}/share/rulo/sounds" "${BUNDLE_DIR}/share/rulo/fonts" "${BUNDLE_DIR}/share/applications" "${BUNDLE_DIR}/share/icons/hicolor/512x512/apps"
 
-cp "${BIN_PATH}" "${BUNDLE_DIR}/bin/ret"
-chmod +x "${BUNDLE_DIR}/bin/ret"
+cp "${BIN_PATH}" "${BUNDLE_DIR}/bin/rulo"
+chmod +x "${BUNDLE_DIR}/bin/rulo"
 
 if compgen -G "${ROOT_DIR}/assets/sounds/*.wav" > /dev/null; then
-    cp "${ROOT_DIR}/assets/sounds/"*.wav "${BUNDLE_DIR}/share/ret/sounds/"
+    cp "${ROOT_DIR}/assets/sounds/"*.wav "${BUNDLE_DIR}/share/rulo/sounds/"
 fi
 
 if compgen -G "${ROOT_DIR}/assets/fonts/*.ttf" > /dev/null; then
-    cp "${ROOT_DIR}/assets/fonts/"*.ttf "${BUNDLE_DIR}/share/ret/fonts/"
+    cp "${ROOT_DIR}/assets/fonts/"*.ttf "${BUNDLE_DIR}/share/rulo/fonts/"
 fi
 
 if [[ -f "${ROOT_DIR}/assets/AppIcon.png" ]]; then
-    cp "${ROOT_DIR}/assets/AppIcon.png" "${BUNDLE_DIR}/share/icons/hicolor/512x512/apps/ret.png"
+    cp "${ROOT_DIR}/assets/AppIcon.png" "${BUNDLE_DIR}/share/icons/hicolor/512x512/apps/rulo.png"
 fi
 
-cat > "${BUNDLE_DIR}/share/applications/ret.desktop" <<'EOF'
+cat > "${BUNDLE_DIR}/share/applications/rulo.desktop" <<'EOF'
 [Desktop Entry]
-Name=ReT
+Name=RULO
 Comment=Native Rust Agent-First Terminal
-Exec=ret
-Icon=ret
+Exec=rulo
+Icon=rulo
 Terminal=false
 Type=Application
 Categories=System;TerminalEmulator;Development;
-StartupWMClass=ret
+StartupWMClass=rulo
 EOF
 
 echo "Bundled Linux package: ${BUNDLE_DIR}"
-echo "Run with: ${BUNDLE_DIR}/bin/ret"
+echo "Run with: ${BUNDLE_DIR}/bin/rulo"

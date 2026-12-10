@@ -381,7 +381,7 @@ impl WgpuRenderer {
         .map_err(|e| format!("no compatible GPU adapter found: {e}"))?;
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("ret-wgpu-device"),
+            label: Some("rulo-wgpu-device"),
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
             ..Default::default()
@@ -420,11 +420,11 @@ impl WgpuRenderer {
         surface.configure(&device, &surface_config);
 
         let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("ret-wgsl-quad"),
+            label: Some("rulo-wgsl-quad"),
             source: wgpu::ShaderSource::Wgsl(QUAD_WGSL_SHADER.into()),
         });
         let glyph_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("ret-wgsl-glyph"),
+            label: Some("rulo-wgsl-glyph"),
             source: wgpu::ShaderSource::Wgsl(GLYPH_WGSL_SHADER.into()),
         });
 
@@ -833,12 +833,12 @@ impl WgpuRenderer {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ret-frame-encoder"),
+                label: Some("rulo-frame-encoder"),
             });
 
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ret-main-pass"),
+                label: Some("rulo-main-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     depth_slice: None,
@@ -1018,11 +1018,11 @@ mod tests {
             })) {
                 let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
                 let quad_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("ret-wgsl-quad-test"),
+                    label: Some("rulo-wgsl-quad-test"),
                     source: wgpu::ShaderSource::Wgsl(QUAD_WGSL_SHADER.into()),
                 });
                 let glyph_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("ret-wgsl-glyph-test"),
+                    label: Some("rulo-wgsl-glyph-test"),
                     source: wgpu::ShaderSource::Wgsl(GLYPH_WGSL_SHADER.into()),
                 });
                 let q_info = pollster::block_on(quad_mod.get_compilation_info());

@@ -55,7 +55,7 @@ impl DaemonClient {
                         }
                         Err(e) => {
                             return Err(format!(
-                                "timed out connecting to ReT daemon at {:?}: {e}",
+                                "timed out connecting to RULO daemon at {:?}: {e}",
                                 socket_path
                             ));
                         }
@@ -64,7 +64,7 @@ impl DaemonClient {
             }
             Err(e) => {
                 return Err(format!(
-                    "failed to connect to ReT daemon at {:?}: {e}",
+                    "failed to connect to RULO daemon at {:?}: {e}",
                     socket_path
                 ));
             }
@@ -88,7 +88,7 @@ impl DaemonClient {
         }
 
         thread::Builder::new()
-            .name("ret-daemon-client-rx".to_string())
+            .name("rulo-daemon-client-rx".to_string())
             .spawn(move || loop {
                 match read_frame::<_, DaemonMessage>(&mut reader) {
                     Ok(msg) => (on_message)(msg),
@@ -151,7 +151,7 @@ fn spawn_detached_daemon() -> Result<(), String> {
     }
 
     cmd.spawn()
-        .map_err(|e| format!("failed to spawn detached ReT daemon: {e}"))?;
+        .map_err(|e| format!("failed to spawn detached RULO daemon: {e}"))?;
     Ok(())
 }
 
@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn daemon_persists_live_sessions_across_client_disconnect_and_reconnect() {
         let tmp = std::env::temp_dir();
-        let sock = tmp.join(format!("ret-daemon-test-{}.sock", std::process::id()));
+        let sock = tmp.join(format!("rulo-daemon-test-{}.sock", std::process::id()));
         let _ = fs::remove_file(&sock);
 
         let sock_srv = sock.clone();
@@ -214,11 +214,11 @@ mod tests {
             }
         }
 
-        // 2. Simulate closing/quitting ReT GUI (drop client1!)
+        // 2. Simulate closing/quitting RULO GUI (drop client1!)
         drop(client1);
         thread::sleep(Duration::from_millis(100));
 
-        // 3. Reopen ReT GUI (connect client2) — BOTH tabs & original pane MUST still be alive!
+        // 3. Reopen RULO GUI (connect client2) — BOTH tabs & original pane MUST still be alive!
         let (tx2, rx2) = mpsc::channel();
         let client2 = DaemonClient::connect_at(
             &sock,

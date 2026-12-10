@@ -4,28 +4,24 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROFILE="${1:-release}"
 
-echo "Building ReT (${PROFILE})..."
+echo "Building RULO (${PROFILE})..."
 if [[ "${PROFILE}" == "release" ]]; then
     cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" --release -p ret-app
-    BIN_PATH="${ROOT_DIR}/target/release/ret"
+    BIN_PATH="${ROOT_DIR}/target/release/rulo"
 else
     cargo build --manifest-path "${ROOT_DIR}/Cargo.toml" -p ret-app
-    BIN_PATH="${ROOT_DIR}/target/debug/ret"
+    BIN_PATH="${ROOT_DIR}/target/debug/rulo"
 fi
 
-APP_DIR="${ROOT_DIR}/dist/ReT.app"
+APP_DIR="${ROOT_DIR}/dist/RULO.app"
 rm -rf "${APP_DIR}"
 mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources/Sounds" "${APP_DIR}/Contents/Resources/Fonts" "${APP_DIR}/Contents/Resources/AgentIcons"
 
-cp "${BIN_PATH}" "${APP_DIR}/Contents/MacOS/ret"
+cp "${BIN_PATH}" "${APP_DIR}/Contents/MacOS/rulo"
 cp "${ROOT_DIR}/assets/Info.plist" "${APP_DIR}/Contents/Info.plist"
 
 if [[ -f "${ROOT_DIR}/assets/AppIcon.icns" ]]; then
     cp "${ROOT_DIR}/assets/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"
-fi
-
-if [[ -f "${ROOT_DIR}/assets/Assets.car" ]]; then
-    cp "${ROOT_DIR}/assets/Assets.car" "${APP_DIR}/Contents/Resources/Assets.car"
 fi
 
 if compgen -G "${ROOT_DIR}/assets/sounds/*.aiff" > /dev/null; then
@@ -57,7 +53,7 @@ EOF
 fi
 
 # Ad-hoc sign so macOS grants UNUserNotificationCenter permissions cleanly
-codesign --force --deep --sign - --identifier dev.rendo.ret "${APP_DIR}"
+codesign --force --deep --sign - --identifier dev.rendo.rulo "${APP_DIR}"
 
 echo "Bundled & signed: ${APP_DIR}"
 echo "Launch with: open \"${APP_DIR}\""

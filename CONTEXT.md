@@ -1,10 +1,10 @@
-# ReT — Native Rust Agent-First Terminal for macOS
+# RULO — Native Rust Agent-First Terminal for macOS
 
 ## 1. Vision & Motivation
 
-**ReT** is a custom, high-performance terminal emulator written from scratch in **Rust** for **macOS (Apple Silicon / Metal)**, purpose-built for orchestrating multiple AI coding agents (`Claude Code`, `Codex`, `Antigravity / Agy`, `Gemini CLI`, `OpenCode`) alongside regular shell sessions.
+**RULO** is a custom, high-performance terminal emulator written from scratch in **Rust** for **macOS (Apple Silicon / Metal)**, purpose-built for orchestrating multiple AI coding agents (`Claude Code`, `Codex`, `Antigravity / Agy`, `Gemini CLI`, `OpenCode`) alongside regular shell sessions.
 
-ReT replaces the multi-layer stack of **Ghostty + Herdr + external Python notification daemon (`herdr-agent-notifier`) + 5 `terminal-notifier` wrapper apps** with a single, self-contained native macOS `.app` bundle where the terminal grid, PTYs, workspace/session manager, agent state machine, Metal GPU renderer, and macOS interactive notifications all live in the same process.
+RULO replaces the multi-layer stack of **Ghostty + Herdr + external Python notification daemon (`herdr-agent-notifier`) + 5 `terminal-notifier` wrapper apps** with a single, self-contained native macOS `.app` bundle where the terminal grid, PTYs, workspace/session manager, agent state machine, Metal GPU renderer, and macOS interactive notifications all live in the same process.
 
 ---
 
@@ -48,16 +48,16 @@ Reference screenshot: [`docs/reference-ui.jpg`](docs/reference-ui.jpg)
 
 ## 3. Native Agent Intelligence & Notification System
 
-ReT natively supersedes `~/.local/bin/herdr-agent-notifier` with zero external daemons, zero UNIX-socket polling, and zero wrapper `.app` bundles.
+RULO natively supersedes `~/.local/bin/herdr-agent-notifier` with zero external daemons, zero UNIX-socket polling, and zero wrapper `.app` bundles.
 
 ### 3.1 Supported Agents
 | Agent ID | Display Name | Brand Color | Bundled Sound |
 | --- | --- | --- | --- |
-| `claude` | Claude | `#d97757` (Warm Orange) | `ReT-Claude.aiff` |
-| `codex` | Codex | `#d4d4d8` (Silver/White) | `ReT-Codex.aiff` |
-| `agy` | Agy | `#60a5fa` (Electric Blue) | `ReT-Agy.aiff` |
-| `gemini` | Gemini | `#a78bfa` (Violet) | `ReT-Gemini.aiff` |
-| `opencode` | OpenCode | `#34d399` (Emerald) | `ReT-OpenCode.aiff` |
+| `claude` | Claude | `#d97757` (Warm Orange) | `RULO-Claude.aiff` |
+| `codex` | Codex | `#d4d4d8` (Silver/White) | `RULO-Codex.aiff` |
+| `agy` | Agy | `#60a5fa` (Electric Blue) | `RULO-Agy.aiff` |
+| `gemini` | Gemini | `#a78bfa` (Violet) | `RULO-Gemini.aiff` |
+| `opencode` | OpenCode | `#34d399` (Emerald) | `RULO-OpenCode.aiff` |
 | `shell` | Shell | `#71717a` (Zinc) | System fallback |
 
 ### 3.2 Agent Lifecycle State Machine
@@ -67,7 +67,7 @@ Evaluated in-process directly against each pane's live terminal grid and PTY pro
 - **`Blocked` (Waiting)**: Approval menu, numbered TUI selector, `[Y/n]` prompt, or interactive question detected.
 - **`Done` (Complete)**: Transition from `Working` back to an input-accepting prompt, verified after a `750ms` readiness settle delay (`1.0s` recheck if still busy) to avoid false positives mid-turn.
 - **`Failed`**: Terminal error signature detected in recent non-resolved output (`error:`, `build failed`, `tests failed`, `panic:`, `cargo error`, non-zero exit status).
-- **`RateLimited`**: Quota/429 signature detected (`429 too many requests`, `rate_limit_exceeded`, `resource_exhausted`, `usage limit reached`). Uses `ReT-Limit.aiff`.
+- **`RateLimited`**: Quota/429 signature detected (`429 too many requests`, `rate_limit_exceeded`, `resource_exhausted`, `usage limit reached`). Uses `RULO-Limit.aiff`.
 
 ### 3.3 Native macOS Interactive Notifications (`UNUserNotificationCenter`)
 - **In-Process Delegate (`UNUserNotificationCenterDelegate`)**:
@@ -77,10 +77,10 @@ Evaluated in-process directly against each pane's live terminal grid and PTY pro
     - `TuiHorizontal` / `TuiHotkey`: single-key / horizontal selectors.
     - `BinaryYn`: `[y/N]` / `[Y/n]` confirmation prompts.
     - `ChatOptions` / `OpenBlocked` / `OpenComplete`: quick-reply text input directly injected into the target pane's PTY + `\r`.
-  - **Stale-Action Guard**: Before injecting keys for a `Blocked` action, ReT checks the pane's live status in memory so clicking a stale banner never sends stray keystrokes into an active session.
-  - **Click-to-Focus**: Clicking the notification body activates `ReT.app` (`NSApplication.activateIgnoringOtherApps`) and switches directly to the exact tab/pane.
+  - **Stale-Action Guard**: Before injecting keys for a `Blocked` action, RULO checks the pane's live status in memory so clicking a stale banner never sends stray keystrokes into an active session.
+  - **Click-to-Focus**: Clicking the notification body activates `RULO.app` (`NSApplication.activateIgnoringOtherApps`) and switches directly to the exact tab/pane.
   - **Focus-Aware Suppression & Auto-Dismiss**:
-    - Suppresses notifications when ReT is frontmost AND the target pane is currently focused.
+    - Suppresses notifications when RULO is frontmost AND the target pane is currently focused.
     - Immediately dismisses (`removeDeliveredNotificationsWithIdentifiers:`) any pending notification for a pane as soon as the user focuses that pane or the agent transitions back to `Working`.
   - **Native Audio & Dock Attention**:
     - Plays the bundled per-agent `.aiff` sound at configurable volume (`0.55` default, mute toggle in sidebar footer).
@@ -91,16 +91,16 @@ Evaluated in-process directly against each pane's live terminal grid and PTY pro
 ## 4. Technical Architecture (Rust Workspace)
 
 ```text
-ReT/
+RULO/
 ├── Cargo.toml                      # Workspace manifest
 ├── CONTEXT.md                      # This architecture & product context doc
 ├── docs/
 │   └── reference-ui.jpg            # Target UI reference screenshot
 ├── assets/
 │   ├── Info.plist                  # macOS app bundle metadata (UNUserNotificationCenter)
-│   └── sounds/                     # Bundled ReT-*.aiff per-agent sounds
+│   └── sounds/                     # Bundled RULO-*.aiff per-agent sounds
 ├── scripts/
-│   └── bundle-macos.sh             # Builds & ad-hoc signs dist/ReT.app
+│   └── bundle-macos.sh             # Builds & ad-hoc signs dist/RULO.app
 └── crates/
     ├── ret-core/                   # Terminal grid (alacritty_terminal), PTY (portable-pty),
     │                               # workspace/tabs/split tree, Kanagawa Wave theme, config
@@ -125,5 +125,5 @@ ReT/
 - [x] **Phase 0**: Project bootstrap, Git initialization, bundled sounds, architecture specification (`CONTEXT.md`).
 - [x] **Phase 1**: Workspace crates (`ret-core`, `ret-agents`, `ret-notify`, `ret-app`), real PTY + `alacritty_terminal` integration, unit-tested agent state machine & prompt-plan extractor.
 - [x] **Phase 2**: Native macOS Metal GPU renderer + CoreText Retina glyph atlas + full reference UI (unified titlebar, collapsible repo-grouped sidebar, filter pills, search, tabs, splits, `Jump to bottom` pill).
-- [x] **Phase 3**: Native `UNUserNotificationCenter` interactive notifications (actions, quick-reply, click-to-focus, focus suppression, auto-dismiss, bundled `.aiff` sounds) + `scripts/bundle-macos.sh` producing a signed `dist/ReT.app`.
+- [x] **Phase 3**: Native `UNUserNotificationCenter` interactive notifications (actions, quick-reply, click-to-focus, focus suppression, auto-dismiss, bundled `.aiff` sounds) + `scripts/bundle-macos.sh` producing a signed `dist/RULO.app`.
 - [ ] **Phase 4**: Session persistence, archived sessions restore, mouse drag text selection, custom shell integration (`zsh` prompt/CWD OSC 7 tracking), performance tuning & 120Hz frame pacing.

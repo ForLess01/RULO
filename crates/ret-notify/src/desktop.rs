@@ -137,11 +137,11 @@ impl RetNotifier {
         let active_ids = Arc::clone(&self.active_ids);
 
         let _ = thread::Builder::new()
-            .name("ret-notify-dispatch".to_string())
+            .name("rulo-notify-dispatch".to_string())
             .spawn(move || {
                 let mut notif = Notification::new();
                 notif
-                    .appname("ReT")
+                    .appname("RULO")
                     .summary(&summary)
                     .body(&body)
                     .urgency(urgency)

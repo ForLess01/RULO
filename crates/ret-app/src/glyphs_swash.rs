@@ -631,7 +631,7 @@ fn load_bundled_nerd_font_bytes() -> Option<Vec<u8>> {
                 candidates.push(
                     parent
                         .join("share")
-                        .join("ret")
+                        .join("rulo")
                         .join("fonts")
                         .join("SymbolsNerdFontMono-Regular.ttf"),
                 );

@@ -174,7 +174,7 @@ fn spawn_codexbar_poller(quotas: Arc<Mutex<HashMap<AgentKind, AgentQuota>>>) {
     );
 
     thread::Builder::new()
-        .name("ret-codexbar-quota".to_string())
+        .name("rulo-codexbar-quota".to_string())
         .spawn(move || loop {
             let mut got_codex = false;
             if let Ok(output) = Command::new(&bin)

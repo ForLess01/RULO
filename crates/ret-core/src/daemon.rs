@@ -383,7 +383,7 @@ pub fn run_daemon_at(
     // If an active daemon already owns this socket, exit cleanly.
     if socket_path.exists() {
         if IpcStream::connect(socket_path).is_ok() {
-            tracing::info!("ReT daemon already running at {:?}", socket_path);
+            tracing::info!("RULO daemon already running at {:?}", socket_path);
             return Ok(());
         }
         let _ = fs::remove_file(socket_path);
@@ -391,7 +391,7 @@ pub fn run_daemon_at(
 
     let listener = IpcListener::bind(socket_path)
         .map_err(|e| format!("failed to bind daemon socket {:?}: {e}", socket_path))?;
-    tracing::info!("ReT persistent daemon listening at {:?}", socket_path);
+    tracing::info!("RULO persistent daemon listening at {:?}", socket_path);
 
     let wake_signal = Arc::new(WakeSignal::new());
     let shutdown = Arc::new(AtomicBool::new(false));
@@ -425,7 +425,7 @@ pub fn run_daemon_at(
         let wake_signal = Arc::clone(&wake_signal);
         let shutdown = Arc::clone(&shutdown);
         thread::Builder::new()
-            .name("ret-daemon-broadcaster".to_string())
+            .name("rulo-daemon-broadcaster".to_string())
             .spawn(move || {
                 while wake_signal.wait(&shutdown) {
                     // Brief coalesce window to batch rapid PTY chunks into a single frame
@@ -448,7 +448,7 @@ pub fn run_daemon_at(
         let state = Arc::clone(&state);
         let shutdown = Arc::clone(&shutdown);
         thread::Builder::new()
-            .name("ret-daemon-monitor".to_string())
+            .name("rulo-daemon-monitor".to_string())
             .spawn(move || {
                 let mut next_sleep = Duration::from_millis(250);
                 let mut last_disk_poll: Option<Instant> = None;
@@ -578,7 +578,7 @@ pub fn run_daemon_at(
                 };
                 let state_clone = Arc::clone(&state);
                 thread::Builder::new()
-                    .name(format!("ret-client-{client_id}"))
+                    .name(format!("rulo-client-{client_id}"))
                     .spawn(move || {
                         handle_client_connection(client_id, stream, state_clone);
                     })

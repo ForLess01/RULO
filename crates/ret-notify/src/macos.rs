@@ -30,7 +30,7 @@ use std::sync::{Arc, OnceLock};
 #[link(name = "Intents", kind = "framework")]
 unsafe extern "C" {}
 
-const REPLY_ACTION_ID: &str = "ret.reply";
+const REPLY_ACTION_ID: &str = "rulo.reply";
 const AUTH_UNKNOWN: u8 = 0;
 const AUTH_DENIED: u8 = 1;
 const AUTH_AUTHORIZED: u8 = 2;
@@ -83,7 +83,7 @@ define_class!(
             _notification: &UNNotification,
             completion_handler: &block2::Block<dyn Fn(UNNotificationPresentationOptions)>,
         ) {
-            // Always show banner + notification center entry even when ReT is frontmost
+            // Always show banner + notification center entry even when RULO is frontmost
             // (focus-aware suppression already filters out the currently-viewed pane before delivery).
             let opts = UNNotificationPresentationOptions::Banner
                 | UNNotificationPresentationOptions::List;
@@ -125,7 +125,7 @@ fn extract_pane_id_from_response(response: &UNNotificationResponse) -> String {
         }
     }
     let request_id = request.identifier().to_string();
-    let stripped = request_id.strip_prefix("ret:").unwrap_or(&request_id);
+    let stripped = request_id.strip_prefix("rulo:").unwrap_or(&request_id);
     stripped.split(':').next().unwrap_or(stripped).to_string()
 }
 
@@ -194,7 +194,7 @@ impl RetNotifier {
         let bundled = NSBundle::mainBundle().bundleIdentifier().is_some();
         if !bundled {
             tracing::info!(
-                "ReT launched outside .app bundle — native UNUserNotificationCenter inactive (build with scripts/bundle-macos.sh for full banners)"
+                "RULO launched outside .app bundle — native UNUserNotificationCenter inactive (build with scripts/bundle-macos.sh for full banners)"
             );
             return Self {
                 bundled: false,
@@ -325,7 +325,7 @@ impl RetNotifier {
         content.setTitle(&NSString::from_str(&event.title));
         content.setSubtitle(&NSString::from_str(&event.subtitle));
         content.setBody(&NSString::from_str(&event.body));
-        content.setThreadIdentifier(&NSString::from_str(&format!("ret:{}", event.agent.id())));
+        content.setThreadIdentifier(&NSString::from_str(&format!("rulo:{}", event.agent.id())));
         if let Some(cat_id) = category_id {
             content.setCategoryIdentifier(&NSString::from_str(&cat_id));
         }
@@ -341,14 +341,14 @@ impl RetNotifier {
 
         // Upgrade to a macOS Communication Notification (INSendMessageIntent) so the
         // agent's official logo (Antigravity, Claude, Codex, OpenCode, Gemini) renders
-        // as the primary avatar on the left with ReT's mini-badge, grouped per agent!
+        // as the primary avatar on the left with RULO's mini-badge, grouped per agent!
         let final_content: Retained<UNNotificationContent> =
             apply_agent_communication_intent(&content, event)
                 .unwrap_or_else(|| Retained::into_super(content));
 
         // Unique per-notification ID so multiple alerts stack & group cleanly by agent
         let seq = shared_state().notification_seq.fetch_add(1, Ordering::Relaxed);
-        let req_id_str = format!("ret:{}:{seq}", event.pane_id);
+        let req_id_str = format!("rulo:{}:{seq}", event.pane_id);
         {
             let mut map = shared_state().delivered_ids_by_pane.lock();
             let entry = map.entry(event.pane_id.clone()).or_default();
@@ -386,7 +386,7 @@ impl RetNotifier {
         }
 
         let seq = shared_state().category_seq.fetch_add(1, Ordering::Relaxed);
-        let cat_id = format!("ret.cat.{pane_id}.{seq}");
+        let cat_id = format!("rulo.cat.{pane_id}.{seq}");
 
         let mut ns_actions: Vec<Retained<UNNotificationAction>> = Vec::new();
         for action in plan.actions.iter().take(4) {
@@ -448,7 +448,7 @@ impl RetNotifier {
         if tracked.is_empty() {
             return;
         }
-        tracked.push(format!("ret:{pane_id}"));
+        tracked.push(format!("rulo:{pane_id}"));
         let center = UNUserNotificationCenter::currentNotificationCenter();
         let ns_ids: Vec<Retained<NSString>> =
             tracked.iter().map(|s| NSString::from_str(s)).collect();
@@ -510,13 +510,13 @@ fn apply_agent_communication_intent(
     let intent_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INSendMessageIntent\0").ok()?)?;
     let interaction_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INInteraction\0").ok()?)?;
 
-    let agent_key = format!("ret:{}", event.agent.id());
+    let agent_key = format!("rulo:{}", event.agent.id());
     let handle_val = NSString::from_str(&agent_key);
     let display_name = NSString::from_str(event.agent.display_name());
     let custom_id = NSString::from_str(&agent_key);
     let body_ns = NSString::from_str(&event.body);
     let conv_id = NSString::from_str(&agent_key);
-    let service_name = NSString::from_str("ReT");
+    let service_name = NSString::from_str("RULO");
     let png_data = NSData::with_bytes(&png_bytes);
 
     unsafe {

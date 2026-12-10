@@ -164,7 +164,7 @@ impl RetApp {
                 let _ = daemon_proxy.send_event(AppEvent::Daemon(msg));
             }),
         )
-        .expect("failed to attach to ReT persistent daemon");
+        .expect("failed to attach to RULO persistent daemon");
 
         let notify_proxy = proxy.clone();
         let notifier = RetNotifier::init(Arc::new(move |ev| {
@@ -747,11 +747,11 @@ impl RetApp {
                 if !self.protocol_warned && view.protocol_version != IPC_PROTOCOL_VERSION {
                     self.protocol_warned = true;
                     tracing::warn!(
-                        "ReT daemon IPC version mismatch (daemon v{}, client v{})",
+                        "RULO daemon IPC version mismatch (daemon v{}, client v{})",
                         view.protocol_version,
                         IPC_PROTOCOL_VERSION
                     );
-                    self.show_toast("Daemon outdated — restart ReT daemon to apply updates");
+                    self.show_toast("Daemon outdated — restart RULO daemon to apply updates");
                 }
                 if !view.visible_panes.is_empty() {
                     self.last_hover_cell = None;
@@ -2978,7 +2978,7 @@ fn main() {
                 }
             });
         if let Err(err) = ret_core::daemon::run_default_daemon(Some(detached_notify)) {
-            tracing::error!("ReT daemon exited with error: {}", err);
+            tracing::error!("RULO daemon exited with error: {}", err);
             std::process::exit(1);
         }
         return;

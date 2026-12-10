@@ -57,7 +57,7 @@ pub struct AppConfig {
     pub sound_volume: f32,
     /// Number of times to play a notification sound (1..=5).
     pub sound_repeat: u8,
-    /// Per-agent custom sound overrides keyed by agent id (e.g. `"agy" => "Glass"`, `"claude" => "ReT-Claude"`).
+    /// Per-agent custom sound overrides keyed by agent id (e.g. `"agy" => "Glass"`, `"claude" => "RULO-Claude"`).
     pub agent_sounds: BTreeMap<String, String>,
     pub notify_on_complete: bool,
     pub notify_on_blocked: bool,
@@ -105,7 +105,7 @@ impl Default for AppConfig {
     }
 }
 
-/// Default Ghostty-compatible shortcuts tailored for ReT's AI-agent workflow.
+/// Default Ghostty-compatible shortcuts tailored for RULO's AI-agent workflow.
 pub fn default_keybinds() -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
@@ -244,6 +244,33 @@ impl AppConfig {
         {
             if let Ok(appdata) = std::env::var("APPDATA") {
                 if !appdata.is_empty() {
+                    return Some(PathBuf::from(appdata).join("RULO"));
+                }
+            }
+            return Some(crate::home_dir().join(".config").join("rulo"));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+                if !xdg.is_empty() {
+                    return Some(PathBuf::from(xdg).join("rulo"));
+                }
+            }
+            return Some(crate::home_dir().join(".config").join("rulo"));
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
+            let home = std::env::var("HOME").ok()?;
+            Some(PathBuf::from(home).join(".config").join("rulo"))
+        }
+    }
+
+    /// Pre-rebrand (ReT) config directory, read as a fallback so existing settings survive the RULO migration.
+    fn legacy_ret_config_dir() -> Option<PathBuf> {
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                if !appdata.is_empty() {
                     return Some(PathBuf::from(appdata).join("ReT"));
                 }
             }
@@ -265,7 +292,15 @@ impl AppConfig {
         }
     }
 
-    /// Primary human-editable Ghostty-style config file: `~/.config/ret/config` (or `%APPDATA%\ReT\config` on Windows).
+    /// Maps pre-rebrand sound preset names (`ReT-Claude`) to their RULO equivalents (`RULO-Claude`).
+    pub fn migrate_sound_name(name: &str) -> String {
+        match name.strip_prefix("ReT-") {
+            Some(rest) => format!("RULO-{rest}"),
+            None => name.to_string(),
+        }
+    }
+
+    /// Primary human-editable Ghostty-style config file: `~/.config/rulo/config` (or `%APPDATA%\RULO\config` on Windows).
     pub fn config_path() -> Option<PathBuf> {
         Some(Self::config_dir()?.join("config"))
     }
@@ -285,9 +320,22 @@ impl AppConfig {
             return cfg;
         }
 
-        // First run or migration from legacy config.json -> create ~/.config/ret/config
-        let mut cfg = Self::legacy_json_path()
+        // Migrate settings from the pre-rebrand ReT config directory (kept untouched as a backup).
+        if let Some(raw) = Self::legacy_ret_config_dir()
+            .map(|d| d.join("config"))
             .and_then(|p| std::fs::read_to_string(p).ok())
+        {
+            let mut cfg = Self::parse_ghostty_config(&raw);
+            cfg.clamp();
+            cfg.save();
+            return cfg;
+        }
+
+        // First run or migration from legacy config.json -> create ~/.config/rulo/config
+        let mut cfg = Self::legacy_json_path()
+            .into_iter()
+            .chain(Self::legacy_ret_config_dir().map(|d| d.join("config.json")))
+            .find_map(|p| std::fs::read_to_string(p).ok())
             .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
             .unwrap_or_default();
         if cfg.keybinds.is_empty() {
@@ -415,7 +463,7 @@ impl AppConfig {
                         let ak = agent_key.trim().to_ascii_lowercase();
                         let sn = sound_name.trim().trim_matches('"').trim_matches('\'');
                         if !ak.is_empty() && !sn.is_empty() && !sn.eq_ignore_ascii_case("default") {
-                            cfg.agent_sounds.insert(ak, sn.to_string());
+                            cfg.agent_sounds.insert(ak, Self::migrate_sound_name(sn));
                         }
                     }
                 }
@@ -469,7 +517,7 @@ impl AppConfig {
     pub fn to_ghostty_config(&self) -> String {
         let mut out = String::with_capacity(2800);
         out.push_str("# ============================================================================\n");
-        out.push_str("# ReT Configuration — Ghostty-style editable config (~/.config/ret/config)\n");
+        out.push_str("# RULO Configuration — Ghostty-style editable config (~/.config/rulo/config)\n");
         out.push_str("# ============================================================================\n");
         out.push_str("# Reload after editing: Cmd+Shift+, (super+shift+comma)\n\n");
 
@@ -661,7 +709,7 @@ mod tests {
     #[test]
     fn round_trips_ghostty_style_config_and_keybinds() {
         let sample = r##"
-# Custom ReT config
+# Custom RULO config
 font-family = "Menlo"
 font-size = 15
 background = "#121217"
@@ -701,5 +749,12 @@ keybind = super+alt+digit_2=select_agent:2
         assert_eq!(reparsed.sound_repeat, 3);
         assert_eq!(reparsed.sound_for_agent("agy"), "Glass");
         assert_eq!(reparsed.keybinds, cfg.keybinds);
+    }
+
+    #[test]
+    fn migrates_legacy_ret_sound_names() {
+        let cfg = AppConfig::parse_ghostty_config("agent-sound = claude=ReT-Claude\n");
+        assert_eq!(cfg.sound_for_agent("claude"), "RULO-Claude");
+        assert_eq!(AppConfig::migrate_sound_name("Glass"), "Glass");
     }
 }
