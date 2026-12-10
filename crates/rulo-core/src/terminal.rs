@@ -320,7 +320,7 @@ impl TerminalPane {
                                 {
                                     let mut ov_guard = ai_overlay.lock();
                                     if let Some(ref mut ov) = *ov_guard {
-                                        let fg = master.lock().process_group_leader();
+                                        let fg = foreground_pgid(&**master.lock());
                                         let at_shell = match (fg, child_pid) {
                                             (Some(fg_pid), Some(sh_pid)) if fg_pid > 0 => {
                                                 fg_pid as u32 == sh_pid
@@ -547,7 +547,7 @@ impl TerminalPane {
             return false;
         }
         // Only trigger when the shell itself is the foreground process (never inside vim/AI chats)
-        if let (Some(fg), Some(sh)) = (self.master.lock().process_group_leader(), self.child_pid) {
+        if let (Some(fg), Some(sh)) = (foreground_pgid(&**self.master.lock()), self.child_pid) {
             if fg > 0 && fg as u32 != sh {
                 return false;
             }
@@ -592,7 +592,7 @@ impl TerminalPane {
         let should_restore = {
             let ov_guard = self.ai_overlay.lock();
             if let Some(ref ov) = *ov_guard {
-                let fg = self.master.lock().process_group_leader();
+                let fg = foreground_pgid(&**self.master.lock());
                 let at_shell = match (fg, self.child_pid) {
                     (Some(fg_pid), Some(sh_pid)) if fg_pid > 0 => fg_pid as u32 == sh_pid,
                     _ => false,
@@ -640,13 +640,13 @@ impl TerminalPane {
 
     /// Inspects the live foreground process group & CWD inside this PTY using native OS APIs.
     pub fn live_process_info(&self) -> LiveProcessInfo {
-        let fg_pgid = self.master.lock().process_group_leader();
+        let fg_pgid = foreground_pgid(&**self.master.lock());
         inspect_pty_process(fg_pgid, self.child_pid)
     }
 
     /// Samples aggregated RSS memory and cumulative CPU time for this pane's live process tree.
     pub fn live_resource_usage(&self) -> ResourceUsage {
-        let fg_pgid = self.master.lock().process_group_leader();
+        let fg_pgid = foreground_pgid(&**self.master.lock());
         sample_pty_tree_usage(fg_pgid, self.child_pid)
     }
 
@@ -655,7 +655,7 @@ impl TerminalPane {
         &self,
         sample_resources: bool,
     ) -> (LiveProcessInfo, Option<ResourceUsage>) {
-        let fg_pgid = self.master.lock().process_group_leader();
+        let fg_pgid = foreground_pgid(&**self.master.lock());
         inspect_and_sample_pty(fg_pgid, self.child_pid, sample_resources)
     }
 
@@ -1239,6 +1239,20 @@ pub fn encode_paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
         out
     } else {
         normalized.into_bytes()
+    }
+}
+
+/// Foreground process group of the PTY. Only Unix PTYs expose `tcgetpgrp`; on Windows
+/// (ConPTY) there is no equivalent, so callers fall back to "unknown".
+fn foreground_pgid(master: &(dyn MasterPty + Send)) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        master.process_group_leader()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = master;
+        None
     }
 }
 
