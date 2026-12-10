@@ -2,10 +2,13 @@ use crate::ipc::{
     default_socket_path, default_state_dir, read_frame, write_frame, ClientRequest, DaemonMessage,
     IPC_PROTOCOL_VERSION,
 };
+use crate::transport::IpcStream;
 use parking_lot::Mutex;
 use std::fs::{self, OpenOptions};
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -13,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub struct DaemonClient {
-    writer: Arc<Mutex<UnixStream>>,
+    writer: Arc<Mutex<IpcStream>>,
 }
 
 impl DaemonClient {
@@ -39,13 +42,13 @@ impl DaemonClient {
         allow_spawn: bool,
         on_message: Arc<dyn Fn(DaemonMessage) + Send + Sync>,
     ) -> Result<Self, String> {
-        let stream = match UnixStream::connect(socket_path) {
+        let stream = match IpcStream::connect(socket_path) {
             Ok(s) => s,
             Err(_) if allow_spawn => {
                 spawn_detached_daemon()?;
                 let deadline = Instant::now() + Duration::from_secs(4);
                 loop {
-                    match UnixStream::connect(socket_path) {
+                    match IpcStream::connect(socket_path) {
                         Ok(s) => break s,
                         Err(_) if Instant::now() < deadline => {
                             thread::sleep(Duration::from_millis(35));
@@ -132,12 +135,19 @@ fn spawn_detached_daemon() -> Result<(), String> {
                 .unwrap_or_else(Stdio::null),
         );
 
-    // Put daemon in its own UNIX session so closing or quitting the GUI NEVER sends SIGHUP/SIGTERM!
+    // Detach daemon from GUI process group so closing or quitting the GUI NEVER kills live PTYs.
+    #[cfg(unix)]
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
             Ok(())
         });
+    }
+    #[cfg(windows)]
+    {
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        const DETACH_FLAGS: u32 = 0x0000_0008 | 0x0000_0200 | 0x0800_0000;
+        cmd.creation_flags(DETACH_FLAGS);
     }
 
     cmd.spawn()
@@ -153,10 +163,8 @@ mod tests {
 
     #[test]
     fn daemon_persists_live_sessions_across_client_disconnect_and_reconnect() {
-        let sock = PathBuf::from(format!(
-            "/tmp/ret-daemon-test-{}.sock",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir();
+        let sock = tmp.join(format!("ret-daemon-test-{}.sock", std::process::id()));
         let _ = fs::remove_file(&sock);
 
         let sock_srv = sock.clone();
@@ -174,7 +182,7 @@ mod tests {
         let (tx1, rx1) = mpsc::channel();
         let client1 = DaemonClient::connect_at(
             &sock,
-            PathBuf::from("/tmp"),
+            tmp.clone(),
             Arc::new(move |msg| {
                 let _ = tx1.send(msg);
             }),
@@ -192,7 +200,7 @@ mod tests {
         let original_pane_id = first_state.tabs[0].focused_pane.clone();
 
         client1.send(ClientRequest::SpawnTab {
-            cwd: Some(PathBuf::from("/tmp")),
+            cwd: Some(tmp.clone()),
             agent: None,
             cols: 80,
             rows: 24,
@@ -214,7 +222,7 @@ mod tests {
         let (tx2, rx2) = mpsc::channel();
         let client2 = DaemonClient::connect_at(
             &sock,
-            PathBuf::from("/tmp"),
+            tmp.clone(),
             Arc::new(move |msg| {
                 let _ = tx2.send(msg);
             }),

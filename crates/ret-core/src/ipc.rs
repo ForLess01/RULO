@@ -848,8 +848,32 @@ pub fn read_frame<R: Read, T: for<'de> Deserialize<'de>>(reader: &mut R) -> io::
 }
 
 pub fn default_state_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
-    PathBuf::from(home).join(".local").join("state").join("ret")
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            if !local.is_empty() {
+                return PathBuf::from(local).join("ReT").join("state");
+            }
+        }
+        return crate::home_dir()
+            .join("AppData")
+            .join("Local")
+            .join("ReT")
+            .join("state");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(xdg) = std::env::var("XDG_STATE_HOME") {
+            if !xdg.is_empty() {
+                return PathBuf::from(xdg).join("ret");
+            }
+        }
+        return crate::home_dir().join(".local").join("state").join("ret");
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        crate::home_dir().join(".local").join("state").join("ret")
+    }
 }
 
 pub fn default_socket_path() -> PathBuf {

@@ -686,13 +686,25 @@ pub fn read_git_branch_fast(cwd: &Path) -> Option<String> {
     read_git_branch_from_dir(&git_dir)
 }
 
+fn git_cmd() -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW prevents background git calls from flashing a console window on Windows 11.
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 fn compute_git_stats(repo_root: &Path) -> GitRepoStats {
     let Some(branch) = read_git_branch_fast(repo_root) else {
         return GitRepoStats::default();
     };
 
     // Diff against HEAD covers both staged and unstaged changes to tracked files (excludes untracked).
-    let diff_out = Command::new("git")
+    let diff_out = git_cmd()
         .args(["-C", &repo_root.to_string_lossy(), "diff", "--numstat", "HEAD"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -704,7 +716,7 @@ fn compute_git_stats(repo_root: &Path) -> GitRepoStats {
         }
         _ => {
             // Unborn HEAD fallback (brand-new repo with no commits yet)
-            let staged = Command::new("git")
+            let staged = git_cmd()
                 .args([
                     "-C",
                     &repo_root.to_string_lossy(),
@@ -719,7 +731,7 @@ fn compute_git_stats(repo_root: &Path) -> GitRepoStats {
                 .filter(|o| o.status.success())
                 .map(|o| parse_numstat(&String::from_utf8_lossy(&o.stdout)))
                 .unwrap_or((0, 0));
-            let unstaged = Command::new("git")
+            let unstaged = git_cmd()
                 .args(["-C", &repo_root.to_string_lossy(), "diff", "--numstat"])
                 .stdin(Stdio::null())
                 .stderr(Stdio::null())

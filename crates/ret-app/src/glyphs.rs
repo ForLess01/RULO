@@ -1,21 +1,15 @@
-use core_foundation::array::{CFArray, CFArrayRef};
-use core_foundation::base::{CFRange, TCFType};
-use core_foundation::string::{CFString, CFStringRef};
-use core_foundation::url::{CFURLRef, CFURL};
-use core_graphics::color_space::CGColorSpace;
-use core_graphics::context::CGContext;
-use core_graphics::geometry::{CGPoint, CGRect, CGSize};
-use core_text::font::{new_from_name, CTFont, CTFontRef};
-use core_text::font_descriptor::{
-    kCTFontBoldTrait, kCTFontItalicTrait, kCTFontOrientationDefault, CTFontDescriptor,
-    CTFontDescriptorRef, CTFontSymbolicTraits,
-};
-use std::collections::HashMap;
-use std::path::PathBuf;
-use std::ptr;
-
-pub const ATLAS_SIZE: usize = 2048;
-const FONT_FACE_COUNT: usize = 7;
+#[cfg(all(target_os = "macos", not(feature = "swash-glyphs")))]
+mod coretext_helpers {
+    use core_foundation::array::{CFArray, CFArrayRef};
+    use core_foundation::base::{CFRange, TCFType};
+    use core_foundation::string::{CFString, CFStringRef};
+    use core_foundation::url::{CFURLRef, CFURL};
+    use core_text::font::{new_from_name, CTFont, CTFontRef};
+    use core_text::font_descriptor::{
+        CTFontDescriptor, CTFontDescriptorRef, CTFontSymbolicTraits,
+    };
+    use std::path::PathBuf;
+    use std::ptr;
 
 #[link(name = "CoreText", kind = "framework")]
 unsafe extern "C" {
@@ -42,7 +36,7 @@ unsafe extern "C" {
     ) -> CTFontRef;
 }
 
-fn ct_font_for_string(base: &CTFont, text: &str) -> CTFont {
+pub(super) fn ct_font_for_string(base: &CTFont, text: &str) -> CTFont {
     let cf = CFString::new(text);
     let range = CFRange::init(0, cf.char_len());
     unsafe {
@@ -51,7 +45,7 @@ fn ct_font_for_string(base: &CTFont, text: &str) -> CTFont {
     }
 }
 
-fn derive_font_with_trait(base: &CTFont, trait_bits: CTFontSymbolicTraits) -> Option<CTFont> {
+pub(super) fn derive_font_with_trait(base: &CTFont, trait_bits: CTFontSymbolicTraits) -> Option<CTFont> {
     unsafe {
         let ptr = CTFontCreateCopyWithSymbolicTraits(
             base.as_concrete_TypeRef(),
@@ -68,13 +62,13 @@ fn derive_font_with_trait(base: &CTFont, trait_bits: CTFontSymbolicTraits) -> Op
     }
 }
 
-enum NerdFontSource {
+pub(super) enum NerdFontSource {
     Descriptor(CTFontDescriptor),
     SystemName(&'static str),
 }
 
 impl NerdFontSource {
-    fn at_size(&self, size: f64) -> Option<CTFont> {
+    pub(super) fn at_size(&self, size: f64) -> Option<CTFont> {
         match self {
             Self::Descriptor(desc) => unsafe {
                 let ptr = CTFontCreateWithFontDescriptor(
@@ -93,7 +87,7 @@ impl NerdFontSource {
     }
 }
 
-fn find_bundled_nerd_font_source() -> Option<NerdFontSource> {
+pub(super) fn find_bundled_nerd_font_source() -> Option<NerdFontSource> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
@@ -148,9 +142,10 @@ fn find_bundled_nerd_font_source() -> Option<NerdFontSource> {
     }
     None
 }
+}
 
 /// Checks whether a Unicode scalar belongs to Nerd Fonts / Powerline / Private Use icon ranges.
-fn is_nerd_symbol(ch: char) -> bool {
+pub(crate) fn is_nerd_symbol(ch: char) -> bool {
     let cp = ch as u32;
     matches!(
         cp,
@@ -177,9 +172,9 @@ pub enum FontFace {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct GlyphKey {
-    face: FontFace,
-    ch: char,
+pub(crate) struct GlyphKey {
+    pub face: FontFace,
+    pub ch: char,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -212,6 +207,31 @@ pub struct PendingGlyphUpload {
     pub h: usize,
     pub pixels: Vec<u8>,
 }
+
+pub const ATLAS_SIZE: usize = 2048;
+pub(crate) const FONT_FACE_COUNT: usize = 7;
+
+#[cfg(any(not(target_os = "macos"), feature = "swash-glyphs"))]
+#[path = "glyphs_swash.rs"]
+mod swash_backend;
+
+#[cfg(all(target_os = "macos", not(feature = "swash-glyphs")))]
+pub use coretext_atlas_impl::GlyphAtlas;
+#[cfg(any(not(target_os = "macos"), feature = "swash-glyphs"))]
+pub use swash_backend::GlyphAtlas;
+
+#[cfg(all(target_os = "macos", not(feature = "swash-glyphs")))]
+mod coretext_atlas_impl {
+    use super::coretext_helpers::*;
+    use super::*;
+    use core_graphics::color_space::CGColorSpace;
+    use core_graphics::context::CGContext;
+    use core_graphics::geometry::{CGPoint, CGRect, CGSize};
+    use core_text::font::{new_from_name, CTFont};
+    use core_text::font_descriptor::{
+        kCTFontBoldTrait, kCTFontItalicTrait, kCTFontOrientationDefault,
+    };
+    use std::collections::HashMap;
 
 pub struct GlyphAtlas {
     fonts: [CTFont; FONT_FACE_COUNT],
@@ -600,6 +620,7 @@ fn measure_char_advance(font: &CTFont, ch: char, scale: f32) -> f32 {
         );
     }
     (advance.width as f32) / scale
+}
 }
 
 #[cfg(test)]

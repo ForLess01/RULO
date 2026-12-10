@@ -1,11 +1,19 @@
+#[cfg(target_os = "macos")]
 use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
 use objc2::runtime::AnyObject;
+#[cfg(target_os = "macos")]
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
+#[cfg(target_os = "macos")]
 use parking_lot::Mutex;
 use ret_agents::AgentKind;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(target_os = "macos")]
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy)]
 pub enum MenuAction {
@@ -36,7 +44,11 @@ pub enum MenuAction {
     FontSizeReset,
 }
 
-fn menu_callback_slot() -> &'static Mutex<Option<Arc<dyn Fn(MenuAction) + Send + Sync>>> {
+#[cfg(target_os = "macos")]
+mod macos_menu {
+    use super::*;
+
+    fn menu_callback_slot() -> &'static Mutex<Option<Arc<dyn Fn(MenuAction) + Send + Sync>>> {
     static SLOT: OnceLock<Mutex<Option<Arc<dyn Fn(MenuAction) + Send + Sync>>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(None))
 }
@@ -330,4 +342,18 @@ fn add_item(
     }
     unsafe { item.setTarget(Some(target)) };
     menu.addItem(&item);
+}
+}
+
+#[cfg(target_os = "macos")]
+pub use macos_menu::NativeMenuBar;
+
+#[cfg(not(target_os = "macos"))]
+pub struct NativeMenuBar;
+
+#[cfg(not(target_os = "macos"))]
+impl NativeMenuBar {
+    pub fn install(_callback: Arc<dyn Fn(MenuAction) + Send + Sync>) -> Option<Self> {
+        None
+    }
 }

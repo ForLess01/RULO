@@ -1,9 +1,19 @@
-use crate::glyphs::{FontFace, GlyphAtlas, ATLAS_SIZE};
-use crate::icons::{IconAtlas, IconId, ICON_ATLAS_SIZE};
+use crate::glyphs::{FontFace, GlyphAtlas};
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+use crate::glyphs::ATLAS_SIZE;
+use crate::icons::{IconAtlas, IconId};
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+use crate::icons::ICON_ATLAS_SIZE;
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use crate::platform::attach_metal_layer;
+use bytemuck::{Pod, Zeroable};
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use objc2::rc::{autoreleasepool, Retained};
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use objc2::runtime::ProtocolObject;
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use objc2_foundation::{NSSize, NSString};
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use objc2_metal::{
     MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLClearColor, MTLCommandBuffer,
     MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice,
@@ -12,12 +22,27 @@ use objc2_metal::{
     MTLRenderPipelineState, MTLResourceOptions, MTLSize, MTLStoreAction, MTLTexture,
     MTLTextureDescriptor, MTLTextureUsage,
 };
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use ret_agents::AgentKind;
 use ret_core::{Rect, Rgba};
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use std::ptr::NonNull;
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+use std::sync::Arc;
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use winit::window::Window;
 
+#[cfg(any(not(target_os = "macos"), feature = "wgpu-backend"))]
+#[path = "renderer_wgpu.rs"]
+mod wgpu_backend;
+
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+pub type Renderer = MetalRenderer;
+#[cfg(any(not(target_os = "macos"), feature = "wgpu-backend"))]
+pub type Renderer = wgpu_backend::WgpuRenderer;
+
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 const MSL_SHADER: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
@@ -334,13 +359,14 @@ fragment float4 icon_fragment(
 "#;
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct ViewportUniform {
     pub size: [f32; 2],
+    pub _pad: [f32; 2],
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct QuadInstance {
     pub rect: [f32; 4],
     pub color: [f32; 4],
@@ -351,7 +377,7 @@ pub struct QuadInstance {
 }
 
 #[repr(C)]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct GlyphInstance {
     pub rect: [f32; 4],
     pub uv: [f32; 4],
@@ -777,6 +803,7 @@ impl DrawList {
     }
 }
 
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 pub struct MetalRenderer {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
@@ -801,8 +828,10 @@ pub struct MetalRenderer {
     scale: f32,
 }
 
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 impl MetalRenderer {
-    pub fn new(window: &Window, font_family: &str, font_size: f32) -> Result<Self, String> {
+    pub fn new(window: Arc<Window>, font_family: &str, font_size: f32) -> Result<Self, String> {
+        let window = &*window;
         let device = MTLCreateSystemDefaultDevice()
             .ok_or_else(|| "no Metal GPU device available".to_string())?;
         let queue = device
@@ -1106,6 +1135,7 @@ impl MetalRenderer {
 
             let vp = ViewportUniform {
                 size: [self.logical_size.0, self.logical_size.1],
+                _pad: [0.0, 0.0],
             };
             let vp_ptr = NonNull::from(&vp).cast::<std::ffi::c_void>();
             unsafe {
@@ -1173,6 +1203,7 @@ impl MetalRenderer {
     }
 }
 
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 fn build_pipeline(
     device: &ProtocolObject<dyn MTLDevice>,
     library: &ProtocolObject<dyn MTLLibrary>,

@@ -6,9 +6,19 @@ edition.workspace = true
 [dependencies]
 ret-agents = { path = "../ret-agents" }
 alacritty_terminal.workspace = true
-libc.workspace = true
 parking_lot.workspace = true
 portable-pty.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }

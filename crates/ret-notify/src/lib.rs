@@ -1,4 +1,7 @@
+#[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(not(target_os = "macos"))]
+pub mod desktop;
 pub mod sound;
 
 use ret_agents::NotificationAction;
@@ -21,7 +24,11 @@ pub enum NotifyCallbackEvent {
     },
 }
 
+#[cfg(target_os = "macos")]
 pub use macos::{open_macos_notification_settings, RetNotifier};
+#[cfg(not(target_os = "macos"))]
+pub use desktop::{open_macos_notification_settings, RetNotifier};
+
 pub use sound::{
     play_sound_async, play_sound_configured, resolve_sound_path, resolve_sound_path_with_override,
     AVAILABLE_SOUND_PRESETS,

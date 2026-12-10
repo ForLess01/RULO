@@ -107,85 +107,171 @@ impl Default for AppConfig {
 
 /// Default Ghostty-compatible shortcuts tailored for ReT's AI-agent workflow.
 pub fn default_keybinds() -> Vec<String> {
-    vec![
-        // Splits & Panes
-        "super+d=split_vertical".to_string(),
-        "super+shift+d=split_horizontal".to_string(),
-        "super+alt+left=focus_left".to_string(),
-        "super+alt+down=focus_down".to_string(),
-        "super+alt+up=focus_up".to_string(),
-        "super+alt+right=focus_right".to_string(),
-        "super+shift+enter=toggle_zoom".to_string(),
-        "super+left_bracket=cycle_pane_prev".to_string(),
-        "super+right_bracket=cycle_pane_next".to_string(),
-        "super+ctrl+left=resize_split_left".to_string(),
-        "super+ctrl+right=resize_split_right".to_string(),
-        "super+shift+equal=equalize_splits".to_string(),
-        // Tabs (keyboard-first, no close 'x' button!)
-        "super+t=new_tab".to_string(),
-        "super+w=close_pane".to_string(),
-        "super+shift+w=close_tab".to_string(),
-        "super+shift+left_bracket=prev_tab".to_string(),
-        "super+shift+right_bracket=next_tab".to_string(),
-        "super+digit_1=select_tab:1".to_string(),
-        "super+digit_2=select_tab:2".to_string(),
-        "super+digit_3=select_tab:3".to_string(),
-        "super+digit_4=select_tab:4".to_string(),
-        "super+digit_5=select_tab:5".to_string(),
-        "super+digit_6=select_tab:6".to_string(),
-        "super+digit_7=select_tab:7".to_string(),
-        "super+digit_8=select_tab:8".to_string(),
-        "super+digit_9=select_tab:9".to_string(),
-        // Projects & Sidebar (Ghostty/Herdr Spaces navigation)
-        "super+n=new_project".to_string(),
-        "super+b=toggle_sidebar".to_string(),
-        "super+ctrl+up=prev_project".to_string(),
-        "super+ctrl+down=next_project".to_string(),
-        "super+f=focus_search".to_string(),
-        // AI Agent Navigation & Jumping
-        "super+alt+k=prev_agent".to_string(),
-        "super+alt+j=next_agent".to_string(),
-        "super+shift+a=jump_waiting_agent".to_string(),
-        "super+alt+digit_1=select_agent:1".to_string(),
-        "super+alt+digit_2=select_agent:2".to_string(),
-        "super+alt+digit_3=select_agent:3".to_string(),
-        "super+alt+digit_4=select_agent:4".to_string(),
-        "super+alt+digit_5=select_agent:5".to_string(),
-        "super+alt+digit_6=select_agent:6".to_string(),
-        "super+alt+digit_7=select_agent:7".to_string(),
-        "super+alt+digit_8=select_agent:8".to_string(),
-        "super+alt+digit_9=select_agent:9".to_string(),
-        // Terminal, Clipboard & Window
-        "super+c=copy".to_string(),
-        "super+v=paste".to_string(),
-        "super+k=clear_terminal".to_string(),
-        "super+l=clear_terminal".to_string(),
-        "super+enter=toggle_fullscreen".to_string(),
-        "super+equal=font_size_increase".to_string(),
-        "super+minus=font_size_decrease".to_string(),
-        "super+digit_0=font_size_reset".to_string(),
-        // Config & Notifications
-        "super+comma=open_settings".to_string(),
-        "super+shift+comma=reload_config".to_string(),
-        "super+shift+n=test_notification".to_string(),
-    ]
+    #[cfg(target_os = "macos")]
+    {
+        vec![
+            // Splits & Panes
+            "super+d=split_vertical".to_string(),
+            "super+shift+d=split_horizontal".to_string(),
+            "super+alt+left=focus_left".to_string(),
+            "super+alt+down=focus_down".to_string(),
+            "super+alt+up=focus_up".to_string(),
+            "super+alt+right=focus_right".to_string(),
+            "super+shift+enter=toggle_zoom".to_string(),
+            "super+left_bracket=cycle_pane_prev".to_string(),
+            "super+right_bracket=cycle_pane_next".to_string(),
+            "super+ctrl+left=resize_split_left".to_string(),
+            "super+ctrl+right=resize_split_right".to_string(),
+            "super+shift+equal=equalize_splits".to_string(),
+            // Tabs (keyboard-first, no close 'x' button!)
+            "super+t=new_tab".to_string(),
+            "super+w=close_pane".to_string(),
+            "super+shift+w=close_tab".to_string(),
+            "super+shift+left_bracket=prev_tab".to_string(),
+            "super+shift+right_bracket=next_tab".to_string(),
+            "super+digit_1=select_tab:1".to_string(),
+            "super+digit_2=select_tab:2".to_string(),
+            "super+digit_3=select_tab:3".to_string(),
+            "super+digit_4=select_tab:4".to_string(),
+            "super+digit_5=select_tab:5".to_string(),
+            "super+digit_6=select_tab:6".to_string(),
+            "super+digit_7=select_tab:7".to_string(),
+            "super+digit_8=select_tab:8".to_string(),
+            "super+digit_9=select_tab:9".to_string(),
+            // Projects & Sidebar (Ghostty/Herdr Spaces navigation)
+            "super+n=new_project".to_string(),
+            "super+b=toggle_sidebar".to_string(),
+            "super+ctrl+up=prev_project".to_string(),
+            "super+ctrl+down=next_project".to_string(),
+            "super+f=focus_search".to_string(),
+            // AI Agent Navigation & Jumping
+            "super+alt+k=prev_agent".to_string(),
+            "super+alt+j=next_agent".to_string(),
+            "super+shift+a=jump_waiting_agent".to_string(),
+            "super+alt+digit_1=select_agent:1".to_string(),
+            "super+alt+digit_2=select_agent:2".to_string(),
+            "super+alt+digit_3=select_agent:3".to_string(),
+            "super+alt+digit_4=select_agent:4".to_string(),
+            "super+alt+digit_5=select_agent:5".to_string(),
+            "super+alt+digit_6=select_agent:6".to_string(),
+            "super+alt+digit_7=select_agent:7".to_string(),
+            "super+alt+digit_8=select_agent:8".to_string(),
+            "super+alt+digit_9=select_agent:9".to_string(),
+            // Terminal, Clipboard & Window
+            "super+c=copy".to_string(),
+            "super+v=paste".to_string(),
+            "super+k=clear_terminal".to_string(),
+            "super+l=clear_terminal".to_string(),
+            "super+enter=toggle_fullscreen".to_string(),
+            "super+equal=font_size_increase".to_string(),
+            "super+minus=font_size_decrease".to_string(),
+            "super+digit_0=font_size_reset".to_string(),
+            // Config & Notifications
+            "super+comma=open_settings".to_string(),
+            "super+shift+comma=reload_config".to_string(),
+            "super+shift+n=test_notification".to_string(),
+        ]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        vec![
+            // Splits & Panes (Linux / Windows 11 idiomatic Ctrl+Shift / Alt bindings so Ctrl+C/D/W pass to PTY)
+            "ctrl+shift+d=split_vertical".to_string(),
+            "ctrl+shift+e=split_horizontal".to_string(),
+            "ctrl+alt+left=focus_left".to_string(),
+            "ctrl+alt+down=focus_down".to_string(),
+            "ctrl+alt+up=focus_up".to_string(),
+            "ctrl+alt+right=focus_right".to_string(),
+            "ctrl+shift+enter=toggle_zoom".to_string(),
+            "ctrl+alt+left_bracket=cycle_pane_prev".to_string(),
+            "ctrl+alt+right_bracket=cycle_pane_next".to_string(),
+            "ctrl+shift+left=resize_split_left".to_string(),
+            "ctrl+shift+right=resize_split_right".to_string(),
+            "ctrl+shift+equal=equalize_splits".to_string(),
+            // Tabs
+            "ctrl+shift+t=new_tab".to_string(),
+            "ctrl+shift+w=close_pane".to_string(),
+            "ctrl+alt+w=close_tab".to_string(),
+            "ctrl+shift+left_bracket=prev_tab".to_string(),
+            "ctrl+shift+right_bracket=next_tab".to_string(),
+            "alt+digit_1=select_tab:1".to_string(),
+            "alt+digit_2=select_tab:2".to_string(),
+            "alt+digit_3=select_tab:3".to_string(),
+            "alt+digit_4=select_tab:4".to_string(),
+            "alt+digit_5=select_tab:5".to_string(),
+            "alt+digit_6=select_tab:6".to_string(),
+            "alt+digit_7=select_tab:7".to_string(),
+            "alt+digit_8=select_tab:8".to_string(),
+            "alt+digit_9=select_tab:9".to_string(),
+            // Projects & Sidebar
+            "ctrl+shift+n=new_project".to_string(),
+            "ctrl+shift+b=toggle_sidebar".to_string(),
+            "ctrl+shift+up=prev_project".to_string(),
+            "ctrl+shift+down=next_project".to_string(),
+            "ctrl+shift+f=focus_search".to_string(),
+            // AI Agent Navigation & Jumping
+            "ctrl+alt+k=prev_agent".to_string(),
+            "ctrl+alt+j=next_agent".to_string(),
+            "ctrl+shift+a=jump_waiting_agent".to_string(),
+            "ctrl+alt+digit_1=select_agent:1".to_string(),
+            "ctrl+alt+digit_2=select_agent:2".to_string(),
+            "ctrl+alt+digit_3=select_agent:3".to_string(),
+            "ctrl+alt+digit_4=select_agent:4".to_string(),
+            "ctrl+alt+digit_5=select_agent:5".to_string(),
+            "ctrl+alt+digit_6=select_agent:6".to_string(),
+            "ctrl+alt+digit_7=select_agent:7".to_string(),
+            "ctrl+alt+digit_8=select_agent:8".to_string(),
+            "ctrl+alt+digit_9=select_agent:9".to_string(),
+            // Terminal, Clipboard & Window
+            "ctrl+shift+c=copy".to_string(),
+            "ctrl+shift+v=paste".to_string(),
+            "ctrl+shift+k=clear_terminal".to_string(),
+            "alt+enter=toggle_fullscreen".to_string(),
+            "ctrl+equal=font_size_increase".to_string(),
+            "ctrl+minus=font_size_decrease".to_string(),
+            "ctrl+digit_0=font_size_reset".to_string(),
+            // Config & Notifications
+            "ctrl+comma=open_settings".to_string(),
+            "ctrl+shift+comma=reload_config".to_string(),
+            "ctrl+alt+n=test_notification".to_string(),
+        ]
+    }
 }
 
 impl AppConfig {
-    /// Primary human-editable Ghostty-style config file: `~/.config/ret/config`.
+    fn config_dir() -> Option<PathBuf> {
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                if !appdata.is_empty() {
+                    return Some(PathBuf::from(appdata).join("ReT"));
+                }
+            }
+            return Some(crate::home_dir().join(".config").join("ret"));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+                if !xdg.is_empty() {
+                    return Some(PathBuf::from(xdg).join("ret"));
+                }
+            }
+            return Some(crate::home_dir().join(".config").join("ret"));
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
+            let home = std::env::var("HOME").ok()?;
+            Some(PathBuf::from(home).join(".config").join("ret"))
+        }
+    }
+
+    /// Primary human-editable Ghostty-style config file: `~/.config/ret/config` (or `%APPDATA%\ReT\config` on Windows).
     pub fn config_path() -> Option<PathBuf> {
-        let home = std::env::var("HOME").ok()?;
-        Some(PathBuf::from(home).join(".config").join("ret").join("config"))
+        Some(Self::config_dir()?.join("config"))
     }
 
     fn legacy_json_path() -> Option<PathBuf> {
-        let home = std::env::var("HOME").ok()?;
-        Some(
-            PathBuf::from(home)
-                .join(".config")
-                .join("ret")
-                .join("config.json"),
-        )
+        Some(Self::config_dir()?.join("config.json"))
     }
 
     pub fn load() -> Self {

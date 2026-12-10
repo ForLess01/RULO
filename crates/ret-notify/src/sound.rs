@@ -37,12 +37,25 @@ fn active_sound_proc() -> &'static Mutex<Option<Child>> {
 
 fn bundle_sounds_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    // ReT.app/Contents/MacOS/ret -> ReT.app/Contents/Resources/Sounds
-    let macos_dir = exe.parent()?;
-    let contents_dir = macos_dir.parent()?;
-    let sounds = contents_dir.join("Resources").join("Sounds");
-    if sounds.is_dir() {
-        return Some(sounds);
+    let exe_dir = exe.parent()?;
+    // macOS bundle: ReT.app/Contents/MacOS/ret -> ReT.app/Contents/Resources/Sounds
+    if let Some(contents_dir) = exe_dir.parent() {
+        let mac_sounds = contents_dir.join("Resources").join("Sounds");
+        if mac_sounds.is_dir() {
+            return Some(mac_sounds);
+        }
+        // Linux prefix install: /usr/bin/ret -> /usr/share/ret/sounds
+        let unix_share = contents_dir.join("share").join("ret").join("sounds");
+        if unix_share.is_dir() {
+            return Some(unix_share);
+        }
+    }
+    // Windows / portable Linux layout: <exe_dir>/sounds or <exe_dir>/assets/sounds
+    for rel in ["sounds", "assets/sounds"] {
+        let candidate = exe_dir.join(rel);
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
     }
     None
 }
@@ -57,17 +70,75 @@ fn dev_sounds_dir() -> Option<PathBuf> {
 }
 
 fn user_sounds_dir() -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok()?;
-    let dir = PathBuf::from(home).join("Library").join("Sounds");
-    if dir.is_dir() {
-        Some(dir)
-    } else {
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var("HOME").ok()?;
+        let dir = PathBuf::from(home).join("Library").join("Sounds");
+        return dir.is_dir().then_some(dir);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let base = std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".local").join("share")))?;
+        let dir = base.join("ret").join("sounds");
+        return dir.is_dir().then_some(dir);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var("LOCALAPPDATA")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)?;
+        let dir = base.join("ReT").join("sounds");
+        return dir.is_dir().then_some(dir);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        None
+    }
+}
+
+fn preferred_extensions() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        &["aiff", "wav"]
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        &["wav", "ogg", "aiff"]
+    }
+}
+
+fn system_sounds_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(PathBuf::from("/System/Library/Sounds"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let p = PathBuf::from("/usr/share/sounds/freedesktop/stereo");
+        p.is_dir().then_some(p)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let p = PathBuf::from(r"C:\Windows\Media");
+        p.is_dir().then_some(p)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
         None
     }
 }
 
 fn find_sound_by_name(name: &str) -> Option<PathBuf> {
-    let clean = name.trim().trim_end_matches(".aiff");
+    let clean = name
+        .trim()
+        .trim_end_matches(".aiff")
+        .trim_end_matches(".wav")
+        .trim_end_matches(".ogg");
     if clean.is_empty() || clean.eq_ignore_ascii_case("none") {
         return None;
     }
@@ -75,16 +146,18 @@ fn find_sound_by_name(name: &str) -> Option<PathBuf> {
         bundle_sounds_dir(),
         dev_sounds_dir(),
         user_sounds_dir(),
-        Some(PathBuf::from("/System/Library/Sounds")),
+        system_sounds_dir(),
     ]
     .into_iter()
     .flatten()
     .collect();
 
     for dir in &search_dirs {
-        let candidate = dir.join(format!("{clean}.aiff"));
-        if candidate.is_file() {
-            return Some(candidate);
+        for ext in preferred_extensions() {
+            let candidate = dir.join(format!("{clean}.{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     None
@@ -132,24 +205,131 @@ pub fn resolve_sound_path_with_override(
 
     for dir in &search_dirs {
         for stem in &stems {
-            let candidate = dir.join(format!("{stem}.aiff"));
-            if candidate.is_file() {
-                return Some(candidate);
+            for ext in preferred_extensions() {
+                let candidate = dir.join(format!("{stem}.{ext}"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
             }
         }
     }
 
-    let sys_name = match transition {
-        NotificationTransition::RateLimited | NotificationTransition::Failed => "Submarine",
-        NotificationTransition::Blocked => "Ping",
-        _ => "Glass",
-    };
-    let sys_path = PathBuf::from("/System/Library/Sounds").join(format!("{sys_name}.aiff"));
-    if sys_path.is_file() {
-        Some(sys_path)
-    } else {
+    #[cfg(target_os = "macos")]
+    {
+        let sys_name = match transition {
+            NotificationTransition::RateLimited | NotificationTransition::Failed => "Submarine",
+            NotificationTransition::Blocked => "Ping",
+            _ => "Glass",
+        };
+        let sys_path = PathBuf::from("/System/Library/Sounds").join(format!("{sys_name}.aiff"));
+        return sys_path.is_file().then_some(sys_path);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let sys_name = match transition {
+            NotificationTransition::RateLimited | NotificationTransition::Failed => "dialog-error",
+            NotificationTransition::Blocked => "dialog-warning",
+            _ => "complete",
+        };
+        for ext in ["oga", "ogg", "wav"] {
+            let p = PathBuf::from("/usr/share/sounds/freedesktop/stereo")
+                .join(format!("{sys_name}.{ext}"));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        return None;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let sys_name = match transition {
+            NotificationTransition::RateLimited | NotificationTransition::Failed => {
+                "Windows Critical Stop.wav"
+            }
+            NotificationTransition::Blocked => "Windows Notify System Generic.wav",
+            _ => "Windows Notify.wav",
+        };
+        let p = PathBuf::from(r"C:\Windows\Media").join(sys_name);
+        return p.is_file().then_some(p);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
         None
     }
+}
+
+fn spawn_sound_player(path: &std::path::Path, vol: f32) -> Option<Child> {
+    #[cfg(target_os = "macos")]
+    {
+        return Command::new("/usr/bin/afplay")
+            .arg("-v")
+            .arg(format!("{vol:.2}"))
+            .arg(path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(child) = Command::new("pw-play")
+            .arg("--volume")
+            .arg(format!("{vol:.2}"))
+            .arg(path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            return Some(child);
+        }
+        let pa_vol = (vol * 65536.0).round() as u32;
+        if let Ok(child) = Command::new("paplay")
+            .arg(format!("--volume={pa_vol}"))
+            .arg(path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            return Some(child);
+        }
+        if let Ok(child) = Command::new("aplay")
+            .arg("-q")
+            .arg(path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            return Some(child);
+        }
+        return Command::new("ffplay")
+            .args(["-nodisp", "-autoexit", "-loglevel", "quiet"])
+            .arg(path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (path, vol);
+        None
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn play_windows_wav(path: &std::path::Path, sync_play: bool) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Media::Audio::{
+        PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT, SND_SYNC,
+    };
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let flags = SND_FILENAME | SND_NODEFAULT | if sync_play { SND_SYNC } else { SND_ASYNC };
+    unsafe { PlaySoundW(wide.as_ptr(), std::ptr::null_mut(), flags) != 0 }
 }
 
 fn kill_active_sound() {
@@ -188,51 +368,61 @@ pub fn play_sound_configured(
 
     kill_active_sound();
 
-    if count == 1 {
-        match Command::new("/usr/bin/afplay")
-            .arg("-v")
-            .arg(format!("{vol:.2}"))
-            .arg(&path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(child) => {
-                *active_sound_proc().lock() = Some(child);
-            }
-            Err(err) => {
-                tracing::warn!("failed to play sound {:?}: {}", path, err);
-            }
+    #[cfg(target_os = "windows")]
+    {
+        if count == 1 {
+            let _ = play_windows_wav(&path, false);
+            return;
         }
+        let _ = thread::Builder::new()
+            .name("ret-sound-repeat".to_string())
+            .spawn(move || {
+                for i in 0..count {
+                    if SOUND_GEN.load(Ordering::SeqCst) != my_gen {
+                        break;
+                    }
+                    if !play_windows_wav(&path, true) {
+                        break;
+                    }
+                    if i + 1 < count {
+                        thread::sleep(Duration::from_millis(260));
+                    }
+                }
+            });
         return;
     }
 
-    let _ = thread::Builder::new()
-        .name("ret-sound-repeat".to_string())
-        .spawn(move || {
-            for i in 0..count {
-                if SOUND_GEN.load(Ordering::SeqCst) != my_gen {
-                    break;
-                }
-                let child = Command::new("/usr/bin/afplay")
-                    .arg("-v")
-                    .arg(format!("{vol:.2}"))
-                    .arg(&path)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
-                match child {
-                    Ok(mut c) => {
-                        let _ = c.wait();
-                    }
-                    Err(err) => {
-                        tracing::warn!("failed to play sound {:?}: {}", path, err);
+    #[cfg(not(target_os = "windows"))]
+    {
+        if count == 1 {
+            if let Some(child) = spawn_sound_player(&path, vol) {
+                *active_sound_proc().lock() = Some(child);
+            } else {
+                tracing::warn!("failed to play sound {:?}", path);
+            }
+            return;
+        }
+
+        let _ = thread::Builder::new()
+            .name("ret-sound-repeat".to_string())
+            .spawn(move || {
+                for i in 0..count {
+                    if SOUND_GEN.load(Ordering::SeqCst) != my_gen {
                         break;
                     }
+                    match spawn_sound_player(&path, vol) {
+                        Some(mut c) => {
+                            let _ = c.wait();
+                        }
+                        None => {
+                            tracing::warn!("failed to play sound {:?}", path);
+                            break;
+                        }
+                    }
+                    if i + 1 < count {
+                        thread::sleep(Duration::from_millis(260));
+                    }
                 }
-                if i + 1 < count {
-                    thread::sleep(Duration::from_millis(260));
-                }
-            }
-        });
+            });
+    }
 }

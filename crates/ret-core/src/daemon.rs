@@ -6,6 +6,7 @@ use crate::ipc::{
 use crate::process::{compute_cpu_percent, sample_pid_usage};
 use crate::terminal::{write_pty_chunked, TerminalPane};
 use crate::theme::Theme;
+use crate::transport::{IpcListener, IpcStream};
 use crate::workspace::Workspace;
 use parking_lot::{Condvar, Mutex};
 use ret_agents::{AgentKind, AgentMonitor, AgentNotificationEvent, MonitorEffect, QuotaTracker};
@@ -13,9 +14,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -59,7 +58,7 @@ impl WakeSignal {
 
 struct ClientWriter {
     id: u64,
-    stream: Mutex<UnixStream>,
+    stream: Mutex<IpcStream>,
     last_sent_gens: Mutex<HashMap<String, u64>>,
 }
 
@@ -383,14 +382,14 @@ pub fn run_daemon_at(
 
     // If an active daemon already owns this socket, exit cleanly.
     if socket_path.exists() {
-        if UnixStream::connect(socket_path).is_ok() {
+        if IpcStream::connect(socket_path).is_ok() {
             tracing::info!("ReT daemon already running at {:?}", socket_path);
             return Ok(());
         }
         let _ = fs::remove_file(socket_path);
     }
 
-    let listener = UnixListener::bind(socket_path)
+    let listener = IpcListener::bind(socket_path)
         .map_err(|e| format!("failed to bind daemon socket {:?}: {e}", socket_path))?;
     tracing::info!("ReT persistent daemon listening at {:?}", socket_path);
 
@@ -552,24 +551,13 @@ pub fn run_daemon_at(
             .ok();
     }
 
-    // 3. Poll-based accept loop (eliminates 40Hz busy-sleep wakeups!)
-    listener
-        .set_nonblocking(true)
-        .map_err(|e| format!("failed to set nonblocking listener: {e}"))?;
-    let listener_fd = listener.as_raw_fd();
-
+    // 3. Poll-based accept loop (eliminates busy-sleep wakeups on Unix; bounded poll on Windows)
     while !shutdown.load(Ordering::Acquire) {
-        let mut pfd = libc::pollfd {
-            fd: listener_fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ready = unsafe { libc::poll(&mut pfd, 1, 1500) };
-        if ready <= 0 {
+        if !listener.wait_readable(1500) {
             continue;
         }
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok(stream) => {
                 let _ = stream.set_nonblocking(false);
                 let Ok(write_clone) = stream.try_clone() else {
                     continue;
@@ -619,7 +607,7 @@ pub fn run_default_daemon(
 
 fn handle_client_connection(
     client_id: u64,
-    mut reader: UnixStream,
+    mut reader: IpcStream,
     state: Arc<Mutex<DaemonState>>,
 ) {
     loop {
@@ -659,9 +647,7 @@ fn handle_client_connection(
                     let cwd = if initial_cwd.is_dir() {
                         initial_cwd
                     } else {
-                        PathBuf::from(
-                            std::env::var("HOME").unwrap_or_else(|_| "/".to_string()),
-                        )
+                        crate::home_dir()
                     };
                     let _ = st.workspace.spawn_tab(cwd, None, 120, 36);
                 }
@@ -682,9 +668,7 @@ fn handle_client_connection(
             } => {
                 let target_cwd = cwd
                     .or_else(|| st.workspace.focused_session().map(|s| s.cwd.clone()))
-                    .unwrap_or_else(|| {
-                        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".to_string()))
-                    });
+                    .unwrap_or_else(crate::home_dir);
                 let _ = st.workspace.spawn_tab(target_cwd, agent, cols, rows);
             }
             ClientRequest::NewSpace {
@@ -695,9 +679,7 @@ fn handle_client_connection(
             } => {
                 let target_cwd = cwd
                     .or_else(|| st.workspace.focused_session().map(|s| s.cwd.clone()))
-                    .unwrap_or_else(|| {
-                        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".to_string()))
-                    });
+                    .unwrap_or_else(crate::home_dir);
                 let _ = st.workspace.spawn_new_space(target_cwd, agent, cols, rows);
             }
             ClientRequest::SelectSpace { space_id } => {

@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 mod glyphs;
 mod icons;
 mod input;
@@ -21,7 +26,7 @@ use crate::platform::{
     activate_app, begin_window_drag, configure_macos_window, format_paths_for_paste,
     is_app_frontmost, read_clipboard_payload, save_clipboard_media, ClipboardPayload,
 };
-use crate::renderer::{DrawList, MetalRenderer};
+use crate::renderer::{DrawList, Renderer};
 use crate::ui::{
     build_ui_frame, AppResourceMetrics, HitRegion, HitTarget, HoverPreviewView, SettingsTab,
     UiChromeState, WarpDockLayout,
@@ -91,7 +96,7 @@ struct ActivePathPreview {
 struct RetApp {
     proxy: EventLoopProxy<AppEvent>,
     window: Option<Arc<Window>>,
-    renderer: Option<MetalRenderer>,
+    renderer: Option<Renderer>,
     draw_list: DrawList,
     _menu_bar: Option<NativeMenuBar>,
     client: DaemonClient,
@@ -363,9 +368,21 @@ impl RetApp {
             .unwrap_or_else(alacritty_terminal::term::TermMode::empty)
     }
 
-    /// Updates Cmd+Hover URL detection under the cursor. Returns `true` if visual state changed.
+    #[inline]
+    fn link_modifier_held(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.modifiers.super_key()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.modifiers.control_key()
+        }
+    }
+
+    /// Updates Cmd+Hover (macOS) / Ctrl+Hover (Linux & Windows) URL detection under the cursor.
     fn update_hovered_url(&mut self) -> bool {
-        if !self.modifiers.super_key()
+        if !self.link_modifier_held()
             || self.settings_open
             || self.dragging_sidebar
             || self.dragging_divider.is_some()
@@ -1657,8 +1674,8 @@ impl RetApp {
                 self.active_preview = None;
                 self.focus_pane_optimistic(&pane_id);
 
-                // Cmd+Click opens clickable URLs in the default browser or filesystem paths in macOS
-                if self.modifiers.super_key() {
+                // Cmd+Click (macOS) / Ctrl+Click (Linux & Windows) opens clickable URLs or paths
+                if self.link_modifier_held() {
                     if let Some((row, col)) = self.cell_at_point(&pane_id, mx, my) {
                         if let Some(snap) = self.view.visible_panes.get(&pane_id) {
                             if let Some(detected_url) = detect_url_at(&pane_id, snap, row, col) {
@@ -1888,8 +1905,12 @@ impl ApplicationHandler<AppEvent> for RetApp {
             let _ = menu_proxy.send_event(AppEvent::Menu(act));
         }));
 
-        let renderer = MetalRenderer::new(&window, &self.config.font_family, self.config.font_size)
-            .expect("failed to initialize Metal renderer");
+        let renderer = Renderer::new(
+            Arc::clone(&window),
+            &self.config.font_family,
+            self.config.font_size,
+        )
+        .expect("failed to initialize GPU renderer");
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.request_redraw();
@@ -2924,14 +2945,12 @@ fn initial_working_dir() -> PathBuf {
             return cwd;
         }
     }
-    if let Ok(home) = std::env::var("HOME") {
-        let dev = PathBuf::from(&home).join("Developer");
-        if dev.is_dir() {
-            return dev;
-        }
-        return PathBuf::from(home);
+    let home = ret_core::home_dir();
+    let dev = home.join("Developer");
+    if dev.is_dir() {
+        return dev;
     }
-    PathBuf::from("/")
+    home
 }
 
 fn main() {

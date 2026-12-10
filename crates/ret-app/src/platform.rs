@@ -1,13 +1,19 @@
+#[cfg(target_os = "macos")]
 use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
 use objc2::MainThreadMarker;
+#[cfg(target_os = "macos")]
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication,
     NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSPasteboard, NSPasteboardTypeFileURL,
     NSPasteboardTypePDF, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF, NSView,
     NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
 };
+#[cfg(target_os = "macos")]
 use objc2_foundation::{NSDictionary, NSURL};
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use objc2_quartz_core::CAMetalLayer;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -16,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use winit::window::Window;
 
+#[cfg(target_os = "macos")]
 pub fn ns_view_from_window(window: &Window) -> Result<Retained<NSView>, String> {
     let handle = window
         .window_handle()
@@ -31,42 +38,98 @@ pub fn ns_view_from_window(window: &Window) -> Result<Retained<NSView>, String> 
     }
 }
 
+/// Configures native OS window chrome (borderless transparent dark titlebar on macOS,
+/// immersive DWM dark frame + rounded corners on Windows 11, clean dark surface on Linux).
 pub fn configure_macos_window(window: &Window) -> Result<(), String> {
-    let view = ns_view_from_window(window)?;
-    let Some(ns_window): Option<Retained<NSWindow>> = view.window() else {
-        return Err("NSView has no attached NSWindow".to_string());
-    };
+    #[cfg(target_os = "macos")]
+    {
+        let view = ns_view_from_window(window)?;
+        let Some(ns_window): Option<Retained<NSWindow>> = view.window() else {
+            return Err("NSView has no attached NSWindow".to_string());
+        };
 
-    let mask = ns_window.styleMask() | NSWindowStyleMask::FullSizeContentView;
-    ns_window.setStyleMask(mask);
-    ns_window.setTitlebarAppearsTransparent(true);
-    ns_window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-    ns_window.setMovableByWindowBackground(false);
-    // Disable implicit AppKit titlebar dragging so dragging horizontal tabs in y=0..38
-    // never hijacks the drag to move the whole window; empty titlebar space uses begin_window_drag().
-    ns_window.setMovable(false);
+        let mask = ns_window.styleMask() | NSWindowStyleMask::FullSizeContentView;
+        ns_window.setStyleMask(mask);
+        ns_window.setTitlebarAppearsTransparent(true);
+        ns_window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        ns_window.setMovableByWindowBackground(false);
+        // Disable implicit AppKit titlebar dragging so dragging horizontal tabs in y=0..38
+        // never hijacks the drag to move the whole window; empty titlebar space uses begin_window_drag().
+        ns_window.setMovable(false);
 
-    if let Some(dark) = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) } {
-        ns_window.setAppearance(Some(&dark));
-    }
-
-    let bg = NSColor::colorWithSRGBRed_green_blue_alpha(0.043, 0.043, 0.055, 1.0);
-    ns_window.setBackgroundColor(Some(&bg));
-
-    // Hide macOS traffic lights (Ghostty-style clean borderless chrome)
-    for btn_kind in [
-        NSWindowButton::CloseButton,
-        NSWindowButton::MiniaturizeButton,
-        NSWindowButton::ZoomButton,
-    ] {
-        if let Some(btn) = ns_window.standardWindowButton(btn_kind) {
-            btn.setHidden(true);
+        if let Some(dark) = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) } {
+            ns_window.setAppearance(Some(&dark));
         }
+
+        let bg = NSColor::colorWithSRGBRed_green_blue_alpha(0.043, 0.043, 0.055, 1.0);
+        ns_window.setBackgroundColor(Some(&bg));
+
+        // Hide macOS traffic lights (Ghostty-style clean borderless chrome)
+        for btn_kind in [
+            NSWindowButton::CloseButton,
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            if let Some(btn) = ns_window.standardWindowButton(btn_kind) {
+                btn.setHidden(true);
+            }
+        }
+
+        Ok(())
     }
 
-    Ok(())
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+
+        window.set_theme(Some(winit::window::Theme::Dark));
+        let handle = window
+            .window_handle()
+            .map_err(|e| format!("failed to get Win32 window handle: {e}"))?;
+        if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+            let hwnd = win32.hwnd.get() as *mut std::ffi::c_void;
+            // DWMWA_USE_IMMERSIVE_DARK_MODE (20)
+            let dark_mode: i32 = 1;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    20,
+                    (&dark_mode as *const i32).cast(),
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+            // DWMWA_WINDOW_CORNER_PREFERENCE (33) -> DWMWCP_ROUND (2)
+            let round_corners: u32 = 2;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    33,
+                    (&round_corners as *const u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+            // DWMWA_CAPTION_COLOR (35) -> #0B0B0E (COLORREF is 0x00BBGGRR)
+            let caption_color: u32 = 0x000E_0B0B;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    35,
+                    (&caption_color as *const u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        window.set_theme(Some(winit::window::Theme::Dark));
+        Ok(())
+    }
 }
 
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 pub fn attach_metal_layer(window: &Window, layer: &CAMetalLayer) -> Result<(), String> {
     let view = ns_view_from_window(window)?;
     view.setWantsLayer(true);
@@ -75,37 +138,51 @@ pub fn attach_metal_layer(window: &Window, layer: &CAMetalLayer) -> Result<(), S
 }
 
 pub fn begin_window_drag(window: &Window) {
-    if let Ok(view) = ns_view_from_window(window) {
-        if let Some(ns_window) = view.window() {
-            ns_window.setMovable(true);
-            let _ = window.drag_window();
-            ns_window.setMovable(false);
-            return;
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(view) = ns_view_from_window(window) {
+            if let Some(ns_window) = view.window() {
+                ns_window.setMovable(true);
+                let _ = window.drag_window();
+                ns_window.setMovable(false);
+                return;
+            }
         }
     }
     let _ = window.drag_window();
 }
 
 pub fn activate_app() {
-    if let Some(mtm) = MainThreadMarker::new() {
-        let app = NSApplication::sharedApplication(mtm);
-        #[allow(deprecated)]
-        app.activateIgnoringOtherApps(true);
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(mtm) = MainThreadMarker::new() {
+            let app = NSApplication::sharedApplication(mtm);
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
+        }
     }
 }
 
 pub fn is_app_frontmost() -> bool {
-    if let Some(mtm) = MainThreadMarker::new() {
-        let app = NSApplication::sharedApplication(mtm);
-        return app.isActive();
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(mtm) = MainThreadMarker::new() {
+            let app = NSApplication::sharedApplication(mtm);
+            return app.isActive();
+        }
+        false
     }
-    false
+    #[cfg(not(target_os = "macos"))]
+    {
+        // On Linux and Windows, `WindowEvent::Focused` accurately tracks whether our window is active.
+        true
+    }
 }
 
-/// Content extracted from the native macOS general pasteboard (`NSPasteboard`).
+/// Content extracted from the OS clipboard with multimedia awareness.
 #[derive(Debug, Clone)]
 pub enum ClipboardPayload {
-    /// One or more filesystem paths copied from Finder or another app (`public.file-url`).
+    /// One or more filesystem paths copied from Finder/Explorer/file manager.
     Files(Vec<PathBuf>),
     /// Raw clipboard image/media bytes (screenshots, copied images, PDFs) ready to materialize.
     Media { ext: &'static str, bytes: Vec<u8> },
@@ -113,79 +190,115 @@ pub enum ClipboardPayload {
     Text(String),
 }
 
-/// Reads the macOS general pasteboard with multimedia awareness:
-/// 1. File URLs (Finder Cmd+C on images/PDFs/files -> real POSIX paths, not bare filenames)
-/// 2. Plain UTF-8 text (preserves text when apps like spreadsheets also attach TIFF previews)
-/// 3. PNG / TIFF clipboard images (screenshots via Cmd+Ctrl+Shift+4, Copy Image, CleanShot, etc.)
-/// 4. PDF clipboard data
-pub fn read_clipboard_payload() -> Option<ClipboardPayload> {
-    let pb = NSPasteboard::generalPasteboard();
+/// Encodes raw RGBA8 pixel buffers (e.g. from `arboard::ImageData`) into PNG bytes in memory.
+pub fn encode_rgba_to_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
+        return None;
+    }
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(rgba).ok()?;
+    }
+    (!out.is_empty()).then_some(out)
+}
 
-    // 1. File URLs first (Finder puts both file-url AND bare filename string on pasteboard)
-    if let Some(items) = pb.pasteboardItems() {
-        let mut paths = Vec::new();
-        for item in items.iter() {
-            if let Some(url_str) = item.stringForType(unsafe { NSPasteboardTypeFileURL }) {
-                if let Some(url) = NSURL::URLWithString(&url_str) {
-                    let resolved = url.filePathURL().unwrap_or(url);
-                    if let Some(path_ns) = resolved.path() {
-                        let p = PathBuf::from(path_ns.to_string());
-                        if p.exists() {
-                            paths.push(p);
+/// Reads the OS clipboard with multimedia awareness (files, text, and screenshots/images).
+pub fn read_clipboard_payload() -> Option<ClipboardPayload> {
+    #[cfg(target_os = "macos")]
+    {
+        let pb = NSPasteboard::generalPasteboard();
+
+        // 1. File URLs first (Finder puts both file-url AND bare filename string on pasteboard)
+        if let Some(items) = pb.pasteboardItems() {
+            let mut paths = Vec::new();
+            for item in items.iter() {
+                if let Some(url_str) = item.stringForType(unsafe { NSPasteboardTypeFileURL }) {
+                    if let Some(url) = NSURL::URLWithString(&url_str) {
+                        let resolved = url.filePathURL().unwrap_or(url);
+                        if let Some(path_ns) = resolved.path() {
+                            let p = PathBuf::from(path_ns.to_string());
+                            if p.exists() {
+                                paths.push(p);
+                            }
                         }
                     }
                 }
             }
+            if !paths.is_empty() {
+                return Some(ClipboardPayload::Files(paths));
+            }
         }
-        if !paths.is_empty() {
-            return Some(ClipboardPayload::Files(paths));
-        }
-    }
 
-    // 2. Plain text
-    if let Some(text_ns) = pb.stringForType(unsafe { NSPasteboardTypeString }) {
-        let s = text_ns.to_string();
-        if !s.is_empty() {
-            return Some(ClipboardPayload::Text(s));
+        // 2. Plain text
+        if let Some(text_ns) = pb.stringForType(unsafe { NSPasteboardTypeString }) {
+            let s = text_ns.to_string();
+            if !s.is_empty() {
+                return Some(ClipboardPayload::Text(s));
+            }
         }
-    }
 
-    // 3. Raw PNG image (zero re-encoding fast path)
-    if let Some(png_data) = pb.dataForType(unsafe { NSPasteboardTypePNG }) {
-        let bytes = png_data.to_vec();
-        if !bytes.is_empty() {
-            return Some(ClipboardPayload::Media { ext: "png", bytes });
+        // 3. Raw PNG image (zero re-encoding fast path)
+        if let Some(png_data) = pb.dataForType(unsafe { NSPasteboardTypePNG }) {
+            let bytes = png_data.to_vec();
+            if !bytes.is_empty() {
+                return Some(ClipboardPayload::Media { ext: "png", bytes });
+            }
         }
-    }
 
-    // 4. TIFF image (macOS Preview / Safari / native clipboard screenshots) -> convert to PNG via AppKit
-    if let Some(tiff_data) = pb.dataForType(unsafe { NSPasteboardTypeTIFF }) {
-        if let Some(rep) = NSBitmapImageRep::imageRepWithData(&tiff_data) {
-            let empty_props = NSDictionary::new();
-            if let Some(png_data) =
-                unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &empty_props) }
-            {
-                let bytes = png_data.to_vec();
-                if !bytes.is_empty() {
-                    return Some(ClipboardPayload::Media { ext: "png", bytes });
+        // 4. TIFF image (macOS Preview / Safari / native clipboard screenshots) -> convert to PNG via AppKit
+        if let Some(tiff_data) = pb.dataForType(unsafe { NSPasteboardTypeTIFF }) {
+            if let Some(rep) = NSBitmapImageRep::imageRepWithData(&tiff_data) {
+                let empty_props = NSDictionary::new();
+                if let Some(png_data) = unsafe {
+                    rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &empty_props)
+                } {
+                    let bytes = png_data.to_vec();
+                    if !bytes.is_empty() {
+                        return Some(ClipboardPayload::Media { ext: "png", bytes });
+                    }
                 }
+            }
+        }
+
+        // 5. Raw PDF payload
+        if let Some(pdf_data) = pb.dataForType(unsafe { NSPasteboardTypePDF }) {
+            let bytes = pdf_data.to_vec();
+            if !bytes.is_empty() {
+                return Some(ClipboardPayload::Media { ext: "pdf", bytes });
             }
         }
     }
 
-    // 5. Raw PDF payload
-    if let Some(pdf_data) = pb.dataForType(unsafe { NSPasteboardTypePDF }) {
-        let bytes = pdf_data.to_vec();
-        if !bytes.is_empty() {
-            return Some(ClipboardPayload::Media { ext: "pdf", bytes });
-        }
-    }
-
-    // 6. Fallback to arboard text
+    // Cross-platform clipboard path via arboard (primary on Linux & Windows 11, fallback on macOS).
     if let Ok(mut cb) = arboard::Clipboard::new() {
         if let Ok(text) = cb.get_text() {
             if !text.is_empty() {
+                // On Linux file managers, copied files often appear as `file://` URI lists.
+                let uri_paths: Vec<PathBuf> = text
+                    .lines()
+                    .filter_map(|line| {
+                        let trimmed = line.trim();
+                        let rest = trimmed.strip_prefix("file://")?;
+                        let decoded = rest.replace("%20", " ");
+                        let p = PathBuf::from(decoded);
+                        p.exists().then_some(p)
+                    })
+                    .collect();
+                if !uri_paths.is_empty() && uri_paths.len() == text.lines().filter(|l| !l.trim().is_empty()).count() {
+                    return Some(ClipboardPayload::Files(uri_paths));
+                }
                 return Some(ClipboardPayload::Text(text));
+            }
+        }
+        if let Ok(img) = cb.get_image() {
+            if let Some(bytes) =
+                encode_rgba_to_png(img.width as u32, img.height as u32, img.bytes.as_ref())
+            {
+                return Some(ClipboardPayload::Media { ext: "png", bytes });
             }
         }
     }
@@ -193,13 +306,13 @@ pub fn read_clipboard_payload() -> Option<ClipboardPayload> {
     None
 }
 
-/// Saves clipboard image/media bytes into a private temp directory (`/tmp/ret-clipboard`) with
+/// Saves clipboard image/media bytes into a private temp directory (`<temp>/ret-clipboard`) with
 /// content-hash deduplication and lazy cleanup of files older than 24 hours.
 pub fn save_clipboard_media(ext: &str, bytes: &[u8]) -> Result<PathBuf, String> {
     if bytes.is_empty() {
         return Err("empty clipboard media".to_string());
     }
-    let dir = PathBuf::from("/tmp/ret-clipboard");
+    let dir = std::env::temp_dir().join("ret-clipboard");
     fs::create_dir_all(&dir).map_err(|e| format!("failed to create clipboard dir: {e}"))?;
 
     #[cfg(unix)]
@@ -244,16 +357,36 @@ fn cleanup_old_clipboard_files(dir: &Path, max_age: Duration) {
     }
 }
 
-/// Formats filesystem paths for terminal / AI CLI paste (matching macOS Terminal/Ghostty/Warp
-/// drag-and-drop escaping so both shells and AI CLIs like OpenCode & Claude Code parse them cleanly).
+/// Formats filesystem paths for terminal / AI CLI paste (POSIX escaping on Unix,
+/// double-quoting on Windows so PowerShell/cmd and AI CLIs parse them cleanly).
 pub fn format_paths_for_paste(paths: &[PathBuf]) -> String {
     paths
         .iter()
-        .map(|p| escape_posix_path(&p.to_string_lossy()))
+        .map(|p| {
+            let s = p.to_string_lossy();
+            #[cfg(windows)]
+            {
+                escape_windows_path(&s)
+            }
+            #[cfg(not(windows))]
+            {
+                escape_posix_path(&s)
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
 
+#[cfg(windows)]
+fn escape_windows_path(raw: &str) -> String {
+    if raw.chars().any(|c| c.is_whitespace() || matches!(c, '&' | '(' | ')' | ';' | '\'')) {
+        format!("\"{}\"", raw.replace('"', "\\\""))
+    } else {
+        raw.to_string()
+    }
+}
+
+#[cfg(not(windows))]
 fn escape_posix_path(raw: &str) -> String {
     let needs_escape = raw.chars().any(|c| {
         matches!(
@@ -327,6 +460,7 @@ mod tests {
             format_paths_for_paste(&[PathBuf::from("/tmp/ret-clipboard/clip-0123abcd.png")]),
             "/tmp/ret-clipboard/clip-0123abcd.png"
         );
+        #[cfg(not(windows))]
         assert_eq!(
             format_paths_for_paste(&[
                 PathBuf::from("/Users/test/Desktop/Screenshot 2026 (1).png"),
@@ -344,5 +478,12 @@ mod tests {
         assert_eq!(p1, p2);
         assert_eq!(fs::read(&p1).unwrap(), sample);
         let _ = fs::remove_file(&p1);
+    }
+
+    #[test]
+    fn encodes_rgba_buffer_to_valid_png() {
+        let rgba = [255u8, 0, 128, 255, 0, 255, 0, 255];
+        let png_bytes = encode_rgba_to_png(2, 1, &rgba).expect("png encode");
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }

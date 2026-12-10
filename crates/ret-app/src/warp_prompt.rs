@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "windows")]
+use std::path::PathBuf;
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
@@ -708,17 +710,29 @@ pub struct CommandHistory {
 impl CommandHistory {
     pub fn load_from_shell() -> Self {
         let mut hist = Self::default();
-        let Ok(home) = std::env::var("HOME") else {
-            return hist;
-        };
-        let zsh_path = PathBuf::from(&home).join(".zsh_history");
+        let home = ret_core::home_dir();
+        let zsh_path = home.join(".zsh_history");
         if let Ok(bytes) = fs::read(&zsh_path) {
             hist.ingest_zsh_history(&bytes);
         }
         if hist.entries.is_empty() {
-            let bash_path = PathBuf::from(&home).join(".bash_history");
+            let bash_path = home.join(".bash_history");
             if let Ok(bytes) = fs::read(&bash_path) {
                 hist.ingest_plain_history(&bytes);
+            }
+        }
+        #[cfg(target_os = "windows")]
+        if hist.entries.is_empty() {
+            if let Ok(appdata) = std::env::var("APPDATA") {
+                let ps_hist = PathBuf::from(appdata)
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("PowerShell")
+                    .join("PSReadLine")
+                    .join("ConsoleHost_history.txt");
+                if let Ok(bytes) = fs::read(&ps_hist) {
+                    hist.ingest_plain_history(&bytes);
+                }
             }
         }
         hist
@@ -891,10 +905,9 @@ fn complete_filesystem_token(cwd: &Path, token: &str) -> Vec<String> {
     let search_dir = if dir_prefix.is_empty() {
         cwd.to_path_buf()
     } else if let Some(rest) = dir_prefix.strip_prefix("~/") {
-        let home = std::env::var("HOME").unwrap_or_default();
-        PathBuf::from(home).join(rest)
+        ret_core::home_dir().join(rest)
     } else if dir_prefix == "~" {
-        PathBuf::from(std::env::var("HOME").unwrap_or_default())
+        ret_core::home_dir()
     } else {
         let p = Path::new(dir_prefix);
         if p.is_absolute() {

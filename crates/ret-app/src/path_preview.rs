@@ -225,14 +225,10 @@ impl PathPreviewCache {
             let decoded = percent_decode_spaces(rest);
             try_paths.push(PathBuf::from(decoded));
         } else if let Some(rest) = path_part.strip_prefix("~/") {
-            if let Ok(home) = std::env::var("HOME") {
-                try_paths.push(PathBuf::from(home).join(rest));
-            }
+            try_paths.push(ret_core::home_dir().join(rest));
         } else if path_part == "~" {
-            if let Ok(home) = std::env::var("HOME") {
-                try_paths.push(PathBuf::from(home));
-            }
-        } else if path_part.starts_with('/') {
+            try_paths.push(ret_core::home_dir());
+        } else if path_part.starts_with('/') || Path::new(&path_part).is_absolute() {
             try_paths.push(PathBuf::from(&path_part));
         } else {
             // Relative to session cwd
@@ -364,7 +360,7 @@ pub fn select_line_bounds_in_snapshot(
     Some(((row, first), (row, last)))
 }
 
-/// Copies UTF-8 text to the macOS clipboard reliably (arboard + `pbcopy` fallback).
+/// Copies UTF-8 text to the OS clipboard reliably (`arboard` + platform CLI fallback).
 pub fn copy_to_clipboard(text: &str) -> bool {
     if text.is_empty() {
         return false;
@@ -374,47 +370,139 @@ pub fn copy_to_clipboard(text: &str) -> bool {
             return true;
         }
     }
-    // Native macOS fallback via pbcopy
-    if let Ok(mut child) = Command::new("/usr/bin/pbcopy")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+    #[cfg(target_os = "macos")]
     {
-        if let Some(mut stdin) = child.stdin.take() {
-            let ok = stdin.write_all(text.as_bytes()).is_ok();
-            drop(stdin);
-            let _ = child.wait();
-            return ok;
+        if let Ok(mut child) = Command::new("/usr/bin/pbcopy")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let ok = stdin.write_all(text.as_bytes()).is_ok();
+                drop(stdin);
+                let _ = child.wait();
+                return ok;
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for (bin, args) in [
+            ("wl-copy", &[][..]),
+            ("xclip", &["-selection", "clipboard"][..]),
+            ("xsel", &["--clipboard", "--input"][..]),
+        ] {
+            if let Ok(mut child) = Command::new(bin)
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let ok = stdin.write_all(text.as_bytes()).is_ok();
+                    drop(stdin);
+                    let _ = child.wait();
+                    return ok;
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(mut child) = Command::new("clip.exe")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let ok = stdin.write_all(text.as_bytes()).is_ok();
+                drop(stdin);
+                let _ = child.wait();
+                return ok;
+            }
         }
     }
     false
 }
 
-/// Reveals a file or directory in macOS Finder (`open -R <path>`).
+/// Reveals a file or directory in the OS file manager (Finder / Explorer / xdg-open).
 pub fn reveal_in_finder(path: &Path) -> bool {
-    Command::new("/usr/bin/open")
-        .arg("-R")
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .is_ok()
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("/usr/bin/open")
+            .arg("-R")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("explorer.exe")
+            .arg(format!("/select,{}", path.display()))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        Command::new("xdg-open")
+            .arg(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
 }
 
-/// Opens a URL in the default browser or a file/directory in its default macOS app (`/usr/bin/open`).
+/// Opens a URL in the default browser or a file/directory in its default OS application.
 pub fn open_target(target: &str) -> bool {
     if target.is_empty() {
         return false;
     }
-    Command::new("/usr/bin/open")
-        .arg(target)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .is_ok()
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("/usr/bin/open")
+            .arg(target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", target])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Command::new("xdg-open")
+            .arg(target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
 }
 
 /// Detects a clickable URL (`https://`, `http://`, `mailto:`, `localhost:<port>`) under `(row, col)`.
@@ -920,7 +1008,8 @@ fn percent_decode_spaces(s: &str) -> String {
 
 fn shorten_home_path(path: &Path) -> String {
     let s = path.display().to_string();
-    if let Ok(home) = std::env::var("HOME") {
+    let home = ret_core::home_dir().display().to_string();
+    if !home.is_empty() {
         if let Some(rest) = s.strip_prefix(&home) {
             return format!("~{rest}");
         }

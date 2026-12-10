@@ -7,12 +7,31 @@ edition.workspace = true
 name = "ret"
 path = "src/main.rs"
 
+[features]
+default = []
+wgpu-backend = ["dep:wgpu", "dep:pollster"]
+swash-glyphs = ["dep:fontdb", "dep:swash"]
+
 [dependencies]
 ret-core = { path = "../ret-core" }
 ret-agents = { path = "../ret-agents" }
 ret-notify = { path = "../ret-notify" }
 alacritty_terminal.workspace = true
 arboard.workspace = true
+bytemuck.workspace = true
+fontdb = { workspace = true, optional = true }
+parking_lot.workspace = true
+png.workspace = true
+pollster = { workspace = true, optional = true }
+raw-window-handle.workspace = true
+resvg.workspace = true
+swash = { workspace = true, optional = true }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+wgpu = { workspace = true, optional = true }
+winit.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
 core-foundation.workspace = true
 core-graphics.workspace = true
 core-text.workspace = true
@@ -69,9 +88,16 @@ objc2-quartz-core = { workspace = true, features = [
     "CAMetalLayer",
     "CATransaction",
 ] }
-parking_lot.workspace = true
-raw-window-handle.workspace = true
-resvg.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
-winit.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+fontdb.workspace = true
+pollster.workspace = true
+swash.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+] }

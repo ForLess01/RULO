@@ -19,6 +19,58 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+fn resolve_default_shell() -> (String, String) {
+    #[cfg(unix)]
+    {
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if cfg!(target_os = "macos") {
+                    "/bin/zsh".to_string()
+                } else if std::path::Path::new("/bin/bash").is_file() {
+                    "/bin/bash".to_string()
+                } else {
+                    "/bin/sh".to_string()
+                }
+            });
+        let title = std::path::Path::new(&shell)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("sh")
+            .to_string();
+        (shell, title)
+    }
+    #[cfg(windows)]
+    {
+        // Prefer PowerShell 7 (`pwsh.exe`), then Windows PowerShell, then `%COMSPEC%` / `cmd.exe`.
+        for candidate in ["pwsh.exe", "powershell.exe"] {
+            if find_in_path(candidate) {
+                let title = candidate.trim_end_matches(".exe").to_string();
+                return (candidate.to_string(), title);
+            }
+        }
+        let comspec = std::env::var("COMSPEC")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "cmd.exe".to_string());
+        let title = std::path::Path::new(&comspec)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("cmd")
+            .to_string();
+        (comspec, title)
+    }
+}
+
+#[cfg(windows)]
+fn find_in_path(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CellFlags {
     pub bold: bool,
@@ -153,23 +205,51 @@ impl TerminalPane {
             })
             .map_err(|e| format!("failed to open PTY: {e}"))?;
 
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+        let (shell, shell_title) = resolve_default_shell();
         let mut cmd = CommandBuilder::new(&shell);
-        if let Some(agent_cmd) = initial_command {
-            cmd.arg("-l");
-            cmd.arg("-i");
-            cmd.arg("-c");
-            cmd.arg(format!("{agent_cmd}; exec {shell} -l"));
-        } else {
-            cmd.arg("-l");
+        #[cfg(unix)]
+        {
+            if let Some(agent_cmd) = initial_command {
+                cmd.arg("-l");
+                cmd.arg("-i");
+                cmd.arg("-c");
+                cmd.arg(format!("{agent_cmd}; exec {shell} -l"));
+            } else {
+                cmd.arg("-l");
+            }
+        }
+        #[cfg(windows)]
+        {
+            let lower = shell.to_ascii_lowercase();
+            let is_pwsh = lower.contains("pwsh") || lower.contains("powershell");
+            if let Some(agent_cmd) = initial_command {
+                if is_pwsh {
+                    cmd.arg("-NoLogo");
+                    cmd.arg("-NoExit");
+                    cmd.arg("-Command");
+                    cmd.arg(agent_cmd);
+                } else {
+                    cmd.arg("/K");
+                    cmd.arg(agent_cmd);
+                }
+            } else if is_pwsh {
+                cmd.arg("-NoLogo");
+            }
         }
         cmd.cwd(&cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "ReT");
         cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
-        cmd.env("LANG", "en_US.UTF-8");
-        cmd.env("LC_ALL", "en_US.UTF-8");
+        #[cfg(unix)]
+        {
+            if std::env::var("LANG").is_err() {
+                cmd.env("LANG", "en_US.UTF-8");
+            }
+            if std::env::var("LC_ALL").is_err() {
+                cmd.env("LC_ALL", "en_US.UTF-8");
+            }
+        }
 
         let mut child = pair
             .slave
@@ -191,7 +271,7 @@ impl TerminalPane {
         let title = Arc::new(Mutex::new(
             initial_command
                 .map(str::to_string)
-                .unwrap_or_else(|| "zsh".to_string()),
+                .unwrap_or(shell_title),
         ));
         let exited = Arc::new(AtomicBool::new(false));
         let dirty_gen = Arc::new(AtomicU64::new(1));

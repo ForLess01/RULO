@@ -261,36 +261,68 @@ pub fn format_trigger_for_config(event: &KeyEvent, mods: ModifiersState) -> Opti
     Some(parts.join("+"))
 }
 
-/// Formats a Ghostty trigger string (e.g. `"super+shift+enter"`) into compact macOS keycap glyphs (`"⇧⌘↩"`).
+/// Formats a Ghostty trigger string (e.g. `"super+shift+enter"`) into compact platform keycap labels.
 pub fn format_trigger_display(trigger: &str) -> String {
     let Some(t) = parse_trigger(trigger) else {
         return trigger.to_string();
     };
-    let mut out = String::new();
-    if t.ctrl {
-        out.push('⌃');
+    #[cfg(target_os = "macos")]
+    {
+        let mut out = String::new();
+        if t.ctrl {
+            out.push('⌃');
+        }
+        if t.alt {
+            out.push('⌥');
+        }
+        if t.shift {
+            out.push('⇧');
+        }
+        if t.super_key {
+            out.push('⌘');
+        }
+        match t.key {
+            TriggerKey::Enter => out.push('↩'),
+            TriggerKey::ArrowLeft => out.push('←'),
+            TriggerKey::ArrowRight => out.push('→'),
+            TriggerKey::ArrowUp => out.push('↑'),
+            TriggerKey::ArrowDown => out.push('↓'),
+            TriggerKey::Tab => out.push('⇥'),
+            TriggerKey::Escape => out.push('⎋'),
+            TriggerKey::Backspace => out.push('⌫'),
+            TriggerKey::Char(c) => out.push(c.to_ascii_uppercase()),
+        }
+        out
     }
-    if t.alt {
-        out.push('⌥');
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut parts: Vec<String> = Vec::with_capacity(5);
+        if t.ctrl {
+            parts.push("Ctrl".to_string());
+        }
+        if t.alt {
+            parts.push("Alt".to_string());
+        }
+        if t.shift {
+            parts.push("Shift".to_string());
+        }
+        if t.super_key {
+            parts.push("Super".to_string());
+        }
+        let key_str = match t.key {
+            TriggerKey::Enter => "Enter".to_string(),
+            TriggerKey::ArrowLeft => "Left".to_string(),
+            TriggerKey::ArrowRight => "Right".to_string(),
+            TriggerKey::ArrowUp => "Up".to_string(),
+            TriggerKey::ArrowDown => "Down".to_string(),
+            TriggerKey::Tab => "Tab".to_string(),
+            TriggerKey::Escape => "Esc".to_string(),
+            TriggerKey::Backspace => "Bksp".to_string(),
+            TriggerKey::Char(c) => c.to_ascii_uppercase().to_string(),
+        };
+        parts.push(key_str);
+        parts.join("+")
     }
-    if t.shift {
-        out.push('⇧');
-    }
-    if t.super_key {
-        out.push('⌘');
-    }
-    match t.key {
-        TriggerKey::Enter => out.push('↩'),
-        TriggerKey::ArrowLeft => out.push('←'),
-        TriggerKey::ArrowRight => out.push('→'),
-        TriggerKey::ArrowUp => out.push('↑'),
-        TriggerKey::ArrowDown => out.push('↓'),
-        TriggerKey::Tab => out.push('⇥'),
-        TriggerKey::Escape => out.push('⎋'),
-        TriggerKey::Backspace => out.push('⌫'),
-        TriggerKey::Char(c) => out.push(c.to_ascii_uppercase()),
-    }
-    out
 }
 
 fn parse_trigger(spec: &str) -> Option<KeyTrigger> {

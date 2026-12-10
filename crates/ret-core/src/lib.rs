@@ -6,7 +6,34 @@ pub mod ipc;
 pub mod process;
 pub mod terminal;
 pub mod theme;
+pub mod transport;
 pub mod workspace;
+
+use std::path::PathBuf;
+
+/// Resolves the current user's home directory across macOS, Linux, and Windows.
+pub fn home_dir() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if !profile.is_empty() {
+                return PathBuf::from(profile);
+            }
+        }
+        if let (Ok(drive), Ok(path)) = (std::env::var("HOMEDRIVE"), std::env::var("HOMEPATH")) {
+            let combined = format!("{drive}{path}");
+            if !combined.is_empty() {
+                return PathBuf::from(combined);
+            }
+        }
+    }
+    std::env::temp_dir()
+}
 
 pub use client::DaemonClient;
 pub use config::{parse_hex_color, AppConfig, QuotaRingMode, TerminalInputMode};

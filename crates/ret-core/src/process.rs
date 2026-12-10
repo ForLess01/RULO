@@ -383,6 +383,452 @@ mod macos_proc {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod linux_proc {
+    use super::{LiveProcessInfo, ResourceUsage};
+    use std::collections::HashSet;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+
+    fn clk_tck() -> u64 {
+        static TCK: OnceLock<u64> = OnceLock::new();
+        *TCK.get_or_init(|| {
+            let v = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+            if v > 0 { v as u64 } else { 100 }
+        })
+    }
+
+    fn page_size() -> u64 {
+        static PS: OnceLock<u64> = OnceLock::new();
+        *PS.get_or_init(|| {
+            let v = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+            if v > 0 { v as u64 } else { 4096 }
+        })
+    }
+
+    pub fn sample_pid(pid: i32) -> ResourceUsage {
+        if pid <= 0 {
+            return ResourceUsage::default();
+        }
+        let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return ResourceUsage::default();
+        };
+        // Field 2 is `(comm)` which may contain spaces or parentheses; parse after last `)`.
+        let Some(rparen) = stat.rfind(')') else {
+            return ResourceUsage::default();
+        };
+        let fields: Vec<&str> = stat[rparen + 1..].split_whitespace().collect();
+        // After `)`, index 0 is state (field 3), so utime (field 14) = 11, stime (field 15) = 12, rss (field 24) = 21.
+        let utime: u64 = fields.get(11).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let stime: u64 = fields.get(12).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let rss_pages: u64 = fields.get(21).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let ticks = utime.saturating_add(stime);
+        let cpu_time_ns = ((ticks as u128) * 1_000_000_000u128 / (clk_tck() as u128)) as u64;
+        ResourceUsage {
+            rss_bytes: rss_pages.saturating_mul(page_size()),
+            cpu_time_ns,
+        }
+    }
+
+    fn child_pids(pid: i32) -> Vec<i32> {
+        let mut out = Vec::new();
+        let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
+            return out;
+        };
+        for entry in tasks.flatten() {
+            let children_path = entry.path().join("children");
+            if let Ok(raw) = fs::read_to_string(children_path) {
+                for tok in raw.split_whitespace() {
+                    if let Ok(cpid) = tok.parse::<i32>() {
+                        if cpid > 0 && !out.contains(&cpid) {
+                            out.push(cpid);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn pid_cmdline(pid: i32) -> Option<String> {
+        let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+        let parts: Vec<String> = raw
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        if parts.is_empty() {
+            fs::read_to_string(format!("/proc/{pid}/comm"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        } else {
+            Some(parts.join(" "))
+        }
+    }
+
+    fn pid_name(pid: i32) -> Option<String> {
+        fs::read_to_string(format!("/proc/{pid}/comm"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    fn pid_cwd(pid: i32) -> Option<PathBuf> {
+        fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+
+    fn collect_tree(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> Vec<i32> {
+        let mut seen: HashSet<i32> = HashSet::with_capacity(12);
+        let mut queue: Vec<(i32, u8)> = Vec::with_capacity(12);
+        if let Some(fg) = fg_pgid.filter(|&p| p > 0) {
+            if seen.insert(fg) {
+                queue.push((fg, 0));
+            }
+        }
+        if let Some(sh) = shell_pid.filter(|&p| p > 0) {
+            let p = sh as i32;
+            if seen.insert(p) {
+                queue.push((p, 0));
+            }
+        }
+        let mut idx = 0;
+        while idx < queue.len() && seen.len() < 48 {
+            let (pid, depth) = queue[idx];
+            idx += 1;
+            if depth < 3 {
+                for ch in child_pids(pid) {
+                    if seen.insert(ch) {
+                        queue.push((ch, depth + 1));
+                    }
+                }
+            }
+        }
+        queue.into_iter().map(|(p, _)| p).collect()
+    }
+
+    pub fn sample_tree(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> ResourceUsage {
+        let mut total = ResourceUsage::default();
+        for pid in collect_tree(fg_pgid, shell_pid) {
+            let u = sample_pid(pid);
+            total.rss_bytes = total.rss_bytes.saturating_add(u.rss_bytes);
+            total.cpu_time_ns = total.cpu_time_ns.saturating_add(u.cpu_time_ns);
+        }
+        total
+    }
+
+    pub fn inspect_and_sample(
+        fg_pgid: Option<i32>,
+        shell_pid: Option<u32>,
+        sample_resources: bool,
+    ) -> (LiveProcessInfo, Option<ResourceUsage>) {
+        let pids = collect_tree(fg_pgid, shell_pid);
+        let mut cmdlines = Vec::new();
+        let mut primary_name = String::new();
+        let mut cwd = None;
+        let mut total = ResourceUsage::default();
+
+        for (i, &pid) in pids.iter().enumerate() {
+            if sample_resources {
+                let u = sample_pid(pid);
+                total.rss_bytes = total.rss_bytes.saturating_add(u.rss_bytes);
+                total.cpu_time_ns = total.cpu_time_ns.saturating_add(u.cpu_time_ns);
+            }
+            if i == 0 || primary_name.is_empty() {
+                if let Some(n) = pid_name(pid) {
+                    primary_name = n;
+                }
+            }
+            if cwd.is_none() {
+                cwd = pid_cwd(pid);
+            }
+            if let Some(cl) = pid_cmdline(pid) {
+                cmdlines.push(cl);
+            }
+        }
+
+        (
+            LiveProcessInfo {
+                command_line: cmdlines.join(" | "),
+                process_name: primary_name,
+                cwd,
+            },
+            if sample_resources { Some(total) } else { None },
+        )
+    }
+
+    pub fn inspect(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> LiveProcessInfo {
+        inspect_and_sample(fg_pgid, shell_pid, false).0
+    }
+
+    pub fn sample_temp_c() -> Option<f32> {
+        let entries = fs::read_dir("/sys/class/thermal").ok()?;
+        let mut preferred_sum = 0.0f64;
+        let mut preferred_cnt = 0u32;
+        let mut fallback_sum = 0.0f64;
+        let mut fallback_cnt = 0u32;
+
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("thermal_zone") {
+                continue;
+            }
+            let dir = entry.path();
+            let Ok(temp_raw) = fs::read_to_string(dir.join("temp")) else {
+                continue;
+            };
+            let Ok(milli_c) = temp_raw.trim().parse::<f64>() else {
+                continue;
+            };
+            let temp_c = if milli_c > 1000.0 {
+                milli_c / 1000.0
+            } else {
+                milli_c
+            };
+            if !(10.0..=120.0).contains(&temp_c) {
+                continue;
+            }
+            let zone_type = fs::read_to_string(dir.join("type"))
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if zone_type.contains("x86_pkg")
+                || zone_type.contains("cpu")
+                || zone_type.contains("coretemp")
+                || zone_type.contains("k10temp")
+                || zone_type.contains("soc")
+            {
+                preferred_sum += temp_c;
+                preferred_cnt += 1;
+            } else {
+                fallback_sum += temp_c;
+                fallback_cnt += 1;
+            }
+        }
+
+        if preferred_cnt > 0 {
+            Some((preferred_sum / preferred_cnt as f64) as f32)
+        } else if fallback_cnt > 0 {
+            Some((fallback_sum / fallback_cnt as f64) as f32)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_proc {
+    use super::{LiveProcessInfo, ResourceUsage};
+    use std::collections::{HashMap, HashSet};
+    use std::mem;
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    fn filetime_to_ns(ft: FILETIME) -> u64 {
+        let intervals = ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+        intervals.saturating_mul(100)
+    }
+
+    pub fn sample_pid(pid: i32) -> ResourceUsage {
+        if pid <= 0 {
+            return ResourceUsage::default();
+        }
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32);
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                return ResourceUsage::default();
+            }
+            let mut mem_counters: PROCESS_MEMORY_COUNTERS = mem::zeroed();
+            mem_counters.cb = mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            let rss_bytes = if K32GetProcessMemoryInfo(handle, &mut mem_counters, mem_counters.cb)
+                != 0
+            {
+                mem_counters.WorkingSetSize as u64
+            } else {
+                0
+            };
+
+            let mut create_t: FILETIME = mem::zeroed();
+            let mut exit_t: FILETIME = mem::zeroed();
+            let mut kernel_t: FILETIME = mem::zeroed();
+            let mut user_t: FILETIME = mem::zeroed();
+            let cpu_time_ns =
+                if GetProcessTimes(handle, &mut create_t, &mut exit_t, &mut kernel_t, &mut user_t)
+                    != 0
+                {
+                    filetime_to_ns(kernel_t).saturating_add(filetime_to_ns(user_t))
+                } else {
+                    0
+                };
+
+            CloseHandle(handle);
+            ResourceUsage {
+                rss_bytes,
+                cpu_time_ns,
+            }
+        }
+    }
+
+    fn pid_image_path(pid: u32) -> Option<String> {
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                return None;
+            }
+            let mut buf = [0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) != 0;
+            CloseHandle(handle);
+            if ok && len > 0 {
+                Some(String::from_utf16_lossy(&buf[..len as usize]))
+            } else {
+                None
+            }
+        }
+    }
+
+    fn snapshot_process_tree(root_pid: u32) -> Vec<(u32, String)> {
+        let mut children_by_parent: HashMap<u32, Vec<(u32, String)>> = HashMap::new();
+        let mut root_name = String::new();
+
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+                return vec![(root_pid, String::new())];
+            }
+            let mut entry: PROCESSENTRY32W = mem::zeroed();
+            entry.dwSize = mem::size_of::<PROCESSENTRY32W>() as u32;
+            if Process32FirstW(snap, &mut entry) != 0 {
+                loop {
+                    let nul = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let exe = String::from_utf16_lossy(&entry.szExeFile[..nul]);
+                    if entry.th32ProcessID == root_pid {
+                        root_name = exe.clone();
+                    }
+                    children_by_parent
+                        .entry(entry.th32ParentProcessID)
+                        .or_default()
+                        .push((entry.th32ProcessID, exe));
+                    if Process32NextW(snap, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+        }
+
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut queue = Vec::new();
+        seen.insert(root_pid);
+        queue.push((root_pid, root_name, 0u8));
+
+        let mut idx = 0;
+        while idx < queue.len() && out.len() < 48 {
+            let (pid, name, depth) = queue[idx].clone();
+            idx += 1;
+            out.push((pid, name));
+            if depth < 3 {
+                if let Some(kids) = children_by_parent.get(&pid) {
+                    for (kpid, kname) in kids {
+                        if seen.insert(*kpid) {
+                            queue.push((*kpid, kname.clone(), depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn sample_tree(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> ResourceUsage {
+        let root = shell_pid
+            .or_else(|| fg_pgid.filter(|&p| p > 0).map(|p| p as u32))
+            .unwrap_or(0);
+        if root == 0 {
+            return ResourceUsage::default();
+        }
+        let mut total = ResourceUsage::default();
+        for (pid, _) in snapshot_process_tree(root) {
+            let u = sample_pid(pid as i32);
+            total.rss_bytes = total.rss_bytes.saturating_add(u.rss_bytes);
+            total.cpu_time_ns = total.cpu_time_ns.saturating_add(u.cpu_time_ns);
+        }
+        total
+    }
+
+    pub fn inspect_and_sample(
+        fg_pgid: Option<i32>,
+        shell_pid: Option<u32>,
+        sample_resources: bool,
+    ) -> (LiveProcessInfo, Option<ResourceUsage>) {
+        let root = shell_pid
+            .or_else(|| fg_pgid.filter(|&p| p > 0).map(|p| p as u32))
+            .unwrap_or(0);
+        if root == 0 {
+            return (
+                LiveProcessInfo::default(),
+                if sample_resources {
+                    Some(ResourceUsage::default())
+                } else {
+                    None
+                },
+            );
+        }
+        let procs = snapshot_process_tree(root);
+        let mut total = ResourceUsage::default();
+        let mut names = Vec::new();
+        let mut fg_name = String::new();
+
+        for (pid, exe_name) in &procs {
+            if sample_resources {
+                let u = sample_pid(*pid as i32);
+                total.rss_bytes = total.rss_bytes.saturating_add(u.rss_bytes);
+                total.cpu_time_ns = total.cpu_time_ns.saturating_add(u.cpu_time_ns);
+            }
+            let clean = exe_name
+                .strip_suffix(".exe")
+                .or_else(|| exe_name.strip_suffix(".EXE"))
+                .unwrap_or(exe_name)
+                .to_string();
+            if !clean.is_empty() {
+                fg_name = clean.clone();
+            }
+            if let Some(full) = pid_image_path(*pid) {
+                names.push(full);
+            } else if !exe_name.is_empty() {
+                names.push(exe_name.clone());
+            }
+        }
+
+        (
+            LiveProcessInfo {
+                command_line: names.join(" | "),
+                process_name: fg_name,
+                cwd: None,
+            },
+            if sample_resources { Some(total) } else { None },
+        )
+    }
+
+    pub fn inspect(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> LiveProcessInfo {
+        inspect_and_sample(fg_pgid, shell_pid, false).0
+    }
+}
+
 pub fn inspect_and_sample_pty(
     fg_pgid: Option<i32>,
     shell_pid: Option<u32>,
@@ -392,7 +838,15 @@ pub fn inspect_and_sample_pty(
     {
         macos_proc::inspect_and_sample(fg_pgid, shell_pid, sample_resources)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_proc::inspect_and_sample(fg_pgid, shell_pid, sample_resources)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_proc::inspect_and_sample(fg_pgid, shell_pid, sample_resources)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (fg_pgid, shell_pid, sample_resources, CStr::from_bytes_with_nul);
         (
@@ -411,20 +865,36 @@ pub fn inspect_pty_process(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> Live
     {
         macos_proc::inspect(fg_pgid, shell_pid)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_proc::inspect(fg_pgid, shell_pid)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_proc::inspect(fg_pgid, shell_pid)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (fg_pgid, shell_pid, CStr::from_bytes_with_nul);
         LiveProcessInfo::default()
     }
 }
 
-/// Samples resident memory (RSS) and cumulative CPU time for a single OS PID (~2us via libproc).
+/// Samples resident memory (RSS) and cumulative CPU time for a single OS PID.
 pub fn sample_pid_usage(pid: i32) -> ResourceUsage {
     #[cfg(target_os = "macos")]
     {
         macos_proc::sample_pid(pid)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_proc::sample_pid(pid)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_proc::sample_pid(pid)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = pid;
         ResourceUsage::default()
@@ -437,7 +907,15 @@ pub fn sample_pty_tree_usage(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> Re
     {
         macos_proc::sample_tree(fg_pgid, shell_pid)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_proc::sample_tree(fg_pgid, shell_pid)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_proc::sample_tree(fg_pgid, shell_pid)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (fg_pgid, shell_pid);
         ResourceUsage::default()
@@ -602,13 +1080,17 @@ mod macos_thermal {
     }
 }
 
-/// Samples the host SoC / system temperature in degrees Celsius (native IOKit HID thermal sensors on macOS).
+/// Samples the host SoC / system temperature in degrees Celsius.
 pub fn sample_soc_temperature_c() -> Option<f32> {
     #[cfg(target_os = "macos")]
     {
         macos_thermal::sample_temp_c()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_proc::sample_temp_c()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }

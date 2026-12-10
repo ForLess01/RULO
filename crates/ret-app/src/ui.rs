@@ -1442,7 +1442,8 @@ pub fn build_ui_frame(
         );
         if new_t > 0.22 && new_btn.w > 90.0 {
             let text_alpha = ((new_t - 0.22) / 0.78).clamp(0.0, 1.0);
-            let kbd_w = atlas.measure_text(FontFace::UiTiny, "⌘T");
+            let new_tab_kbd = if cfg!(target_os = "macos") { "⌘T" } else { "^⇧T" };
+            let kbd_w = atlas.measure_text(FontFace::UiTiny, new_tab_kbd);
             let show_kbd = new_btn.w >= 132.0;
             let text_budget = if show_kbd {
                 (new_btn.w - 31.0 - kbd_w - 14.0).max(20.0)
@@ -1464,7 +1465,7 @@ pub fn build_ui_frame(
                     atlas,
                     new_btn.x + new_btn.w - kbd_w - 9.0,
                     row_cy,
-                    "⌘T",
+                    new_tab_kbd,
                     FontFace::UiTiny,
                     theme.text_muted.with_alpha(text_alpha),
                     Some(new_btn),
@@ -4093,7 +4094,13 @@ fn draw_settings_modal(
                 right_edge,
                 y,
                 NF_BELL,
-                "Interactive macOS Banners",
+                if cfg!(target_os = "macos") {
+                    "Interactive macOS Banners"
+                } else if cfg!(target_os = "windows") {
+                    "Interactive Windows Notifications"
+                } else {
+                    "Interactive Desktop Notifications"
+                },
                 config.notifications_enabled,
                 HitTarget::SettingsToggleNotify,
                 mouse_pos,
@@ -4556,7 +4563,13 @@ fn draw_settings_modal(
         atlas,
         left_x + 164.0,
         footer_cy,
-        "~/.config/ret/config  (⇧⌘, reload)",
+        if cfg!(target_os = "macos") {
+            "~/.config/ret/config  (⇧⌘, reload)"
+        } else if cfg!(target_os = "windows") {
+            "%APPDATA%\\ReT\\config  (Ctrl+Shift+, reload)"
+        } else {
+            "~/.config/ret/config  (Ctrl+Shift+, reload)"
+        },
         FontFace::UiTiny,
         theme.text_dim,
         Some(card),
@@ -4997,14 +5010,13 @@ fn last_non_empty_row(compact: &CompactPaneSnapshot, default_bg_packed: u32) -> 
 
 fn short_cwd_display(cwd: &std::path::Path) -> String {
     let raw = cwd.display().to_string();
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.is_empty() && raw.starts_with(&home) {
-            let rest = &raw[home.len()..];
-            if rest.is_empty() {
-                return "~".to_string();
-            } else if rest.starts_with('/') {
-                return format!("~{rest}");
-            }
+    let home = ret_core::home_dir().display().to_string();
+    if !home.is_empty() && raw.starts_with(&home) {
+        let rest = &raw[home.len()..];
+        if rest.is_empty() {
+            return "~".to_string();
+        } else if rest.starts_with('/') || rest.starts_with('\\') {
+            return format!("~{rest}");
         }
     }
     raw
@@ -5015,6 +5027,7 @@ fn current_username() -> &'static str {
     USER.get_or_init(|| {
         std::env::var("USER")
             .or_else(|_| std::env::var("LOGNAME"))
+            .or_else(|_| std::env::var("USERNAME"))
             .unwrap_or_default()
     })
     .as_str()
