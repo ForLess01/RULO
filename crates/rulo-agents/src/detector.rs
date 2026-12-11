@@ -40,7 +40,10 @@ fn working_hint_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?im)(?:esc to (?:cancel|interrupt)|ctrl\+c to interrupt|esc interrupt|cogitating|thinking|reasoning|generating|evaluating|running \d+ shell|working\.\.\.|streaming|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+\S+)",
+            // Generic activity words ("thinking", "generating", ...) only count on a
+            // status line: at line start (after an optional glyph) and followed by an
+            // ellipsis. Anywhere else they are ordinary prose in the agent's answer.
+            r"(?im)(?:esc to (?:cancel|interrupt)|ctrl\+c to interrupt|esc interrupt|running \d+ shell|^\s*(?:\S\s+)?(?:cogitating|thinking|reasoning|generating|evaluating|streaming|working)\s*(?:…|\.\.\.)|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+\S+)",
         )
         .expect("valid regex")
     })
@@ -360,7 +363,7 @@ pub fn infer_agent_status(
     let approval_surface = strip_prompt_footer_chrome(&tail).join("\n");
     if !working_hint
         && (approval_hint_re().is_match(&approval_surface)
-            || extract_tui_numbered_menu(&approval_surface).is_some())
+            || has_selectable_tui_menu(&approval_surface))
     {
         return AgentStatus::Blocked;
     }
@@ -672,30 +675,55 @@ fn nav_keys(selected_idx: usize, target_idx: usize) -> Vec<String> {
     keys
 }
 
-pub fn extract_tui_numbered_menu(text: &str) -> Option<PromptPlan> {
+/// Collects the bottom-most run of consecutively numbered options (`1.`, `2.`, ...)
+/// in the last 24 lines. A new `1.` starts a new run, so a prose list printed above
+/// the real menu never wins over it.
+fn collect_numbered_menu(text: &str) -> Vec<(usize, bool, String)> {
     let lines = last_n_lines(text, 24);
+    let mut best: Vec<(usize, bool, String)> = Vec::new();
     let mut items: Vec<(usize, bool, String)> = Vec::new();
 
     for line in &lines {
-        if let Some(caps) = numbered_option_re().captures(line) {
-            let marker = caps.get(1).is_some();
-            let num: usize = caps.get(2)?.as_str().parse().ok()?;
-            let label = caps.get(3)?.as_str().trim().to_string();
-            if num >= 1 && num <= 6 && !label.is_empty() {
-                if let Some(last) = items.last() {
-                    if num != last.0 + 1 {
-                        if items.len() >= 2 {
-                            break;
-                        }
-                        items.clear();
-                    }
-                } else if num != 1 {
-                    continue;
-                }
-                items.push((num, marker, label));
+        let Some(caps) = numbered_option_re().captures(line) else {
+            continue;
+        };
+        let marker = caps.get(1).is_some();
+        let Some(num) = caps.get(2).and_then(|m| m.as_str().parse::<usize>().ok()) else {
+            continue;
+        };
+        let label = caps.get(3).map(|m| m.as_str().trim()).unwrap_or("");
+        if !(1..=6).contains(&num) || label.is_empty() {
+            continue;
+        }
+        let continues_run = items.last().is_some_and(|last| num == last.0 + 1);
+        if !continues_run {
+            if items.len() >= 2 {
+                best = std::mem::take(&mut items);
+            }
+            items.clear();
+            if num != 1 {
+                continue;
             }
         }
+        items.push((num, marker, label.to_string()));
     }
+
+    if items.len() >= 2 {
+        items
+    } else {
+        best
+    }
+}
+
+/// An interactive approval menu shows a selection cursor (`❯`, `›`, ...) on one of
+/// its options; a plain numbered list in the agent's answer does not.
+fn has_selectable_tui_menu(text: &str) -> bool {
+    let items = collect_numbered_menu(text);
+    items.len() >= 2 && items.iter().any(|(_, marker, _)| *marker)
+}
+
+pub fn extract_tui_numbered_menu(text: &str) -> Option<PromptPlan> {
+    let items = collect_numbered_menu(text);
 
     if items.len() < 2 {
         return None;
@@ -932,6 +960,67 @@ Do you want to run `cargo test`?
         assert_eq!(plan.actions[1].keys, vec!["down", "enter"]);
         assert_eq!(plan.actions[2].label, "3. No");
         assert_eq!(plan.actions[2].keys, vec!["down", "down", "enter"]);
+    }
+
+    #[test]
+    fn prose_numbered_list_without_selection_marker_is_not_blocked() {
+        let screen = "\
+Here is the plan:
+1. Refactor the parser
+2. Add regression tests
+3. Update the docs
+
+❯ 
+";
+        let status = infer_agent_status(AgentKind::Claude, screen, false, AgentStatus::Working);
+        assert_eq!(status, AgentStatus::Done);
+    }
+
+    #[test]
+    fn menu_after_prose_list_uses_the_real_menu() {
+        let text = "\
+Summary:
+1. Edited parser.rs
+2. Edited lexer.rs
+Do you want to make this edit?
+❯ 1. Yes
+  2. No
+";
+        let plan = extract_tui_numbered_menu(text).expect("menu");
+        assert_eq!(plan.actions.len(), 2);
+        assert_eq!(plan.actions[0].label, "1. Sí");
+        assert_eq!(plan.actions[1].label, "2. No");
+        assert_eq!(
+            infer_agent_status(AgentKind::Claude, text, false, AgentStatus::Working),
+            AgentStatus::Blocked
+        );
+    }
+
+    #[test]
+    fn generic_working_words_in_prose_do_not_keep_agent_working() {
+        let screen = "\
+I was thinking about the bug: the generating step streams too early.
+Done, the fix is in place.
+
+❯ 
+";
+        let status = infer_agent_status(AgentKind::Claude, screen, false, AgentStatus::Working);
+        assert_eq!(status, AgentStatus::Done);
+    }
+
+    #[test]
+    fn spinner_status_lines_still_count_as_working() {
+        for screen in [
+            "✻ Thinking… (esc to interrupt)\n❯ \n",
+            "Thinking...\n❯ \n",
+            "⠋ Generating response\n❯ \n",
+        ] {
+            assert_eq!(
+                infer_agent_status(AgentKind::Claude, screen, false, AgentStatus::Idle),
+                AgentStatus::Working,
+                "{screen:?}"
+            );
+        }
     }
 
     #[test]
