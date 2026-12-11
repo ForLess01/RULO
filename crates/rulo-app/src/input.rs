@@ -552,6 +552,82 @@ fn unescape_ghostty_text(s: &str) -> Vec<u8> {
     out
 }
 
+/// How long after an IME commit a key event carrying identical text is treated as a duplicate.
+const IME_DUP_WINDOW: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Pure IME composition state: preedit text and duplicate-delivery suppression.
+#[derive(Debug, Default)]
+pub struct ImeState {
+    enabled: bool,
+    preedit: String,
+    /// Byte range of the IME cursor inside `preedit`, when reported.
+    preedit_cursor: Option<(usize, usize)>,
+    last_commit: Option<(String, std::time::Instant)>,
+}
+
+impl ImeState {
+    pub fn on_enabled(&mut self) {
+        self.enabled = true;
+    }
+
+    pub fn on_disabled(&mut self) {
+        self.enabled = false;
+        self.preedit.clear();
+        self.preedit_cursor = None;
+    }
+
+    pub fn on_preedit(&mut self, text: String, cursor: Option<(usize, usize)>) {
+        self.preedit = text;
+        self.preedit_cursor = cursor;
+    }
+
+    /// Records a commit and returns the text to deliver (None when empty).
+    pub fn on_commit(&mut self, text: String, now: std::time::Instant) -> Option<String> {
+        self.preedit.clear();
+        self.preedit_cursor = None;
+        if text.is_empty() {
+            return None;
+        }
+        self.last_commit = Some((text.clone(), now));
+        Some(text)
+    }
+
+    pub fn has_preedit(&self) -> bool {
+        !self.preedit.is_empty()
+    }
+
+    #[allow(dead_code)] // consumed by ui.rs once it draws the preedit
+    pub fn preedit(&self) -> &str {
+        &self.preedit
+    }
+
+    #[allow(dead_code)] // consumed by ui.rs once it draws the preedit
+    pub fn preedit_cursor(&self) -> Option<(usize, usize)> {
+        self.preedit_cursor
+    }
+
+    #[allow(dead_code)]
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// True when a key press must not reach the PTY/dock/search box: the IME owns it
+    /// while composing, or it merely repeats the text just committed (one-shot).
+    pub fn should_suppress_key(&mut self, event_text: Option<&str>, now: std::time::Instant) -> bool {
+        if self.has_preedit() {
+            return true;
+        }
+        if let Some((committed, at)) = self.last_commit.take() {
+            if event_text == Some(committed.as_str())
+                && now.saturating_duration_since(at) <= IME_DUP_WINDOW
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// Encodes a winit key event into standard xterm/VT or Kitty Keyboard Protocol (`CSI u`) bytes.
 ///
 /// Honors `TermMode::APP_CURSOR`, `TermMode::DISAMBIGUATE_ESC_CODES`,
@@ -1056,5 +1132,53 @@ mod tests {
             encode_macos_cmd_edit_key(&Key::Named(NamedKey::Delete), false),
             Some(vec![0x0b])
         );
+    }
+    #[test]
+    fn ime_preedit_tracks_text_and_clears_on_commit() {
+        let mut ime = ImeState::default();
+        assert!(!ime.has_preedit());
+        ime.on_preedit("ni".into(), Some((2, 2)));
+        assert!(ime.has_preedit());
+        assert_eq!(ime.preedit(), "ni");
+        let now = std::time::Instant::now();
+        assert_eq!(ime.on_commit("你".into(), now), Some("你".to_string()));
+        assert!(!ime.has_preedit());
+        assert_eq!(ime.on_commit(String::new(), now), None);
+    }
+
+    #[test]
+    fn ime_suppresses_keys_while_composing_and_duplicate_of_commit() {
+        let mut ime = ImeState::default();
+        let t0 = std::time::Instant::now();
+        assert!(!ime.should_suppress_key(Some("a"), t0));
+        ime.on_preedit("ka".into(), None);
+        assert!(ime.should_suppress_key(None, t0));
+        assert!(ime.should_suppress_key(Some("a"), t0));
+        ime.on_commit("か".into(), t0);
+        let soon = t0 + std::time::Duration::from_millis(10);
+        assert!(ime.should_suppress_key(Some("か"), soon));
+        // one-shot: the same text typed again is real input
+        assert!(!ime.should_suppress_key(Some("か"), soon));
+        // stale commit never swallows later typing
+        ime.on_commit("a".into(), t0);
+        let late = t0 + std::time::Duration::from_secs(1);
+        assert!(!ime.should_suppress_key(Some("a"), late));
+    }
+
+    #[test]
+    fn ime_disabled_drops_preedit() {
+        let mut ime = ImeState::default();
+        ime.on_enabled();
+        ime.on_preedit("x".into(), None);
+        ime.on_disabled();
+        assert!(!ime.has_preedit());
+    }
+
+    #[test]
+    fn plain_and_option_as_alt_typing_bytes_unchanged_without_ime() {
+        let mut ime = ImeState::default();
+        assert!(!ime.should_suppress_key(Some("b"), std::time::Instant::now()));
+        assert_eq!(encode_alt_character("b", true), vec![0x1b, b'b']);
+        assert_eq!(encode_alt_character("å", false), "å".as_bytes().to_vec());
     }
 }

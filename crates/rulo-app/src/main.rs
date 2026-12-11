@@ -15,7 +15,7 @@ mod warp_prompt;
 
 use crate::input::{
     encode_key_for_pty, format_trigger_for_config, option_acts_as_alt, shortcut_allows_repeat,
-    AppShortcut, KeybindTable,
+    AppShortcut, ImeState, KeybindTable,
 };
 use crate::menu::{MenuAction, NativeMenuBar};
 use crate::path_preview::{
@@ -52,7 +52,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersKeyState, ModifiersState, NamedKey};
@@ -148,6 +148,7 @@ struct RuloApp {
     dragging_tab: Option<TabDrag>,
     dragging_session: Option<SessionDrag>,
     selection: Option<(String, (usize, usize), (usize, usize))>,
+    ime: ImeState,
     selecting_pane: bool,
     last_pane_click: Option<(Instant, String, (usize, usize), u8)>,
     scroll_accum_y: f64,
@@ -236,6 +237,7 @@ impl RuloApp {
             dragging_tab: None,
             dragging_session: None,
             selection: None,
+            ime: ImeState::default(),
             selecting_pane: false,
             last_pane_click: None,
             scroll_accum_y: 0.0,
@@ -708,6 +710,70 @@ impl RuloApp {
         self.client.send(ClientRequest::FocusPane {
             pane_id: pane_id.to_string(),
         });
+    }
+
+    /// Pixel rect (x, y, w, h) of the focused text cursor, for IME candidate placement.
+    fn focused_cursor_rect(&self) -> Option<(f32, f32, f32, f32)> {
+        let renderer = self.renderer.as_ref()?;
+        let cell_w = renderer.atlas.term_metrics.cell_w;
+        let cell_h = renderer.atlas.term_metrics.cell_h;
+        let pid = self.view.focused_pane_id()?;
+        if self.is_pane_warp_dock_active(pid) {
+            let layout = self.warp_dock_layouts.iter().find(|l| l.pane_id == pid)?;
+            let state = self.warp_prompts.get(pid)?;
+            let (line, col) = state.cursor_visual_pos(layout.max_cols);
+            let vis_line = line.saturating_sub(layout.scroll_line);
+            return Some((
+                layout.text_origin_x + col as f32 * cell_w,
+                layout.text_origin_y + vis_line as f32 * cell_h,
+                cell_w,
+                cell_h,
+            ));
+        }
+        let compact = self.view.visible_panes.get(pid)?;
+        let (_, out_rect, oy) = self.pane_output_layouts.iter().find(|(id, _, _)| id == pid)?;
+        Some((
+            out_rect.x + self.config.pane_padding + compact.cursor_col as f32 * cell_w,
+            *oy + compact.cursor_row as f32 * cell_h,
+            cell_w,
+            cell_h,
+        ))
+    }
+
+    /// Positions the OS IME candidate window next to the focused cursor.
+    fn update_ime_cursor_area(&self) {
+        if self.chrome.search_focused || self.settings_open {
+            return;
+        }
+        let (Some(w), Some((x, y, cw, ch))) = (self.window.as_ref(), self.focused_cursor_rect())
+        else {
+            return;
+        };
+        w.set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(cw, ch));
+    }
+
+    /// Delivers IME-committed text to whichever input target currently has focus.
+    fn deliver_ime_commit(&mut self, text: String) {
+        if self.settings_open {
+            return;
+        }
+        if self.chrome.search_focused {
+            self.chrome
+                .search_query
+                .extend(text.chars().filter(|c| !c.is_control()));
+        } else if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+            if self.is_pane_warp_dock_active(&pid) {
+                self.warp_prompts.get_mut(&pid).insert_str(&text);
+            } else {
+                self.selection = None;
+                self.active_preview = None;
+                self.client.send(ClientRequest::WriteBytes {
+                    pane_id: pid,
+                    bytes: text.into_bytes(),
+                });
+            }
+        }
+        self.request_redraw();
     }
 
     fn is_pane_warp_dock_active(&self, pane_id: &str) -> bool {
@@ -2080,6 +2146,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
             self.config.font_size,
         )
         .expect("failed to initialize GPU renderer");
+        window.set_ime_allowed(true);
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.request_redraw();
@@ -2623,6 +2690,22 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     });
                 }
             }
+            WindowEvent::Ime(ime) => {
+                use winit::event::Ime;
+                match ime {
+                    Ime::Enabled => self.ime.on_enabled(),
+                    Ime::Disabled => self.ime.on_disabled(),
+                    Ime::Preedit(text, cursor) => {
+                        self.ime.on_preedit(text, cursor);
+                        self.request_redraw();
+                    }
+                    Ime::Commit(text) => {
+                        if let Some(text) = self.ime.on_commit(text, Instant::now()) {
+                            self.deliver_ime_commit(text);
+                        }
+                    }
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let term_mode = self.focused_pane_term_mode();
                 if event.state != ElementState::Pressed {
@@ -2675,6 +2758,15 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                         self.capturing_shortcut = None;
                         self.request_redraw();
                     }
+                    return;
+                }
+
+                // While composing (or for a duplicate of just-committed text) the IME owns
+                // the key; do not also deliver it to the search box, dock or PTY.
+                if self
+                    .ime
+                    .should_suppress_key(event.text.as_deref(), Instant::now())
+                {
                     return;
                 }
 
@@ -2878,6 +2970,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 }
 
                 renderer.render(&self.draw_list, self.theme.window_bg);
+                self.update_ime_cursor_area();
             }
             _ => {}
         }
