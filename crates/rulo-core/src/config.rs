@@ -373,7 +373,9 @@ impl AppConfig {
                     }
                 }
                 "font-size" => {
-                    if let Ok(v) = val.parse::<f32>() {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
                         cfg.font_size = v;
                     }
                 }
@@ -606,6 +608,10 @@ impl AppConfig {
     }
 
     pub fn clamp(&mut self) {
+        // `f32::clamp` passes NaN through unchanged, so restore the default first.
+        if !self.font_size.is_finite() {
+            self.font_size = AppConfig::default().font_size;
+        }
         self.font_size = self.font_size.clamp(10.0, 22.0);
         self.sidebar_width = self.sidebar_width.clamp(190.0, 440.0);
         self.sound_volume = self.sound_volume.clamp(0.0, 1.0);
@@ -634,43 +640,42 @@ impl AppConfig {
 
     /// Returns the first configured trigger string bound to `action`, if any.
     pub fn trigger_for_action(&self, action: &str) -> Option<String> {
-        let mut found = None;
-        for line in &self.keybinds {
-            if let Some((trig, act)) = line.split_once('=') {
-                if act.trim().eq_ignore_ascii_case(action) {
-                    found = Some(trig.trim().to_string());
-                }
-            }
-        }
-        found
+        self.keybinds.iter().find_map(|line| {
+            let (trig, act) = line.split_once('=')?;
+            act.trim()
+                .eq_ignore_ascii_case(action.trim())
+                .then(|| trig.trim().to_string())
+        })
     }
 
-    /// Rebinds `action` to `new_trigger`, removing any stale binding for `new_trigger` or `action`.
+    /// Rebinds `action` to `new_trigger`: the action's first binding (the one
+    /// `trigger_for_action` reports) is replaced in place, its other bindings are kept, and any
+    /// other action bound to `new_trigger` is evicted. The action text keeps its case
+    /// (`text:` payloads are case-sensitive); only the trigger is normalised.
     pub fn rebind_action(&mut self, action: &str, new_trigger: &str) {
         let new_trig_norm = new_trigger.trim().to_ascii_lowercase();
-        let action_norm = action.trim().to_ascii_lowercase();
+        let action = action.trim();
         let mut replaced = false;
         let mut next = Vec::with_capacity(self.keybinds.len() + 1);
         for line in &self.keybinds {
             if let Some((trig, act)) = line.split_once('=') {
                 let t = trig.trim().to_ascii_lowercase();
-                let a = act.trim().to_ascii_lowercase();
-                if a == action_norm {
-                    if !replaced {
-                        next.push(format!("{new_trig_norm}={action_norm}"));
-                        replaced = true;
-                    }
+                let same_action = act.trim().eq_ignore_ascii_case(action);
+                if same_action && !replaced {
+                    next.push(format!("{new_trig_norm}={action}"));
+                    replaced = true;
                     continue;
                 }
                 if t == new_trig_norm {
-                    // Evict conflicting binding on the exact same trigger.
+                    // Evict the conflicting binding on the exact same trigger (also drops a
+                    // duplicate of this action that already used it).
                     continue;
                 }
             }
             next.push(line.clone());
         }
         if !replaced {
-            next.push(format!("{new_trig_norm}={action_norm}"));
+            next.push(format!("{new_trig_norm}={action}"));
         }
         self.keybinds = next;
     }
@@ -714,6 +719,59 @@ fn parse_bool(s: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cfg_with(binds: &[&str]) -> AppConfig {
+        AppConfig {
+            keybinds: binds.iter().map(|s| s.to_string()).collect(),
+            ..AppConfig::default()
+        }
+    }
+
+    #[test]
+    fn trigger_for_action_returns_the_first_binding() {
+        let cfg = cfg_with(&["super+t=new_tab", "ctrl+t=new_tab", "super+w=close_pane"]);
+        assert_eq!(cfg.trigger_for_action("new_tab").as_deref(), Some("super+t"));
+        assert_eq!(cfg.trigger_for_action("close_pane").as_deref(), Some("super+w"));
+        assert_eq!(cfg.trigger_for_action("missing"), None);
+    }
+
+    #[test]
+    fn rebind_action_keeps_other_bindings_of_the_same_action() {
+        let mut cfg = cfg_with(&["super+t=new_tab", "ctrl+t=new_tab", "super+w=close_pane"]);
+        cfg.rebind_action("new_tab", "super+n");
+        assert_eq!(
+            cfg.keybinds,
+            vec!["super+n=new_tab", "ctrl+t=new_tab", "super+w=close_pane"]
+        );
+    }
+
+    #[test]
+    fn rebind_action_evicts_other_action_on_same_trigger() {
+        let mut cfg = cfg_with(&["super+t=new_tab", "super+w=close_pane"]);
+        cfg.rebind_action("new_tab", "super+w");
+        assert_eq!(cfg.keybinds, vec!["super+w=new_tab"]);
+    }
+
+    #[test]
+    fn rebind_action_preserves_text_payload_case() {
+        let mut cfg = cfg_with(&["super+h=text:Hello World"]);
+        cfg.rebind_action("text:Hello World", "SUPER+J");
+        assert_eq!(cfg.keybinds, vec!["super+j=text:Hello World"]);
+    }
+
+    #[test]
+    fn non_finite_font_size_is_rejected() {
+        let cfg = AppConfig::parse_ghostty_config("font-size = nan\n");
+        assert_eq!(cfg.font_size, AppConfig::default().font_size);
+        let cfg = AppConfig::parse_ghostty_config("font-size = inf\n");
+        assert_eq!(cfg.font_size, AppConfig::default().font_size);
+        let mut cfg = AppConfig { font_size: f32::NAN, ..AppConfig::default() };
+        cfg.clamp();
+        assert_eq!(cfg.font_size, AppConfig::default().font_size);
+        let mut cfg = AppConfig { font_size: 99.0, ..AppConfig::default() };
+        cfg.clamp();
+        assert_eq!(cfg.font_size, 22.0);
+    }
 
     #[test]
     fn round_trips_ghostty_style_config_and_keybinds() {

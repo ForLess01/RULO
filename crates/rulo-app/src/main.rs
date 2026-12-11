@@ -777,7 +777,13 @@ impl RuloApp {
                         view.protocol_version,
                         IPC_PROTOCOL_VERSION
                     );
-                    self.show_toast("Daemon outdated — restart RULO daemon to apply updates");
+                    // The daemon refuses mismatched clients and closes the connection, so
+                    // keep the actionable message on screen instead of a brief toast.
+                    let msg = self.client.protocol_error().unwrap_or_else(|| {
+                        "Daemon outdated — restart RULO daemon to apply updates".to_string()
+                    });
+                    self.toast = Some((msg, Instant::now() + Duration::from_secs(15)));
+                    self.request_redraw();
                 }
                 if !view.visible_panes.is_empty() {
                     self.last_hover_cell = None;

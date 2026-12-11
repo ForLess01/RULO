@@ -64,6 +64,9 @@ pub fn unpack_flags(b: u8) -> CellFlags {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactCell(pub char, pub u32, pub u32, pub u8);
 
+/// Hard cap on decoded cells per snapshot (matches the max clamped terminal size).
+pub const MAX_SNAPSHOT_CELLS: usize = crate::terminal::MAX_COLS * crate::terminal::MAX_ROWS;
+
 mod rle_cells {
     use super::CompactCell;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -87,13 +90,21 @@ mod rle_cells {
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<CompactCell>, D::Error> {
         let runs = Vec::<CellRun>::deserialize(d)?;
-        let total: usize = runs.iter().map(|r| r.0 as usize).sum();
-        let mut cells = Vec::with_capacity(total.min(65536));
+        // Untrusted run lengths: bound the total so a tiny frame cannot expand into gigabytes.
+        let mut total: usize = 0;
+        for r in &runs {
+            total = total.saturating_add(r.0 as usize);
+            if total > super::MAX_SNAPSHOT_CELLS {
+                return Err(serde::de::Error::custom(format!(
+                    "snapshot cell count exceeds {}",
+                    super::MAX_SNAPSHOT_CELLS
+                )));
+            }
+        }
+        let mut cells = Vec::with_capacity(total);
         for r in runs {
             let cell = CompactCell(r.1, r.2, r.3, r.4);
-            for _ in 0..r.0 {
-                cells.push(cell);
-            }
+            cells.resize(cells.len() + r.0 as usize, cell);
         }
         Ok(cells)
     }
@@ -168,6 +179,14 @@ impl CompactPaneSnapshot {
             title: s.title.clone(),
             term_mode: s.term_mode,
         }
+    }
+
+    /// A decoded snapshot is trustworthy only when its dimensions are within the clamped
+    /// terminal bounds and its cell count matches them exactly.
+    pub fn is_consistent(&self) -> bool {
+        (1..=crate::terminal::MAX_COLS).contains(&self.cols)
+            && (1..=crate::terminal::MAX_ROWS).contains(&self.rows)
+            && self.cells.len() == self.cols * self.rows
     }
 
     pub fn to_snapshot(&self) -> TerminalRenderSnapshot {
@@ -322,6 +341,13 @@ pub struct WorkspaceView {
 }
 
 impl WorkspaceView {
+    /// Drops pane snapshots that fail `is_consistent` (corrupt or hostile frames); returns how many.
+    pub fn drop_inconsistent_panes(&mut self) -> usize {
+        let before = self.visible_panes.len();
+        self.visible_panes.retain(|_, snap| snap.is_consistent());
+        before - self.visible_panes.len()
+    }
+
     /// Merges cached pane snapshots from the previous view for visible panes whose
     /// generation did not change (delta IPC avoids re-transmitting unchanged screens).
     pub fn apply_delta_cache(&mut self, prev: &mut HashMap<String, CompactPaneSnapshot>) {
@@ -902,6 +928,66 @@ mod tests {
             rss_bytes: 0,
             cpu_percent: 0.0,
         }
+    }
+
+    fn encode_rle(runs: &[(u32, char)]) -> Vec<u8> {
+        #[derive(Serialize)]
+        struct Frame {
+            cols: usize,
+            rows: usize,
+            cells: Vec<(u32, char, u32, u32, u8)>,
+            cursor_col: usize,
+            cursor_row: usize,
+            cursor_visible: bool,
+            display_offset: usize,
+            title: String,
+            term_mode: u32,
+        }
+        let f = Frame {
+            cols: 2,
+            rows: 2,
+            cells: runs.iter().map(|&(n, c)| (n, c, 0, 0, 0)).collect(),
+            cursor_col: 0,
+            cursor_row: 0,
+            cursor_visible: true,
+            display_offset: 0,
+            title: String::new(),
+            term_mode: 0,
+        };
+        serde_json::to_vec(&f).unwrap()
+    }
+
+    #[test]
+    fn rle_decode_rejects_run_lengths_beyond_the_snapshot_cap() {
+        let bomb = encode_rle(&[(u32::MAX, 'x')]);
+        let res = serde_json::from_slice::<CompactPaneSnapshot>(&bomb);
+        assert!(res.is_err(), "a 4-billion-cell run must be rejected");
+        let split_bomb = encode_rle(&[(u32::MAX, 'x'), (u32::MAX, 'y')]);
+        assert!(serde_json::from_slice::<CompactPaneSnapshot>(&split_bomb).is_err());
+    }
+
+    #[test]
+    fn rle_decode_still_round_trips_valid_snapshots() {
+        let ok = encode_rle(&[(3, 'a'), (1, 'b')]);
+        let snap: CompactPaneSnapshot = serde_json::from_slice(&ok).unwrap();
+        assert_eq!(snap.cells.len(), 4);
+        assert!(snap.is_consistent());
+        let again: CompactPaneSnapshot =
+            serde_json::from_slice(&serde_json::to_vec(&snap).unwrap()).unwrap();
+        assert_eq!(again.cells, snap.cells);
+    }
+
+    #[test]
+    fn inconsistent_snapshots_are_dropped_from_a_view() {
+        let good: CompactPaneSnapshot = serde_json::from_slice(&encode_rle(&[(4, 'a')])).unwrap();
+        let mut bad = good.clone();
+        bad.rows = 3; // 2x3 != 4 cells
+        let mut view = WorkspaceView::default();
+        view.visible_panes.insert("good".into(), good);
+        view.visible_panes.insert("bad".into(), bad);
+        assert_eq!(view.drop_inconsistent_panes(), 1);
+        assert!(view.visible_panes.contains_key("good"));
+        assert!(!view.visible_panes.contains_key("bad"));
     }
 
     #[test]

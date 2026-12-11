@@ -12,7 +12,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,19 @@ pub struct DaemonClient {
     /// Set when the connection is ended on purpose (client dropped, daemon announced
     /// `ShutdownEmpty`), so the rx thread stops instead of reconnecting.
     closed: Arc<AtomicBool>,
+    /// Daemon protocol version seen in a state frame when it differs from ours (0 = none).
+    mismatched_daemon_protocol: Arc<AtomicU32>,
+}
+
+/// Protocol version 0 means "unknown" and is accepted; anything else must match exactly.
+pub fn check_protocol_version(daemon_version: u32) -> Result<(), String> {
+    if daemon_version != 0 && daemon_version != IPC_PROTOCOL_VERSION {
+        return Err(format!(
+            "RULO daemon speaks IPC protocol v{daemon_version} but this client speaks v{IPC_PROTOCOL_VERSION}; \
+             restart the daemon (quit RULO and run `pkill -f 'rulo --daemon'`) so both sides run the same version"
+        ));
+    }
+    Ok(())
 }
 
 /// How long the rx thread keeps retrying to re-attach to a running daemon after the
@@ -114,7 +127,9 @@ impl DaemonClient {
             .map_err(|e| format!("failed to attach to daemon: {e}"))?;
 
         let closed = Arc::new(AtomicBool::new(false));
+        let mismatched_daemon_protocol = Arc::new(AtomicU32::new(0));
         {
+            let mismatched = Arc::clone(&mismatched_daemon_protocol);
             let writer = Arc::clone(&writer);
             let closed = Arc::clone(&closed);
             let socket_path = socket_path.to_path_buf();
@@ -124,9 +139,24 @@ impl DaemonClient {
                     let mut last_reattach: Option<Instant> = None;
                     loop {
                         match read_frame::<_, DaemonMessage>(&mut reader) {
-                            Ok(msg) => {
+                            Ok(mut msg) => {
                                 if matches!(msg, DaemonMessage::ShutdownEmpty) {
                                     closed.store(true, Ordering::Release);
+                                }
+                                if let DaemonMessage::State(view) = &mut msg {
+                                    let dropped = view.drop_inconsistent_panes();
+                                    if dropped > 0 {
+                                        tracing::warn!(
+                                            "dropped {dropped} inconsistent pane snapshot(s) from daemon"
+                                        );
+                                    }
+                                    if let Err(err) = check_protocol_version(view.protocol_version)
+                                    {
+                                        tracing::error!("{err}");
+                                        mismatched.store(view.protocol_version, Ordering::Release);
+                                        // Reconnecting would only hit the same mismatch.
+                                        closed.store(true, Ordering::Release);
+                                    }
                                 }
                                 (on_message)(msg)
                             }
@@ -166,7 +196,21 @@ impl DaemonClient {
                 .map_err(|e| format!("failed to spawn client rx thread: {e}"))?;
         }
 
-        Ok(Self { writer, closed })
+        Ok(Self {
+            writer,
+            closed,
+            mismatched_daemon_protocol,
+        })
+    }
+
+    /// `Some(error)` once the daemon has reported an IPC protocol version this client cannot
+    /// speak (stale daemon after an upgrade, or a refused attach). The UI should show it
+    /// instead of an empty window.
+    pub fn protocol_error(&self) -> Option<String> {
+        match self.mismatched_daemon_protocol.load(Ordering::Acquire) {
+            0 => None,
+            v => check_protocol_version(v).err(),
+        }
     }
 
     pub fn send(&self, req: ClientRequest) {
@@ -228,6 +272,54 @@ mod tests {
     use super::*;
     use crate::daemon::run_daemon_at;
     use std::sync::mpsc;
+
+    #[test]
+    fn protocol_check_accepts_zero_and_exact_and_rejects_others() {
+        assert!(check_protocol_version(0).is_ok());
+        assert!(check_protocol_version(IPC_PROTOCOL_VERSION).is_ok());
+        let err = check_protocol_version(IPC_PROTOCOL_VERSION + 1).unwrap_err();
+        assert!(err.contains("protocol"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn client_reports_protocol_error_and_stops_reconnecting_on_mismatched_daemon() {
+        use std::os::unix::net::UnixListener;
+
+        let sock =
+            std::env::temp_dir().join(format!("rulo-proto-client-{}.sock", std::process::id()));
+        let _ = fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let client = DaemonClient::connect_at(
+            &sock,
+            std::env::temp_dir(),
+            Arc::new(move |msg| {
+                let _ = tx.send(msg);
+            }),
+        )
+        .expect("connects");
+        assert!(client.protocol_error().is_none());
+
+        let (mut conn, _) = listener.accept().unwrap();
+        let _: ClientRequest = read_frame(&mut conn).unwrap();
+        let view = crate::ipc::WorkspaceView {
+            protocol_version: IPC_PROTOCOL_VERSION + 1,
+            ..Default::default()
+        };
+        write_frame(&mut conn, &DaemonMessage::State(view)).unwrap();
+        rx.recv_timeout(Duration::from_secs(3)).expect("state delivered");
+        assert!(client.protocol_error().is_some());
+
+        // The client must not try to re-attach after the connection ends.
+        conn.shutdown(std::net::Shutdown::Both).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        thread::sleep(Duration::from_millis(1500));
+        assert!(listener.accept().is_err(), "client reconnected despite mismatch");
+
+        drop(client);
+        let _ = fs::remove_file(&sock);
+    }
 
     #[cfg(unix)]
     #[test]

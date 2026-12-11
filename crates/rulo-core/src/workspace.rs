@@ -590,6 +590,15 @@ impl Workspace {
         Ok(pane_id)
     }
 
+    /// Panes whose shell/child process has exited and that are still listed.
+    pub fn exited_pane_ids(&self) -> Vec<String> {
+        self.sessions
+            .iter()
+            .filter(|s| !s.pane.is_alive())
+            .map(|s| s.pane_id.clone())
+            .collect()
+    }
+
     pub fn close_pane(&mut self, pane_id: &str) -> bool {
         self.sessions.retain(|s| s.pane_id != pane_id);
         let active_cwds: std::collections::HashSet<PathBuf> =

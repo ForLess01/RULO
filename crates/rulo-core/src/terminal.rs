@@ -194,8 +194,7 @@ impl TerminalPane {
         rows: usize,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
-        let cols = cols.max(10);
-        let rows = rows.max(4);
+        let (cols, rows) = clamp_pty_dims(cols, rows);
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -429,8 +428,7 @@ impl TerminalPane {
     }
 
     pub fn resize(&self, cols: usize, rows: usize) {
-        let cols = cols.max(10);
-        let rows = rows.max(4);
+        let (cols, rows) = clamp_pty_dims(cols, rows);
         {
             let mut size = self.size.lock();
             if *size == (cols, rows) {
@@ -550,10 +548,10 @@ impl TerminalPane {
             return false;
         }
         // Only trigger when the shell itself is the foreground process (never inside vim/AI chats)
-        if let (Some(fg), Some(sh)) = (foreground_pgid(&**self.master.lock()), self.child_pid) {
-            if fg > 0 && fg as u32 != sh {
-                return false;
-            }
+        // When the foreground group or shell pid is unknown (always on Windows), the overlay could
+        // never be restored, so never enter it.
+        if !overlay_entry_allowed(foreground_pgid(&**self.master.lock()), self.child_pid) {
+            return false;
         }
 
         let mut term = self.term.lock();
@@ -1245,6 +1243,25 @@ pub fn encode_paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// Bounds for client-supplied terminal dimensions. Clients are untrusted: unbounded values
+/// wrap when cast to `u16` and can make the daemon allocate a grid of arbitrary size.
+pub const MIN_COLS: usize = 10;
+pub const MAX_COLS: usize = 1000;
+pub const MIN_ROWS: usize = 4;
+pub const MAX_ROWS: usize = 500;
+
+pub fn clamp_pty_dims(cols: usize, rows: usize) -> (usize, usize) {
+    (
+        cols.clamp(MIN_COLS, MAX_COLS),
+        rows.clamp(MIN_ROWS, MAX_ROWS),
+    )
+}
+
+/// The AI overlay may only be entered when the shell itself is provably the foreground process.
+fn overlay_entry_allowed(fg: Option<i32>, shell: Option<u32>) -> bool {
+    matches!((fg, shell), (Some(fg), Some(sh)) if fg > 0 && fg as u32 == sh)
+}
+
 /// Foreground process group of the PTY. Only Unix PTYs expose `tcgetpgrp`; on Windows
 /// (ConPTY) there is no equivalent, so callers fall back to "unknown".
 fn foreground_pgid(master: &(dyn MasterPty + Send)) -> Option<i32> {
@@ -1311,6 +1328,33 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[test]
+    fn client_dimensions_are_clamped_to_sane_bounds() {
+        assert_eq!(clamp_pty_dims(0, 0), (MIN_COLS, MIN_ROWS));
+        assert_eq!(clamp_pty_dims(120, 36), (120, 36));
+        assert_eq!(clamp_pty_dims(70_000, 1_000_000), (MAX_COLS, MAX_ROWS));
+        assert_eq!(clamp_pty_dims(usize::MAX, usize::MAX), (MAX_COLS, MAX_ROWS));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resize_with_huge_dimensions_is_clamped() {
+        let pane = TerminalPane::spawn(std::env::temp_dir(), None, 80, 24, Arc::new(|| {}))
+            .expect("spawn pane");
+        pane.resize(usize::MAX, usize::MAX);
+        let snap = pane.snapshot_compact(&Theme::default());
+        assert_eq!((snap.cols, snap.rows), (MAX_COLS, MAX_ROWS));
+    }
+
+    #[test]
+    fn ai_overlay_requires_known_foreground_shell() {
+        assert!(overlay_entry_allowed(Some(100), Some(100)));
+        assert!(!overlay_entry_allowed(Some(200), Some(100)), "child in foreground");
+        assert!(!overlay_entry_allowed(None, Some(100)), "unknown foreground (Windows)");
+        assert!(!overlay_entry_allowed(Some(100), None), "unknown shell pid");
+        assert!(!overlay_entry_allowed(Some(0), Some(0)));
     }
 
     #[test]

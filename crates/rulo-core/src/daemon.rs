@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -60,6 +60,24 @@ struct ClientWriter {
     id: u64,
     stream: Mutex<IpcStream>,
     last_sent_gens: Mutex<HashMap<String, u64>>,
+    /// Sequence number of the newest state frame written to this client. Only read or
+    /// written while holding `stream`, so delivery order per client is total.
+    sent_seq: AtomicU64,
+}
+
+/// A state frame prepared under the `DaemonState` lock and written outside it.
+struct StateDelivery {
+    client: Arc<ClientWriter>,
+    msg: DaemonMessage,
+    next_gens: HashMap<String, u64>,
+    seq: u64,
+}
+
+/// A message queued under the `DaemonState` lock for the clients connected at that moment;
+/// written to their sockets only after the lock is released.
+struct PendingBroadcast {
+    clients: Vec<Arc<ClientWriter>>,
+    msg: DaemonMessage,
 }
 
 struct DaemonState {
@@ -68,6 +86,8 @@ struct DaemonState {
     quotas: QuotaTracker,
     theme: Theme,
     clients: Vec<Arc<ClientWriter>>,
+    pending: Vec<PendingBroadcast>,
+    state_seq: u64,
     next_client_id: u64,
     gui_frontmost: bool,
     wake_signal: Arc<WakeSignal>,
@@ -247,17 +267,34 @@ impl DaemonState {
         view
     }
 
-    fn broadcast(&mut self, msg: &DaemonMessage) {
-        let mut dead_ids = Vec::new();
-        for client in &self.clients {
-            if write_or_disconnect(client, msg).is_err() {
-                dead_ids.push(client.id);
-            }
+    /// Queues `msg` for every connected client. Never touches a socket: the caller drains
+    /// `take_pending` and calls `flush_pending` after releasing the `DaemonState` lock.
+    fn queue_broadcast(&mut self, msg: DaemonMessage) {
+        if self.clients.is_empty() {
+            return;
         }
-        if !dead_ids.is_empty() {
-            self.clients.retain(|c| !dead_ids.contains(&c.id));
-            if self.clients.is_empty() {
-                self.gui_frontmost = false;
+        self.pending.push(PendingBroadcast {
+            clients: self.clients.clone(),
+            msg,
+        });
+    }
+
+    fn take_pending(&mut self) -> Vec<PendingBroadcast> {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// Removes panes whose shell has exited through the regular close path, so clients get
+    /// the new state. Queues `Dismiss`/`ShutdownEmpty` like an explicit close would.
+    fn reap_exited_panes(&mut self) {
+        for id in self.workspace.exited_pane_ids() {
+            if let Some(MonitorEffect::Dismiss(pid)) = self.monitor.remove_pane(&id) {
+                self.queue_broadcast(DaemonMessage::Dismiss(pid));
+            }
+            if self.workspace.close_pane(&id) {
+                self.queue_broadcast(DaemonMessage::ShutdownEmpty);
+                self.shutdown.store(true, Ordering::Release);
+                self.wake_signal.notify();
+                break;
             }
         }
     }
@@ -266,10 +303,12 @@ impl DaemonState {
     /// writes can execute completely outside the `DaemonState` mutex.
     fn prepare_state_broadcast(
         &mut self,
-    ) -> Vec<(Arc<ClientWriter>, DaemonMessage, HashMap<String, u64>)> {
+    ) -> Vec<StateDelivery> {
         if self.clients.is_empty() {
             return Vec::new();
         }
+        self.state_seq += 1;
+        let seq = self.state_seq;
         self.workspace.sync_cached_git_stats();
         let base_view = self.build_base_view();
         self.last_broadcast_fingerprint = self.visual_fingerprint();
@@ -299,7 +338,12 @@ impl DaemonState {
             }
             drop(sent_gens);
             let next_gens = view.pane_gens.clone();
-            return vec![(client, DaemonMessage::State(view), next_gens)];
+            return vec![StateDelivery {
+                client,
+                msg: DaemonMessage::State(view),
+                next_gens,
+                seq,
+            }];
         }
 
         let mut deliveries = Vec::with_capacity(self.clients.len());
@@ -314,11 +358,12 @@ impl DaemonState {
                 }
             }
             drop(sent_gens);
-            deliveries.push((
-                Arc::clone(client),
-                DaemonMessage::State(view),
-                base_view.pane_gens.clone(),
-            ));
+            deliveries.push(StateDelivery {
+                client: Arc::clone(client),
+                msg: DaemonMessage::State(view),
+                next_gens: base_view.pane_gens.clone(),
+                seq,
+            });
         }
         deliveries
     }
@@ -340,6 +385,10 @@ impl DaemonState {
 /// the GUI would keep blocking in `read` on a half-written frame and never reconnect.
 fn write_or_disconnect(client: &ClientWriter, msg: &DaemonMessage) -> std::io::Result<()> {
     let mut stream = client.stream.lock();
+    write_locked(&mut stream, msg)
+}
+
+fn write_locked(stream: &mut IpcStream, msg: &DaemonMessage) -> std::io::Result<()> {
     let res = write_frame(&mut *stream, msg);
     if res.is_err() {
         let _ = stream.shutdown();
@@ -347,31 +396,67 @@ fn write_or_disconnect(client: &ClientWriter, msg: &DaemonMessage) -> std::io::R
     res
 }
 
+/// Writes queued broadcasts to client sockets. Must be called WITHOUT the `DaemonState` lock
+/// held; clients whose write fails are dropped from the state afterwards.
+fn flush_pending(state: &Arc<Mutex<DaemonState>>, pending: Vec<PendingBroadcast>) {
+    if pending.is_empty() {
+        return;
+    }
+    let mut dead_ids = Vec::new();
+    for p in &pending {
+        for client in &p.clients {
+            if dead_ids.contains(&client.id) {
+                continue;
+            }
+            if write_or_disconnect(client, &p.msg).is_err() {
+                dead_ids.push(client.id);
+            }
+        }
+    }
+    drop_dead_clients(state, &dead_ids);
+}
+
+fn drop_dead_clients(state: &Arc<Mutex<DaemonState>>, dead_ids: &[u64]) {
+    if dead_ids.is_empty() {
+        return;
+    }
+    let mut st = state.lock();
+    st.clients.retain(|c| !dead_ids.contains(&c.id));
+    if st.clients.is_empty() {
+        st.gui_frontmost = false;
+    }
+}
+
+/// Writes one prepared state frame unless a newer one already reached this client. The
+/// sequence check and the write share the stream lock, so an older frame that lost the
+/// race can never land after (and overwrite) a newer one.
+fn write_state_frame(d: &StateDelivery) -> std::io::Result<()> {
+    let mut stream = d.client.stream.lock();
+    if d.seq <= d.client.sent_seq.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    write_locked(&mut stream, &d.msg)?;
+    d.client.sent_seq.store(d.seq, Ordering::Release);
+    *d.client.last_sent_gens.lock() = d.next_gens.clone();
+    Ok(())
+}
+
 /// Writes prepared `DaemonMessage::State` frames to client sockets completely outside the
 /// `DaemonState` mutex so slow or stalled clients never block PTY input or other daemon threads.
 fn deliver_state_broadcast(
     state: &Arc<Mutex<DaemonState>>,
-    deliveries: Vec<(Arc<ClientWriter>, DaemonMessage, HashMap<String, u64>)>,
+    deliveries: Vec<StateDelivery>,
 ) {
     if deliveries.is_empty() {
         return;
     }
     let mut dead_ids = Vec::new();
-    for (client, msg, next_gens) in deliveries {
-        let write_res = write_or_disconnect(&client, &msg);
-        if write_res.is_err() {
-            dead_ids.push(client.id);
-        } else {
-            *client.last_sent_gens.lock() = next_gens;
+    for d in &deliveries {
+        if write_state_frame(d).is_err() {
+            dead_ids.push(d.client.id);
         }
     }
-    if !dead_ids.is_empty() {
-        let mut st = state.lock();
-        st.clients.retain(|c| !dead_ids.contains(&c.id));
-        if st.clients.is_empty() {
-            st.gui_frontmost = false;
-        }
-    }
+    drop_dead_clients(state, &dead_ids);
 }
 
 pub fn run_daemon_at(
@@ -409,6 +494,8 @@ pub fn run_daemon_at(
         quotas: QuotaTracker::new(),
         theme: Theme::default(),
         clients: Vec::new(),
+        pending: Vec::new(),
+        state_seq: 0,
         next_client_id: 1,
         gui_frontmost: false,
         wake_signal: Arc::clone(&wake_signal),
@@ -471,7 +558,18 @@ pub fn run_daemon_at(
                         None
                     };
 
-                    let deliveries = {
+                    // Reap panes whose shell exited (explicit `exit`, crash) through the normal close path.
+                    let reaped = {
+                        let mut st = state.lock();
+                        st.reap_exited_panes();
+                        st.take_pending()
+                    };
+                    flush_pending(&state, reaped);
+                    if shutdown.load(Ordering::Acquire) {
+                        break;
+                    }
+
+                    let (pending, deliveries) = {
                         let mut st = state.lock();
                         if let Some(codex_q) = disk_codex_q {
                             st.quotas.apply_disk_codex_quota(now, codex_q);
@@ -515,14 +613,14 @@ pub fn run_daemon_at(
                             match effect {
                                 MonitorEffect::Notify(ev) => {
                                     if !st.clients.is_empty() {
-                                        st.broadcast(&DaemonMessage::Notify(ev));
+                                        st.queue_broadcast(DaemonMessage::Notify(ev));
                                     } else if let Some(ref cb) = st.on_detached_notify {
                                         cb(&ev);
                                     }
                                 }
                                 MonitorEffect::Dismiss(pid) => {
                                     if !st.clients.is_empty() {
-                                        st.broadcast(&DaemonMessage::Dismiss(pid));
+                                        st.queue_broadcast(DaemonMessage::Dismiss(pid));
                                     }
                                 }
                             }
@@ -545,8 +643,9 @@ pub fn run_daemon_at(
                         } else {
                             Duration::from_millis(1500)
                         };
-                        state_deliveries
+                        (st.take_pending(), state_deliveries)
                     };
+                    flush_pending(&state, pending);
                     deliver_state_broadcast(&state, deliveries);
                 }
             })
@@ -574,6 +673,7 @@ pub fn run_daemon_at(
                         id,
                         stream: Mutex::new(write_clone),
                         last_sent_gens: Mutex::new(HashMap::new()),
+                        sent_seq: AtomicU64::new(0),
                     }));
                     st.gui_frontmost = true;
                     id
@@ -607,6 +707,12 @@ pub fn run_default_daemon(
     run_daemon_at(&sock, on_detached_notify)
 }
 
+/// A client may attach with protocol version 0 (unknown, accepted); any other value must
+/// match the daemon's exactly.
+fn protocol_mismatch(client_version: u32) -> bool {
+    client_version != 0 && client_version != IPC_PROTOCOL_VERSION
+}
+
 fn handle_client_connection(
     client_id: u64,
     mut reader: IpcStream,
@@ -620,6 +726,7 @@ fn handle_client_connection(
 
         let mut st = state.lock();
         let mut need_broadcast = true;
+        let mut stop_after = false;
         let mut direct_reply: Option<DaemonMessage> = None;
         let mut deferred_pty_write: Option<(Arc<Mutex<Box<dyn std::io::Write + Send>>>, Vec<u8>)> =
             None;
@@ -638,29 +745,35 @@ fn handle_client_connection(
                 initial_cwd,
                 protocol_version,
             } => {
-                if protocol_version != 0 && protocol_version != IPC_PROTOCOL_VERSION {
+                if protocol_mismatch(protocol_version) {
                     tracing::warn!(
-                        "client attached with IPC protocol v{}, daemon running v{}",
+                        "refusing client with IPC protocol v{}, daemon running v{}",
                         protocol_version,
                         IPC_PROTOCOL_VERSION
                     );
+                    // Answer with an empty state carrying the daemon's version so the client
+                    // can tell why it is being refused, then close the connection.
+                    direct_reply = Some(DaemonMessage::State(st.build_base_view()));
+                    need_broadcast = false;
+                    stop_after = true;
+                } else {
+                    if st.workspace.tabs.is_empty() {
+                        let cwd = if initial_cwd.is_dir() {
+                            initial_cwd
+                        } else {
+                            crate::home_dir()
+                        };
+                        let _ = st.workspace.spawn_tab(cwd, None, 120, 36);
+                    }
+                    st.gui_frontmost = true;
+                    let full_view = st.build_full_view();
+                    if let Some(client) = st.clients.iter().find(|c| c.id == client_id) {
+                        *client.last_sent_gens.lock() = full_view.pane_gens.clone();
+                    }
+                    st.last_broadcast_fingerprint = st.visual_fingerprint();
+                    direct_reply = Some(DaemonMessage::State(full_view));
+                    need_broadcast = false;
                 }
-                if st.workspace.tabs.is_empty() {
-                    let cwd = if initial_cwd.is_dir() {
-                        initial_cwd
-                    } else {
-                        crate::home_dir()
-                    };
-                    let _ = st.workspace.spawn_tab(cwd, None, 120, 36);
-                }
-                st.gui_frontmost = true;
-                let full_view = st.build_full_view();
-                if let Some(client) = st.clients.iter().find(|c| c.id == client_id) {
-                    *client.last_sent_gens.lock() = full_view.pane_gens.clone();
-                }
-                st.last_broadcast_fingerprint = st.visual_fingerprint();
-                direct_reply = Some(DaemonMessage::State(full_view));
-                need_broadcast = false;
             }
             ClientRequest::SpawnTab {
                 cwd,
@@ -700,14 +813,14 @@ fn handle_client_connection(
             }
             ClientRequest::ClosePane { pane_id } => {
                 if let Some(MonitorEffect::Dismiss(pid)) = st.monitor.remove_pane(&pane_id) {
-                    st.broadcast(&DaemonMessage::Dismiss(pid));
+                    st.queue_broadcast(DaemonMessage::Dismiss(pid));
                 }
                 let empty = st.workspace.close_pane(&pane_id);
                 if empty {
-                    st.broadcast(&DaemonMessage::ShutdownEmpty);
+                    st.queue_broadcast(DaemonMessage::ShutdownEmpty);
                     st.shutdown.store(true, Ordering::Release);
                     st.wake_signal.notify();
-                    break;
+                    stop_after = true;
                 }
             }
             ClientRequest::CloseTab { tab_idx } => {
@@ -715,7 +828,7 @@ fn handle_client_connection(
                     let mut empty = false;
                     for id in tab.root.pane_ids() {
                         if let Some(MonitorEffect::Dismiss(pid)) = st.monitor.remove_pane(&id) {
-                            st.broadcast(&DaemonMessage::Dismiss(pid));
+                            st.queue_broadcast(DaemonMessage::Dismiss(pid));
                         }
                         if st.workspace.close_pane(&id) {
                             empty = true;
@@ -723,9 +836,9 @@ fn handle_client_connection(
                         }
                     }
                     if empty {
-                        st.broadcast(&DaemonMessage::ShutdownEmpty);
+                        st.queue_broadcast(DaemonMessage::ShutdownEmpty);
                         st.shutdown.store(true, Ordering::Release);
-                        break;
+                        stop_after = true;
                     }
                 }
             }
@@ -899,12 +1012,13 @@ fn handle_client_connection(
         } else {
             None
         };
-        let state_deliveries = if need_broadcast {
+        let state_deliveries = if need_broadcast && !stop_after {
             st.wake_signal.clear();
             st.prepare_state_broadcast()
         } else {
             Vec::new()
         };
+        let pending = st.take_pending();
         // Release DaemonState lock BEFORE performing socket writes, PTY writes, or keystroke sleeps
         // so the broadcaster & monitor threads are never stalled by I/O backpressure.
         drop(st);
@@ -915,7 +1029,11 @@ fn handle_client_connection(
                 break;
             }
         }
+        flush_pending(&state, pending);
         deliver_state_broadcast(&state, state_deliveries);
+        if stop_after {
+            break;
+        }
 
         if let Some((writer, bytes)) = deferred_pty_write {
             write_pty_chunked(&writer, &bytes);
@@ -969,6 +1087,7 @@ mod tests {
             id: 1,
             stream: Mutex::new(IpcStream::from(daemon_side)),
             last_sent_gens: Mutex::new(HashMap::new()),
+            sent_seq: AtomicU64::new(0),
         };
         // The GUI never reads, so a large frame fills the socket buffer and times out.
         let big = DaemonMessage::Selection {
@@ -984,5 +1103,223 @@ mod tests {
         gui_side
             .read_to_end(&mut drained)
             .expect("GUI side must reach EOF instead of blocking forever");
+    }
+
+    fn test_state() -> DaemonState {
+        let wake_signal = Arc::new(WakeSignal::new());
+        let wake_sig = Arc::clone(&wake_signal);
+        DaemonState {
+            workspace: Workspace::new(Arc::new(move || wake_sig.notify())),
+            monitor: AgentMonitor::new(),
+            quotas: QuotaTracker::new(),
+            theme: Theme::default(),
+            clients: Vec::new(),
+            pending: Vec::new(),
+            state_seq: 0,
+            next_client_id: 1,
+            gui_frontmost: false,
+            wake_signal,
+            shutdown: Arc::new(AtomicBool::new(false)),
+            last_broadcast_fingerprint: 0,
+            daemon_rss_bytes: 0,
+            daemon_cpu_percent: 0.0,
+            daemon_last_cpu_ns: 0,
+            daemon_last_res_sample: Instant::now(),
+            on_detached_notify: None,
+        }
+    }
+
+    fn client_pair(id: u64) -> (Arc<ClientWriter>, UnixStream) {
+        let (daemon_side, gui_side) = UnixStream::pair().unwrap();
+        daemon_side
+            .set_write_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let client = Arc::new(ClientWriter {
+            id,
+            stream: Mutex::new(IpcStream::from(daemon_side)),
+            last_sent_gens: Mutex::new(HashMap::new()),
+            sent_seq: AtomicU64::new(0),
+        });
+        (client, gui_side)
+    }
+
+    #[test]
+    fn broadcast_is_queued_without_touching_client_sockets() {
+        let mut st = test_state();
+        let (client, mut gui_side) = client_pair(1);
+        st.clients.push(Arc::clone(&client));
+
+        // Holding `client.stream` would deadlock queue_broadcast if it wrote to the socket.
+        let _held = client.stream.lock();
+        st.queue_broadcast(DaemonMessage::Dismiss("pane-1".to_string()));
+        drop(_held);
+
+        gui_side.set_nonblocking(true).unwrap();
+        let mut buf = [0u8; 8];
+        assert_eq!(
+            gui_side.read(&mut buf).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "nothing may be written while the state lock is held"
+        );
+
+        let pending = st.take_pending();
+        assert_eq!(pending.len(), 1);
+        assert!(st.take_pending().is_empty());
+
+        let state = Arc::new(Mutex::new(st));
+        flush_pending(&state, pending);
+        gui_side.set_nonblocking(false).unwrap();
+        gui_side
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        match read_frame::<_, DaemonMessage>(&mut gui_side).unwrap() {
+            DaemonMessage::Dismiss(id) => assert_eq!(id, "pane-1"),
+            _ => panic!("unexpected message"),
+        }
+    }
+
+    #[test]
+    fn stale_state_frame_never_lands_after_a_newer_one() {
+        let (client, mut gui_side) = client_pair(1);
+        let gens = |n: u64| HashMap::from([("p".to_string(), n)]);
+        let delivery = |seq: u64| StateDelivery {
+            client: Arc::clone(&client),
+            msg: DaemonMessage::Dismiss(format!("frame-{seq}")),
+            next_gens: gens(seq),
+            seq,
+        };
+        // Two threads raced: the newer frame (seq 2) is written first, the older one afterwards.
+        write_state_frame(&delivery(2)).unwrap();
+        write_state_frame(&delivery(1)).unwrap();
+
+        assert_eq!(*client.last_sent_gens.lock(), gens(2));
+        gui_side
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        match read_frame::<_, DaemonMessage>(&mut gui_side).unwrap() {
+            DaemonMessage::Dismiss(id) => assert_eq!(id, "frame-2"),
+            _ => panic!("unexpected message"),
+        }
+        assert!(
+            read_frame::<_, DaemonMessage>(&mut gui_side).is_err(),
+            "the stale frame must have been skipped"
+        );
+    }
+
+    #[test]
+    fn in_order_state_frames_are_all_delivered() {
+        let (client, mut gui_side) = client_pair(1);
+        for seq in 1..=2u64 {
+            write_state_frame(&StateDelivery {
+                client: Arc::clone(&client),
+                msg: DaemonMessage::Dismiss(format!("frame-{seq}")),
+                next_gens: HashMap::new(),
+                seq,
+            })
+            .unwrap();
+        }
+        gui_side
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        for seq in 1..=2u64 {
+            match read_frame::<_, DaemonMessage>(&mut gui_side).unwrap() {
+                DaemonMessage::Dismiss(id) => assert_eq!(id, format!("frame-{seq}")),
+                _ => panic!("unexpected message"),
+            }
+        }
+    }
+
+    #[test]
+    fn protocol_zero_is_accepted_and_other_mismatches_are_refused() {
+        assert!(!protocol_mismatch(0));
+        assert!(!protocol_mismatch(IPC_PROTOCOL_VERSION));
+        assert!(protocol_mismatch(IPC_PROTOCOL_VERSION + 1));
+    }
+
+    #[test]
+    fn daemon_refuses_client_with_mismatched_protocol_version() {
+        let sock = std::env::temp_dir().join(format!("rulo-proto-test-{}.sock", std::process::id()));
+        let _ = fs::remove_file(&sock);
+        let sock_srv = sock.clone();
+        thread::spawn(move || {
+            let _ = run_daemon_at(&sock_srv, None);
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut stream = loop {
+            match IpcStream::connect(&sock) {
+                Ok(s) => break s,
+                Err(e) if Instant::now() >= deadline => panic!("connect: {e}"),
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        write_frame(
+            &mut stream,
+            &ClientRequest::Attach {
+                initial_cwd: std::env::temp_dir(),
+                protocol_version: IPC_PROTOCOL_VERSION + 7,
+            },
+        )
+        .unwrap();
+        let reply: DaemonMessage = read_frame(&mut stream).unwrap();
+        match reply {
+            DaemonMessage::State(v) => {
+                assert_eq!(v.protocol_version, IPC_PROTOCOL_VERSION);
+                assert!(v.tabs.is_empty(), "a refused client must not get a workspace");
+            }
+            _ => panic!("expected a State frame naming the daemon's protocol version"),
+        }
+        assert!(
+            read_frame::<_, DaemonMessage>(&mut stream).is_err(),
+            "daemon must close the refused connection"
+        );
+        let _ = fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn exited_shell_pane_is_reaped_through_the_close_path() {
+        let mut st = test_state();
+        let (client, _gui) = client_pair(1);
+        st.clients.push(client);
+        let tmp = std::env::temp_dir();
+        st.workspace.spawn_tab(tmp.clone(), None, 80, 24).unwrap();
+        st.workspace.spawn_tab(tmp, None, 80, 24).unwrap();
+        let ids: Vec<String> = st.workspace.sessions.iter().map(|s| s.pane_id.clone()).collect();
+        let writer = st.workspace.session(&ids[0]).unwrap().pane.writer_arc();
+
+        st.reap_exited_panes();
+        assert_eq!(st.workspace.sessions.len(), 2, "live panes are never reaped");
+
+        write_pty_chunked(&writer, b"exit\r");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while st.workspace.sessions.len() == 2 {
+            assert!(Instant::now() < deadline, "exited pane was never reaped");
+            thread::sleep(Duration::from_millis(50));
+            st.reap_exited_panes();
+        }
+        assert_eq!(st.workspace.sessions.len(), 1);
+        assert_eq!(st.workspace.sessions[0].pane_id, ids[1]);
+        assert!(!st.shutdown.load(Ordering::Acquire), "a pane remains, daemon stays up");
+    }
+
+    #[test]
+    fn reaping_the_last_pane_announces_shutdown_empty() {
+        let mut st = test_state();
+        let (client, _gui) = client_pair(1);
+        st.clients.push(client);
+        st.workspace.spawn_tab(std::env::temp_dir(), None, 80, 24).unwrap();
+        let id = st.workspace.sessions[0].pane_id.clone();
+        let writer = st.workspace.session(&id).unwrap().pane.writer_arc();
+        write_pty_chunked(&writer, b"exit\r");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !st.shutdown.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "last exited pane was never reaped");
+            thread::sleep(Duration::from_millis(50));
+            st.reap_exited_panes();
+        }
+        assert!(st.workspace.sessions.is_empty());
+        assert!(st
+            .take_pending()
+            .iter()
+            .any(|p| matches!(p.msg, DaemonMessage::ShutdownEmpty)));
     }
 }
