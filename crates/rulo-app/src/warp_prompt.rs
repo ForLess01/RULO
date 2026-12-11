@@ -606,10 +606,10 @@ impl WarpPromptState {
                 // If multiline and not on the first logical line, move up one logical line
                 let line_start = self.line_start(self.cursor);
                 if line_start > 0 {
-                    let col_chars = self.text[line_start..self.cursor].chars().count();
+                    let col_cells = str_cells(&self.text[line_start..self.cursor]);
                     let prev_end = line_start - 1;
                     let prev_start = self.line_start(prev_end);
-                    let target = byte_at_char_offset(&self.text, prev_start, prev_end, col_chars);
+                    let target = byte_at_cell_offset(&self.text, prev_start, prev_end, col_cells);
                     self.set_cursor(target, shift);
                     return WarpKeyAction::Handled;
                 }
@@ -637,10 +637,10 @@ impl WarpPromptState {
                 let line_end = self.line_end(self.cursor);
                 if line_end < self.text.len() {
                     let line_start = self.line_start(self.cursor);
-                    let col_chars = self.text[line_start..self.cursor].chars().count();
+                    let col_cells = str_cells(&self.text[line_start..self.cursor]);
                     let next_start = line_end + 1;
                     let next_end = self.line_end(next_start);
-                    let target = byte_at_char_offset(&self.text, next_start, next_end, col_chars);
+                    let target = byte_at_cell_offset(&self.text, next_start, next_end, col_cells);
                     self.set_cursor(target, shift);
                     return WarpKeyAction::Handled;
                 }
@@ -711,11 +711,16 @@ pub fn str_cells(s: &str) -> usize {
     s.chars().map(char_cells).sum()
 }
 
-fn byte_at_char_offset(text: &str, start: usize, end: usize, char_col: usize) -> usize {
-    for (ci, (rel_i, _)) in text[start..end].char_indices().enumerate() {
-        if ci == char_col {
+/// Byte offset in `text[start..end]` at visual cell column `cell_col`. A column inside a
+/// wide char lands on that char's start; past the end it lands on `end`.
+fn byte_at_cell_offset(text: &str, start: usize, end: usize, cell_col: usize) -> usize {
+    let mut acc = 0;
+    for (rel_i, ch) in text[start..end].char_indices() {
+        let w = char_cells(ch);
+        if acc + w > cell_col {
             return start + rel_i;
         }
+        acc += w;
     }
     end
 }
@@ -996,6 +1001,20 @@ fn longest_common_prefix(items: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertical_moves_keep_the_visual_cell_column_over_wide_chars() {
+        // Cell column 2 on "ab" is its end; on "日本" it is the start of "本".
+        let t = "日本\nab";
+        assert_eq!(byte_at_cell_offset(t, 7, 9, 2), 9);
+        assert_eq!(byte_at_cell_offset(t, 0, 6, 2), 3);
+        // Column 1 falls inside the wide "日" (cells 0..2): land on its start.
+        assert_eq!(byte_at_cell_offset(t, 0, 6, 1), 0);
+        // ASCII behaves exactly as the old char-based mapping.
+        let a = "hello\nhi";
+        assert_eq!(byte_at_cell_offset(a, 6, 8, 1), 7);
+        assert_eq!(byte_at_cell_offset(a, 6, 8, 5), 8);
+    }
 
     #[test]
     fn parses_zsh_extended_history_and_suggests_ghost_suffix() {
