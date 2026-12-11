@@ -58,15 +58,16 @@ RULO natively supersedes `~/.local/bin/herdr-agent-notifier` with zero external 
 | `agy` | Agy | `#60a5fa` (Electric Blue) | `RULO-Agy.aiff` |
 | `gemini` | Gemini | `#a78bfa` (Violet) | `RULO-Gemini.aiff` |
 | `opencode` | OpenCode | `#34d399` (Emerald) | `RULO-OpenCode.aiff` |
-| `shell` | Shell | `#71717a` (Zinc) | System fallback |
+| `shell` | Shell | `#8e8e98` (Zinc) | System fallback |
 
 ### 3.2 Agent Lifecycle State Machine
 Evaluated in-process directly against each pane's live terminal grid and PTY process tree:
 - **`Idle`**: Shell or agent prompt waiting without prior active work.
 - **`Working`**: Agent actively streaming output, showing spinner/cancel hints (`esc to cancel`, `ctrl+c to interrupt`), or running child tools. Records `working_started_at` for duration calculation.
-- **`Blocked` (Waiting)**: Approval menu, numbered TUI selector, `[Y/n]` prompt, or interactive question detected.
+- **`Blocked` (Waiting)**: Approval phrase, `[Y/n]` prompt, or numbered TUI selector detected. A numbered list only counts as a selector when one option carries a selection marker (`❯`, `›`, …), and the bottom-most numbered run wins, so plain lists in an agent's answer never block.
 - **`Done` (Complete)**: Transition from `Working` back to an input-accepting prompt, verified after a `750ms` readiness settle delay (`1.0s` recheck if still busy) to avoid false positives mid-turn.
-- **`Failed`**: Terminal error signature detected in recent non-resolved output (`error:`, `build failed`, `tests failed`, `panic:`, `cargo error`, non-zero exit status).
+- **`Failed`**: Terminal error signature detected in recent non-resolved output (`error:` / `error[E…]` at line start, `build failed`, `tests failed`, `panic:`, `npm ERR!`, `cargo error`, non-zero exit status). An `error:` quoted mid-sentence is ignored. `Failed` stays until the next `Working`.
+- **Agent detection**: by the exact argv[0] basename of the pane's foreground processes (script basename for `node`/`python`/`bun` launchers, versioned native installs such as `~/.local/share/claude/versions/<ver>`); window title and screen text are only a weak fallback.
 - **`RateLimited`**: Quota/429 signature detected (`429 too many requests`, `rate_limit_exceeded`, `resource_exhausted`, `usage limit reached`). Uses `RULO-Limit.aiff`.
 
 ### 3.3 Native macOS Interactive Notifications (`UNUserNotificationCenter`)
@@ -74,9 +75,9 @@ Evaluated in-process directly against each pane's live terminal grid and PTY pro
   - Dynamically registers `UNNotificationCategory` entries with up to 4 interactive `UNNotificationAction` buttons plus a `UNTextInputNotificationAction` (`Responder`) directly on the banner.
   - **Prompt Plan Extraction**:
     - `TuiMenu`: numbered approval/choice lists (`1. Sí`, `2. Siempre`, `3. No`, etc.) dispatched as exact arrow/number + Enter keystrokes.
-    - `TuiHorizontal` / `TuiHotkey`: single-key / horizontal selectors.
     - `BinaryYn`: `[y/N]` / `[Y/n]` confirmation prompts.
-    - `ChatOptions` / `OpenBlocked` / `OpenComplete`: quick-reply text input directly injected into the target pane's PTY + `\r`.
+    - `OpenBlocked` / `OpenComplete`: quick-reply text input directly injected into the target pane's PTY + `\r`.
+  - Each banner keeps its own plan (keyed by notification request id) and categories are deduplicated by action signature, so clicking an older banner never runs a newer banner's keys.
   - **Stale-Action Guard**: Before injecting keys for a `Blocked` action, RULO checks the pane's live status in memory so clicking a stale banner never sends stray keystrokes into an active session.
   - **Click-to-Focus**: Clicking the notification body activates `RULO.app` (`NSApplication.activateIgnoringOtherApps`) and switches directly to the exact tab/pane.
   - **Focus-Aware Suppression & Auto-Dismiss**:
@@ -103,7 +104,8 @@ RULO/
 │   └── bundle-macos.sh             # Builds & ad-hoc signs dist/RULO.app
 └── crates/
     ├── rulo-core/                   # Terminal grid (alacritty_terminal), PTY (portable-pty),
-    │                               # workspace/tabs/split tree, Kanagawa Wave theme, config
+    │                               # workspace/tabs/split tree, theme, config, persistent
+    │                               # session daemon + IPC (daemon, client, ipc, transport)
     ├── rulo-agents/                 # Agent detector, state machine, smart preview extractor,
     │                               # PromptPlan builder, failure/rate-limit classifiers
     ├── rulo-notify/                 # Native macOS UNUserNotificationCenter bridge (objc2),
@@ -111,6 +113,17 @@ RULO/
     └── rulo-app/                    # Native macOS app entry point: winit + AppKit chrome,
                                     # CoreText glyph atlas, Metal shader renderer, full UI
 ```
+
+### Session Daemon & IPC
+- PTYs and the workspace live in a detached `rulo --daemon` process (`setsid`), so quitting the GUI keeps every session alive; reopening RULO re-attaches.
+- Transport: Unix socket on macOS/Linux, authenticated loopback TCP on Windows. Frames are length-prefixed JSON (`ClientRequest` / `DaemonMessage`); state is sent as per-pane deltas with RLE-compressed cells. `IPC_PROTOCOL_VERSION` is checked on attach: a mismatched client is refused with an actionable message.
+- Robustness: client-supplied dimensions and snapshot sizes are bounded; socket writes never happen under the state lock and stale state frames are dropped per client; a client whose writes time out is disconnected and the GUI re-attaches automatically (never spawning a second daemon).
+- Lifecycle: closing a pane hangs up its shell and foreground job; a pane whose shell exits is reaped; when the last pane closes the daemon announces `ShutdownEmpty` and exits.
+
+### Configuration (`~/.config/rulo/config`, Ghostty syntax)
+- Only a missing file triggers first-run creation; an unreadable file is never overwritten.
+- `macos-option-as-alt = false | left | right | true` (default `false`, so international layouts keep typing `@ [ { #` with Option).
+- `keybind = trigger=action`; menu accelerators are generated from the keybind table. Defaults include `super+equal` / `super+shift+equal` font size increase and `super+ctrl+equal` equalize splits (older saved defaults are migrated).
 
 ### Key Dependencies & Principles
 - **Rendering**: `winit` + `objc2` / `objc2-metal` / `objc2-quartz-core` / `objc2-app-kit` + `core-text` / `core-graphics` with custom MSL shaders compiled at startup (zero external shader compiler step required).
@@ -126,4 +139,5 @@ RULO/
 - [x] **Phase 1**: Workspace crates (`rulo-core`, `rulo-agents`, `rulo-notify`, `rulo-app`), real PTY + `alacritty_terminal` integration, unit-tested agent state machine & prompt-plan extractor.
 - [x] **Phase 2**: Native macOS Metal GPU renderer + CoreText Retina glyph atlas + full reference UI (unified titlebar, collapsible repo-grouped sidebar, filter pills, search, tabs, splits, `Jump to bottom` pill).
 - [x] **Phase 3**: Native `UNUserNotificationCenter` interactive notifications (actions, quick-reply, click-to-focus, focus suppression, auto-dismiss, bundled `.aiff` sounds) + `scripts/bundle-macos.sh` producing a signed `dist/RULO.app`.
-- [ ] **Phase 4**: Session persistence, archived sessions restore, mouse drag text selection, custom shell integration (`zsh` prompt/CWD OSC 7 tracking), performance tuning & 120Hz frame pacing.
+- [x] **Phase 4a**: Session persistence via the background daemon (sessions survive GUI restarts).
+- [ ] **Phase 4b**: Archived sessions restore, mouse drag text selection, custom shell integration (`zsh` prompt/CWD OSC 7 tracking), performance tuning & 120Hz frame pacing.
