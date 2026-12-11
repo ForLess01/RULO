@@ -10,7 +10,7 @@ use objc2_app_kit::{
     NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 #[cfg(target_os = "macos")]
-use objc2_foundation::{NSDictionary, NSURL};
+use objc2_foundation::{NSData, NSDictionary, NSURL};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use objc2_quartz_core::CAMetalLayer;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -250,17 +250,12 @@ pub fn read_clipboard_payload() -> Option<ClipboardPayload> {
         }
 
         // 4. TIFF image (macOS Preview / Safari / native clipboard screenshots) -> convert to PNG via AppKit
+        // Raw TIFF bytes are handed over as-is; `materialize_clipboard_media` converts them to PNG
+        // on a worker thread so the UI never blocks on the encode.
         if let Some(tiff_data) = pb.dataForType(unsafe { NSPasteboardTypeTIFF }) {
-            if let Some(rep) = NSBitmapImageRep::imageRepWithData(&tiff_data) {
-                let empty_props = NSDictionary::new();
-                if let Some(png_data) = unsafe {
-                    rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &empty_props)
-                } {
-                    let bytes = png_data.to_vec();
-                    if !bytes.is_empty() {
-                        return Some(ClipboardPayload::Media { ext: "png", bytes });
-                    }
-                }
+            let bytes = tiff_data.to_vec();
+            if !bytes.is_empty() {
+                return Some(ClipboardPayload::Media { ext: "tiff", bytes });
             }
         }
 
@@ -304,6 +299,28 @@ pub fn read_clipboard_payload() -> Option<ClipboardPayload> {
     }
 
     None
+}
+
+#[cfg(target_os = "macos")]
+fn tiff_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let tiff_data = NSData::with_bytes(bytes);
+    let rep = NSBitmapImageRep::imageRepWithData(&tiff_data)?;
+    let empty_props = NSDictionary::new();
+    let png = unsafe {
+        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &empty_props)
+    }?;
+    let out = png.to_vec();
+    (!out.is_empty()).then_some(out)
+}
+
+/// Converts (if needed) and saves clipboard media. Blocking: run it off the UI thread.
+pub fn materialize_clipboard_media(ext: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    #[cfg(target_os = "macos")]
+    if ext == "tiff" {
+        let png = tiff_to_png(bytes).ok_or_else(|| "failed to convert TIFF to PNG".to_string())?;
+        return save_clipboard_media("png", &png);
+    }
+    save_clipboard_media(ext, bytes)
 }
 
 /// Saves clipboard image/media bytes into a private temp directory (`<temp>/rulo-clipboard`) with

@@ -54,8 +54,16 @@ pub struct FilePreviewData {
     pub truncated: bool,
 }
 
+/// Cached filesystem facts for one candidate path (keyed by the cwd-joined candidate).
+struct StatEntry {
+    exists: bool,
+    is_dir: bool,
+    canonical: Option<PathBuf>,
+    ts: Instant,
+}
+
 pub struct PathPreviewCache {
-    exists_cache: HashMap<PathBuf, (bool, bool, Instant)>,
+    exists_cache: HashMap<PathBuf, StatEntry>,
     preview_cache: HashMap<(PathBuf, Option<usize>), (FilePreviewData, Instant)>,
 }
 
@@ -73,24 +81,36 @@ impl PathPreviewCache {
         }
     }
 
-    fn stat_cached(&mut self, path: &Path) -> (bool, bool) {
+    /// Returns `(exists, is_dir, canonical)` for `path`, hitting the filesystem at most once per
+    /// `EXISTS_TTL` so hovering across cells does not stat/canonicalize on every cell change.
+    fn stat_cached(&mut self, path: &Path) -> (bool, bool, Option<PathBuf>) {
         let now = Instant::now();
-        if let Some((exists, is_dir, ts)) = self.exists_cache.get(path) {
-            if now.saturating_duration_since(*ts) < EXISTS_TTL {
-                return (*exists, *is_dir);
+        if let Some(e) = self.exists_cache.get(path) {
+            if now.saturating_duration_since(e.ts) < EXISTS_TTL {
+                return (e.exists, e.is_dir, e.canonical.clone());
             }
         }
         if self.exists_cache.len() > 512 {
             self.exists_cache
-                .retain(|_, (_, _, ts)| now.saturating_duration_since(*ts) < EXISTS_TTL);
+                .retain(|_, e| now.saturating_duration_since(e.ts) < EXISTS_TTL);
+            if self.exists_cache.len() > 512 {
+                self.exists_cache.clear();
+            }
         }
-        let (exists, is_dir) = match fs::metadata(path) {
-            Ok(meta) => (true, meta.is_dir()),
-            Err(_) => (false, false),
+        let (exists, is_dir, canonical) = match fs::metadata(path) {
+            Ok(meta) => (true, meta.is_dir(), fs::canonicalize(path).ok()),
+            Err(_) => (false, false, None),
         };
-        self.exists_cache
-            .insert(path.to_path_buf(), (exists, is_dir, now));
-        (exists, is_dir)
+        self.exists_cache.insert(
+            path.to_path_buf(),
+            StatEntry {
+                exists,
+                is_dir,
+                canonical: canonical.clone(),
+                ts: now,
+            },
+        );
+        (exists, is_dir, canonical)
     }
 
     /// Detects an existing filesystem path under `(row, col)` in `snap`, resolving
@@ -247,9 +267,9 @@ impl PathPreviewCache {
         }
 
         for candidate in try_paths {
-            let (exists, is_dir) = self.stat_cached(&candidate);
+            let (exists, is_dir, canonical) = self.stat_cached(&candidate);
             if exists {
-                let canonical = fs::canonicalize(&candidate).unwrap_or(candidate);
+                let canonical = canonical.unwrap_or(candidate);
                 return Some((canonical, line_number, is_dir));
             }
         }
@@ -468,6 +488,93 @@ pub fn reveal_in_finder(path: &Path) -> bool {
     }
 }
 
+/// What to do when the user Cmd/Ctrl+clicks a detected filesystem path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathOpenAction {
+    Open,
+    /// Reveal in the file manager instead of launching (executables, app bundles, scripts).
+    Reveal,
+}
+
+/// Extensions that open in a viewer/editor and never execute code by double-click.
+/// Anything else is revealed in the file manager instead: an allowlist cannot miss a new
+/// launcher type the way a denylist can (`.dmg`, `.webloc`, `.hta`, `.reg`, bundles, ...).
+const DOCUMENT_EXTENSIONS: &[&str] = &[
+    "txt", "md", "markdown", "rst", "pdf", "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp",
+    "tiff", "ico", "heic", "mp4", "mov", "mp3", "wav", "json", "jsonl", "toml", "yaml", "yml",
+    "csv", "tsv", "log", "html", "htm", "css", "scss", "less", "xml", "ini", "cfg", "conf",
+    "lock", "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "tar", "gz", "diff",
+    "patch", "sql", "rs", "ts", "tsx", "jsx", "go", "c", "h", "cc", "cpp", "hpp", "java", "kt",
+    "swift", "cs", "dart", "scala", "ex", "exs", "hs", "lua", "vue", "svelte", "proto",
+];
+
+/// Source files that Windows may associate with an interpreter (WSH, py launcher, ...);
+/// on other platforms they open in an editor.
+const SCRIPT_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "py", "rb", "pl", "php"];
+
+fn is_passive_document(ext: &str) -> bool {
+    DOCUMENT_EXTENSIONS.contains(&ext) || (!cfg!(windows) && SCRIPT_EXTENSIONS.contains(&ext))
+}
+
+/// Decides between opening and revealing a path. Never launches something executable just
+/// because its path was printed in the terminal: only plain directories, passive documents
+/// and extension-less non-executable files are opened; everything else is revealed.
+pub fn path_open_action(path: &Path, is_dir: bool, has_exec_bit: bool) -> PathOpenAction {
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if is_dir {
+        // Directories with an extension are usually bundles (.app, .prefPane, .saver, ...).
+        return if ext.is_empty() {
+            PathOpenAction::Open
+        } else {
+            PathOpenAction::Reveal
+        };
+    }
+    if ext.is_empty() {
+        return if has_exec_bit {
+            PathOpenAction::Reveal
+        } else {
+            PathOpenAction::Open
+        };
+    }
+    if is_passive_document(&ext) {
+        PathOpenAction::Open
+    } else {
+        PathOpenAction::Reveal
+    }
+}
+
+/// Opens a detected path (or reveals it when opening could execute it).
+pub fn open_path(path: &Path) -> bool {
+    let meta = fs::metadata(path).ok();
+    let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+    #[cfg(unix)]
+    let has_exec_bit = {
+        use std::os::unix::fs::PermissionsExt;
+        meta.as_ref()
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    };
+    #[cfg(not(unix))]
+    let has_exec_bit = false;
+    match path_open_action(path, is_dir, has_exec_bit) {
+        PathOpenAction::Reveal => reveal_in_finder(path),
+        PathOpenAction::Open => open_target(&path.display().to_string()),
+    }
+}
+
+/// Program and arguments used to open `target` on Windows without going through a shell, so
+/// `&`, `|`, `%` in a printed URL cannot inject commands.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn windows_open_command(target: &str) -> (&'static str, Vec<String>) {
+    (
+        "rundll32.exe",
+        vec!["url.dll,FileProtocolHandler".to_string(), target.to_string()],
+    )
+}
+
 /// Opens a URL in the default browser or a file/directory in its default OS application.
 pub fn open_target(target: &str) -> bool {
     if target.is_empty() {
@@ -485,8 +592,9 @@ pub fn open_target(target: &str) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        Command::new("cmd")
-            .args(["/C", "start", "", target])
+        let (program, args) = windows_open_command(target);
+        Command::new(program)
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1094,6 +1202,63 @@ mod tests {
         assert!(preview.lines[1].highlighted);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn executables_and_bundles_are_revealed_not_launched() {
+        use PathOpenAction::*;
+        assert_eq!(path_open_action(Path::new("/Applications/X.app"), true, true), Reveal);
+        assert_eq!(path_open_action(Path::new("/tmp/run.command"), false, true), Reveal);
+        assert_eq!(path_open_action(Path::new("/tmp/t.tool"), false, false), Reveal);
+        assert_eq!(path_open_action(Path::new("/tmp/install.SH"), false, false), Reveal);
+        assert_eq!(path_open_action(Path::new("/tmp/a.out"), false, true), Reveal);
+        assert_eq!(path_open_action(Path::new("/tmp/mybin"), false, true), Reveal);
+        // Existing behaviour: documents, plain files and directories still open.
+        assert_eq!(path_open_action(Path::new("/tmp/notes.md"), false, false), Open);
+        assert_eq!(path_open_action(Path::new("/tmp/notes.md"), false, true), Open);
+        assert_eq!(path_open_action(Path::new("/tmp/data"), false, false), Open);
+        assert_eq!(path_open_action(Path::new("/tmp/project"), true, true), Open);
+        // Allowlist: anything not known to be a passive document is revealed, not opened.
+        for risky in [
+            "/tmp/i.dmg", "/tmp/link.webloc", "/tmp/x.inetloc", "/tmp/a.hta", "/tmp/a.wsf",
+            "/tmp/a.reg", "/tmp/a.cpl", "/tmp/a.url", "/tmp/a.jse", "/tmp/a.mpkg",
+        ] {
+            assert_eq!(path_open_action(Path::new(risky), false, false), Reveal, "{risky}");
+        }
+        // Bundle-like directories (.app, .prefPane, .saver, ...) are revealed.
+        assert_eq!(path_open_action(Path::new("/tmp/X.prefPane"), true, false), Reveal);
+        assert_eq!(path_open_action(Path::new("/tmp/Y.saver"), true, false), Reveal);
+        // Source files still open on macOS/Linux; on Windows scripts may be associated with
+        // an interpreter, so they are revealed there.
+        let script_action = path_open_action(Path::new("/tmp/main.py"), false, false);
+        if cfg!(windows) {
+            assert_eq!(script_action, Reveal);
+        } else {
+            assert_eq!(script_action, Open);
+        }
+    }
+
+    #[test]
+    fn windows_open_never_uses_a_shell() {
+        let url = "https://x.test/?a=1&b=2|calc%PATH%";
+        let (program, args) = windows_open_command(url);
+        assert_eq!(program, "rundll32.exe");
+        assert_eq!(args, vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()]);
+    }
+
+    #[test]
+    fn repeated_hover_reuses_cached_stat_within_ttl() {
+        let dir = std::env::temp_dir().join(format!("rulo-hover-cache-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("hover.rs");
+        fs::write(&file, "x").unwrap();
+        let mut cache = PathPreviewCache::new();
+        let first = cache.resolve_candidate("hover.rs", &dir).unwrap();
+        // Removing the file proves the second lookup did not touch the filesystem.
+        fs::remove_file(&file).unwrap();
+        let second = cache.resolve_candidate("hover.rs", &dir).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(first, second);
     }
 
     #[test]

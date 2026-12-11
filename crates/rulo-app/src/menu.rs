@@ -10,6 +10,9 @@ use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
 #[cfg(target_os = "macos")]
 use parking_lot::Mutex;
+#[cfg(target_os = "macos")]
+use crate::input::AppShortcut;
+use crate::input::KeybindTable;
 use rulo_agents::AgentKind;
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
@@ -223,7 +226,10 @@ pub struct NativeMenuBar {
 }
 
 impl NativeMenuBar {
-    pub fn install(callback: Arc<dyn Fn(MenuAction) + Send + Sync>) -> Option<Self> {
+    pub fn install(
+        callback: Arc<dyn Fn(MenuAction) + Send + Sync>,
+        keybinds: &KeybindTable,
+    ) -> Option<Self> {
         *menu_callback_slot().lock() = Some(callback);
         let mtm = MainThreadMarker::new()?;
         let app = NSApplication::sharedApplication(mtm);
@@ -233,9 +239,9 @@ impl NativeMenuBar {
 
         // 1. RULO Application Menu
         let app_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("RULO"));
-        add_item(mtm, &app_menu, &target, "Settings…", sel!(openSettings:), ",", NSEventModifierFlags::Command);
-        add_item(mtm, &app_menu, &target, "Reload Configuration", sel!(reloadConfig:), ",", NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
-        add_item(mtm, &app_menu, &target, "Send Test Notification", sel!(testNotification:), "n", NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
+        add_bound(mtm, &app_menu, &target, "Settings…", sel!(openSettings:), AppShortcut::OpenSettings, keybinds);
+        add_bound(mtm, &app_menu, &target, "Reload Configuration", sel!(reloadConfig:), AppShortcut::ReloadConfig, keybinds);
+        add_bound(mtm, &app_menu, &target, "Send Test Notification", sel!(testNotification:), AppShortcut::TestNotification, keybinds);
         app_menu.addItem(&NSMenuItem::separatorItem(mtm));
 
         let hide_item = unsafe {
@@ -263,43 +269,43 @@ impl NativeMenuBar {
 
         // 2. Panes & Sessions Menu (Ghostty / Warp style)
         let session_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("Panes"));
-        add_item(mtm, &session_menu, &target, "New Session Tab", sel!(newSession:), "t", NSEventModifierFlags::Command);
-        add_item(mtm, &session_menu, &target, "Split Right (Vertical)", sel!(splitVertical:), "d", NSEventModifierFlags::Command);
-        add_item(mtm, &session_menu, &target, "Split Down (Horizontal)", sel!(splitHorizontal:), "d", NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
+        add_bound(mtm, &session_menu, &target, "New Session Tab", sel!(newSession:), AppShortcut::NewSession, keybinds);
+        add_bound(mtm, &session_menu, &target, "Split Right (Vertical)", sel!(splitVertical:), AppShortcut::SplitVertical, keybinds);
+        add_bound(mtm, &session_menu, &target, "Split Down (Horizontal)", sel!(splitHorizontal:), AppShortcut::SplitHorizontal, keybinds);
         session_menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add_item(mtm, &session_menu, &target, "Zoom / Unzoom Pane", sel!(toggleZoomPane:), "\r", NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
-        add_item(mtm, &session_menu, &target, "Equalize Splits", sel!(equalizeSplits:), "=", NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
-        add_item(mtm, &session_menu, &target, "Previous Split Pane", sel!(cyclePanePrev:), "[", NSEventModifierFlags::Command);
-        add_item(mtm, &session_menu, &target, "Next Split Pane", sel!(cyclePaneNext:), "]", NSEventModifierFlags::Command);
-        add_item(mtm, &session_menu, &target, "Previous Tab", sel!(prevTab:), "[", NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
-        add_item(mtm, &session_menu, &target, "Next Tab", sel!(nextTab:), "]", NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
+        add_bound(mtm, &session_menu, &target, "Zoom / Unzoom Pane", sel!(toggleZoomPane:), AppShortcut::ToggleZoomPane, keybinds);
+        add_bound(mtm, &session_menu, &target, "Equalize Splits", sel!(equalizeSplits:), AppShortcut::EqualizeSplits, keybinds);
+        add_bound(mtm, &session_menu, &target, "Previous Split Pane", sel!(cyclePanePrev:), AppShortcut::CyclePanePrev, keybinds);
+        add_bound(mtm, &session_menu, &target, "Next Split Pane", sel!(cyclePaneNext:), AppShortcut::CyclePaneNext, keybinds);
+        add_bound(mtm, &session_menu, &target, "Previous Tab", sel!(prevTab:), AppShortcut::PrevTab, keybinds);
+        add_bound(mtm, &session_menu, &target, "Next Tab", sel!(nextTab:), AppShortcut::NextTab, keybinds);
         session_menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add_item(mtm, &session_menu, &target, "Jump to Waiting Agent", sel!(jumpWaitingAgent:), "a", NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
+        add_bound(mtm, &session_menu, &target, "Jump to Waiting Agent", sel!(jumpWaitingAgent:), AppShortcut::JumpWaitingAgent, keybinds);
         add_item(mtm, &session_menu, &target, "Launch Claude Code", sel!(launchClaude:), "", NSEventModifierFlags::empty());
         add_item(mtm, &session_menu, &target, "Launch Codex", sel!(launchCodex:), "", NSEventModifierFlags::empty());
         add_item(mtm, &session_menu, &target, "Launch Antigravity", sel!(launchAntigravity:), "", NSEventModifierFlags::empty());
         add_item(mtm, &session_menu, &target, "Launch OpenCode", sel!(launchOpenCode:), "", NSEventModifierFlags::empty());
         session_menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add_item(mtm, &session_menu, &target, "Close Pane", sel!(closePane:), "w", NSEventModifierFlags::Command);
-        add_item(mtm, &session_menu, &target, "Close Tab", sel!(closeTab:), "w", NSEventModifierFlags::Command | NSEventModifierFlags::Shift);
+        add_bound(mtm, &session_menu, &target, "Close Pane", sel!(closePane:), AppShortcut::ClosePane, keybinds);
+        add_bound(mtm, &session_menu, &target, "Close Tab", sel!(closeTab:), AppShortcut::CloseTab, keybinds);
         attach_submenu(mtm, &main_menu, "Panes", &session_menu);
 
         // 3. Edit Menu
         let edit_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("Edit"));
-        add_item(mtm, &edit_menu, &target, "Copy", sel!(copySelection:), "c", NSEventModifierFlags::Command);
-        add_item(mtm, &edit_menu, &target, "Paste", sel!(pasteClipboard:), "v", NSEventModifierFlags::Command);
-        add_item(mtm, &edit_menu, &target, "Find Agents", sel!(focusSearch:), "f", NSEventModifierFlags::Command);
-        add_item(mtm, &edit_menu, &target, "Clear Terminal", sel!(clearTerminal:), "k", NSEventModifierFlags::Command);
+        add_bound(mtm, &edit_menu, &target, "Copy", sel!(copySelection:), AppShortcut::CopySelection, keybinds);
+        add_bound(mtm, &edit_menu, &target, "Paste", sel!(pasteClipboard:), AppShortcut::PasteClipboard, keybinds);
+        add_bound(mtm, &edit_menu, &target, "Find Agents", sel!(focusSearch:), AppShortcut::FocusSearch, keybinds);
+        add_bound(mtm, &edit_menu, &target, "Clear Terminal", sel!(clearTerminal:), AppShortcut::ClearTerminal, keybinds);
         attach_submenu(mtm, &main_menu, "Edit", &edit_menu);
 
         // 4. View Menu
         let view_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("View"));
-        add_item(mtm, &view_menu, &target, "Toggle Sidebar", sel!(toggleSidebar:), "b", NSEventModifierFlags::Command);
-        add_item(mtm, &view_menu, &target, "Toggle Fullscreen", sel!(toggleFullscreen:), "\r", NSEventModifierFlags::Command);
+        add_bound(mtm, &view_menu, &target, "Toggle Sidebar", sel!(toggleSidebar:), AppShortcut::ToggleSidebar, keybinds);
+        add_bound(mtm, &view_menu, &target, "Toggle Fullscreen", sel!(toggleFullscreen:), AppShortcut::ToggleFullscreen, keybinds);
         view_menu.addItem(&NSMenuItem::separatorItem(mtm));
-        add_item(mtm, &view_menu, &target, "Increase Font Size", sel!(fontSizeUp:), "+", NSEventModifierFlags::Command);
-        add_item(mtm, &view_menu, &target, "Decrease Font Size", sel!(fontSizeDown:), "-", NSEventModifierFlags::Command);
-        add_item(mtm, &view_menu, &target, "Reset Font Size", sel!(fontSizeReset:), "0", NSEventModifierFlags::Command);
+        add_bound(mtm, &view_menu, &target, "Increase Font Size", sel!(fontSizeUp:), AppShortcut::FontSizeIncrease, keybinds);
+        add_bound(mtm, &view_menu, &target, "Decrease Font Size", sel!(fontSizeDown:), AppShortcut::FontSizeDecrease, keybinds);
+        add_bound(mtm, &view_menu, &target, "Reset Font Size", sel!(fontSizeReset:), AppShortcut::FontSizeReset, keybinds);
         attach_submenu(mtm, &main_menu, "View", &view_menu);
 
         app.setMainMenu(Some(&main_menu));
@@ -318,6 +324,39 @@ fn attach_submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &str, submenu: &NS
     };
     item.setSubmenu(Some(submenu));
     bar.addItem(&item);
+}
+
+/// Adds one item per key equivalent bound to `shortcut` in the effective keybind table (so
+/// rebinding in config moves the AppKit accelerator too). Unbound shortcuts get a plain item.
+fn add_bound(
+    mtm: MainThreadMarker,
+    menu: &NSMenu,
+    target: &RuloMenuTarget,
+    title: &str,
+    action: objc2::runtime::Sel,
+    shortcut: AppShortcut,
+    keybinds: &KeybindTable,
+) {
+    let accels = keybinds.accelerators_for(&shortcut);
+    if accels.is_empty() {
+        add_item(mtm, menu, target, title, action, "", NSEventModifierFlags::empty());
+    }
+    for a in accels {
+        let mut mods = NSEventModifierFlags::empty();
+        if a.super_key {
+            mods |= NSEventModifierFlags::Command;
+        }
+        if a.ctrl {
+            mods |= NSEventModifierFlags::Control;
+        }
+        if a.alt {
+            mods |= NSEventModifierFlags::Option;
+        }
+        if a.shift {
+            mods |= NSEventModifierFlags::Shift;
+        }
+        add_item(mtm, menu, target, title, action, &a.key, mods);
+    }
 }
 
 fn add_item(
@@ -353,7 +392,10 @@ pub struct NativeMenuBar;
 
 #[cfg(not(target_os = "macos"))]
 impl NativeMenuBar {
-    pub fn install(_callback: Arc<dyn Fn(MenuAction) + Send + Sync>) -> Option<Self> {
+    pub fn install(
+        _callback: Arc<dyn Fn(MenuAction) + Send + Sync>,
+        _keybinds: &KeybindTable,
+    ) -> Option<Self> {
         None
     }
 }

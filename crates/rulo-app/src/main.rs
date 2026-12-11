@@ -14,17 +14,18 @@ mod ui;
 mod warp_prompt;
 
 use crate::input::{
-    encode_key_for_pty, format_trigger_for_config, option_acts_as_alt, AppShortcut, KeybindTable,
+    encode_key_for_pty, format_trigger_for_config, option_acts_as_alt, shortcut_allows_repeat,
+    AppShortcut, KeybindTable,
 };
 use crate::menu::{MenuAction, NativeMenuBar};
 use crate::path_preview::{
-    copy_to_clipboard, detect_url_at, extract_selection_from_snapshot, open_target,
+    copy_to_clipboard, detect_url_at, extract_selection_from_snapshot, open_path, open_target,
     read_file_for_copy, reveal_in_finder, select_line_bounds_in_snapshot,
     select_word_bounds_in_snapshot, DetectedPath, DetectedUrl, FilePreviewData, PathPreviewCache,
 };
 use crate::platform::{
     activate_app, begin_window_drag, configure_macos_window, format_paths_for_paste,
-    is_app_frontmost, read_clipboard_payload, save_clipboard_media, ClipboardPayload,
+    is_app_frontmost, materialize_clipboard_media, read_clipboard_payload, ClipboardPayload,
 };
 use crate::renderer::{DrawList, Renderer};
 use crate::ui::{
@@ -62,6 +63,14 @@ enum AppEvent {
     Daemon(DaemonMessage),
     NotifyCallback(NotifyCallbackEvent),
     Menu(MenuAction),
+    /// Second half of a notification quick reply, delivered after the TUI had time to react.
+    DelayedSubmit { pane_id: String, text: String },
+    /// A clipboard image finished encoding/saving on a worker thread.
+    ClipboardMedia {
+        pane_id: String,
+        ext: &'static str,
+        result: Result<PathBuf, String>,
+    },
 }
 
 struct DividerDrag {
@@ -99,6 +108,9 @@ struct RuloApp {
     renderer: Option<Renderer>,
     draw_list: DrawList,
     _menu_bar: Option<NativeMenuBar>,
+    menu_keybinds: Vec<String>,
+    config_dirty: bool,
+    last_config_save: Option<Instant>,
     client: DaemonClient,
     view: WorkspaceView,
     chrome: UiChromeState,
@@ -185,6 +197,9 @@ impl RuloApp {
             renderer: None,
             draw_list: DrawList::new(),
             _menu_bar: None,
+            menu_keybinds: Vec::new(),
+            config_dirty: false,
+            last_config_save: None,
             client,
             view: WorkspaceView::default(),
             chrome,
@@ -279,8 +294,36 @@ impl RuloApp {
         if let Some(ref mut r) = self.renderer {
             r.set_font(&self.config.font_family, self.config.font_size);
         }
-        self.config.save();
+        self.config_dirty = true;
+        self.flush_config_if_due();
+        self.rebuild_menu_if_needed();
         self.request_redraw();
+    }
+
+    /// Saves the config when dirty and the debounce window has elapsed; otherwise `about_to_wait`
+    /// schedules the save so rapid +/- clicks do not hit the disk every time.
+    fn flush_config_if_due(&mut self) {
+        let since = self.last_config_save.map(|t| t.elapsed());
+        if config_save_step(self.config_dirty, since) == ConfigSaveStep::SaveNow {
+            self.config.save();
+            self.config_dirty = false;
+            self.last_config_save = Some(Instant::now());
+        }
+    }
+
+    /// (Re)builds the native menu so its key equivalents follow the effective keybind table.
+    fn rebuild_menu_if_needed(&mut self) {
+        if self.window.is_none() || self.menu_keybinds == self.config.keybinds {
+            return;
+        }
+        self.menu_keybinds = self.config.keybinds.clone();
+        let menu_proxy = self.proxy.clone();
+        self._menu_bar = NativeMenuBar::install(
+            Arc::new(move |act| {
+                let _ = menu_proxy.send_event(AppEvent::Menu(act));
+            }),
+            &self.keybinds,
+        );
     }
 
     fn reload_config(&mut self) {
@@ -292,6 +335,7 @@ impl RuloApp {
             r.set_font(&self.config.font_family, self.config.font_size);
         }
         self.apply_option_as_alt();
+        self.rebuild_menu_if_needed();
         self.show_toast("Config reloaded");
         self.request_redraw();
     }
@@ -494,38 +538,108 @@ impl RuloApp {
                 };
                 self.show_toast(label);
             }
-            ClipboardPayload::Media { ext, bytes } => match save_clipboard_media(ext, &bytes) {
-                Ok(path) => {
-                    let formatted = format_paths_for_paste(&[path]);
-                    if to_warp_dock {
-                        self.warp_prompts.get_mut(&pid).insert_str(&formatted);
-                        self.request_redraw();
-                    } else {
-                        self.client.send(ClientRequest::PasteText {
-                            pane_id: pid,
-                            text: formatted,
-                        });
-                    }
-                    self.show_toast(if ext == "pdf" {
-                        "Pasted PDF"
-                    } else {
-                        "Pasted image"
+            ClipboardPayload::Media { ext, bytes } => {
+                // Encoding (TIFF -> PNG) and writing the file can take long for big screenshots:
+                // do it on a worker and finish the paste when the event comes back.
+                let proxy = self.proxy.clone();
+                thread::spawn(move || {
+                    let result = materialize_clipboard_media(ext, &bytes);
+                    let _ = proxy.send_event(AppEvent::ClipboardMedia {
+                        pane_id: pid,
+                        ext: if ext == "pdf" { "pdf" } else { "png" },
+                        result,
                     });
-                }
-                Err(err) => {
-                    tracing::warn!("failed to save clipboard media: {}", err);
-                    self.show_toast("Could not paste image");
-                }
-            },
+                });
+            }
         }
     }
 
+    fn finish_clipboard_media(
+        &mut self,
+        pid: String,
+        ext: &'static str,
+        result: Result<PathBuf, String>,
+    ) {
+        match result {
+            Ok(path) => {
+                let formatted = format_paths_for_paste(&[path]);
+                if self.is_pane_warp_dock_active(&pid) {
+                    self.warp_prompts.get_mut(&pid).insert_str(&formatted);
+                    self.request_redraw();
+                } else {
+                    self.client.send(ClientRequest::PasteText {
+                        pane_id: pid,
+                        text: formatted,
+                    });
+                }
+                self.show_toast(if ext == "pdf" {
+                    "Pasted PDF"
+                } else {
+                    "Pasted image"
+                });
+            }
+            Err(err) => {
+                tracing::warn!("failed to save clipboard media: {}", err);
+                self.show_toast("Could not paste image");
+            }
+        }
+    }
+
+    /// Clears every in-progress pointer interaction (drags, selection, TUI mouse-down). A TUI that
+    /// received a press gets a matching release so it never stays in a drag state.
+    fn reset_pointer_state(&mut self) {
+        if let Some((pid, button)) = self.mouse_down_in_tui.take() {
+            let (mx, my) = self.mouse_pos;
+            let (row, col) = self.cell_at_point(&pid, mx, my).unwrap_or((0, 0));
+            self.client.send(ClientRequest::MouseEvent {
+                pane_id: pid,
+                button,
+                action: TermMouseAction::Release,
+                col,
+                row,
+                mods: self.term_mods(),
+            });
+        }
+        self.last_tui_motion_cell = None;
+        self.dragging_divider = None;
+        self.dragging_tab = None;
+        self.dragging_session = None;
+        self.selecting_pane = false;
+        if self.dragging_sidebar {
+            self.dragging_sidebar = false;
+            self.chrome.sidebar_dragging = false;
+            self.apply_config_and_save();
+        }
+        self.request_redraw();
+    }
+
     fn handle_non_left_mouse_input(&mut self, button: TermMouseButton, pressed: bool) {
+        // A release must always reach a TUI that got the matching press, even if Shift was
+        // pressed or settings opened in between; otherwise `mouse_down_in_tui` sticks forever.
+        if !pressed {
+            if let Some((pid, down_btn)) = self.mouse_down_in_tui.clone() {
+                if down_btn == button {
+                    self.mouse_down_in_tui = None;
+                    self.last_tui_motion_cell = None;
+                    let (mx, my) = self.mouse_pos;
+                    let (row, col) = self.cell_at_point(&pid, mx, my).unwrap_or((0, 0));
+                    self.client.send(ClientRequest::MouseEvent {
+                        pane_id: pid,
+                        button,
+                        action: TermMouseAction::Release,
+                        col,
+                        row,
+                        mods: self.term_mods(),
+                    });
+                }
+            }
+            return;
+        }
         if self.settings_open || self.modifiers.shift_key() {
             return;
         }
         let (mx, my) = self.mouse_pos;
-        if pressed {
+        {
             let Some((pane_id, _)) = self
                 .pane_rects
                 .iter()
@@ -552,20 +666,6 @@ impl RuloApp {
                 });
                 self.mouse_down_in_tui = Some((pane_id.clone(), button));
                 self.last_tui_motion_cell = Some((pane_id, row, col));
-            }
-        } else if let Some((pid, down_btn)) = self.mouse_down_in_tui.clone() {
-            if down_btn == button {
-                self.mouse_down_in_tui = None;
-                self.last_tui_motion_cell = None;
-                let (row, col) = self.cell_at_point(&pid, mx, my).unwrap_or((0, 0));
-                self.client.send(ClientRequest::MouseEvent {
-                    pane_id: pid,
-                    button,
-                    action: TermMouseAction::Release,
-                    col,
-                    row,
-                    mods: self.term_mods(),
-                });
             }
         }
     }
@@ -897,17 +997,27 @@ impl RuloApp {
                         }
                     }
                 }
-                if !prefix_keys.is_empty() {
+                if prefix_keys.is_empty() {
+                    self.client.send(ClientRequest::SubmitText {
+                        pane_id: pane_id.clone(),
+                        text,
+                    });
+                } else {
                     self.client.send(ClientRequest::SendNamedKeys {
                         pane_id: pane_id.clone(),
                         keys: prefix_keys,
                     });
-                    thread::sleep(Duration::from_millis(80));
+                    // Give the TUI a moment to react to the keys without blocking the UI thread.
+                    let proxy = self.proxy.clone();
+                    let delayed_pane = pane_id.clone();
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(80));
+                        let _ = proxy.send_event(AppEvent::DelayedSubmit {
+                            pane_id: delayed_pane,
+                            text,
+                        });
+                    });
                 }
-                self.client.send(ClientRequest::SubmitText {
-                    pane_id: pane_id.clone(),
-                    text,
-                });
                 self.notifier.dismiss_pane(&pane_id);
             }
         }
@@ -1720,9 +1830,7 @@ impl RuloApp {
                                 if let Some(detected_path) =
                                     self.path_cache.detect_at(&pane_id, snap, row, col, &cwd)
                                 {
-                                    let path_str =
-                                        detected_path.resolved_path.display().to_string();
-                                    if open_target(&path_str) {
+                                    if open_path(&detected_path.resolved_path) {
                                         let label = detected_path
                                             .resolved_path
                                             .file_name()
@@ -1951,10 +2059,14 @@ impl ApplicationHandler<AppEvent> for RuloApp {
             tracing::warn!("macOS chrome configuration error: {}", err);
         }
 
+        self.menu_keybinds = self.config.keybinds.clone();
         let menu_proxy = self.proxy.clone();
-        self._menu_bar = NativeMenuBar::install(Arc::new(move |act| {
-            let _ = menu_proxy.send_event(AppEvent::Menu(act));
-        }));
+        self._menu_bar = NativeMenuBar::install(
+            Arc::new(move |act| {
+                let _ = menu_proxy.send_event(AppEvent::Menu(act));
+            }),
+            &self.keybinds,
+        );
 
         let renderer = Renderer::new(
             Arc::clone(&window),
@@ -1972,6 +2084,21 @@ impl ApplicationHandler<AppEvent> for RuloApp {
             AppEvent::Daemon(msg) => self.handle_daemon_message(msg, event_loop),
             AppEvent::NotifyCallback(cb) => self.handle_notify_callback(cb),
             AppEvent::Menu(act) => self.handle_menu_action(act, event_loop),
+            AppEvent::DelayedSubmit { pane_id, text } => {
+                self.client.send(ClientRequest::SubmitText { pane_id, text });
+            }
+            AppEvent::ClipboardMedia {
+                pane_id,
+                ext,
+                result,
+            } => self.finish_clipboard_media(pane_id, ext, result),
+        }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.config_dirty {
+            self.config.save();
+            self.config_dirty = false;
         }
     }
 
@@ -1994,6 +2121,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 self.window_focused = focused;
                 if !focused {
                     self.active_preview = None;
+                    self.reset_pointer_state();
                 }
                 let front = focused && is_app_frontmost();
                 self.client
@@ -2529,7 +2657,9 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     }
                 }
                 if let Some(shortcut) = self.keybinds.match_event(&event, self.modifiers) {
-                    self.handle_shortcut(shortcut, event_loop);
+                    if !event.repeat || shortcut_allows_repeat(&shortcut) {
+                        self.handle_shortcut(shortcut, event_loop);
+                    }
                     return;
                 }
 
@@ -2551,7 +2681,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                             self.chrome.search_query.pop();
                         }
                         _ => {
-                            if let Some(ref txt) = event.text {
+                            if let Some(txt) = event.text.as_ref().filter(|_| !self.modifiers.super_key()) {
                                 for ch in txt.chars() {
                                     if !ch.is_control() {
                                         self.chrome.search_query.push(ch);
@@ -2727,6 +2857,8 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     preview.popover_rect = frame.preview_popover_rect;
                 }
 
+                self.last_pane_sizes
+                    .retain(|pid, _| self.view.session(pid).is_some());
                 // Notify daemon only when a visible pane's grid (cols, rows) changed
                 for (pid, cols, rows) in frame.pane_sizes {
                     if self.last_pane_sizes.get(&pid).copied() != Some((cols, rows)) {
@@ -2946,6 +3078,12 @@ impl ApplicationHandler<AppEvent> for RuloApp {
             self.request_redraw();
         }
 
+        self.flush_config_if_due();
+        if self.config_dirty {
+            let due = self.last_config_save.unwrap_or(now) + CONFIG_SAVE_DEBOUNCE;
+            next_wakeup = Some(next_wakeup.map_or(due, |cur| cur.min(due)));
+        }
+
         if let Some(until) = next_wakeup {
             event_loop.set_control_flow(ControlFlow::WaitUntil(until));
         } else {
@@ -3047,4 +3185,43 @@ fn main() {
     let proxy = event_loop.create_proxy();
     let mut app = RuloApp::new(proxy);
     event_loop.run_app(&mut app).expect("event loop error");
+}
+
+const CONFIG_SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+
+#[derive(Debug, PartialEq, Eq)]
+enum ConfigSaveStep {
+    Idle,
+    SaveNow,
+    Wait,
+}
+
+/// Debounce decision for persisting the config: save at most once per `CONFIG_SAVE_DEBOUNCE`.
+fn config_save_step(dirty: bool, since_last_save: Option<Duration>) -> ConfigSaveStep {
+    if !dirty {
+        return ConfigSaveStep::Idle;
+    }
+    match since_last_save {
+        Some(d) if d < CONFIG_SAVE_DEBOUNCE => ConfigSaveStep::Wait,
+        _ => ConfigSaveStep::SaveNow,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_save_is_debounced() {
+        assert_eq!(config_save_step(false, None), ConfigSaveStep::Idle);
+        assert_eq!(config_save_step(true, None), ConfigSaveStep::SaveNow);
+        assert_eq!(
+            config_save_step(true, Some(Duration::from_millis(100))),
+            ConfigSaveStep::Wait
+        );
+        assert_eq!(
+            config_save_step(true, Some(Duration::from_millis(500))),
+            ConfigSaveStep::SaveNow
+        );
+    }
 }

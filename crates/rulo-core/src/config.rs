@@ -137,7 +137,7 @@ pub fn default_keybinds() -> Vec<String> {
             "super+right_bracket=cycle_pane_next".to_string(),
             "super+ctrl+left=resize_split_left".to_string(),
             "super+ctrl+right=resize_split_right".to_string(),
-            "super+shift+equal=equalize_splits".to_string(),
+            "super+ctrl+equal=equalize_splits".to_string(),
             // Tabs (keyboard-first, no close 'x' button!)
             "super+t=new_tab".to_string(),
             "super+w=close_pane".to_string(),
@@ -508,6 +508,14 @@ impl AppConfig {
         }
 
         if saw_keybind {
+            // Older versions defaulted equalize_splits to Cmd+Shift+=, which shadows
+            // font_size_increase (Cmd++ on layouts where + needs Shift). Migrate that
+            // exact saved default to the new one; any other user binding is kept.
+            for kb in custom_keybinds.iter_mut() {
+                if kb.trim().eq_ignore_ascii_case("super+shift+equal=equalize_splits") {
+                    *kb = "super+ctrl+equal=equalize_splits".to_string();
+                }
+            }
             cfg.keybinds = custom_keybinds;
         }
         cfg.clamp();
@@ -850,6 +858,27 @@ keybind = super+alt+digit_2=select_agent:2
         }
         let invalid = AppConfig::parse_ghostty_config("macos-option-as-alt = sideways\n");
         assert_eq!(invalid.macos_option_as_alt, MacosOptionAsAlt::False);
+    }
+
+    #[test]
+    fn equalize_splits_default_does_not_shadow_font_size_increase() {
+        let defaults = default_keybinds();
+        assert!(defaults.contains(&"super+ctrl+equal=equalize_splits".to_string()));
+        assert!(!defaults.contains(&"super+shift+equal=equalize_splits".to_string()));
+        // Configs saved by older versions carry the old default; migrate it.
+        let cfg = AppConfig::parse_ghostty_config(
+            "keybind = super+shift+equal=equalize_splits\nkeybind = super+d=split_vertical\n",
+        );
+        assert_eq!(
+            cfg.keybinds,
+            vec![
+                "super+ctrl+equal=equalize_splits".to_string(),
+                "super+d=split_vertical".to_string()
+            ]
+        );
+        // A user binding of super+shift+equal to another action is left alone.
+        let custom = AppConfig::parse_ghostty_config("keybind = super+shift+equal=new_tab\n");
+        assert_eq!(custom.keybinds, vec!["super+shift+equal=new_tab".to_string()]);
     }
 
     #[test]

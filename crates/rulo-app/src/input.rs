@@ -112,22 +112,94 @@ impl KeybindTable {
             shift: mods.shift_key(),
             key,
         };
-        if let Some(act) = self.map.get(&trigger) {
-            return Some(act.clone());
-        }
-        // Handle Shift+Plus (`+` on US layout is Shift+`=`) cleanly if bound to `super+equal`
-        if key == TriggerKey::Char('+') && trigger.shift {
-            let alt_trig = KeyTrigger {
+        let logical_plus = matches!(&event.logical_key, Key::Character(s) if s.as_str() == "+");
+        self.resolve(trigger, logical_plus)
+    }
+
+    /// Resolves a trigger to a shortcut. `+` (Cmd+Shift+= on US layouts, Cmd++ elsewhere) must
+    /// increase the font size even though the physical key is `=`: the default
+    /// `super+shift+equal=equalize_splits` would otherwise shadow it. An explicit user binding of
+    /// shift+equal to anything other than the default equalize action still wins.
+    fn resolve(&self, trigger: KeyTrigger, logical_plus: bool) -> Option<AppShortcut> {
+        let is_equal_key = matches!(trigger.key, TriggerKey::Char('=') | TriggerKey::Char('+'));
+        if is_equal_key && (logical_plus || trigger.shift) {
+            let base = KeyTrigger {
                 shift: false,
                 key: TriggerKey::Char('='),
                 ..trigger
             };
-            if let Some(act) = self.map.get(&alt_trig) {
-                return Some(act.clone());
+            if self.map.get(&base) == Some(&AppShortcut::FontSizeIncrease) {
+                let shifted = KeyTrigger { shift: true, ..base };
+                let explicit_other =
+                    matches!(self.map.get(&shifted), Some(a) if *a != AppShortcut::EqualizeSplits);
+                if !explicit_other {
+                    return Some(AppShortcut::FontSizeIncrease);
+                }
             }
         }
-        None
+        self.map.get(&trigger).cloned()
     }
+
+    /// Menu key equivalents for `shortcut`, in a stable order. Only triggers carrying a
+    /// Cmd/Ctrl/Alt modifier qualify (a bare key would hijack typing) and a trigger shadowed by
+    /// the font-size `+` resolution is skipped so AppKit does not consume it.
+    pub fn accelerators_for(&self, shortcut: &AppShortcut) -> Vec<MenuAccelerator> {
+        let mut out: Vec<MenuAccelerator> = self
+            .map
+            .iter()
+            .filter(|(t, a)| *a == shortcut && (t.super_key || t.ctrl || t.alt))
+            .filter(|(t, _)| self.resolve(**t, false).as_ref() == Some(shortcut))
+            .map(|(t, _)| {
+                let key = match t.key {
+                    TriggerKey::Char(c) => c.to_string(),
+                    TriggerKey::Enter => "\r".to_string(),
+                    TriggerKey::Tab => "\t".to_string(),
+                    TriggerKey::Escape => "\u{1b}".to_string(),
+                    TriggerKey::Backspace => "\u{8}".to_string(),
+                    TriggerKey::ArrowUp => "\u{f700}".to_string(),
+                    TriggerKey::ArrowDown => "\u{f701}".to_string(),
+                    TriggerKey::ArrowLeft => "\u{f702}".to_string(),
+                    TriggerKey::ArrowRight => "\u{f703}".to_string(),
+                };
+                MenuAccelerator {
+                    key,
+                    super_key: t.super_key,
+                    ctrl: t.ctrl,
+                    alt: t.alt,
+                    shift: t.shift,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            (&a.key, a.super_key, a.ctrl, a.alt, a.shift)
+                .cmp(&(&b.key, b.super_key, b.ctrl, b.alt, b.shift))
+        });
+        out
+    }
+}
+
+/// A menu key equivalent derived from a keybind trigger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuAccelerator {
+    pub key: String,
+    pub super_key: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+}
+
+/// Whether a shortcut may fire again on OS key auto-repeat. Everything else (close, new tab,
+/// split, ...) must fire once per physical press.
+pub fn shortcut_allows_repeat(shortcut: &AppShortcut) -> bool {
+    matches!(
+        shortcut,
+        AppShortcut::FontSizeIncrease
+            | AppShortcut::FontSizeDecrease
+            | AppShortcut::PrevTab
+            | AppShortcut::NextTab
+            | AppShortcut::CyclePanePrev
+            | AppShortcut::CyclePaneNext
+    )
 }
 
 fn event_to_trigger_key(event: &KeyEvent) -> Option<TriggerKey> {
@@ -785,6 +857,113 @@ fn encode_csi_tilde(num: u8, mod_param: u8, event_type: Option<u8>) -> Vec<u8> {
 mod tests {
     use super::*;
     use rulo_core::config::MacosOptionAsAlt;
+
+    fn default_table() -> KeybindTable {
+        KeybindTable::from_config(&rulo_core::config::default_keybinds())
+    }
+
+    fn trig(spec: &str) -> KeyTrigger {
+        parse_trigger(spec).unwrap()
+    }
+
+    #[test]
+    fn only_font_size_and_cycling_shortcuts_repeat() {
+        assert!(shortcut_allows_repeat(&AppShortcut::FontSizeIncrease));
+        assert!(shortcut_allows_repeat(&AppShortcut::FontSizeDecrease));
+        assert!(shortcut_allows_repeat(&AppShortcut::PrevTab));
+        assert!(shortcut_allows_repeat(&AppShortcut::NextTab));
+        assert!(shortcut_allows_repeat(&AppShortcut::CyclePanePrev));
+        assert!(shortcut_allows_repeat(&AppShortcut::CyclePaneNext));
+        // Destructive / spawning shortcuts must fire once per physical press.
+        assert!(!shortcut_allows_repeat(&AppShortcut::ClosePane));
+        assert!(!shortcut_allows_repeat(&AppShortcut::CloseTab));
+        assert!(!shortcut_allows_repeat(&AppShortcut::NewSession));
+        assert!(!shortcut_allows_repeat(&AppShortcut::SplitVertical));
+        assert!(!shortcut_allows_repeat(&AppShortcut::FontSizeReset));
+    }
+
+    #[test]
+    fn cmd_w_still_resolves_to_close_pane_once_bound() {
+        let table = default_table();
+        assert_eq!(
+            table.resolve(trig("super+w"), false),
+            Some(AppShortcut::ClosePane)
+        );
+    }
+
+    #[test]
+    fn cmd_equal_and_cmd_plus_increase_font_size_by_default() {
+        let table = default_table();
+        // Cmd+=
+        assert_eq!(
+            table.resolve(trig("super+equal"), false),
+            Some(AppShortcut::FontSizeIncrease)
+        );
+        // Cmd+Shift+= (logical '+' on US layouts) beats the default equalize binding.
+        assert_eq!(
+            table.resolve(trig("super+shift+equal"), true),
+            Some(AppShortcut::FontSizeIncrease)
+        );
+        // Even when the platform reports only the physical key.
+        assert_eq!(
+            table.resolve(trig("super+shift+equal"), false),
+            Some(AppShortcut::FontSizeIncrease)
+        );
+        // Layouts where '+' needs no shift.
+        assert_eq!(
+            table.resolve(trig("super+equal"), true),
+            Some(AppShortcut::FontSizeIncrease)
+        );
+    }
+
+    #[test]
+    fn explicit_shift_equal_binding_is_respected() {
+        let mut lines = rulo_core::config::default_keybinds();
+        lines.push("super+shift+equal=toggle_sidebar".to_string());
+        let table = KeybindTable::from_config(&lines);
+        assert_eq!(
+            table.resolve(trig("super+shift+equal"), true),
+            Some(AppShortcut::ToggleSidebar)
+        );
+        assert_eq!(
+            table.resolve(trig("super+equal"), false),
+            Some(AppShortcut::FontSizeIncrease)
+        );
+    }
+
+    #[test]
+    fn menu_accelerators_follow_the_keybind_table() {
+        let table = default_table();
+        let acc = table.accelerators_for(&AppShortcut::ClosePane);
+        assert_eq!(acc.len(), 1);
+        assert_eq!(acc[0].key, "w");
+        assert!(acc[0].super_key && !acc[0].shift);
+
+        // Cmd+K and Cmd+L both clear the terminal: both are exposed.
+        let keys: Vec<_> = table
+            .accelerators_for(&AppShortcut::ClearTerminal)
+            .into_iter()
+            .map(|a| a.key)
+            .collect();
+        assert_eq!(keys, vec!["k".to_string(), "l".to_string()]);
+
+        // Equalize splits defaults to Cmd+Ctrl+= so it no longer shadows Cmd++.
+        let eq = table.accelerators_for(&AppShortcut::EqualizeSplits);
+        assert_eq!(eq.len(), 1);
+        assert!(eq[0].super_key && eq[0].ctrl && !eq[0].shift);
+
+        let rebound = KeybindTable::from_config(&[
+            "super+w=unbind".to_string(),
+            "super+q=close_pane".to_string(),
+        ]);
+        let acc = rebound.accelerators_for(&AppShortcut::ClosePane);
+        assert_eq!(acc.len(), 1);
+        assert_eq!(acc[0].key, "q");
+
+        // Unmodified keys must never become menu key equivalents.
+        let plain = KeybindTable::from_config(&["a=close_pane".to_string()]);
+        assert!(plain.accelerators_for(&AppShortcut::ClosePane).is_empty());
+    }
 
     #[test]
     fn option_side_decides_whether_it_acts_as_alt() {
