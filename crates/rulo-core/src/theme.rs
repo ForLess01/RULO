@@ -40,6 +40,12 @@ pub struct Theme {
     pub terminal_fg: Rgba,
     pub border: Rgba,
     pub divider: Rgba,
+    pub segment_track_bg: Rgba,
+    pub pill_active_border: Rgba,
+    pub row_selected_border: Rgba,
+    pub rail_tile_bg: Rgba,
+    pub rail_tile_border: Rgba,
+    pub rail_badge_bg: Rgba,
     pub pill_bg: Rgba,
     pub pill_active_bg: Rgba,
     pub pill_hover_bg: Rgba,
@@ -78,8 +84,14 @@ impl Default for Theme {
             sidebar_bg: Rgba::from_hex(0x111114),
             terminal_bg: Rgba::from_hex(0x0B0B0E),
             terminal_fg: Rgba::from_hex(0xDCD7BA), // Kanagawa fujiWhite
-            border: Rgba::from_hex(0x1F1F26),
-            divider: Rgba::from_hex(0x1D1D24),
+            border: Rgba::from_hex(0x1E1E24),
+            divider: Rgba::from_hex(0x1C1C22),
+            segment_track_bg: Rgba::from_hex(0x141419),
+            pill_active_border: Rgba::from_hex(0x32323E),
+            row_selected_border: Rgba::from_hex(0x2E2E3B),
+            rail_tile_bg: Rgba::from_hex(0x14141C),
+            rail_tile_border: Rgba::from_hex(0x232330),
+            rail_badge_bg: Rgba::from_hex(0x0E0E14),
             pill_bg: Rgba::from_hex(0x18181D),
             pill_active_bg: Rgba::from_hex(0x272730),
             pill_hover_bg: Rgba::from_hex(0x202028),
@@ -91,7 +103,7 @@ impl Default for Theme {
 
             text_primary: Rgba::from_hex(0xECECF1),
             text_secondary: Rgba::from_hex(0xA1A1AA),
-            text_muted: Rgba::from_hex(0x71717A),
+            text_muted: Rgba::from_hex(0x8A8A94),
             text_dim: Rgba::from_hex(0x52525B),
 
             status_done: Rgba::from_hex(0x4ADE80),
@@ -180,5 +192,65 @@ impl Theme {
         }
         let gray = (8.0 + 10.0 * (idx - 232) as f32) / 255.0;
         Rgba::new(gray, gray, gray, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lin(c: f32) -> f32 {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn luminance(c: Rgba) -> f32 {
+        0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+    }
+
+    fn contrast(a: Rgba, b: Rgba) -> f32 {
+        let (la, lb) = (luminance(a), luminance(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    fn hex(c: Rgba) -> u32 {
+        let q = |v: f32| (v * 255.0).round() as u32;
+        (q(c.r) << 16) | (q(c.g) << 8) | q(c.b)
+    }
+
+    #[test]
+    fn muted_text_meets_wcag_aa_on_sidebar_background() {
+        let t = Theme::default();
+        let ratio = contrast(t.text_muted, t.sidebar_bg);
+        assert!(ratio >= 4.5, "text_muted contrast {ratio:.2} < 4.5");
+    }
+
+    #[test]
+    fn primary_and_secondary_text_keep_their_contrast() {
+        let t = Theme::default();
+        assert!(contrast(t.text_primary, t.sidebar_bg) >= 7.0);
+        assert!(contrast(t.text_secondary, t.sidebar_bg) >= 4.5);
+    }
+
+    #[test]
+    fn border_and_divider_match_the_reference_spec() {
+        let t = Theme::default();
+        assert_eq!(hex(t.border), 0x1e1e24);
+        assert_eq!(hex(t.divider), 0x1c1c22);
+        assert_eq!(hex(t.sidebar_bg), 0x111114);
+    }
+
+    #[test]
+    fn sidebar_chrome_colours_are_named_theme_fields() {
+        let t = Theme::default();
+        assert_eq!(hex(t.segment_track_bg), 0x141419);
+        assert_eq!(hex(t.pill_active_border), 0x32323E);
+        assert_eq!(hex(t.row_selected_border), 0x2E2E3B);
+        assert_eq!(hex(t.rail_tile_bg), 0x14141C);
+        assert_eq!(hex(t.rail_tile_border), 0x232330);
+        assert_eq!(hex(t.rail_badge_bg), 0x0E0E14);
     }
 }

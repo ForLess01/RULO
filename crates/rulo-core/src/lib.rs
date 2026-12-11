@@ -39,7 +39,7 @@ pub use client::DaemonClient;
 pub use config::{parse_hex_color, AppConfig, MacosOptionAsAlt, QuotaRingMode, TerminalInputMode};
 pub use git::{GitRepoStats, GitStatsCache};
 pub use ipc::{
-    pack_rgba, unpack_rgba, AgentChatGroup, ClientRequest, CompactCell, CompactPaneSnapshot,
+    pack_rgba, unpack_rgba, AgentChatGroup, ProjectChatGroup, ClientRequest, CompactCell, CompactPaneSnapshot,
     DaemonMessage, ProjectSummary, QuotaView, SessionView, TabView, TermModifiers,
     TermMouseAction, TermMouseButton, WorkspaceView, IPC_PROTOCOL_VERSION,
 };

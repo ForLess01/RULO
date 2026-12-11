@@ -323,6 +323,16 @@ pub struct AgentChatGroup {
     pub pane_ids: Vec<String>,
 }
 
+/// One repository/project header of the sidebar with every session (AI agents and shells) under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectChatGroup {
+    /// Header label (git root or cwd basename, as resolved by `resolve_project_name`).
+    pub project: String,
+    /// The Space this header selects when clicked; `None` for sessions that no longer sit in a tab.
+    pub space_id: Option<String>,
+    pub pane_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkspaceView {
     #[serde(default)]
@@ -609,6 +619,82 @@ impl WorkspaceView {
                 }
             }
         }
+        out
+    }
+
+    /// Groups every session (AI agents and shells) under its project header.
+    /// Headers follow the order of `projects()`; sessions keep their order in `self.sessions`.
+    /// Sessions that no longer belong to a tab are grouped by their own project name after them.
+    /// `filter` and `search_query` are ignored for the status/archived rules exactly as in
+    /// `grouped_ai_chats`: the status filter only applies to the active (non-archived) list.
+    pub fn grouped_by_project(
+        &self,
+        filter: SessionFilter,
+        search_query: &str,
+        archived_expanded: bool,
+    ) -> Vec<ProjectChatGroup> {
+        let query = search_query.trim().to_ascii_lowercase();
+        let projects = self.projects();
+        let mut tab_to_group: HashMap<&str, usize> = HashMap::new();
+        for (gi, p) in projects.iter().enumerate() {
+            for &ti in &p.tab_indices {
+                if let Some(tab) = self.tabs.get(ti) {
+                    tab_to_group.insert(tab.id.as_str(), gi);
+                }
+            }
+        }
+        let mut out: Vec<ProjectChatGroup> = projects
+            .iter()
+            .map(|p| ProjectChatGroup {
+                project: p.name.clone(),
+                space_id: Some(p.id.clone()),
+                pane_ids: Vec::new(),
+            })
+            .collect();
+        let space_count = out.len();
+
+        for s in &self.sessions {
+            if s.archived != archived_expanded {
+                continue;
+            }
+            if !archived_expanded {
+                match filter {
+                    SessionFilter::All => {}
+                    SessionFilter::Waiting if !s.status.is_waiting() => continue,
+                    SessionFilter::Working if !s.status.is_working() => continue,
+                    _ => {}
+                }
+            }
+            if !query.is_empty() {
+                let hay = format!(
+                    "{} {} {} {}",
+                    s.project,
+                    s.title,
+                    s.agent.display_name(),
+                    s.status_detail
+                )
+                .to_ascii_lowercase();
+                if !hay.contains(&query) {
+                    continue;
+                }
+            }
+            let gi = match tab_to_group.get(s.tab_id.as_str()) {
+                Some(&gi) => gi,
+                None => match out.iter().skip(space_count).position(|g| g.project == s.project) {
+                    Some(i) => space_count + i,
+                    None => {
+                        out.push(ProjectChatGroup {
+                            project: s.project.clone(),
+                            space_id: None,
+                            pane_ids: Vec::new(),
+                        });
+                        out.len() - 1
+                    }
+                },
+            };
+            out[gi].pane_ids.push(s.pane_id.clone());
+        }
+        out.retain(|g| !g.pane_ids.is_empty());
         out
     }
 
@@ -1069,5 +1155,100 @@ mod tests {
         assert_eq!(spaces[1].tab_indices, vec![2]);
         assert_eq!(view.active_space_id(), Some("space-2"));
         assert_eq!(view.visible_tab_indices(view.active_space_id()), vec![2]);
+    }
+
+    fn grouping_view() -> WorkspaceView {
+        let mut sessions = vec![
+            make_session("p1", "t1", "RULO", AgentKind::Shell, AgentStatus::Idle),
+            make_session("p2", "t2", "RULO", AgentKind::Claude, AgentStatus::Working),
+            make_session("p3", "t3", "websistemas", AgentKind::Codex, AgentStatus::Blocked),
+            make_session("p4", "t3", "websistemas", AgentKind::Shell, AgentStatus::Idle),
+            // Orphan (no tab): grouped by its own project name, after the spaces.
+            make_session("p5", "gone", "scratch", AgentKind::Shell, AgentStatus::Idle),
+        ];
+        sessions[2].title = "Fix login".into();
+        let tab = |id: &str, space: &str, pane: &str| TabView {
+            id: id.into(),
+            space_id: space.into(),
+            root: SplitNode::Leaf(pane.into()),
+            focused_pane: pane.into(),
+            zoomed: false,
+        };
+        WorkspaceView {
+            protocol_version: IPC_PROTOCOL_VERSION,
+            sessions,
+            tabs: vec![tab("t1", "space-1", "p1"), tab("t2", "space-1", "p2"), tab("t3", "space-2", "p3")],
+            ..WorkspaceView::default()
+        }
+    }
+
+    fn group_ids(g: &[ProjectChatGroup]) -> Vec<(String, Option<String>, Vec<String>)> {
+        g.iter()
+            .map(|g| (g.project.clone(), g.space_id.clone(), g.pane_ids.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn grouped_by_project_includes_shells_in_stable_project_order() {
+        let g = grouping_view().grouped_by_project(SessionFilter::All, "", false);
+        assert_eq!(
+            group_ids(&g),
+            vec![
+                ("RULO".to_string(), Some("space-1".to_string()), vec!["p1".to_string(), "p2".to_string()]),
+                ("websistemas".to_string(), Some("space-2".to_string()), vec!["p3".to_string(), "p4".to_string()]),
+                ("scratch".to_string(), None, vec!["p5".to_string()]),
+            ]
+        );
+    }
+
+    #[test]
+    fn grouped_by_project_applies_status_filters_and_drops_empty_groups() {
+        let v = grouping_view();
+        let waiting = v.grouped_by_project(SessionFilter::Waiting, "", false);
+        assert_eq!(group_ids(&waiting), vec![("websistemas".to_string(), Some("space-2".to_string()), vec!["p3".to_string()])]);
+        let working = v.grouped_by_project(SessionFilter::Working, "", false);
+        assert_eq!(working.len(), 1);
+        assert_eq!(working[0].pane_ids, vec!["p2"]);
+    }
+
+    #[test]
+    fn grouped_by_project_search_matches_title_project_and_agent() {
+        let v = grouping_view();
+        let by_title = v.grouped_by_project(SessionFilter::All, "  FIX login ", false);
+        assert_eq!(by_title.len(), 1);
+        assert_eq!(by_title[0].pane_ids, vec!["p3"]);
+        let by_project = v.grouped_by_project(SessionFilter::All, "scratch", false);
+        assert_eq!(by_project[0].pane_ids, vec!["p5"]);
+        let by_agent = v.grouped_by_project(SessionFilter::All, "claude", false);
+        assert_eq!(by_agent[0].pane_ids, vec!["p2"]);
+        assert!(v.grouped_by_project(SessionFilter::All, "nope", false).is_empty());
+    }
+
+    #[test]
+    fn grouped_by_project_archived_view_ignores_status_filter() {
+        let mut v = grouping_view();
+        v.sessions[1].archived = true;
+        let arch = v.grouped_by_project(SessionFilter::Waiting, "", true);
+        assert_eq!(arch.len(), 1);
+        assert_eq!(arch[0].pane_ids, vec!["p2"]);
+        let active = v.grouped_by_project(SessionFilter::All, "", false);
+        assert!(active.iter().all(|g| !g.pane_ids.contains(&"p2".to_string())));
+    }
+
+    #[test]
+    fn counts_include_shell_sessions_and_use_status_helpers() {
+        let v = grouping_view();
+        assert_eq!(v.counts(), (5, 1, 1, 0));
+        // existing behaviour: AI-only counts and AI grouping still exclude shells
+        assert_eq!(v.ai_chat_counts(), (2, 1, 1, 0));
+        let chats = v.grouped_ai_chats(SessionFilter::All, "", false);
+        assert_eq!(chats.iter().map(|c| c.pane_ids.len()).sum::<usize>(), 2);
+    }
+
+    #[test]
+    fn projects_order_is_unchanged_by_grouping() {
+        let v = grouping_view();
+        let names: Vec<_> = v.projects().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, vec!["RULO", "websistemas"]);
     }
 }

@@ -88,7 +88,8 @@ struct TabDrag {
 
 struct SessionDrag {
     pane_id: String,
-    agent: AgentKind,
+    /// Project group of the dragged row; rows only reorder within their group.
+    group: String,
     start_y: f32,
     current_y: f32,
     active: bool,
@@ -132,7 +133,7 @@ struct RuloApp {
     sidebar_list_rect: Option<Rect>,
     action_row_rects: Option<(Rect, Rect)>,
     tab_rects: Vec<(usize, Rect)>,
-    session_row_rects: Vec<(String, AgentKind, Rect)>,
+    session_row_rects: Vec<(String, String, Rect)>,
     filter_anim_interval_ms: Option<u64>,
     main_rect: Rect,
     pane_rects: Vec<(String, Rect)>,
@@ -1669,19 +1670,24 @@ impl RuloApp {
                     self.chrome.show_all_tabs = !self.chrome.show_all_tabs;
                 }
             },
-            HitTarget::ToggleAgentGroup(agent) => {
-                if !self.chrome.collapsed_agent_groups.remove(&agent) {
-                    self.chrome.collapsed_agent_groups.insert(agent);
+            HitTarget::ToggleProjectGroup(key) => {
+                if !self.chrome.collapsed_projects.remove(&key) {
+                    self.chrome.collapsed_projects.insert(key);
                 }
             }
             HitTarget::SessionRow(pane_id) => {
                 if self.modifiers.alt_key() {
                     self.client.send(ClientRequest::ArchivePane { pane_id });
                 } else {
-                    if let Some(sess_agent) = self.view.session(&pane_id).map(|s| s.agent) {
+                    if let Some(group) = self
+                        .session_row_rects
+                        .iter()
+                        .find(|(id, _, _)| *id == pane_id)
+                        .map(|(_, g, _)| g.clone())
+                    {
                         self.dragging_session = Some(SessionDrag {
                             pane_id: pane_id.clone(),
-                            agent: sess_agent,
+                            group,
                             start_y: my,
                             current_y: my,
                             active: false,
@@ -2248,8 +2254,8 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                                 .session_row_rects
                                 .iter()
                                 .enumerate()
-                                .find_map(|(other_order, (other_id, other_agent, other_rect))| {
-                                    if *other_id == sdrag.pane_id || *other_agent != sdrag.agent {
+                                .find_map(|(other_order, (other_id, other_group, other_rect))| {
+                                    if *other_id == sdrag.pane_id || *other_group != sdrag.group {
                                         return None;
                                     }
                                     let mid = other_rect.y + other_rect.h * 0.5;
