@@ -53,7 +53,14 @@ impl AgentMonitor {
         }
 
         if !snap.agent.is_ai_agent() {
-            self.previous_status.insert(pane_id.clone(), snap.status);
+            // The pane is no longer an agent: drop all per-pane state so a relaunch
+            // starts clean and cannot fire a stale completion.
+            self.previous_status.remove(pane_id);
+            self.working_started.remove(pane_id);
+            self.pending_completions.remove(pane_id);
+            if self.active_notifications.remove(pane_id) && !effects.iter().any(|e| matches!(e, MonitorEffect::Dismiss(_))) {
+                effects.push(MonitorEffect::Dismiss(pane_id.clone()));
+            }
             return effects;
         }
 
@@ -69,8 +76,14 @@ impl AgentMonitor {
 
         // Transition into Working -> start duration timer & clear stale notifications
         if snap.status == AgentStatus::Working && old_status != AgentStatus::Working {
-            self.working_started.insert(pane_id.clone(), now);
-            self.pending_completions.remove(pane_id);
+            // Re-entering Working while a completion is still settling (Working -> Done ->
+            // Working flicker) keeps the original start so the duration stays correct.
+            let started_at = self
+                .pending_completions
+                .remove(pane_id)
+                .map(|p| p.started_at)
+                .unwrap_or(now);
+            self.working_started.insert(pane_id.clone(), started_at);
             if self.active_notifications.remove(pane_id) {
                 effects.push(MonitorEffect::Dismiss(pane_id.clone()));
             }
@@ -292,6 +305,66 @@ mod tests {
                 assert_eq!(ev.transition, NotificationTransition::Blocked);
             }
             _ => panic!("expected sound-only Notify"),
+        }
+    }
+
+    fn snap(status: AgentStatus, screen: &str) -> PaneAgentSnapshot {
+        PaneAgentSnapshot {
+            pane_id: "p".to_string(),
+            agent: AgentKind::Claude,
+            status,
+            project: "RULO".to_string(),
+            screen_text: screen.to_string(),
+            title: "Claude Code".to_string(),
+        }
+    }
+
+    #[test]
+    fn quoted_error_in_final_answer_is_complete_not_failed() {
+        let mut m = AgentMonitor::new();
+        let t0 = Instant::now();
+        m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), false, t0);
+        let answer = "Rust prints \"error: expected one of `;`\" for that.\n❯ ";
+        m.evaluate_pane(&snap(AgentStatus::Done, answer), false, t0 + Duration::from_secs(3));
+        let fx = m.evaluate_pane(&snap(AgentStatus::Done, answer), false, t0 + Duration::from_secs(4));
+        match &fx[0] {
+            MonitorEffect::Notify(ev) => assert_eq!(ev.transition, NotificationTransition::Complete),
+            _ => panic!("expected Notify"),
+        }
+    }
+
+    #[test]
+    fn leaving_agent_state_clears_pending_and_relaunch_has_no_stale_complete() {
+        let mut m = AgentMonitor::new();
+        let t0 = Instant::now();
+        m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), false, t0);
+        m.evaluate_pane(&snap(AgentStatus::Done, "ok\n❯ "), false, t0 + Duration::from_secs(1));
+        // agent exits back to the shell before the settle delay elapses
+        let mut shell = snap(AgentStatus::Idle, "$ ");
+        shell.agent = AgentKind::Shell;
+        m.evaluate_pane(&shell, false, t0 + Duration::from_millis(1200));
+        // relaunch: no stale Complete may fire
+        let fx = m.evaluate_pane(&snap(AgentStatus::Idle, "❯ "), false, t0 + Duration::from_secs(5));
+        assert!(fx.is_empty());
+        let fx = m.evaluate_pane(&snap(AgentStatus::Idle, "❯ "), false, t0 + Duration::from_secs(8));
+        assert!(fx.is_empty());
+    }
+
+    #[test]
+    fn working_done_working_flicker_keeps_the_original_start() {
+        let mut m = AgentMonitor::new();
+        let t0 = Instant::now();
+        m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), true, t0);
+        m.evaluate_pane(&snap(AgentStatus::Done, "ok\n❯ "), true, t0 + Duration::from_secs(2));
+        m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), true, t0 + Duration::from_millis(2300));
+        m.evaluate_pane(&snap(AgentStatus::Done, "ok\n❯ "), true, t0 + Duration::from_secs(10));
+        let fx = m.evaluate_pane(&snap(AgentStatus::Done, "ok\n❯ "), true, t0 + Duration::from_secs(11));
+        match &fx[0] {
+            MonitorEffect::Notify(ev) => {
+                let d = ev.duration_secs.unwrap();
+                assert!(d >= 10.5, "duration {d}");
+            }
+            _ => panic!("expected Notify"),
         }
     }
 }

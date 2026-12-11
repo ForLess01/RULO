@@ -143,11 +143,7 @@ pub struct NotificationAction {
 #[serde(rename_all = "snake_case")]
 pub enum PromptPlanKind {
     TuiMenu,
-    TuiHorizontal,
-    TuiHotkey,
     BinaryYn,
-    ChatYesNo,
-    ChatChoices,
     OpenBlocked,
     OpenComplete,
     NonInteractive,
@@ -158,8 +154,6 @@ impl PromptPlanKind {
         matches!(
             self,
             Self::TuiMenu
-                | Self::TuiHorizontal
-                | Self::TuiHotkey
                 | Self::BinaryYn
                 | Self::OpenBlocked
         )

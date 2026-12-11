@@ -19,8 +19,11 @@ fn resolved_prose_re() -> &'static Regex {
 fn failure_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
+        // Strong signals only. A bare `error:` counts solely at the start of a line
+        // (optionally after one glyph, e.g. a bullet), as tools print it; mid-sentence
+        // it is an agent quoting an error in prose.
         Regex::new(
-            r"(?i)\b(?:error:\s*\S+|build failed|tests? failed|compilation failed|fatal error|panic:\s*\S+|traceback \(most recent call last\)|exit status [1-9]\d*|npm ERR!|yarn error|cargo error)\b",
+            r"(?i)(?:\b(?:build failed|tests? failed|compilation failed|fatal error|panic:\s*\S+|traceback \(most recent call last\)|exit status [1-9]\d*|yarn error|cargo error)\b|(?:^|\s)npm ERR!|^(?:[^\w\s]\s+)?error(?:\[E\d+\])?:\s*\S+)",
         )
         .expect("valid regex")
     })
@@ -71,41 +74,105 @@ fn binary_yn_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\[\s*([yY])\s*/\s*([nN])\s*\]").expect("valid regex"))
 }
 
-fn cmd_has_agent_token(cmdline: &str, token: &str) -> bool {
-    for part in cmdline.split(|c: char| c.is_whitespace() || c == '/' || c == ':' || c == '=' || c == '"' || c == '\'') {
-        if part.eq_ignore_ascii_case(token) {
-            return true;
-        }
+fn agent_from_name(name: &str) -> Option<AgentKind> {
+    match name {
+        "claude" | "claude-code" => Some(AgentKind::Claude),
+        "codex" => Some(AgentKind::Codex),
+        "agy" | "antigravity" | "antigravity-cli" => Some(AgentKind::Agy),
+        "opencode" => Some(AgentKind::OpenCode),
+        "gemini" | "gemini-cli" => Some(AgentKind::Gemini),
+        _ => None,
     }
-    false
 }
 
-pub fn detect_agent_kind(process_cmdline: &str, title: &str, screen_text: &str) -> AgentKind {
-    let p = process_cmdline.to_ascii_lowercase();
-    let t = title.to_ascii_lowercase();
+fn basename_lower(token: &str) -> String {
+    let token = token.trim_matches(|c| c == '"' || c == '\'');
+    let base = token.rsplit(['/', '\\']).next().unwrap_or(token);
+    base.to_ascii_lowercase()
+}
 
-    // 1. Live OS foreground process / argv inspection (most accurate & instant!)
-    if cmd_has_agent_token(&p, "claude") || p.contains("/claude/") || p.contains("claude-code") {
-        return AgentKind::Claude;
+fn is_script_interpreter(base: &str) -> bool {
+    matches!(base, "node" | "nodejs" | "bun" | "deno" | "npx" | "pnpx" | "tsx" | "ts-node")
+        || base.starts_with("python")
+}
+
+/// Classifies one process by its exact argv[0] basename. For script interpreters
+/// (`node .../bin/claude`) the script basename (or an npm package directory such as
+/// `claude-code`) is used instead. Returns `(agent, argv0_is_interpreter)`.
+fn agent_from_argv(segment: &str) -> (Option<AgentKind>, bool) {
+    let mut tokens = segment.split_whitespace();
+    let Some(argv0) = tokens.next() else {
+        return (None, false);
+    };
+    let base0 = basename_lower(argv0).trim_start_matches('-').to_string();
+    if let Some(kind) = agent_from_name(&base0) {
+        return (Some(kind), false);
     }
-    if cmd_has_agent_token(&p, "codex") || p.contains("/codex") {
-        return AgentKind::Codex;
-    }
-    if cmd_has_agent_token(&p, "agy")
-        || cmd_has_agent_token(&p, "antigravity")
-        || p.contains("antigravity-cli")
-        || p.contains("/agy/")
+    // Native installers run a versioned binary: `.../claude/versions/2.1.345`.
+    let mut parents = argv0.rsplit(['/', '\\']).skip(1);
+    if parents.next().is_some_and(|p| p.eq_ignore_ascii_case("versions"))
+        && let Some(kind) = parents.next().and_then(|p| agent_from_name(&p.to_ascii_lowercase()))
     {
-        return AgentKind::Agy;
+        return (Some(kind), false);
     }
-    if cmd_has_agent_token(&p, "opencode") || p.contains("/opencode") {
-        return AgentKind::OpenCode;
+    if !is_script_interpreter(&base0) {
+        return (None, false);
     }
-    if cmd_has_agent_token(&p, "gemini") || p.contains("gemini-cli") {
-        return AgentKind::Gemini;
+    for tok in tokens.filter(|t| !t.starts_with('-')).take(1) {
+        let script = basename_lower(tok);
+        let stem = script
+            .strip_suffix(".js")
+            .or_else(|| script.strip_suffix(".mjs"))
+            .or_else(|| script.strip_suffix(".cjs"))
+            .or_else(|| script.strip_suffix(".py"))
+            .unwrap_or(&script);
+        if let Some(kind) = agent_from_name(stem) {
+            return (Some(kind), true);
+        }
+        // npm layouts: `.../@anthropic-ai/claude-code/cli.js`, `.../gemini-cli/...`
+        for comp in tok.split(['/', '\\']) {
+            let comp = comp.to_ascii_lowercase();
+            if let Some(kind) = agent_from_name(&comp).filter(|_| {
+                matches!(comp.as_str(), "claude-code" | "gemini-cli" | "antigravity-cli")
+            }) {
+                return (Some(kind), true);
+            }
+        }
+    }
+    (None, true)
+}
+
+fn cmd_has_agent_token(text: &str, token: &str) -> bool {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+        .any(|part| part.eq_ignore_ascii_case(token))
+}
+
+/// Detects the agent of a pane. The exact argv[0] basename of the live process
+/// (`cmdline` segments are separated by ` | `) is the primary signal. Window title and
+/// screen text are only a weak fallback, used when no process info is available or the
+/// process is a generic script interpreter that did not resolve to an agent.
+pub fn detect_agent_kind(process_cmdline: &str, title: &str, screen_text: &str) -> AgentKind {
+    let mut weak_fallback_allowed = true;
+    let mut any_segment = false;
+    for segment in process_cmdline.split('|') {
+        if segment.trim().is_empty() {
+            continue;
+        }
+        any_segment = true;
+        let (kind, interpreter) = agent_from_argv(segment);
+        if let Some(kind) = kind {
+            return kind;
+        }
+        if !interpreter {
+            weak_fallback_allowed = false;
+        }
+    }
+    if any_segment && !weak_fallback_allowed {
+        return AgentKind::Shell;
     }
 
-    // 2. Terminal OSC window title
+    // Weak fallback: terminal OSC window title
+    let t = title.to_ascii_lowercase();
     if t.contains("claude") {
         return AgentKind::Claude;
     }
@@ -122,7 +189,7 @@ pub fn detect_agent_kind(process_cmdline: &str, title: &str, screen_text: &str) 
         return AgentKind::Gemini;
     }
 
-    // 3. Fallback: inspect tail of screen text
+    // Weak fallback: banner text in the tail of the screen
     let tail = last_n_lines(screen_text, 20).join("\n");
     let tail_lower = tail.to_ascii_lowercase();
     if tail_lower.contains("claude code") || tail_lower.contains("auto mode on") {
@@ -131,7 +198,7 @@ pub fn detect_agent_kind(process_cmdline: &str, title: &str, screen_text: &str) 
     if tail_lower.contains("ask codex") || tail_lower.contains("openai codex") {
         return AgentKind::Codex;
     }
-    if tail_lower.contains("antigravity") {
+    if tail_lower.contains("antigravity cli") {
         return AgentKind::Agy;
     }
     if tail_lower.contains("opencode") && tail_lower.contains("ctrl+p") {
@@ -278,6 +345,30 @@ pub fn detect_terminal_rate_limit(text: &str) -> bool {
     false
 }
 
+fn claude_interrupt_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?im)\b(?:esc to cancel|ctrl\+c to interrupt)\b").expect("valid regex")
+    })
+}
+
+fn gemini_interrupt_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?im)\b(?:esc to (?:cancel|interrupt)|ctrl\+c to interrupt)\b").expect("valid regex")
+    })
+}
+
+fn codex_interrupt_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?im)\besc to (?:cancel|interrupt)\b").expect("valid regex"))
+}
+
+fn opencode_interrupt_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?im)\besc interrupt\b").expect("valid regex"))
+}
+
 pub fn agent_is_accepting_input(agent: AgentKind, text: &str) -> bool {
     let tail_lines = last_n_lines(text, 15);
     let tail = tail_lines.join("\n");
@@ -293,10 +384,7 @@ pub fn agent_is_accepting_input(agent: AgentKind, text: &str) -> bool {
             })
         }
         AgentKind::Claude => {
-            if Regex::new(r"(?im)\b(?:esc to cancel|ctrl\+c to interrupt)\b")
-                .unwrap()
-                .is_match(&tail)
-            {
+            if claude_interrupt_re().is_match(&tail) {
                 return false;
             }
             tail_lines
@@ -304,10 +392,7 @@ pub fn agent_is_accepting_input(agent: AgentKind, text: &str) -> bool {
                 .any(|l| l.trim_start().starts_with('❯') || l.trim_start().starts_with('>'))
         }
         AgentKind::Gemini => {
-            if Regex::new(r"(?im)\b(?:esc to (?:cancel|interrupt)|ctrl\+c to interrupt)\b")
-                .unwrap()
-                .is_match(&tail)
-            {
+            if gemini_interrupt_re().is_match(&tail) {
                 return false;
             }
             tail_lines
@@ -315,7 +400,7 @@ pub fn agent_is_accepting_input(agent: AgentKind, text: &str) -> bool {
                 .any(|l| l.trim_start().starts_with('>') || l.trim_start().starts_with('❯'))
         }
         AgentKind::OpenCode => {
-            if Regex::new(r"(?im)\besc interrupt\b").unwrap().is_match(&tail) {
+            if opencode_interrupt_re().is_match(&tail) {
                 return false;
             }
             tail.contains("ctrl+p")
@@ -324,10 +409,7 @@ pub fn agent_is_accepting_input(agent: AgentKind, text: &str) -> bool {
                 || tail.contains("tab agents")
         }
         AgentKind::Codex => {
-            if Regex::new(r"(?im)\besc to (?:cancel|interrupt)\b")
-                .unwrap()
-                .is_match(&tail)
-            {
+            if codex_interrupt_re().is_match(&tail) {
                 return false;
             }
             tail.contains('›')
@@ -379,8 +461,8 @@ pub fn infer_agent_status(
             }
             return AgentStatus::Done;
         }
-        return if previous == AgentStatus::Done {
-            AgentStatus::Done
+        return if matches!(previous, AgentStatus::Done | AgentStatus::Failed) {
+            previous
         } else {
             AgentStatus::Idle
         };
@@ -885,10 +967,7 @@ pub fn format_subtitle(
         NotificationTransition::Blocked => {
             if let Some(p) = plan {
                 match p.kind {
-                    PromptPlanKind::TuiMenu
-                    | PromptPlanKind::TuiHorizontal
-                    | PromptPlanKind::TuiHotkey
-                    | PromptPlanKind::BinaryYn => return "🔐 Requiere aprobación".to_string(),
+                    PromptPlanKind::TuiMenu | PromptPlanKind::BinaryYn => return "🔐 Requiere aprobación".to_string(),
                     _ => {}
                 }
             }
@@ -1113,5 +1192,103 @@ Done, the fix is in place.
             ),
             "Running tests"
         );
+    }
+
+    #[test]
+    fn failed_status_is_sticky_until_next_working() {
+        let screen = "error: could not compile `rulo-app`\n❯ ";
+        let failed = infer_agent_status(AgentKind::Claude, screen, false, AgentStatus::Working);
+        assert_eq!(failed, AgentStatus::Failed);
+        assert_eq!(
+            infer_agent_status(AgentKind::Claude, screen, false, AgentStatus::Failed),
+            AgentStatus::Failed
+        );
+        assert_eq!(
+            infer_agent_status(AgentKind::Claude, "esc to cancel\n❯ ", false, AgentStatus::Failed),
+            AgentStatus::Working
+        );
+        // Done stays sticky as before.
+        assert_eq!(
+            infer_agent_status(AgentKind::Claude, "all good\n❯ ", false, AgentStatus::Done),
+            AgentStatus::Done
+        );
+        assert_eq!(
+            infer_agent_status(AgentKind::Claude, "all good\n❯ ", false, AgentStatus::Idle),
+            AgentStatus::Idle
+        );
+    }
+
+    #[test]
+    fn npm_err_bang_is_a_failure() {
+        assert!(detect_terminal_failure("npm ERR! code ELIFECYCLE\nnpm ERR! errno 1"));
+    }
+
+    #[test]
+    fn quoted_error_in_prose_is_not_a_failure() {
+        assert!(!detect_terminal_failure(
+            "The compiler prints \"error: expected one of `;`\" when the semicolon is missing."
+        ));
+        assert!(!detect_terminal_failure("I saw an error: expected ; in your snippet."));
+        // tool output at line start, and rustc codes, still count
+        assert!(detect_terminal_failure("error[E0308]: mismatched types"));
+        assert!(detect_terminal_failure("● error: could not compile `x`"));
+        assert!(detect_terminal_failure("thread 'main' panicked\npanic: boom"));
+        assert!(detect_terminal_failure("exit status 2"));
+    }
+
+    #[test]
+    fn agent_kind_uses_argv0_basename() {
+        assert_eq!(detect_agent_kind("/usr/local/bin/claude --resume", "", ""), AgentKind::Claude);
+        assert_eq!(detect_agent_kind("claude", "", ""), AgentKind::Claude);
+        assert_eq!(
+            detect_agent_kind("node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js", "", ""),
+            AgentKind::Claude
+        );
+        assert_eq!(detect_agent_kind("node /home/u/.npm/bin/claude", "", ""), AgentKind::Claude);
+        assert_eq!(detect_agent_kind("/opt/homebrew/bin/codex", "", ""), AgentKind::Codex);
+        assert_eq!(detect_agent_kind("node /x/bin/gemini --yolo", "", ""), AgentKind::Gemini);
+        assert_eq!(detect_agent_kind("/usr/bin/opencode", "", ""), AgentKind::OpenCode);
+        assert_eq!(detect_agent_kind("agy --conversation=1", "", ""), AgentKind::Agy);
+        assert_eq!(detect_agent_kind("zsh | claude", "", ""), AgentKind::Claude);
+        // Native installer: ~/.local/bin/claude -> ~/.local/share/claude/versions/<ver>
+        assert_eq!(
+            detect_agent_kind("/Users/u/.local/share/claude/versions/2.1.345 --resume", "", ""),
+            AgentKind::Claude
+        );
+        assert_eq!(detect_agent_kind("/opt/x/versions/2.1.345", "", ""), AgentKind::Shell);
+    }
+
+    #[test]
+    fn plain_tools_are_not_agents_even_with_agent_words_around() {
+        assert_eq!(
+            detect_agent_kind("vim claude-notes.md", "vim claude-notes.md", ""),
+            AgentKind::Shell
+        );
+        assert_eq!(detect_agent_kind("cat /home/u/codex/readme.md", "", ""), AgentKind::Shell);
+        assert_eq!(detect_agent_kind("ls /home/u/claude/projects", "", ""), AgentKind::Shell);
+        assert_eq!(
+            detect_agent_kind("git log", "git", "commit 1\n  add antigravity support\n  claude code docs"),
+            AgentKind::Shell
+        );
+    }
+
+    #[test]
+    fn title_and_screen_are_weak_fallback_without_process_info() {
+        assert_eq!(detect_agent_kind("", "Claude Code", ""), AgentKind::Claude);
+        assert_eq!(detect_agent_kind("", "", "Welcome to Claude Code"), AgentKind::Claude);
+        assert_eq!(detect_agent_kind("", "", "Antigravity CLI v1"), AgentKind::Agy);
+        assert_eq!(detect_agent_kind("node app.js", "gemini", ""), AgentKind::Gemini);
+    }
+
+    #[test]
+    fn accepting_input_still_works_for_every_agent() {
+        assert!(agent_is_accepting_input(AgentKind::Claude, "❯ "));
+        assert!(!agent_is_accepting_input(AgentKind::Claude, "esc to cancel\n❯ "));
+        assert!(agent_is_accepting_input(AgentKind::Gemini, "> "));
+        assert!(!agent_is_accepting_input(AgentKind::Gemini, "esc to interrupt\n> "));
+        assert!(agent_is_accepting_input(AgentKind::Codex, "› "));
+        assert!(!agent_is_accepting_input(AgentKind::Codex, "esc to interrupt\n› "));
+        assert!(agent_is_accepting_input(AgentKind::OpenCode, "ctrl+p commands"));
+        assert!(!agent_is_accepting_input(AgentKind::OpenCode, "esc interrupt\nctrl+p commands"));
     }
 }

@@ -428,7 +428,7 @@ fn claude_week_re() -> &'static Regex {
 fn generic_used_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)(\d{1,3}(?:\.\d+)?)\s*%\s*(used|left|remaining|available|quota|context)\b")
+        Regex::new(r"(?i)(\d{1,3}(?:\.\d+)?)\s*%\s*(used|left|remaining|available|quota)\b")
             .expect("valid regex")
     })
 }
@@ -439,6 +439,15 @@ fn label_before_pct_re() -> &'static Regex {
         Regex::new(r"(?i)\b(quota|usage|remaining|limit|credits)\s*[:=]?\s*(\d{1,3}(?:\.\d+)?)\s*%")
             .expect("valid regex")
     })
+}
+
+/// True when the text right after a percentage talks about the context window
+/// (`58% context left`), which is not API quota.
+fn is_context_window_pct(tail: &str, pct_end: usize) -> bool {
+    tail[pct_end..]
+        .trim_start_matches(|c: char| c == '%' || c.is_whitespace())
+        .to_ascii_lowercase()
+        .starts_with("context")
 }
 
 /// Parses live quota percentages rendered in agent TUI footers (e.g. Claude's `week ━━━ 15% ↺ 5d 11h`).
@@ -453,7 +462,7 @@ pub fn parse_terminal_quota_bar(
     if let Some(caps) = claude_week_re().captures(&tail) {
         let window = caps.get(1).map(|m| m.as_str().to_ascii_lowercase());
         let pct: f32 = caps.get(2)?.as_str().parse().ok()?;
-        if pct <= 100.0 {
+        if pct <= 100.0 && !is_context_window_pct(&tail, caps.get(2)?.end()) {
             let reset = caps.get(3).map(|m| m.as_str().trim().to_string());
             return Some((pct, reset, window));
         }
@@ -475,7 +484,7 @@ pub fn parse_terminal_quota_bar(
     if let Some(caps) = label_before_pct_re().captures(&tail) {
         let kind = caps.get(1)?.as_str().to_ascii_lowercase();
         let pct: f32 = caps.get(2)?.as_str().parse().ok()?;
-        if pct <= 100.0 {
+        if pct <= 100.0 && !is_context_window_pct(&tail, caps.get(2)?.end()) {
             let used = if kind == "remaining" || kind == "quota" || kind == "credits" {
                 (100.0 - pct).clamp(0.0, 100.0)
             } else {
@@ -507,15 +516,26 @@ fn read_latest_codex_quota(now: Instant) -> Option<AgentQuota> {
     let home = std::env::var("HOME").ok()?;
     let sessions_root = PathBuf::from(home).join(".codex").join("sessions");
     let latest_file = find_most_recent_jsonl(&sessions_root)?;
+    read_codex_quota_from_file(&latest_file, now)
+}
 
-    let mut file = File::open(&latest_file).ok()?;
+fn read_codex_quota_from_file(latest_file: &Path, now: Instant) -> Option<AgentQuota> {
+    let mut file = File::open(latest_file).ok()?;
     let len = file.metadata().ok()?.len();
     let tail_bytes: u64 = 256 * 1024;
     if len > tail_bytes {
         file.seek(SeekFrom::End(-(tail_bytes as i64))).ok()?;
     }
-    let mut buf = String::new();
-    file.read_to_string(&mut buf).ok()?;
+    let mut raw = Vec::new();
+    file.read_to_end(&mut raw).ok()?;
+    // The seek may land mid UTF-8 char (and mid line): decode lossily and drop the
+    // first, possibly partial, line.
+    let decoded = String::from_utf8_lossy(&raw);
+    let buf: &str = if len > tail_bytes {
+        decoded.split_once('\n').map(|(_, rest)| rest).unwrap_or("")
+    } else {
+        &decoded
+    };
 
     for line in buf.lines().rev() {
         if !line.contains("\"rate_limits\"") {
@@ -636,5 +656,34 @@ mod tests {
         let claude = parsed.iter().find(|(a, _)| *a == AgentKind::Claude).unwrap();
         assert!((claude.1.used_percent.unwrap() - 20.0).abs() < 0.05);
         assert_eq!(claude.1.resets_in.as_deref(), Some("8/40 USD"));
+    }
+
+    #[test]
+    fn context_window_percentages_are_not_quota() {
+        assert!(parse_terminal_quota_bar(AgentKind::Codex, "gpt-5 · 58% context left").is_none());
+        assert!(parse_terminal_quota_bar(AgentKind::Codex, "100% context left").is_none());
+        assert!(parse_terminal_quota_bar(AgentKind::Claude, "session 58% context left").is_none());
+        let (used, _, _) = parse_terminal_quota_bar(AgentKind::Codex, "32% left").unwrap();
+        assert!((used - 68.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn codex_tail_read_survives_seek_into_multibyte_char() {
+        let dir = std::env::temp_dir().join(format!("rulo-quota-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        let mut json = String::from(
+            r#"{"payload":{"rate_limits":{"primary":{"used_percent":42.5,"resets_at":4102444800}}}}"#,
+        );
+        if json.len() % 2 == 0 {
+            json.push(' ');
+        }
+        let filler = "é".repeat(200_000);
+        std::fs::write(&path, format!("{filler}\n{json}\n")).unwrap();
+        let q = read_codex_quota_from_file(&path, Instant::now());
+        let _ = std::fs::remove_dir_all(&dir);
+        let q = q.expect("quota must survive a mid-char seek");
+        assert!((q.used_percent.unwrap() - 42.5).abs() < 0.01);
+        assert!(!q.rate_limited);
     }
 }
