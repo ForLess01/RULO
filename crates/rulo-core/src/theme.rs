@@ -70,6 +70,8 @@ pub struct Theme {
     pub cursor_bg: Rgba,
     pub cursor_fg: Rgba,
     pub selection_bg: Rgba,
+    /// Neutral grey background track of the Orbital quota arcs.
+    pub quota_track: Rgba,
 
     // ANSI 16 palette (Kanagawa Wave)
     pub ansi: [Rgba; 16],
@@ -114,6 +116,7 @@ impl Default for Theme {
             cursor_bg: Rgba::from_hex(0xC8C093),
             cursor_fg: Rgba::from_hex(0x1F1F28),
             selection_bg: Rgba::from_hex(0x2D4F67).with_alpha(0.55),
+            quota_track: Rgba::from_hex(0x2E2E38),
 
             // Kanagawa Wave ANSI 16 colors
             ansi: [

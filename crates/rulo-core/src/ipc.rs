@@ -282,6 +282,24 @@ pub struct QuotaView {
     pub resets_in: Option<String>,
     pub window_label: Option<String>,
     pub rate_limited: bool,
+    /// Real 5-hour window (`used` percentage + reset), when the source reports one.
+    #[serde(default)]
+    pub five_hour: Option<rulo_agents::quota::QuotaWindow>,
+    /// Real weekly window, when the source reports one.
+    #[serde(default)]
+    pub weekly: Option<rulo_agents::quota::QuotaWindow>,
+    /// Per-model / group windows reported by the source.
+    #[serde(default)]
+    pub extra: Vec<rulo_agents::quota::QuotaNamedWindow>,
+    #[serde(default)]
+    pub cost: Option<rulo_agents::quota::QuotaCost>,
+    #[serde(default)]
+    pub credits: Option<f64>,
+    #[serde(default)]
+    pub plan: Option<String>,
+    /// Seconds between the last source update and this snapshot (`None` = never updated).
+    #[serde(default)]
+    pub age_secs: Option<u64>,
 }
 
 impl QuotaView {
@@ -291,6 +309,13 @@ impl QuotaView {
             resets_in: q.resets_in.clone(),
             window_label: q.window_label.clone(),
             rate_limited: q.rate_limited,
+            five_hour: q.five_hour.clone(),
+            weekly: q.weekly.clone(),
+            extra: q.extra.clone(),
+            cost: q.cost.clone(),
+            credits: q.credits,
+            plan: q.plan.clone(),
+            age_secs: q.updated_at.map(|t| t.elapsed().as_secs()),
         }
     }
 
@@ -1000,6 +1025,17 @@ pub fn default_socket_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_view_parses_payloads_without_window_fields() {
+        let q: QuotaView = serde_json::from_str(
+            r#"{"used_percent":12.0,"resets_in":"1h","window_label":"5h","rate_limited":false}"#,
+        )
+        .unwrap();
+        assert_eq!(q.used_percent, Some(12.0));
+        assert!((q.remaining_percent().unwrap() - 88.0).abs() < 1e-4);
+        assert!(q.five_hour.is_none() && q.weekly.is_none() && q.extra.is_empty());
+    }
 
     fn make_session(pane_id: &str, tab_id: &str, project: &str, agent: AgentKind, status: AgentStatus) -> SessionView {
         SessionView {

@@ -107,6 +107,34 @@ fn quad_fragment(in: QuadOut) -> @location(0) vec4<f32> {
     let half_size = in.rect_size * 0.5;
     let p = in.local_pos - half_size;
 
+    // Mode 6: Orbital arc segment with round caps (mirrors the MSL path).
+    // radius = start angle (rad, clockwise from 12 o'clock), progress = sweep (rad), border_width = stroke.
+    if (mode > 5.5) {
+        let stroke = max(border_width, 0.5);
+        let arc_r = half_size.x - stroke * 0.5 - 1.0;
+        let a0 = radius;
+        let sweep = clamp(progress, 0.0, 6.28318530718);
+        let theta = atan2(p.x, -p.y);
+        var delta = theta - a0;
+        delta = delta - 6.28318530718 * floor(delta / 6.28318530718);
+        var d: f32;
+        if (delta <= sweep) {
+            d = abs(length(p) - arc_r) - stroke * 0.5;
+        } else {
+            let a1 = a0 + sweep;
+            let e0 = arc_r * vec2<f32>(sin(a0), -cos(a0));
+            let e1 = arc_r * vec2<f32>(sin(a1), -cos(a1));
+            d = min(length(p - e0), length(p - e1)) - stroke * 0.5;
+        }
+        let arc_alpha = 1.0 - smoothstep(-0.6, 0.6, d);
+        if (arc_alpha <= 0.001) {
+            discard;
+        }
+        var col = in.color;
+        col.a = col.a * arc_alpha;
+        return col;
+    }
+
     // Mode 5: Top-rounded open-bottom Folder Tab
     if (mode > 4.5) {
         let r_top = min(radius, min(half_size.x, half_size.y));

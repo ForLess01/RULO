@@ -7,6 +7,7 @@ mod glyphs;
 mod icons;
 mod input;
 mod menu;
+mod orbital;
 mod path_preview;
 mod platform;
 mod renderer;
@@ -38,7 +39,7 @@ use rulo_agents::{
     NotificationTransition, PromptPlan, PromptPlanKind,
 };
 use rulo_core::{
-    parse_hex_color, AppConfig, ClientRequest, DaemonClient, DaemonMessage, QuotaRingMode, Rect,
+    parse_hex_color, AppConfig, ClientRequest, DaemonClient, DaemonMessage, Rect,
     Rgba, SessionFilter, SplitDirection, TermModifiers, TermMouseAction, TermMouseButton,
     TerminalInputMode, Theme, WorkspaceView, IPC_PROTOCOL_VERSION,
 };
@@ -164,6 +165,7 @@ struct RuloApp {
     active_preview: Option<ActivePathPreview>,
     toast: Option<(String, Instant)>,
     anim_epoch: Instant,
+    arc_anim: orbital::ArcAnimator,
     last_anim_frame: Instant,
     last_waiting_badge: usize,
     app_metrics: AppResourceMetrics,
@@ -253,6 +255,7 @@ impl RuloApp {
             active_preview: None,
             toast: None,
             anim_epoch: Instant::now(),
+            arc_anim: orbital::ArcAnimator::default(),
             last_anim_frame: Instant::now(),
             last_waiting_badge: 0,
             app_metrics: AppResourceMetrics {
@@ -1516,16 +1519,6 @@ impl RuloApp {
             }
             HitTarget::SettingsInputWarp => {
                 self.config.input_mode = TerminalInputMode::Warp;
-                self.apply_config_and_save();
-                return;
-            }
-            HitTarget::SettingsQuotaRemaining => {
-                self.config.quota_ring_mode = QuotaRingMode::Remaining;
-                self.apply_config_and_save();
-                return;
-            }
-            HitTarget::SettingsQuotaUsed => {
-                self.config.quota_ring_mode = QuotaRingMode::Used;
                 self.apply_config_and_save();
                 return;
             }
@@ -2936,6 +2929,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     hovered_url_ref,
                     toast_ref,
                     anim_time,
+                    &mut self.arc_anim,
                     dragging_tab_param,
                     dragging_session_param,
                     self.app_metrics,

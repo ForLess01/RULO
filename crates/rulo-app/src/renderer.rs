@@ -137,6 +137,35 @@ fragment float4 quad_fragment(QuadOut in [[stage_in]]) {
     float2 half_size = in.rect_size * 0.5;
     float2 p = in.local_pos - half_size;
 
+    // Mode 6: Orbital arc segment with round caps.
+    // radius = start angle (rad, clockwise from 12 o'clock), progress = sweep (rad), border_width = stroke.
+    // The quad is a square centred on the arc circle: half_size = R + stroke/2 + 1.
+    if (in.mode > 5.5) {
+        float stroke = max(in.border_width, 0.5);
+        float arc_r = half_size.x - stroke * 0.5 - 1.0;
+        float a0 = in.radius;
+        float sweep = clamp(in.progress, 0.0, 6.28318530718);
+        float theta = atan2(p.x, -p.y);
+        float delta = theta - a0;
+        delta = delta - 6.28318530718 * floor(delta / 6.28318530718);
+        float d;
+        if (delta <= sweep) {
+            d = abs(length(p) - arc_r) - stroke * 0.5;
+        } else {
+            float a1 = a0 + sweep;
+            float2 e0 = arc_r * float2(sin(a0), -cos(a0));
+            float2 e1 = arc_r * float2(sin(a1), -cos(a1));
+            d = min(length(p - e0), length(p - e1)) - stroke * 0.5;
+        }
+        float arc_alpha = 1.0 - smoothstep(-0.6, 0.6, d);
+        if (arc_alpha <= 0.001) {
+            discard_fragment();
+        }
+        float4 col = in.color;
+        col.a *= arc_alpha;
+        return col;
+    }
+
     // Mode 5: Top-rounded open-bottom Folder Tab (fuses cleanly into terminal container!)
     if (in.mode > 4.5) {
         float r_top = min(in.radius, min(half_size.x, half_size.y));
@@ -627,6 +656,7 @@ impl DrawList {
         });
     }
 
+    #[allow(dead_code)] // superseded by `arc` for quota rings; mode 1 is kept in the shaders
     /// Renders a crisp outer-stroke circular progress ring (clockwise from 12 o'clock).
     pub fn progress_ring(
         &mut self,
@@ -649,6 +679,33 @@ impl DrawList {
             clip_rect: clip_arr,
             params: [0.0, stroke_width],
             ring_params: [1.0, progress.clamp(0.0, 1.0)],
+        });
+    }
+
+    /// Draws a round-capped circular arc (Orbital quota arcs). `start` and `sweep` are in radians,
+    /// measured clockwise from 12 o'clock; `radius` is the centre-line radius of the stroke.
+    pub fn arc(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        stroke_width: f32,
+        start: f32,
+        sweep: f32,
+        color: Rgba,
+        clip: Option<Rect>,
+    ) {
+        if sweep <= 0.0 {
+            return;
+        }
+        let half = radius + stroke_width * 0.5 + 1.0;
+        self.push_quad(QuadInstance {
+            rect: [cx - half, cy - half, half * 2.0, half * 2.0],
+            color: color.to_array(),
+            border_color: [0.0; 4],
+            clip_rect: clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP),
+            params: [start, stroke_width],
+            ring_params: [6.0, sweep],
         });
     }
 

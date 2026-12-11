@@ -1,12 +1,13 @@
 use crate::glyphs::{FontFace, GlyphAtlas};
 use crate::icons::{IconAtlas, IconId};
+use crate::orbital::{self, ArcAnimator, OrbitalModel, Side};
 use crate::path_preview::{DetectedPath, FilePreviewData};
 use crate::renderer::DrawList;
 use crate::warp_prompt::{CommandHistory, WarpPromptState, WarpPromptStore};
 use rulo_agents::{format_duration, AgentKind, AgentStatus};
 use std::collections::HashSet;
 use rulo_core::{
-    AppConfig, CompactPaneSnapshot, QuotaRingMode, QuotaView, Rect, Rgba, SessionFilter,
+    AppConfig, CompactPaneSnapshot, Rect, Rgba, SessionFilter,
     SessionView, SplitDirection, TerminalInputMode, Theme, WorkspaceView,
 };
 
@@ -34,7 +35,6 @@ const NF_FONT: char = '\u{f031}';
 const NF_TEXT_HEIGHT: char = '\u{f034}';
 const NF_SIDEBAR_W: char = '\u{f0c9}';
 const NF_TERMINAL: char = '\u{f120}';
-const NF_RING: char = '\u{f111}';
 const NF_SLIDERS: char = '\u{f1de}';
 const NF_MOUSE: char = '\u{f245}';
 const NF_COPY: char = '\u{f0c5}';
@@ -155,8 +155,6 @@ pub enum HitTarget {
     SettingsSidebarInc,
     SettingsInputClassic,
     SettingsInputWarp,
-    SettingsQuotaRemaining,
-    SettingsQuotaUsed,
     // Panes Settings
     SettingsDimDec,
     SettingsDimInc,
@@ -367,6 +365,7 @@ pub fn build_ui_frame(
     hovered_url: Option<(&str, usize, usize, usize)>,
     toast: Option<&str>,
     anim_time_secs: f32,
+    arc_anim: &mut ArcAnimator,
     dragging_tab: Option<(usize, f32)>,
     dragging_session: Option<(&str, f32)>,
     app_metrics: AppResourceMetrics,
@@ -376,6 +375,8 @@ pub fn build_ui_frame(
     dl.clear();
     let mut hits: Vec<HitRegion> = Vec::with_capacity(80);
     let mut deferred_tooltip: Option<(Rect, String, String)> = None;
+    // Hovered Orbital provider: (agent, anchor rect, true = popover to the right of the anchor).
+    let mut deferred_quota_popover: Option<(AgentKind, Rect, bool)> = None;
     let (mx, my) = mouse_pos;
 
     let sidebar_w = chrome.effective_sidebar_width(width);
@@ -1423,33 +1424,27 @@ pub fn build_ui_frame(
             let cy = r.y + r.h * 0.5;
             let hover = !settings_open && r.contains(mx, my);
             let quota = view.quota(agent);
-            let (progress, arc_color, track_color) =
-                compute_ring_visual(agent, &quota, config.quota_ring_mode, hover);
-
+            let model = OrbitalModel::from_quota(&quota);
+            let disp = [Side::Left, Side::Right]
+                .map(|side| arc_anim.displayed(agent, side, model.value(side), anim_time_secs));
             if hover {
-                dl.circle(rail_cx, cy, 12.0, theme.pill_hover_bg, None);
-                let l1 = match (quota.remaining_percent(), quota.effective_used_percent()) {
-                    (Some(rem), Some(used)) => format!(
-                        "{}  ·  {:.0}% left ({:.0}% used)",
-                        agent.display_name(),
-                        rem,
-                        used
-                    ),
-                    _ => format!("{}  ·  No live quota yet", agent.display_name()),
-                };
-                let l2 = match &quota.resets_in {
-                    Some(reset) => format!("Resets in {reset} · Click to launch"),
-                    None => "Click to launch · ⇧Click to split".to_string(),
-                };
-                let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
-                let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
-                let tw = (w1.max(w2) + 22.0).clamp(176.0, 250.0);
-                let th = 44.0;
-                let ty = (cy - th * 0.5).clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
-                deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
+                deferred_quota_popover = Some((agent, r, true));
             }
-            dl.progress_ring(rail_cx, cy, 13.5, 1.9, progress, track_color, arc_color, None);
-            dl.agent_icon(icons, rail_cx, cy, 13.0, agent, if hover { 1.0 } else { 0.94 }, None);
+            orbital::draw_orbital(
+                dl,
+                atlas,
+                icons,
+                theme,
+                agent,
+                rail_cx,
+                cy,
+                14.0,
+                13.0,
+                &model,
+                disp,
+                theme.sidebar_bg,
+                if hover { 1.0 } else { 0.94 },
+            );
             hits.push(HitRegion {
                 rect: r,
                 target: HitTarget::QuickAgent(agent),
@@ -2545,9 +2540,7 @@ pub fn build_ui_frame(
         let btn_sz = ((avail_rings_w - 3.0 * ring_gap) / 4.0).clamp(24.0, 32.0);
         let ring_r = (btn_sz * 0.45).clamp(11.0, 14.5);
         let icon_sz = (btn_sz * 0.45).clamp(11.5, 14.5);
-        let ring_stroke = 2.0;
         let mut bx = pad + 2.0;
-        let mut hovered_quota: Option<(AgentKind, f32)> = None;
 
         for agent in quick_agents {
             let r = Rect::new(bx, tb_cy - btn_sz * 0.5, btn_sz, btn_sz);
@@ -2555,22 +2548,26 @@ pub fn build_ui_frame(
             let hover = !settings_open && r.contains(mx, my);
 
             let quota = view.quota(agent);
-            let (progress, arc_color, track_color) =
-                compute_ring_visual(agent, &quota, config.quota_ring_mode, hover);
-
+            let model = OrbitalModel::from_quota(&quota);
+            let disp = [Side::Left, Side::Right]
+                .map(|side| arc_anim.displayed(agent, side, model.value(side), anim_time_secs));
             if hover {
-                dl.circle(cx, tb_cy, ring_r - 1.5, theme.pill_hover_bg, None);
-                hovered_quota = Some((agent, cx));
+                deferred_quota_popover = Some((agent, r, false));
             }
-            dl.progress_ring(cx, tb_cy, ring_r, ring_stroke, progress, track_color, arc_color, None);
-            dl.agent_icon(
+            orbital::draw_orbital(
+                dl,
+                atlas,
                 icons,
+                theme,
+                agent,
                 cx,
                 tb_cy,
+                ring_r,
                 icon_sz,
-                agent,
+                &model,
+                disp,
+                theme.sidebar_bg,
                 if hover { 1.0 } else { 0.94 },
-                None,
             );
             hits.push(HitRegion {
                 rect: r,
@@ -2607,31 +2604,6 @@ pub fn build_ui_frame(
             rect: sound_rect,
             target: HitTarget::SoundToggleBtn,
         });
-
-        // Floating hover tooltip for hovered agent quota ring (deferred so it renders over panes!)
-        if let Some((agent, anchor_cx)) = hovered_quota {
-            let quota = view.quota(agent);
-            let line1 = match (quota.remaining_percent(), quota.effective_used_percent()) {
-                (Some(rem), Some(used)) => format!(
-                    "{}  ·  {:.0}% left ({:.0}% used)",
-                    agent.display_name(),
-                    rem,
-                    used
-                ),
-                _ => format!("{}  ·  No live quota yet", agent.display_name()),
-            };
-            let line2 = match &quota.resets_in {
-                Some(reset) => format!("Resets in {reset} · Click to launch"),
-                None => "Click to launch · ⇧Click to split".to_string(),
-            };
-            let w1 = atlas.measure_text(FontFace::UiSmall, &line1);
-            let w2 = atlas.measure_text(FontFace::UiTiny, &line2);
-            let tip_w = (w1.max(w2) + 22.0).clamp(176.0, 250.0);
-            let tip_h = 44.0;
-            let tip_x = (anchor_cx - tip_w * 0.5).clamp(8.0, (width - tip_w - 8.0).max(8.0));
-            let tip_y = (tb_y - tip_h - 8.0).max(TOPBAR_H + 8.0);
-            deferred_tooltip = Some((Rect::new(tip_x, tip_y, tip_w, tip_h), line1, line2));
-        }
 
         // Bottom "Archived" row (optically centered icon + label + count!)
         let arch_y = tb_y + toolbar_h;
@@ -3232,6 +3204,44 @@ pub fn build_ui_frame(
         );
     }
 
+    // Orbital quota popover (hover details; only data the source really reported)
+    if let Some((agent, anchor, to_right)) = deferred_quota_popover {
+        let quota = view.quota(agent);
+        let now_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let rows = orbital::popover_rows(
+            agent.display_name(),
+            &quota,
+            now_epoch,
+            &orbital::local_reset_text,
+        );
+        let pw = orbital::popover_width();
+        let ph = orbital::popover_height(&rows);
+        let (px, py) = if to_right {
+            (
+                anchor.x + anchor.w + 12.0,
+                (anchor.y + anchor.h * 0.5 - ph * 0.5)
+                    .clamp(TOPBAR_H + 6.0, (height - ph - 6.0).max(TOPBAR_H + 6.0)),
+            )
+        } else {
+            (
+                (anchor.x + anchor.w * 0.5 - pw * 0.5).clamp(8.0, (width - pw - 8.0).max(8.0)),
+                (anchor.y - ph - 8.0).max(TOPBAR_H + 8.0),
+            )
+        };
+        orbital::draw_quota_popover(
+            dl,
+            atlas,
+            icons,
+            theme,
+            agent,
+            &rows,
+            Rect::new(px, py, pw, ph),
+        );
+    }
+
     // Hover File Preview Floating Popover (rendered cleanly over terminal panes!)
     let mut preview_popover_rect = None;
     if !settings_open {
@@ -3275,6 +3285,10 @@ pub fn build_ui_frame(
         );
     }
 
+    // Keep frames coming only while an arc is actually easing toward a new value.
+    if arc_anim.is_animating(anim_time_secs) {
+        filter_anim_interval_ms = Some(filter_anim_interval_ms.map_or(16, |cur| cur.min(16)));
+    }
     UiFrameOutput {
         hit_regions: hits,
         sidebar_list_rect,
@@ -3610,41 +3624,6 @@ fn draw_toast(
     );
 }
 
-fn compute_ring_visual(
-    agent: AgentKind,
-    quota: &QuotaView,
-    mode: QuotaRingMode,
-    hover: bool,
-) -> (f32, Rgba, Rgba) {
-    let track = if hover {
-        Rgba::from_hex(0x363645)
-    } else {
-        Rgba::from_hex(0x282834)
-    };
-    let [r, g, b] = agent.brand_rgb();
-    let brand = Rgba::new(r, g, b, 1.0);
-
-    let Some(used) = quota.effective_used_percent() else {
-        return (0.0, brand, track);
-    };
-    let rem = (100.0 - used).clamp(0.0, 100.0);
-
-    let arc_color = if quota.rate_limited || rem <= 10.0 {
-        Rgba::from_hex(0xF87171)
-    } else if rem <= 25.0 {
-        Rgba::from_hex(0xF59E0B)
-    } else {
-        brand
-    };
-
-    let progress = match mode {
-        QuotaRingMode::Remaining => rem / 100.0,
-        QuotaRingMode::Used => used / 100.0,
-    };
-
-    (progress, arc_color, track)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn draw_settings_modal(
     dl: &mut DrawList,
@@ -3908,56 +3887,6 @@ fn draw_settings_modal(
                     "Command Bar",
                     config.input_mode == TerminalInputMode::Warp,
                     HitTarget::SettingsInputWarp,
-                ),
-            ] {
-                if active {
-                    dl.rounded_rect(
-                        r,
-                        5.0,
-                        theme.pill_active_bg,
-                        Rgba::from_hex(0x363646),
-                        1.0,
-                        None,
-                    );
-                }
-                dl.text_centered_in(
-                    atlas,
-                    r,
-                    label,
-                    FontFace::UiSmall,
-                    if active {
-                        theme.text_primary
-                    } else {
-                        theme.text_secondary
-                    },
-                    Some(r),
-                );
-                hits.push(HitRegion { rect: r, target });
-            }
-            y += 48.0;
-
-            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, NF_RING, "AGENT QUOTA RINGS");
-            y += 20.0;
-
-            let seg_w = 176.0;
-            let seg = Rect::new(right_edge - seg_w, y, seg_w, 28.0);
-            let seg_cy = seg.y + seg.h * 0.5;
-            draw_settings_row_label(dl, atlas, theme, body_clip, left_x, seg_cy, NF_SLIDERS, "Ring Fill Mode");
-            dl.rounded_rect(seg, 6.0, theme.input_bg, theme.border, 1.0, None);
-            let rem_r = Rect::new(seg.x + 2.0, seg.y + 2.0, seg_w * 0.5 - 3.0, 24.0);
-            let used_r = Rect::new(seg.x + seg_w * 0.5 + 1.0, seg.y + 2.0, seg_w * 0.5 - 3.0, 24.0);
-            for (r, label, active, target) in [
-                (
-                    rem_r,
-                    "Remaining",
-                    config.quota_ring_mode == QuotaRingMode::Remaining,
-                    HitTarget::SettingsQuotaRemaining,
-                ),
-                (
-                    used_r,
-                    "Used",
-                    config.quota_ring_mode == QuotaRingMode::Used,
-                    HitTarget::SettingsQuotaUsed,
                 ),
             ] {
                 if active {

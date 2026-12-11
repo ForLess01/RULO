@@ -1,6 +1,7 @@
 use crate::types::{AgentKind, AgentStatus};
 use parking_lot::Mutex;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -10,6 +11,59 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// One real rate window reported by a source: how much of it is used and when it resets.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct QuotaWindow {
+    /// Percentage of the window already used (`0.0..=100.0`). Sources report "used".
+    pub used_percent: f32,
+    /// Human-readable time until reset (e.g. `"1h 47m"`).
+    pub resets_in: Option<String>,
+    /// Exact reset instant as Unix epoch seconds, when the source gives one.
+    pub resets_at: Option<u64>,
+}
+
+/// A named extra window (per model / model group), e.g. Antigravity `"Gemini weekly"`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct QuotaNamedWindow {
+    pub title: String,
+    pub window: QuotaWindow,
+}
+
+/// Provider cost cap (e.g. Claude monthly cap `8 / 40 USD`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct QuotaCost {
+    pub used: f64,
+    pub limit: f64,
+    pub currency: String,
+    pub period: Option<String>,
+}
+
+/// Which Orbital arc a rate window feeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowSlot {
+    FiveHour,
+    Weekly,
+}
+
+/// Maps a window length to its slot: 1h..12h is the short "5h" session window, a week or more
+/// is the weekly one. Anything else (daily, monthly, ...) feeds neither arc.
+pub fn slot_for_minutes(minutes: u64) -> Option<WindowSlot> {
+    match minutes {
+        60..=720 => Some(WindowSlot::FiveHour),
+        10_080.. => Some(WindowSlot::Weekly),
+        _ => None,
+    }
+}
+
+/// Maps a terminal-footer / legacy window label to its slot.
+pub fn slot_for_label(label: &str) -> Option<WindowSlot> {
+    match label.to_ascii_lowercase().as_str() {
+        "5h" | "session" => Some(WindowSlot::FiveHour),
+        "week" | "weekly" => Some(WindowSlot::Weekly),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AgentQuota {
@@ -22,6 +76,18 @@ pub struct AgentQuota {
     /// True if currently rate-limited.
     pub rate_limited: bool,
     pub updated_at: Option<Instant>,
+    /// Real 5-hour window, when the source reports one.
+    pub five_hour: Option<QuotaWindow>,
+    /// Real weekly window, when the source reports one.
+    pub weekly: Option<QuotaWindow>,
+    /// Per-model / per-group windows reported by the source.
+    pub extra: Vec<QuotaNamedWindow>,
+    /// Monthly/extra-usage cost cap, when the source reports one.
+    pub cost: Option<QuotaCost>,
+    /// Remaining extra credits, only when the source says credits are available.
+    pub credits: Option<f64>,
+    /// Subscription plan (e.g. `"plus"`, `"Pro"`), when the source reports it.
+    pub plan: Option<String>,
 }
 
 impl Default for AgentQuota {
@@ -32,6 +98,12 @@ impl Default for AgentQuota {
             window_label: None,
             rate_limited: false,
             updated_at: None,
+            five_hour: None,
+            weekly: None,
+            extra: Vec::new(),
+            cost: None,
+            credits: None,
+            plan: None,
         }
     }
 }
@@ -142,6 +214,17 @@ impl QuotaTracker {
             }
             entry.rate_limited = used_pct >= 99.5;
             entry.updated_at = Some(now);
+            let slot = entry.window_label.as_deref().and_then(slot_for_label);
+            let win = QuotaWindow {
+                used_percent: used_pct,
+                resets_in: entry.resets_in.clone(),
+                resets_at: None,
+            };
+            match slot {
+                Some(WindowSlot::FiveHour) => entry.five_hour = Some(win),
+                Some(WindowSlot::Weekly) => entry.weekly = Some(win),
+                None => {}
+            }
         } else if status == AgentStatus::Working && entry.rate_limited {
             entry.rate_limited = false;
         }
@@ -260,7 +343,15 @@ pub fn parse_codexbar_json(raw: &str, now: Instant) -> Vec<(AgentKind, AgentQuot
             continue;
         };
 
-        if let Some(quota) = extract_usage_from_codexbar(usage, now) {
+        if let Some(mut quota) = extract_usage_from_codexbar(usage, now) {
+            if item.get("credits").and_then(|c| c.get("creditsAvailable")).and_then(|v| v.as_bool())
+                == Some(true)
+            {
+                quota.credits = item
+                    .get("credits")
+                    .and_then(|c| c.get("remaining"))
+                    .and_then(|v| v.as_f64());
+            }
             results.push((agent, quota));
         }
     }
@@ -268,6 +359,110 @@ pub fn parse_codexbar_json(raw: &str, now: Instant) -> Vec<(AgentKind, AgentQuot
 }
 
 fn extract_usage_from_codexbar(usage: &Value, now: Instant) -> Option<AgentQuota> {
+    let mut quota = extract_headline_from_codexbar(usage, now)?;
+    let (five_hour, weekly, extra) = collect_codexbar_windows(usage);
+    quota.five_hour = five_hour;
+    quota.weekly = weekly;
+    quota.extra = extra;
+    quota.plan = usage
+        .get("loginMethod")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(cost) = usage.get("providerCost").filter(|v| v.is_object()) {
+        let used = cost.get("used").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let limit = cost.get("limit").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if limit > 0.0 {
+            quota.cost = Some(QuotaCost {
+                used,
+                limit,
+                currency: cost
+                    .get("currencyCode")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("USD")
+                    .to_string(),
+                period: cost.get("period").and_then(|v| v.as_str()).map(str::to_string),
+            });
+        }
+    }
+    Some(quota)
+}
+
+fn window_from_json(win: &Value) -> Option<(QuotaWindow, Option<u64>)> {
+    let used = win.get("usedPercent").and_then(|v| v.as_f64())?;
+    let epoch = win
+        .get("resetsAt")
+        .and_then(|v| v.as_str())
+        .and_then(parse_iso8601_utc_to_unix)
+        .filter(|e| *e > 86_400);
+    let minutes = win.get("windowMinutes").and_then(|v| v.as_u64());
+    Some((
+        QuotaWindow {
+            used_percent: (used as f32).clamp(0.0, 100.0),
+            resets_in: extract_reset_label(win),
+            resets_at: epoch,
+        },
+        minutes,
+    ))
+}
+
+/// Splits the real windows of a CodexBar `usage` object into the 5h / weekly slots (by window
+/// length; without a length `primary` is the short window and `secondary` the weekly one) plus
+/// the named per-model windows. Slots left empty by primary/secondary are filled from extra
+/// windows whose usage is known.
+fn collect_codexbar_windows(
+    usage: &Value,
+) -> (Option<QuotaWindow>, Option<QuotaWindow>, Vec<QuotaNamedWindow>) {
+    let mut five_hour: Option<QuotaWindow> = None;
+    let mut weekly: Option<QuotaWindow> = None;
+    let mut place = |slot: Option<WindowSlot>, w: QuotaWindow| match slot {
+        Some(WindowSlot::FiveHour) if five_hour.is_none() => five_hour = Some(w),
+        Some(WindowSlot::Weekly) if weekly.is_none() => weekly = Some(w),
+        _ => {}
+    };
+    for (key, default_slot) in [
+        ("primary", WindowSlot::FiveHour),
+        ("secondary", WindowSlot::Weekly),
+    ] {
+        if let Some((w, minutes)) = usage
+            .get(key)
+            .filter(|v| v.is_object())
+            .and_then(window_from_json)
+        {
+            let slot = match minutes {
+                Some(m) => slot_for_minutes(m),
+                None => Some(default_slot),
+            };
+            place(slot, w);
+        }
+    }
+    let mut extra = Vec::new();
+    if let Some(extras) = usage.get("extraRateWindows").and_then(|v| v.as_array()) {
+        for e in extras {
+            let Some((w, minutes)) = e
+                .get("window")
+                .filter(|v| v.is_object())
+                .and_then(window_from_json)
+            else {
+                continue;
+            };
+            if e.get("usageKnown").and_then(|v| v.as_bool()) == Some(false) {
+                continue;
+            }
+            place(minutes.and_then(slot_for_minutes), w.clone());
+            if let Some(title) = e.get("title").and_then(|v| v.as_str()) {
+                extra.push(QuotaNamedWindow {
+                    title: title.to_string(),
+                    window: w,
+                });
+            }
+        }
+    }
+    (five_hour, weekly, extra)
+}
+
+fn extract_headline_from_codexbar(usage: &Value, now: Instant) -> Option<AgentQuota> {
     // 1. Primary rate window (e.g. Antigravity 5h window, Claude 5h, Codex 5h)
     if let Some(primary) = usage.get("primary").filter(|v| v.is_object()) {
         if let Some(used) = primary.get("usedPercent").and_then(|v| v.as_f64()) {
@@ -283,6 +478,7 @@ fn extract_usage_from_codexbar(usage: &Value, now: Instant) -> Option<AgentQuota
                 window_label,
                 rate_limited: used_f >= 99.5,
                 updated_at: Some(now),
+                ..Default::default()
             });
         }
     }
@@ -302,6 +498,7 @@ fn extract_usage_from_codexbar(usage: &Value, now: Instant) -> Option<AgentQuota
                 window_label,
                 rate_limited: used_f >= 99.5,
                 updated_at: Some(now),
+                ..Default::default()
             });
         }
     }
@@ -321,6 +518,7 @@ fn extract_usage_from_codexbar(usage: &Value, now: Instant) -> Option<AgentQuota
                             .map(str::to_string),
                         rate_limited: used_f >= 99.5,
                         updated_at: Some(now),
+                        ..Default::default()
                     });
                 }
             }
@@ -347,6 +545,7 @@ fn extract_usage_from_codexbar(usage: &Value, now: Instant) -> Option<AgentQuota
                 window_label: period,
                 rate_limited: pct >= 99.5,
                 updated_at: Some(now),
+                ..Default::default()
             });
         }
     }
@@ -512,6 +711,55 @@ fn codex_resets_re() -> &'static Regex {
     })
 }
 
+fn find_json_key<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+    match v {
+        Value::Object(m) => m
+            .get(key)
+            .or_else(|| m.values().find_map(|c| find_json_key(c, key))),
+        _ => None,
+    }
+}
+
+/// Reads the real `primary` / `secondary` rate windows of a Codex session `rate_limits` line
+/// into the 5h / weekly slots (by `window_minutes`; without it primary is 5h, secondary weekly).
+fn codex_windows_from_line(line: &str) -> (Option<QuotaWindow>, Option<QuotaWindow>) {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return (None, None);
+    };
+    let Some(limits) = find_json_key(&v, "rate_limits") else {
+        return (None, None);
+    };
+    let mut five_hour = None;
+    let mut weekly = None;
+    for (key, default_slot) in [
+        ("primary", WindowSlot::FiveHour),
+        ("secondary", WindowSlot::Weekly),
+    ] {
+        let Some(w) = limits.get(key).filter(|w| w.is_object()) else {
+            continue;
+        };
+        let Some(used) = w.get("used_percent").and_then(|u| u.as_f64()) else {
+            continue;
+        };
+        let epoch = w.get("resets_at").and_then(|r| r.as_u64());
+        let win = QuotaWindow {
+            used_percent: (used as f32).clamp(0.0, 100.0),
+            resets_in: epoch.and_then(format_unix_reset_delta),
+            resets_at: epoch,
+        };
+        let slot = match w.get("window_minutes").and_then(|m| m.as_u64()) {
+            Some(m) => slot_for_minutes(m),
+            None => Some(default_slot),
+        };
+        match slot {
+            Some(WindowSlot::FiveHour) if five_hour.is_none() => five_hour = Some(win),
+            Some(WindowSlot::Weekly) if weekly.is_none() => weekly = Some(win),
+            _ => {}
+        }
+    }
+    (five_hour, weekly)
+}
+
 fn read_latest_codex_quota(now: Instant) -> Option<AgentQuota> {
     let home = std::env::var("HOME").ok()?;
     let sessions_root = PathBuf::from(home).join(".codex").join("sessions");
@@ -547,12 +795,16 @@ fn read_codex_quota_from_file(latest_file: &Path, now: Instant) -> Option<AgentQ
                     .captures(line)
                     .and_then(|c| c[1].parse::<u64>().ok())
                     .and_then(format_unix_reset_delta);
+                let (five_hour, weekly) = codex_windows_from_line(line);
                 return Some(AgentQuota {
                     used_percent: Some(used.clamp(0.0, 100.0)),
                     resets_in,
                     window_label: Some("codex".to_string()),
                     rate_limited: used >= 99.5,
                     updated_at: Some(now),
+                    five_hour,
+                    weekly,
+                    ..Default::default()
                 });
             }
         }
@@ -685,5 +937,77 @@ mod tests {
         let q = q.expect("quota must survive a mid-char seek");
         assert!((q.used_percent.unwrap() - 42.5).abs() < 0.01);
         assert!(!q.rate_limited);
+    }
+
+    #[test]
+    fn codexbar_splits_real_windows_into_five_hour_and_weekly() {
+        let sample = r#"[
+            {"provider":"claude","usage":{"loginMethod":"Pro",
+              "primary":{"windowMinutes":300,"usedPercent":13,"resetsAt":"2099-01-01T00:00:00Z"},
+              "secondary":{"windowMinutes":10080,"usedPercent":15,"resetDescription":"Dec 13"}}},
+            {"provider":"codex","credits":{"remaining":4.5,"creditsAvailable":true},
+              "usage":{"primary":null,"secondary":{"usedPercent":100,"windowMinutes":10080}}},
+            {"provider":"antigravity","usage":{
+              "primary":{"usedPercent":100,"windowMinutes":10080},
+              "extraRateWindows":[
+                {"title":"Gemini 5-hour","usageKnown":false,"window":{"usedPercent":0,"windowMinutes":300}},
+                {"title":"Claude/GPT 5-hour","window":{"usedPercent":25,"windowMinutes":300}}]}}
+        ]"#;
+        let parsed = parse_codexbar_json(sample, Instant::now());
+        let get = |a| parsed.iter().find(|(k, _)| *k == a).unwrap().1.clone();
+        let claude = get(AgentKind::Claude);
+        assert_eq!(claude.five_hour.as_ref().unwrap().used_percent, 13.0);
+        assert_eq!(claude.weekly.as_ref().unwrap().used_percent, 15.0);
+        assert!(claude.five_hour.as_ref().unwrap().resets_at.is_some());
+        assert_eq!(claude.plan.as_deref(), Some("Pro"));
+        // Existing headline value is unchanged (primary wins).
+        assert_eq!(claude.used_percent, Some(13.0));
+        let codex = get(AgentKind::Codex);
+        assert!(codex.five_hour.is_none());
+        assert_eq!(codex.weekly.as_ref().unwrap().used_percent, 100.0);
+        assert_eq!(codex.credits, Some(4.5));
+        let agy = get(AgentKind::Agy);
+        // Unknown-usage extra window is ignored; the known one fills the empty 5h slot.
+        assert_eq!(agy.five_hour.as_ref().unwrap().used_percent, 25.0);
+        assert_eq!(agy.weekly.as_ref().unwrap().used_percent, 100.0);
+        assert_eq!(agy.extra.len(), 1);
+    }
+
+    #[test]
+    fn window_slots_follow_real_window_length() {
+        assert_eq!(slot_for_minutes(300), Some(WindowSlot::FiveHour));
+        assert_eq!(slot_for_minutes(10_080), Some(WindowSlot::Weekly));
+        assert_eq!(slot_for_minutes(1_440), None);
+        assert_eq!(slot_for_label("week"), Some(WindowSlot::Weekly));
+        assert_eq!(slot_for_label("session"), Some(WindowSlot::FiveHour));
+        assert_eq!(slot_for_label("codex"), None);
+    }
+
+    #[test]
+    fn codex_session_line_yields_both_windows() {
+        let line = r#"{"payload":{"rate_limits":{"primary":{"used_percent":10.0,"window_minutes":300,"resets_at":4102444800},"secondary":{"used_percent":40.0,"window_minutes":10080,"resets_at":4102444800}}}}"#;
+        let (h, w) = codex_windows_from_line(line);
+        assert_eq!(h.unwrap().used_percent, 10.0);
+        let w = w.unwrap();
+        assert_eq!(w.used_percent, 40.0);
+        assert_eq!(w.resets_at, Some(4_102_444_800));
+    }
+
+    #[test]
+    fn terminal_footer_week_fills_only_weekly_slot() {
+        let mut t = QuotaTracker {
+            quotas: Arc::new(Mutex::new(HashMap::new())),
+            last_disk_poll: None,
+        };
+        t.observe_pane(
+            AgentKind::Claude,
+            AgentStatus::Idle,
+            "week ━━━━━━━ 15% ↺ 5d 11h",
+            Instant::now(),
+        );
+        let q = t.get(AgentKind::Claude);
+        assert_eq!(q.weekly.unwrap().used_percent, 15.0);
+        assert!(q.five_hour.is_none());
+        assert_eq!(q.used_percent, Some(15.0));
     }
 }
