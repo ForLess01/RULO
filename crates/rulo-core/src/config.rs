@@ -270,23 +270,43 @@ impl AppConfig {
         Some(Self::config_dir()?.join("config"))
     }
 
-    fn legacy_json_path() -> Option<PathBuf> {
-        Some(Self::config_dir()?.join("config.json"))
-    }
-
     pub fn load() -> Self {
         let Some(path) = Self::config_path() else {
             return Self::default();
         };
+        Self::load_from(&path)
+    }
 
-        if let Ok(raw) = std::fs::read_to_string(&path) {
-            let mut cfg = Self::parse_ghostty_config(&raw);
-            cfg.clamp();
-            return cfg;
+    /// Loads the config at `path`. Only a missing file is treated as a first run
+    /// (migrate legacy JSON + write defaults); any other read error keeps the
+    /// user's file untouched and falls back to in-memory defaults.
+    pub fn load_from(path: &std::path::Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(raw) => {
+                let mut cfg = Self::parse_ghostty_config(&raw);
+                cfg.clamp();
+                return cfg;
+            }
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+                tracing::warn!(
+                    "failed to read config {:?}: {}; using defaults without overwriting it",
+                    path,
+                    err
+                );
+                let mut cfg = Self::default();
+                if cfg.keybinds.is_empty() {
+                    cfg.keybinds = default_keybinds();
+                }
+                cfg.clamp();
+                return cfg;
+            }
+            Err(_) => {}
         }
 
-        // First run or migration from legacy config.json -> create ~/.config/rulo/config
-        let mut cfg = Self::legacy_json_path()
+        // First run or migration from legacy config.json -> create the config file
+        let mut cfg = path
+            .parent()
+            .map(|dir| dir.join("config.json"))
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
             .unwrap_or_default();
@@ -294,7 +314,7 @@ impl AppConfig {
             cfg.keybinds = default_keybinds();
         }
         cfg.clamp();
-        cfg.save();
+        cfg.save_to(path);
         cfg
     }
 
@@ -302,11 +322,15 @@ impl AppConfig {
         let Some(path) = Self::config_path() else {
             return;
         };
+        self.save_to(&path);
+    }
+
+    fn save_to(&self, path: &std::path::Path) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
         let text = self.to_ghostty_config();
-        if let Err(err) = std::fs::write(&path, text) {
+        if let Err(err) = std::fs::write(path, text) {
             tracing::warn!("failed to save config to {:?}: {}", path, err);
         }
     }
@@ -701,5 +725,45 @@ keybind = super+alt+digit_2=select_agent:2
         assert_eq!(reparsed.sound_repeat, 3);
         assert_eq!(reparsed.sound_for_agent("agy"), "Glass");
         assert_eq!(reparsed.keybinds, cfg.keybinds);
+    }
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rulo-config-test-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn unreadable_config_is_not_overwritten_with_defaults() {
+        let dir = scratch_dir("unreadable");
+        let path = dir.join("config");
+        // Invalid UTF-8 makes read_to_string fail with InvalidData, not NotFound.
+        let original: &[u8] = b"font-size = 15\n\xff\xfe broken\n";
+        std::fs::write(&path, original).unwrap();
+
+        let cfg = AppConfig::load_from(&path);
+
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(cfg.font_size, AppConfig::default().font_size);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_config_is_created_on_first_run() {
+        let dir = scratch_dir("missing");
+        let path = dir.join("config");
+
+        let cfg = AppConfig::load_from(&path);
+
+        assert!(path.exists());
+        assert!(!cfg.keybinds.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
