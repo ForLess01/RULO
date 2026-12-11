@@ -268,6 +268,26 @@ fn cursor_draw(
 }
 
 /// First column of a selection row; a start on a wide-glyph spacer moves left onto the glyph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PillText {
+    LabelAndCount,
+    CountOnly,
+}
+
+const PILL_ICON_SIZE: f32 = 12.5;
+const PILL_ICON_GAP: f32 = 5.0;
+const PILL_PAD: f32 = 8.0;
+
+/// What a status filter pill shows. The animated icon (hourglass, walker) always stays;
+/// the word ("Waiting") is dropped first when the pill is too narrow, keeping the count.
+fn filter_pill_content(pill_w: f32, label_and_count_w: f32, _count_w: f32) -> (bool, PillText) {
+    if PILL_ICON_SIZE + PILL_ICON_GAP + label_and_count_w + PILL_PAD <= pill_w {
+        (true, PillText::LabelAndCount)
+    } else {
+        (true, PillText::CountOnly)
+    }
+}
+
 /// Lays out IME preedit text from the cursor: each char with its cell offset, plus the
 /// total width in cells (wide CJK chars take two cells).
 fn preedit_layout(text: &str) -> (Vec<(char, usize)>, usize) {
@@ -1786,13 +1806,22 @@ pub fn build_ui_frame(
                 );
             }
 
-            // Text label as in the reference ("All 12", "Waiting 2", "Working 1"). The icon is
-            // dropped first when the segment is too narrow, then the label is truncated.
-            let label = format!("{} {count}", filter_label(filter_kind));
+            // Animated icon + text label as in the reference ("All 12", "Waiting 2"). When the
+            // segment is too narrow the word is dropped (it stays in the tooltip), never the icon.
+            let full_label = format!("{} {count}", filter_label(filter_kind));
+            let count_label = count.to_string();
+            let icon_sz = PILL_ICON_SIZE;
+            let gap = PILL_ICON_GAP;
+            let (show_icon, text_kind) = filter_pill_content(
+                rect.w,
+                atlas.measure_text(FontFace::UiSmall, &full_label),
+                atlas.measure_text(FontFace::UiSmall, &count_label),
+            );
+            let label = match text_kind {
+                PillText::LabelAndCount => full_label,
+                PillText::CountOnly => count_label,
+            };
             let label_w = atlas.measure_text(FontFace::UiSmall, &label);
-            let icon_sz = 12.5;
-            let gap = 5.0;
-            let show_icon = label_w + icon_sz + gap + 8.0 <= rect.w;
             let content_w = if show_icon { icon_sz + gap + label_w } else { label_w };
             let start_x = rect.x + ((rect.w - content_w) * 0.5).max(4.0);
             let icon_alpha = if active || count > 0 || hover { 0.96 } else { 0.52 };
@@ -5406,6 +5435,16 @@ mod hit_tests {
         assert_eq!(selection_start_col(5, 0), 5);
         assert_eq!(selection_start_col(5, FLAG_WIDE_SPACER), 4);
         assert_eq!(selection_start_col(0, FLAG_WIDE_SPACER), 0);
+    }
+
+    #[test]
+    fn filter_pill_keeps_the_animated_icon_and_drops_the_word_first() {
+        // Wide enough: icon + "Waiting 2".
+        assert_eq!(filter_pill_content(100.0, 52.0, 8.0), (true, PillText::LabelAndCount));
+        // Narrow (default 260 px sidebar): the icon stays, only the word goes.
+        assert_eq!(filter_pill_content(75.0, 52.0, 8.0), (true, PillText::CountOnly));
+        // Extremely narrow: the icon still wins over text.
+        assert_eq!(filter_pill_content(20.0, 52.0, 8.0), (true, PillText::CountOnly));
     }
 
     #[test]
