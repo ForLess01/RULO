@@ -11,7 +11,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
 use alacritty_terminal::vte::ansi;
 use parking_lot::Mutex;
-use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -183,6 +183,7 @@ pub struct TerminalPane {
     exited: Arc<AtomicBool>,
     dirty_gen: Arc<AtomicU64>,
     size: Arc<Mutex<(usize, usize)>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
 }
 
 impl TerminalPane {
@@ -256,6 +257,7 @@ impl TerminalPane {
             .spawn_command(cmd)
             .map_err(|e| format!("failed to spawn shell/agent: {e}"))?;
         let child_pid = child.process_id();
+        let killer = Mutex::new(child.clone_killer());
         drop(pair.slave);
 
         let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(
@@ -381,6 +383,7 @@ impl TerminalPane {
             exited,
             dirty_gen,
             size,
+            killer,
         })
     }
 
@@ -1256,9 +1259,59 @@ fn foreground_pgid(master: &(dyn MasterPty + Send)) -> Option<i32> {
     }
 }
 
+impl Drop for TerminalPane {
+    /// Closing a pane must end its processes: the PTY reader thread keeps the
+    /// master side open, so without an explicit hangup the shell (and any
+    /// foreground agent) would outlive the pane until the daemon exits.
+    fn drop(&mut self) {
+        if self.exited.load(Ordering::Relaxed) {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            if let (Some(fg), Some(shell)) = (foreground_pgid(&**self.master.lock()), self.child_pid)
+                && fg > 0
+                && fg as u32 != shell
+            {
+                // SAFETY: plain signal delivery to the pane's foreground process group.
+                unsafe {
+                    libc::kill(-fg, libc::SIGHUP);
+                }
+            }
+        }
+        let _ = self.killer.lock().kill();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_pane_terminates_its_shell() {
+        let pane = TerminalPane::spawn(
+            std::env::temp_dir(),
+            None,
+            80,
+            24,
+            Arc::new(|| {}),
+        )
+        .expect("spawn pane");
+        let pid = pane.child_pid.expect("shell pid") as libc::pid_t;
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "shell should be running");
+
+        drop(pane);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "shell {pid} still alive 5s after its pane was dropped"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 
     #[test]
     fn encodes_sgr_mouse_scroll_up_and_down_for_tuis() {
