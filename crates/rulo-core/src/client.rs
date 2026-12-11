@@ -1,6 +1,6 @@
 use crate::ipc::{
-    default_socket_path, default_state_dir, read_frame, write_frame, ClientRequest, DaemonMessage,
-    IPC_PROTOCOL_VERSION,
+    ClientRequest, DaemonMessage, IPC_PROTOCOL_VERSION, default_socket_path, default_state_dir,
+    read_frame, write_frame,
 };
 use crate::transport::IpcStream;
 use parking_lot::Mutex;
@@ -12,11 +12,46 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 pub struct DaemonClient {
     writer: Arc<Mutex<IpcStream>>,
+    /// Set when the connection is ended on purpose (client dropped, daemon announced
+    /// `ShutdownEmpty`), so the rx thread stops instead of reconnecting.
+    closed: Arc<AtomicBool>,
+}
+
+/// How long the rx thread keeps retrying to re-attach to a running daemon after the
+/// connection drops (the daemon disconnects clients whose socket writes time out).
+const REATTACH_WINDOW: Duration = Duration::from_secs(10);
+
+fn attach(stream: &mut IpcStream, initial_cwd: &Path) -> std::io::Result<()> {
+    write_frame(
+        stream,
+        &ClientRequest::Attach {
+            initial_cwd: initial_cwd.to_path_buf(),
+            protocol_version: IPC_PROTOCOL_VERSION,
+        },
+    )
+}
+
+/// Re-attaches to an already running daemon. Never spawns one: if the daemon is gone
+/// on purpose, reviving an empty daemon from a background thread would be wrong.
+fn reattach(socket_path: &Path, initial_cwd: &Path, closed: &AtomicBool) -> Option<IpcStream> {
+    let deadline = Instant::now() + REATTACH_WINDOW;
+    let mut backoff = Duration::from_millis(50);
+    while !closed.load(Ordering::Acquire) && Instant::now() < deadline {
+        if let Ok(mut stream) = IpcStream::connect(socket_path)
+            && attach(&mut stream, initial_cwd).is_ok()
+        {
+            return Some(stream);
+        }
+        thread::sleep(backoff);
+        backoff = (backoff * 2).min(Duration::from_secs(1));
+    }
+    None
 }
 
 impl DaemonClient {
@@ -75,29 +110,63 @@ impl DaemonClient {
             .map_err(|e| format!("failed to clone daemon stream: {e}"))?;
         let writer = Arc::new(Mutex::new(stream));
 
+        attach(&mut writer.lock(), &initial_cwd)
+            .map_err(|e| format!("failed to attach to daemon: {e}"))?;
+
+        let closed = Arc::new(AtomicBool::new(false));
         {
-            let mut w = writer.lock();
-            write_frame(
-                &mut *w,
-                &ClientRequest::Attach {
-                    initial_cwd,
-                    protocol_version: IPC_PROTOCOL_VERSION,
-                },
-            )
-                .map_err(|e| format!("failed to attach to daemon: {e}"))?;
+            let writer = Arc::clone(&writer);
+            let closed = Arc::clone(&closed);
+            let socket_path = socket_path.to_path_buf();
+            thread::Builder::new()
+                .name("rulo-daemon-client-rx".to_string())
+                .spawn(move || {
+                    let mut last_reattach: Option<Instant> = None;
+                    loop {
+                        match read_frame::<_, DaemonMessage>(&mut reader) {
+                            Ok(msg) => {
+                                if matches!(msg, DaemonMessage::ShutdownEmpty) {
+                                    closed.store(true, Ordering::Release);
+                                }
+                                (on_message)(msg)
+                            }
+                            Err(_) => {
+                                if closed.load(Ordering::Acquire) {
+                                    break;
+                                }
+                                // A daemon that accepts and immediately drops us must not
+                                // turn this into a busy reconnect loop.
+                                if let Some(prev) = last_reattach {
+                                    let min_gap = Duration::from_secs(1);
+                                    if prev.elapsed() < min_gap {
+                                        thread::sleep(min_gap - prev.elapsed());
+                                    }
+                                }
+                                tracing::warn!("lost connection to RULO daemon; re-attaching");
+                                let Some(stream) = reattach(&socket_path, &initial_cwd, &closed)
+                                else {
+                                    tracing::error!("could not re-attach to RULO daemon");
+                                    break;
+                                };
+                                last_reattach = Some(Instant::now());
+                                let Ok(new_reader) = stream.try_clone() else {
+                                    break;
+                                };
+                                reader = new_reader;
+                                *writer.lock() = stream;
+                                // The client may have been dropped while we were re-attaching.
+                                if closed.load(Ordering::Acquire) {
+                                    let _ = writer.lock().shutdown();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                })
+                .map_err(|e| format!("failed to spawn client rx thread: {e}"))?;
         }
 
-        thread::Builder::new()
-            .name("rulo-daemon-client-rx".to_string())
-            .spawn(move || loop {
-                match read_frame::<_, DaemonMessage>(&mut reader) {
-                    Ok(msg) => (on_message)(msg),
-                    Err(_) => break,
-                }
-            })
-            .map_err(|e| format!("failed to spawn client rx thread: {e}"))?;
-
-        Ok(Self { writer })
+        Ok(Self { writer, closed })
     }
 
     pub fn send(&self, req: ClientRequest) {
@@ -105,6 +174,13 @@ impl DaemonClient {
         if let Err(err) = write_frame(&mut *w, &req) {
             tracing::warn!("failed to send request to daemon: {}", err);
         }
+    }
+}
+
+impl Drop for DaemonClient {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        let _ = self.writer.lock().shutdown();
     }
 }
 
@@ -124,16 +200,8 @@ fn spawn_detached_daemon() -> Result<(), String> {
     let mut cmd = Command::new(exe);
     cmd.arg("--daemon")
         .stdin(Stdio::null())
-        .stdout(
-            stdout_file
-                .map(Stdio::from)
-                .unwrap_or_else(Stdio::null),
-        )
-        .stderr(
-            stderr_file
-                .map(Stdio::from)
-                .unwrap_or_else(Stdio::null),
-        );
+        .stdout(stdout_file.map(Stdio::from).unwrap_or_else(Stdio::null))
+        .stderr(stderr_file.map(Stdio::from).unwrap_or_else(Stdio::null));
 
     // Detach daemon from GUI process group so closing or quitting the GUI NEVER kills live PTYs.
     #[cfg(unix)]
@@ -161,6 +229,56 @@ mod tests {
     use crate::daemon::run_daemon_at;
     use std::sync::mpsc;
 
+    #[cfg(unix)]
+    #[test]
+    fn client_reattaches_after_daemon_drops_the_connection() {
+        use std::os::unix::net::UnixListener;
+
+        let sock =
+            std::env::temp_dir().join(format!("rulo-reconnect-test-{}.sock", std::process::id()));
+        let _ = fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let client = DaemonClient::connect_at(
+            &sock,
+            std::env::temp_dir(),
+            Arc::new(move |msg| {
+                let _ = tx.send(msg);
+            }),
+        )
+        .expect("connects");
+
+        let (mut first, _) = listener.accept().unwrap();
+        let attach: ClientRequest = read_frame(&mut first).unwrap();
+        assert!(matches!(attach, ClientRequest::Attach { .. }));
+        // Daemon gives up on this client (e.g. write timeout) and closes the socket.
+        first.shutdown(std::net::Shutdown::Both).unwrap();
+
+        let (accepted_tx, accepted_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = accepted_tx.send(listener.accept().map(|(s, _)| s));
+        });
+        let mut second = accepted_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("client should reconnect")
+            .unwrap();
+        let attach: ClientRequest = read_frame(&mut second).unwrap();
+        assert!(matches!(attach, ClientRequest::Attach { .. }));
+
+        write_frame(&mut second, &DaemonMessage::Dismiss("pane-1".to_string())).unwrap();
+        match rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("message after reconnect")
+        {
+            DaemonMessage::Dismiss(id) => assert_eq!(id, "pane-1"),
+            _ => panic!("unexpected message"),
+        }
+
+        drop(client);
+        let _ = fs::remove_file(&sock);
+    }
+
     #[test]
     fn daemon_persists_live_sessions_across_client_disconnect_and_reconnect() {
         let tmp = std::env::temp_dir();
@@ -178,16 +296,20 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
 
-        // 1. First client attaches and spawns a second tab
+        // 1. First client attaches and spawns a second tab. The socket file appears at
+        // bind(), slightly before listen(), so retry until the daemon accepts.
         let (tx1, rx1) = mpsc::channel();
-        let client1 = DaemonClient::connect_at(
-            &sock,
-            tmp.clone(),
-            Arc::new(move |msg| {
-                let _ = tx1.send(msg);
-            }),
-        )
-        .expect("client1 connects");
+        let on_msg1: Arc<dyn Fn(DaemonMessage) + Send + Sync> = Arc::new(move |msg| {
+            let _ = tx1.send(msg);
+        });
+        let connect_deadline = Instant::now() + Duration::from_secs(3);
+        let client1 = loop {
+            match DaemonClient::connect_at(&sock, tmp.clone(), Arc::clone(&on_msg1)) {
+                Ok(c) => break c,
+                Err(e) if Instant::now() >= connect_deadline => panic!("client1 connects: {e}"),
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        };
 
         // Receive initial state (1 tab)
         let first_state = loop {

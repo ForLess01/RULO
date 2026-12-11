@@ -250,15 +250,8 @@ impl DaemonState {
     fn broadcast(&mut self, msg: &DaemonMessage) {
         let mut dead_ids = Vec::new();
         for client in &self.clients {
-            if let Some(mut stream) = client.stream.try_lock() {
-                if write_frame(&mut *stream, msg).is_err() {
-                    dead_ids.push(client.id);
-                }
-            } else {
-                let mut stream = client.stream.lock();
-                if write_frame(&mut *stream, msg).is_err() {
-                    dead_ids.push(client.id);
-                }
+            if write_or_disconnect(client, msg).is_err() {
+                dead_ids.push(client.id);
             }
         }
         if !dead_ids.is_empty() {
@@ -342,6 +335,18 @@ impl DaemonState {
     }
 }
 
+/// Writes one frame to a client. On failure (write timeout, broken pipe) the socket is
+/// shut down: the client is about to be dropped from `clients`, and without the shutdown
+/// the GUI would keep blocking in `read` on a half-written frame and never reconnect.
+fn write_or_disconnect(client: &ClientWriter, msg: &DaemonMessage) -> std::io::Result<()> {
+    let mut stream = client.stream.lock();
+    let res = write_frame(&mut *stream, msg);
+    if res.is_err() {
+        let _ = stream.shutdown();
+    }
+    res
+}
+
 /// Writes prepared `DaemonMessage::State` frames to client sockets completely outside the
 /// `DaemonState` mutex so slow or stalled clients never block PTY input or other daemon threads.
 fn deliver_state_broadcast(
@@ -353,10 +358,7 @@ fn deliver_state_broadcast(
     }
     let mut dead_ids = Vec::new();
     for (client, msg, next_gens) in deliveries {
-        let write_res = {
-            let mut stream = client.stream.lock();
-            write_frame(&mut *stream, &msg)
-        };
+        let write_res = write_or_disconnect(&client, &msg);
         if write_res.is_err() {
             dead_ids.push(client.id);
         } else {
@@ -949,4 +951,38 @@ fn handle_client_connection(
     }
 
     state.lock().remove_client(client_id);
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn stalled_client_is_disconnected_so_it_sees_eof() {
+        let (daemon_side, mut gui_side) = UnixStream::pair().unwrap();
+        daemon_side
+            .set_write_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let client = ClientWriter {
+            id: 1,
+            stream: Mutex::new(IpcStream::from(daemon_side)),
+            last_sent_gens: Mutex::new(HashMap::new()),
+        };
+        // The GUI never reads, so a large frame fills the socket buffer and times out.
+        let big = DaemonMessage::Selection {
+            text: "x".repeat(8 * 1024 * 1024),
+        };
+
+        assert!(write_or_disconnect(&client, &big).is_err());
+
+        gui_side
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut drained = Vec::new();
+        gui_side
+            .read_to_end(&mut drained)
+            .expect("GUI side must reach EOF instead of blocking forever");
+    }
 }

@@ -33,6 +33,18 @@ mod imp {
         pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
             self.0.set_nonblocking(nonblocking)
         }
+
+        /// Closes both directions for every clone of this socket, so a peer blocked
+        /// in `read` sees EOF immediately.
+        pub fn shutdown(&self) -> io::Result<()> {
+            self.0.shutdown(std::net::Shutdown::Both)
+        }
+    }
+
+    impl From<UnixStream> for IpcStream {
+        fn from(stream: UnixStream) -> Self {
+            Self(stream)
+        }
     }
 
     impl Read for IpcStream {
@@ -127,6 +139,12 @@ mod imp {
 
         pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
             self.0.set_nonblocking(nonblocking)
+        }
+
+        /// Closes both directions for every clone of this socket, so a peer blocked
+        /// in `read` sees EOF immediately.
+        pub fn shutdown(&self) -> io::Result<()> {
+            self.0.shutdown(std::net::Shutdown::Both)
         }
     }
 
