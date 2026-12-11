@@ -89,6 +89,28 @@ pub struct RenderCell {
     pub flags: CellFlags,
 }
 
+/// Shape of the terminal cursor as requested by the application (DECSCUSR).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CursorShapeKind {
+    #[default]
+    Block,
+    Underline,
+    Beam,
+    HollowBlock,
+}
+
+impl CursorShapeKind {
+    /// `Hidden` maps to the default block: visibility travels separately in `cursor_visible`.
+    pub fn from_alacritty(shape: ansi::CursorShape) -> Self {
+        match shape {
+            ansi::CursorShape::Underline => Self::Underline,
+            ansi::CursorShape::Beam => Self::Beam,
+            ansi::CursorShape::HollowBlock => Self::HollowBlock,
+            ansi::CursorShape::Block | ansi::CursorShape::Hidden => Self::Block,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TerminalRenderSnapshot {
     pub cols: usize,
@@ -97,6 +119,7 @@ pub struct TerminalRenderSnapshot {
     pub cursor_col: usize,
     pub cursor_row: usize,
     pub cursor_visible: bool,
+    pub cursor_shape: CursorShapeKind,
     pub display_offset: usize,
     pub title: String,
     pub term_mode: u32,
@@ -742,6 +765,7 @@ impl TerminalPane {
                 content.cursor.shape,
                 alacritty_terminal::vte::ansi::CursorShape::Hidden
             );
+        let cursor_shape = CursorShapeKind::from_alacritty(content.cursor.shape);
 
         let mut cells = vec![
             RenderCell {
@@ -798,6 +822,7 @@ impl TerminalPane {
             cursor_col,
             cursor_row,
             cursor_visible,
+            cursor_shape,
             display_offset,
             title: self.title.lock().clone(),
             term_mode,
@@ -819,6 +844,7 @@ impl TerminalPane {
                 content.cursor.shape,
                 alacritty_terminal::vte::ansi::CursorShape::Hidden
             );
+        let cursor_shape = CursorShapeKind::from_alacritty(content.cursor.shape);
 
         let mut cells = Vec::with_capacity(cols * rows);
         let offset_i32 = display_offset as i32;
@@ -878,6 +904,7 @@ impl TerminalPane {
             cursor_col,
             cursor_row,
             cursor_visible,
+            cursor_shape,
             display_offset,
             title: self.title.lock().clone(),
             term_mode,
@@ -1346,6 +1373,18 @@ mod tests {
         pane.resize(usize::MAX, usize::MAX);
         let snap = pane.snapshot_compact(&Theme::default());
         assert_eq!((snap.cols, snap.rows), (MAX_COLS, MAX_ROWS));
+    }
+
+    #[test]
+    fn cursor_shape_maps_every_alacritty_shape() {
+        use ansi::CursorShape as A;
+        assert_eq!(CursorShapeKind::from_alacritty(A::Block), CursorShapeKind::Block);
+        assert_eq!(CursorShapeKind::from_alacritty(A::Underline), CursorShapeKind::Underline);
+        assert_eq!(CursorShapeKind::from_alacritty(A::Beam), CursorShapeKind::Beam);
+        assert_eq!(CursorShapeKind::from_alacritty(A::HollowBlock), CursorShapeKind::HollowBlock);
+        // Hidden is carried by `cursor_visible`; the shape falls back to the default block.
+        assert_eq!(CursorShapeKind::from_alacritty(A::Hidden), CursorShapeKind::Block);
+        assert_eq!(CursorShapeKind::default(), CursorShapeKind::Block);
     }
 
     #[test]

@@ -160,6 +160,9 @@ pub struct CompactPaneSnapshot {
     pub cursor_col: usize,
     pub cursor_row: usize,
     pub cursor_visible: bool,
+    /// Absent in frames from older daemons; decodes as a block cursor.
+    #[serde(default)]
+    pub cursor_shape: crate::terminal::CursorShapeKind,
     pub display_offset: usize,
     pub title: String,
     #[serde(default)]
@@ -175,6 +178,7 @@ impl CompactPaneSnapshot {
             cursor_col: s.cursor_col,
             cursor_row: s.cursor_row,
             cursor_visible: s.cursor_visible,
+            cursor_shape: s.cursor_shape,
             display_offset: s.display_offset,
             title: s.title.clone(),
             term_mode: s.term_mode,
@@ -197,6 +201,7 @@ impl CompactPaneSnapshot {
             cursor_col: self.cursor_col,
             cursor_row: self.cursor_row,
             cursor_visible: self.cursor_visible,
+            cursor_shape: self.cursor_shape,
             display_offset: self.display_offset,
             title: self.title.clone(),
             term_mode: self.term_mode,
@@ -1050,6 +1055,25 @@ mod tests {
         assert!(res.is_err(), "a 4-billion-cell run must be rejected");
         let split_bomb = encode_rle(&[(u32::MAX, 'x'), (u32::MAX, 'y')]);
         assert!(serde_json::from_slice::<CompactPaneSnapshot>(&split_bomb).is_err());
+    }
+
+    #[test]
+    fn snapshot_without_cursor_shape_decodes_as_block() {
+        // `encode_rle` mimics an older daemon: its frame has no `cursor_shape` field.
+        let old = encode_rle(&[(4, 'a')]);
+        let snap: CompactPaneSnapshot = serde_json::from_slice(&old).unwrap();
+        assert_eq!(snap.cursor_shape, crate::terminal::CursorShapeKind::Block);
+    }
+
+    #[test]
+    fn cursor_shape_round_trips_through_the_compact_snapshot() {
+        let mut snap: CompactPaneSnapshot =
+            serde_json::from_slice(&encode_rle(&[(4, 'a')])).unwrap();
+        snap.cursor_shape = crate::terminal::CursorShapeKind::Beam;
+        let again: CompactPaneSnapshot =
+            serde_json::from_slice(&serde_json::to_vec(&snap).unwrap()).unwrap();
+        assert_eq!(again.cursor_shape, crate::terminal::CursorShapeKind::Beam);
+        assert_eq!(again.to_snapshot().cursor_shape, crate::terminal::CursorShapeKind::Beam);
     }
 
     #[test]

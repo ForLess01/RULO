@@ -223,6 +223,50 @@ fn cursor_cell_span(flags: u8) -> usize {
     }
 }
 
+/// Terminal font face for a cell's style flags (bold-italic has its own face).
+fn terminal_face(flags: u8) -> FontFace {
+    crate::glyphs::term_face(flags & FLAG_BOLD != 0, flags & FLAG_ITALIC != 0)
+}
+
+/// Rect and style of the terminal cursor for a shape.
+struct CursorDraw {
+    rect: Rect,
+    /// Filled shape vs outline-only.
+    filled: bool,
+    radius: f32,
+}
+
+/// Cursor geometry per shape. `w` is the cursor cell span width (double on wide glyphs).
+/// An unfocused terminal always shows the hollow block outline.
+fn cursor_draw(
+    shape: rulo_core::terminal::CursorShapeKind,
+    focused: bool,
+    x: f32,
+    y: f32,
+    w: f32,
+    cell_h: f32,
+) -> CursorDraw {
+    use rulo_core::terminal::CursorShapeKind as K;
+    let block = Rect::new(x, y + 1.0, w.max(2.0), cell_h - 2.0);
+    if !focused {
+        return CursorDraw { rect: block, filled: false, radius: 1.5 };
+    }
+    match shape {
+        K::Block => CursorDraw { rect: block, filled: true, radius: 1.5 },
+        K::HollowBlock => CursorDraw { rect: block, filled: false, radius: 1.5 },
+        K::Underline => CursorDraw {
+            rect: Rect::new(x, y + cell_h - 3.0, w.max(2.0), 2.0),
+            filled: true,
+            radius: 0.0,
+        },
+        K::Beam => CursorDraw {
+            rect: Rect::new(x, y + 1.0, 2.0, cell_h - 2.0),
+            filled: true,
+            radius: 0.0,
+        },
+    }
+}
+
 /// First column of a selection row; a start on a wide-glyph spacer moves left onto the glyph.
 fn selection_start_col(sc: usize, start_flags: u8) -> usize {
     if sc > 0 && start_flags & FLAG_WIDE_SPACER != 0 {
@@ -2900,10 +2944,18 @@ pub fn build_ui_frame(
                         } else {
                             cell_w
                         };
-                        if active_block_cursor {
+                        let cd = cursor_draw(
+                            compact.cursor_shape,
+                            active_block_cursor,
+                            cur_x,
+                            cur_y,
+                            cur_w,
+                            cell_h,
+                        );
+                        if cd.filled {
                             dl.rounded_rect(
-                                Rect::new(cur_x, cur_y + 1.0, cur_w.max(2.0), cell_h - 2.0),
-                                1.5,
+                                cd.rect,
+                                cd.radius,
                                 theme.cursor_bg.with_alpha(0.88),
                                 Rgba::new(0.0, 0.0, 0.0, 0.0),
                                 0.0,
@@ -2911,8 +2963,8 @@ pub fn build_ui_frame(
                             );
                         } else {
                             dl.rounded_rect(
-                                Rect::new(cur_x, cur_y + 1.0, cur_w.max(2.0), cell_h - 2.0),
-                                1.5,
+                                cd.rect,
+                                cd.radius,
                                 Rgba::new(0.0, 0.0, 0.0, 0.0),
                                 theme.cursor_bg.with_alpha(0.55),
                                 1.0,
@@ -2925,7 +2977,10 @@ pub fn build_ui_frame(
                     for r in 0..snap_rows {
                         let cy = origin_y + r as f32 * cell_h;
                         let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
-                        let cursor_on_row = active_block_cursor && r == compact.cursor_row;
+                        // Only a filled block inverts the glyph under it; bar/underline leave it as is.
+                        let cursor_on_row = active_block_cursor
+                            && compact.cursor_shape == rulo_core::terminal::CursorShapeKind::Block
+                            && r == compact.cursor_row;
                         for (c, cell) in row_slice.iter().enumerate() {
                             let ch = cell.0;
                             let flags = cell.3;
@@ -2933,13 +2988,7 @@ pub fn build_ui_frame(
                                 continue;
                             }
                             let cx = origin_x + c as f32 * cell_w;
-                            let face = if (flags & FLAG_BOLD) != 0 {
-                                FontFace::TermBold
-                            } else if (flags & FLAG_ITALIC) != 0 {
-                                FontFace::TermItalic
-                            } else {
-                                FontFace::TermRegular
-                            };
+                            let face = terminal_face(flags);
                             let fg = if cursor_on_row && c == compact.cursor_col {
                                 theme.cursor_fg
                             } else {
@@ -5316,6 +5365,44 @@ mod hit_tests {
         assert_eq!(selection_start_col(5, 0), 5);
         assert_eq!(selection_start_col(5, FLAG_WIDE_SPACER), 4);
         assert_eq!(selection_start_col(0, FLAG_WIDE_SPACER), 0);
+    }
+
+    #[test]
+    fn cursor_geometry_per_shape() {
+        use rulo_core::terminal::CursorShapeKind as K;
+        // Block (focused) keeps the exact pre-existing rect and is filled.
+        let b = cursor_draw(K::Block, true, 10.0, 20.0, 8.0, 18.0);
+        assert_eq!((b.rect.x, b.rect.y, b.rect.w, b.rect.h), (10.0, 21.0, 8.0, 16.0));
+        assert!(b.filled);
+        // Wide cell: the caller passes a double width, the block follows it.
+        assert_eq!(cursor_draw(K::Block, true, 10.0, 20.0, 16.0, 18.0).rect.w, 16.0);
+        // Underline: thin bar on the cell bottom spanning the full width.
+        let u = cursor_draw(K::Underline, true, 10.0, 20.0, 16.0, 18.0);
+        assert_eq!((u.rect.x, u.rect.w, u.rect.h), (10.0, 16.0, 2.0));
+        assert_eq!(u.rect.y, 20.0 + 18.0 - 3.0);
+        assert!(u.filled);
+        // Beam: thin vertical bar on the left edge, same height as the block.
+        let m = cursor_draw(K::Beam, true, 10.0, 20.0, 16.0, 18.0);
+        assert_eq!((m.rect.x, m.rect.y, m.rect.w, m.rect.h), (10.0, 21.0, 2.0, 16.0));
+        assert!(m.filled);
+        // Hollow block = block rect, outline only.
+        let h = cursor_draw(K::HollowBlock, true, 10.0, 20.0, 8.0, 18.0);
+        assert_eq!((h.rect.x, h.rect.y, h.rect.w, h.rect.h), (10.0, 21.0, 8.0, 16.0));
+        assert!(!h.filled);
+        // Unfocused: every shape degrades to the hollow block.
+        for k in [K::Block, K::Underline, K::Beam, K::HollowBlock] {
+            let d = cursor_draw(k, false, 10.0, 20.0, 8.0, 18.0);
+            assert_eq!((d.rect.x, d.rect.y, d.rect.w, d.rect.h), (10.0, 21.0, 8.0, 16.0));
+            assert!(!d.filled);
+        }
+    }
+
+    #[test]
+    fn terminal_face_follows_bold_and_italic_flags() {
+        assert_eq!(terminal_face(0), FontFace::TermRegular);
+        assert_eq!(terminal_face(FLAG_BOLD), FontFace::TermBold);
+        assert_eq!(terminal_face(FLAG_ITALIC), FontFace::TermItalic);
+        assert_eq!(terminal_face(FLAG_BOLD | FLAG_ITALIC), FontFace::TermBoldItalic);
     }
 
     #[test]

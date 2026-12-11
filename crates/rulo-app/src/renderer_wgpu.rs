@@ -4,7 +4,7 @@
 //! Renders the exact same platform-agnostic `DrawList` (all 6 SDF quad modes, R8Unorm glyph atlas,
 //! and premultiplied RGBA8 SVG icon atlas) with pixel-accurate parity against `MetalRenderer`.
 
-use crate::glyphs::{GlyphAtlas, ATLAS_SIZE};
+use crate::glyphs::{GlyphAtlas, ATLAS_SIZE, COLOR_ATLAS_SIZE};
 use crate::icons::{IconAtlas, ICON_ATLAS_SIZE};
 use crate::renderer::{DrawBatchKind, DrawList, GlyphInstance, QuadInstance, ViewportUniform};
 use rulo_core::Rgba;
@@ -309,6 +309,24 @@ fn glyph_fragment(in: GlyphOut) -> @location(0) vec4<f32> {
     return vec4<f32>(in.color.rgb, in.color.a * cov);
 }
 
+// Colour glyphs (emoji): premultiplied RGBA sampled directly; only the foreground alpha applies.
+@fragment
+fn color_glyph_fragment(in: GlyphOut) -> @location(0) vec4<f32> {
+    if (in.clip_rect.z >= 0.0) {
+        if (in.screen_pos.x < in.clip_rect.x ||
+            in.screen_pos.y < in.clip_rect.y ||
+            in.screen_pos.x > in.clip_rect.x + in.clip_rect.z ||
+            in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
+            discard;
+        }
+    }
+    let tex = textureSample(atlas_tex, atlas_sampler, in.uv);
+    if (tex.a <= 0.004) {
+        discard;
+    }
+    return tex * in.color.a;
+}
+
 @fragment
 fn icon_fragment(in: GlyphOut) -> @location(0) vec4<f32> {
     if (in.clip_rect.z >= 0.0) {
@@ -335,6 +353,7 @@ pub struct WgpuRenderer {
     quad_pipeline: wgpu::RenderPipeline,
     glyph_pipeline: wgpu::RenderPipeline,
     icon_pipeline: wgpu::RenderPipeline,
+    color_glyph_pipeline: wgpu::RenderPipeline,
     quad_bind_group_layout: wgpu::BindGroupLayout,
     glyph_bind_group_layout: wgpu::BindGroupLayout,
     viewport_buf: wgpu::Buffer,
@@ -347,8 +366,13 @@ pub struct WgpuRenderer {
     icon_buf: wgpu::Buffer,
     icon_cap: usize,
     icon_bind_group: wgpu::BindGroup,
+    color_buf: wgpu::Buffer,
+    color_cap: usize,
+    color_bind_group: wgpu::BindGroup,
     atlas_texture: wgpu::Texture,
     atlas_tex_bind_group: wgpu::BindGroup,
+    color_atlas_texture: wgpu::Texture,
+    color_tex_bind_group: wgpu::BindGroup,
     icon_tex_bind_group: wgpu::BindGroup,
     pub atlas: GlyphAtlas,
     pub icons: IconAtlas,
@@ -356,10 +380,13 @@ pub struct WgpuRenderer {
     font_size: f32,
     logical_size: (f32, f32),
     scale: f32,
+    /// Used to request a rebuild frame after a glyph-atlas overflow reset.
+    window: Arc<Window>,
 }
 
 impl WgpuRenderer {
     pub fn new(window: Arc<Window>, font_family: &str, font_size: f32) -> Result<Self, String> {
+        let window_handle = Arc::clone(&window);
         let scale = (window.scale_factor() as f32).max(1.0);
         let inner = window.inner_size();
         let phys_w = inner.width.max(1);
@@ -520,6 +547,16 @@ impl WgpuRenderer {
             true,
         );
 
+        let color_glyph_pipeline = build_wgpu_pipeline(
+            &device,
+            &glyph_layout,
+            &glyph_shader,
+            "glyph_vertex",
+            "color_glyph_fragment",
+            format,
+            true,
+        );
+
         let viewport_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("viewport-uniform"),
             size: std::mem::size_of::<ViewportUniform>() as u64,
@@ -540,6 +577,7 @@ impl WgpuRenderer {
         let quad_buf = make_storage("quad-instances", initial_cap);
         let glyph_buf = make_storage("glyph-instances", initial_cap);
         let icon_buf = make_storage("icon-instances", initial_cap);
+        let color_buf = make_storage("color-glyph-instances", initial_cap);
 
         let quad_bind_group =
             make_instance_bg(&device, &quad_bind_group_layout, &viewport_buf, &quad_buf);
@@ -547,6 +585,9 @@ impl WgpuRenderer {
             make_instance_bg(&device, &glyph_bind_group_layout, &viewport_buf, &glyph_buf);
         let icon_bind_group =
             make_instance_bg(&device, &glyph_bind_group_layout, &viewport_buf, &icon_buf);
+
+        let color_bind_group =
+            make_instance_bg(&device, &glyph_bind_group_layout, &viewport_buf, &color_buf);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("atlas-linear-sampler"),
@@ -573,6 +614,26 @@ impl WgpuRenderer {
         let atlas_view = atlas_texture.create_view(&wgpu::TextureViewDescriptor::default());
         let atlas_tex_bind_group =
             make_tex_bg(&device, &tex_bind_group_layout, &atlas_view, &sampler);
+
+        let color_atlas_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("color-glyph-atlas-rgba8"),
+            size: wgpu::Extent3d {
+                width: COLOR_ATLAS_SIZE as u32,
+                height: COLOR_ATLAS_SIZE as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let color_atlas_view =
+            color_atlas_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let color_tex_bind_group =
+            make_tex_bg(&device, &tex_bind_group_layout, &color_atlas_view, &sampler);
 
         let mut icons = IconAtlas::build();
         let icon_texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -624,6 +685,7 @@ impl WgpuRenderer {
             quad_pipeline,
             glyph_pipeline,
             icon_pipeline,
+            color_glyph_pipeline,
             quad_bind_group_layout,
             glyph_bind_group_layout,
             viewport_buf,
@@ -636,8 +698,13 @@ impl WgpuRenderer {
             icon_buf,
             icon_cap: initial_cap,
             icon_bind_group,
+            color_buf,
+            color_cap: initial_cap,
+            color_bind_group,
             atlas_texture,
             atlas_tex_bind_group,
+            color_atlas_texture,
+            color_tex_bind_group,
             icon_tex_bind_group,
             atlas,
             icons,
@@ -645,6 +712,7 @@ impl WgpuRenderer {
             font_size,
             logical_size: (logical_w, logical_h),
             scale,
+            window: window_handle,
         })
     }
 
@@ -678,9 +746,11 @@ impl WgpuRenderer {
     pub fn sample_gpu_metrics(&mut self, _elapsed_secs: f64) -> (f32, u64) {
         // Approximate active VRAM footprint (glyph atlas + icon atlas + instance buffers).
         let vram = (ATLAS_SIZE * ATLAS_SIZE
+            + COLOR_ATLAS_SIZE * COLOR_ATLAS_SIZE * 4
             + ICON_ATLAS_SIZE * ICON_ATLAS_SIZE * 4
             + self.quad_cap
             + self.glyph_cap
+            + self.color_cap
             + self.icon_cap) as u64;
         (0.0, vram)
     }
@@ -735,6 +805,64 @@ impl WgpuRenderer {
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(up.w as u32),
+                    rows_per_image: Some(up.h as u32),
+                },
+                wgpu::Extent3d {
+                    width: up.w as u32,
+                    height: up.h as u32,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+
+        if self.atlas.take_needs_clear_color() {
+            let chunk_rows = 64usize;
+            let zeros = vec![0u8; COLOR_ATLAS_SIZE * 4 * chunk_rows];
+            let mut y = 0usize;
+            while y < COLOR_ATLAS_SIZE {
+                let h = chunk_rows.min(COLOR_ATLAS_SIZE - y);
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.color_atlas_texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: y as u32,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &zeros[..COLOR_ATLAS_SIZE * 4 * h],
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some((COLOR_ATLAS_SIZE * 4) as u32),
+                        rows_per_image: Some(h as u32),
+                    },
+                    wgpu::Extent3d {
+                        width: COLOR_ATLAS_SIZE as u32,
+                        height: h as u32,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                y += h;
+            }
+        }
+        for up in self.atlas.drain_pending_color_uploads() {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.color_atlas_texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: up.x as u32,
+                        y: up.y as u32,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &up.pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some((up.w * 4) as u32),
                     rows_per_image: Some(up.h as u32),
                 },
                 wgpu::Extent3d {
@@ -809,6 +937,26 @@ impl WgpuRenderer {
             self.queue.write_buffer(&self.glyph_buf, 0, glyphs_bytes);
         }
 
+        let color_bytes: &[u8] = bytemuck::cast_slice(&draw_list.color_glyphs);
+        if !color_bytes.is_empty() {
+            if color_bytes.len() > self.color_cap {
+                self.color_cap = color_bytes.len().next_power_of_two().max(64 * 1024);
+                self.color_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("color-glyph-instances"),
+                    size: self.color_cap as u64,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.color_bind_group = make_instance_bg(
+                    &self.device,
+                    &self.glyph_bind_group_layout,
+                    &self.viewport_buf,
+                    &self.color_buf,
+                );
+            }
+            self.queue.write_buffer(&self.color_buf, 0, color_bytes);
+        }
+
         let icons_bytes: &[u8] = bytemuck::cast_slice(&draw_list.icons);
         if !icons_bytes.is_empty() {
             if icons_bytes.len() > self.icon_cap {
@@ -878,6 +1026,11 @@ impl WgpuRenderer {
                             pass.set_bind_group(0, &self.glyph_bind_group, &[]);
                             pass.set_bind_group(1, &self.atlas_tex_bind_group, &[]);
                         }
+                        DrawBatchKind::ColorGlyphs => {
+                            pass.set_pipeline(&self.color_glyph_pipeline);
+                            pass.set_bind_group(0, &self.color_bind_group, &[]);
+                            pass.set_bind_group(1, &self.color_tex_bind_group, &[]);
+                        }
                         DrawBatchKind::Icons => {
                             pass.set_pipeline(&self.icon_pipeline);
                             pass.set_bind_group(0, &self.icon_bind_group, &[]);
@@ -895,6 +1048,11 @@ impl WgpuRenderer {
         self.queue.present(frame);
         if suboptimal {
             self.surface.configure(&self.device, &self.surface_config);
+        }
+        // A glyph atlas filled up during this frame: it was drawn without the overflowing glyphs
+        // and the atlases were reset; rebuild the frame with everything re-rasterized.
+        if self.atlas.finish_frame() {
+            self.window.request_redraw();
         }
     }
 }

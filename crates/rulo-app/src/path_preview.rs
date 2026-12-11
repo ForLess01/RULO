@@ -1155,6 +1155,7 @@ mod tests {
             cursor_col: 0,
             cursor_row: 0,
             cursor_visible: false,
+            cursor_shape: Default::default(),
             display_offset: 0,
             title: String::new(),
             term_mode: 0,

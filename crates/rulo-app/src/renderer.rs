@@ -1,6 +1,6 @@
 use crate::glyphs::{FontFace, GlyphAtlas};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
-use crate::glyphs::ATLAS_SIZE;
+use crate::glyphs::{ATLAS_SIZE, COLOR_ATLAS_SIZE};
 use crate::icons::{IconAtlas, IconId};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use crate::icons::ICON_ATLAS_SIZE;
@@ -335,6 +335,27 @@ fragment float4 glyph_fragment(
     return float4(in.color.rgb, in.color.a * cov);
 }
 
+// Colour glyphs (emoji): premultiplied RGBA sampled directly; only the foreground alpha applies.
+fragment float4 color_glyph_fragment(
+    GlyphOut in [[stage_in]],
+    texture2d<float> color_atlas [[texture(0)]]
+) {
+    if (in.clip_rect.z >= 0.0) {
+        if (in.screen_pos.x < in.clip_rect.x ||
+            in.screen_pos.y < in.clip_rect.y ||
+            in.screen_pos.x > in.clip_rect.x + in.clip_rect.z ||
+            in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
+            discard_fragment();
+        }
+    }
+    constexpr sampler s(mag_filter::linear, min_filter::linear);
+    float4 tex = color_atlas.sample(s, in.uv);
+    if (tex.a <= 0.004) {
+        discard_fragment();
+    }
+    return tex * in.color.a;
+}
+
 // Premultiplied RGBA SVG Icon fragment shader
 fragment float4 icon_fragment(
     GlyphOut in [[stage_in]],
@@ -393,6 +414,8 @@ pub struct GlyphInstance {
 pub enum DrawBatchKind {
     Quads,
     Glyphs,
+    /// Colour glyphs (emoji) from the RGBA colour atlas, drawn untinted.
+    ColorGlyphs,
     Icons,
 }
 
@@ -406,6 +429,7 @@ pub struct DrawOp {
 pub struct DrawList {
     pub quads: Vec<QuadInstance>,
     pub glyphs: Vec<GlyphInstance>,
+    pub color_glyphs: Vec<GlyphInstance>,
     pub icons: Vec<GlyphInstance>,
     pub ops: Vec<DrawOp>,
 }
@@ -415,6 +439,7 @@ impl DrawList {
         Self {
             quads: Vec::with_capacity(512),
             glyphs: Vec::with_capacity(4096),
+            color_glyphs: Vec::new(),
             icons: Vec::with_capacity(64),
             ops: Vec::with_capacity(24),
         }
@@ -424,6 +449,7 @@ impl DrawList {
     pub fn clear(&mut self) {
         self.quads.clear();
         self.glyphs.clear();
+        self.color_glyphs.clear();
         self.icons.clear();
         self.ops.clear();
     }
@@ -460,6 +486,33 @@ impl DrawList {
             start: idx,
             len: 1,
         });
+    }
+
+    #[inline]
+    pub fn push_color_glyph(&mut self, inst: GlyphInstance) {
+        let idx = self.color_glyphs.len();
+        self.color_glyphs.push(inst);
+        if let Some(last) = self.ops.last_mut() {
+            if last.kind == DrawBatchKind::ColorGlyphs && last.start + last.len == idx {
+                last.len += 1;
+                return;
+            }
+        }
+        self.ops.push(DrawOp {
+            kind: DrawBatchKind::ColorGlyphs,
+            start: idx,
+            len: 1,
+        });
+    }
+
+    /// Routes a text glyph to the tinted mono batch or the untinted colour batch.
+    #[inline]
+    fn push_text_glyph(&mut self, is_color: bool, inst: GlyphInstance) {
+        if is_color {
+            self.push_color_glyph(inst);
+        } else {
+            self.push_glyph(inst);
+        }
     }
 
     #[inline]
@@ -669,7 +722,7 @@ impl DrawList {
             if g.width > 0.0 && g.height > 0.0 {
                 let gx = ((pen_x + g.bearing_x) * scale).round() / scale;
                 let gy = ((baseline - g.bearing_y) * scale).round() / scale;
-                self.push_glyph(GlyphInstance {
+                self.push_text_glyph(g.is_color, GlyphInstance {
                     rect: [gx, gy, g.width, g.height],
                     uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
                     color: color.to_array(),
@@ -732,7 +785,7 @@ impl DrawList {
             .unwrap_or(NO_CLIP);
         let gx = ((rect.x + (rect.w - g.width) * 0.5) * scale).round() / scale;
         let gy = ((rect.y + (rect.h - g.height) * 0.5) * scale).round() / scale;
-        self.push_glyph(GlyphInstance {
+        self.push_text_glyph(g.is_color, GlyphInstance {
             rect: [gx, gy, g.width, g.height],
             uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
             color: color.to_array(),
@@ -798,7 +851,7 @@ impl DrawList {
         let baseline = cell_y + atlas.term_metrics.ascent + 1.0;
         let gx = ((cell_x + g.bearing_x) * scale).round() / scale;
         let gy = ((baseline - g.bearing_y) * scale).round() / scale;
-        self.push_glyph(GlyphInstance {
+        self.push_text_glyph(g.is_color, GlyphInstance {
             rect: [gx, gy, g.width, g.height],
             uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
             color: color.to_array(),
@@ -815,7 +868,9 @@ pub struct MetalRenderer {
     quad_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     glyph_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     icon_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    color_glyph_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     atlas_texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    color_atlas_texture: Retained<ProtocolObject<dyn MTLTexture>>,
     icon_texture: Retained<ProtocolObject<dyn MTLTexture>>,
     /// Reusable per-frame-in-flight GPU vertex ring buffers (eliminates per-frame MTLBuffer churn!)
     ring_buffers: [Option<Retained<ProtocolObject<dyn MTLBuffer>>>; 2],
@@ -830,11 +885,14 @@ pub struct MetalRenderer {
     font_size: f32,
     logical_size: (f32, f32),
     scale: f32,
+    /// Used to request a rebuild frame after a glyph-atlas overflow reset.
+    window: Arc<Window>,
 }
 
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 impl MetalRenderer {
     pub fn new(window: Arc<Window>, font_family: &str, font_size: f32) -> Result<Self, String> {
+        let window_handle = Arc::clone(&window);
         let window = &*window;
         let device = MTLCreateSystemDefaultDevice()
             .ok_or_else(|| "no Metal GPU device available".to_string())?;
@@ -866,6 +924,8 @@ impl MetalRenderer {
         let quad_pipeline = build_pipeline(&device, &library, "quad_vertex", "quad_fragment", false)?;
         let glyph_pipeline = build_pipeline(&device, &library, "glyph_vertex", "glyph_fragment", false)?;
         let icon_pipeline = build_pipeline(&device, &library, "glyph_vertex", "icon_fragment", true)?;
+        let color_glyph_pipeline =
+            build_pipeline(&device, &library, "glyph_vertex", "color_glyph_fragment", true)?;
 
         // Text glyph atlas (R8Unorm, 1024x1024 = 1 MB)
         let tex_desc = unsafe {
@@ -880,6 +940,20 @@ impl MetalRenderer {
         let atlas_texture = device
             .newTextureWithDescriptor(&tex_desc)
             .ok_or_else(|| "failed to allocate glyph atlas texture".to_string())?;
+
+        // Colour glyph atlas (premultiplied RGBA8, used only for emoji-style glyphs)
+        let color_desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::RGBA8Unorm,
+                COLOR_ATLAS_SIZE,
+                COLOR_ATLAS_SIZE,
+                false,
+            )
+        };
+        color_desc.setUsage(MTLTextureUsage::ShaderRead);
+        let color_atlas_texture = device
+            .newTextureWithDescriptor(&color_desc)
+            .ok_or_else(|| "failed to allocate colour glyph atlas texture".to_string())?;
 
         // Full-color RGBA8 SVG Icon atlas — drop CPU pixel buffer immediately after GPU upload!
         let mut icons = IconAtlas::build();
@@ -924,7 +998,9 @@ impl MetalRenderer {
             quad_pipeline,
             glyph_pipeline,
             icon_pipeline,
+            color_glyph_pipeline,
             atlas_texture,
+            color_atlas_texture,
             icon_texture,
             ring_buffers: [None, None],
             ring_caps: [0, 0],
@@ -937,6 +1013,7 @@ impl MetalRenderer {
             font_size,
             logical_size: (logical_w, logical_h),
             scale,
+            window: window_handle,
         })
     }
 
@@ -1051,6 +1128,55 @@ impl MetalRenderer {
             }
         }
 
+        if self.atlas.take_needs_clear_color() {
+            let chunk_rows = 64usize;
+            let zeros = vec![0u8; COLOR_ATLAS_SIZE * 4 * chunk_rows];
+            let ptr = NonNull::new(zeros.as_ptr() as *mut std::ffi::c_void)
+                .expect("colour atlas clear buffer non-null");
+            let mut y = 0usize;
+            while y < COLOR_ATLAS_SIZE {
+                let h = chunk_rows.min(COLOR_ATLAS_SIZE - y);
+                let region = MTLRegion {
+                    origin: MTLOrigin { x: 0, y, z: 0 },
+                    size: MTLSize {
+                        width: COLOR_ATLAS_SIZE,
+                        height: h,
+                        depth: 1,
+                    },
+                };
+                unsafe {
+                    self.color_atlas_texture
+                        .replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                            region,
+                            0,
+                            ptr,
+                            COLOR_ATLAS_SIZE * 4,
+                        );
+                }
+                y += h;
+            }
+        }
+        for up in self.atlas.drain_pending_color_uploads() {
+            let region = MTLRegion {
+                origin: MTLOrigin {
+                    x: up.x,
+                    y: up.y,
+                    z: 0,
+                },
+                size: MTLSize {
+                    width: up.w,
+                    height: up.h,
+                    depth: 1,
+                },
+            };
+            unsafe {
+                let ptr = NonNull::new(up.pixels.as_ptr() as *mut std::ffi::c_void)
+                    .expect("colour glyph upload buffer non-null");
+                self.color_atlas_texture
+                    .replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, ptr, up.w * 4);
+            }
+        }
+
         let Some(drawable) = self.layer.nextDrawable() else {
             return;
         };
@@ -1079,11 +1205,13 @@ impl MetalRenderer {
         let align16 = |n: usize| (n + 15) & !15;
         let quads_bytes = std::mem::size_of_val(draw_list.quads.as_slice());
         let glyphs_bytes = std::mem::size_of_val(draw_list.glyphs.as_slice());
+        let color_glyphs_bytes = std::mem::size_of_val(draw_list.color_glyphs.as_slice());
         let icons_bytes = std::mem::size_of_val(draw_list.icons.as_slice());
 
         let quads_off = 0usize;
         let glyphs_off = align16(quads_bytes);
-        let icons_off = glyphs_off + align16(glyphs_bytes);
+        let color_glyphs_off = glyphs_off + align16(glyphs_bytes);
+        let icons_off = color_glyphs_off + align16(color_glyphs_bytes);
         let ring_needed = icons_off + align16(icons_bytes);
 
         let slot = self.frame_slot & 1;
@@ -1128,6 +1256,13 @@ impl MetalRenderer {
                         glyphs_bytes,
                     );
                 }
+                if color_glyphs_bytes > 0 {
+                    std::ptr::copy_nonoverlapping(
+                        draw_list.color_glyphs.as_ptr() as *const u8,
+                        base.add(color_glyphs_off),
+                        color_glyphs_bytes,
+                    );
+                }
                 if icons_bytes > 0 {
                     std::ptr::copy_nonoverlapping(
                         draw_list.icons.as_ptr() as *const u8,
@@ -1167,6 +1302,13 @@ impl MetalRenderer {
                                 encoder.setFragmentTexture_atIndex(Some(&self.atlas_texture), 0);
                             }
                         }
+                        DrawBatchKind::ColorGlyphs => {
+                            encoder.setRenderPipelineState(&self.color_glyph_pipeline);
+                            unsafe {
+                                encoder
+                                    .setFragmentTexture_atIndex(Some(&self.color_atlas_texture), 0);
+                            }
+                        }
                         DrawBatchKind::Icons => {
                             encoder.setRenderPipelineState(&self.icon_pipeline);
                             unsafe {
@@ -1181,6 +1323,9 @@ impl MetalRenderer {
                     }
                     DrawBatchKind::Glyphs => {
                         glyphs_off + op.start * std::mem::size_of::<GlyphInstance>()
+                    }
+                    DrawBatchKind::ColorGlyphs => {
+                        color_glyphs_off + op.start * std::mem::size_of::<GlyphInstance>()
                     }
                     DrawBatchKind::Icons => {
                         icons_off + op.start * std::mem::size_of::<GlyphInstance>()
@@ -1204,6 +1349,11 @@ impl MetalRenderer {
         cmd_buf.commit();
         self.slot_cmd_bufs[slot] = Some(cmd_buf);
         self.harvest_gpu_timing();
+        // A glyph atlas filled up during this frame: it was drawn without the overflowing glyphs
+        // and the atlases were reset; rebuild the frame with everything re-rasterized.
+        if self.atlas.finish_frame() {
+            self.window.request_redraw();
+        }
     }
 }
 

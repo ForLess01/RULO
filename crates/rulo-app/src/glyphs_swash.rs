@@ -3,13 +3,14 @@
 //! `--features swash-glyphs` for local cross-backend testing.
 
 use super::{
-    is_nerd_symbol, CachedGlyph, CellMetrics, FontFace, GlyphKey, PendingGlyphUpload, ATLAS_SIZE,
-    FONT_FACE_COUNT,
+    is_nerd_symbol, CachedGlyph, CellMetrics, FontFace, GlyphKey, PendingGlyphUpload, ShelfPacker,
+    ATLAS_SIZE, COLOR_ATLAS_SIZE, FONT_FACE_COUNT,
 };
 use fontdb::{Database, Family, Query, Style, Weight, ID};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use swash::scale::image::Content;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::Format;
 use swash::FontRef;
@@ -40,9 +41,11 @@ pub struct GlyphAtlas {
     cache: HashMap<GlyphKey, CachedGlyph>,
     pending_uploads: Vec<PendingGlyphUpload>,
     needs_clear: bool,
-    cursor_x: usize,
-    cursor_y: usize,
-    row_height: usize,
+    packer: ShelfPacker,
+    /// RGBA (premultiplied) atlas for colour glyphs such as emoji.
+    pending_color_uploads: Vec<PendingGlyphUpload>,
+    needs_clear_color: bool,
+    color_packer: ShelfPacker,
     pub scale: f32,
     pub term_metrics: CellMetrics,
 }
@@ -99,6 +102,23 @@ impl GlyphAtlas {
             })
             .unwrap_or(term_reg_id);
 
+        // Bold-italic: same family; prefer a real bold-italic face, else italic, else bold.
+        let term_bold_italic_id = resolved_mono_family
+            .as_deref()
+            .and_then(|fam| {
+                db.query(&Query {
+                    families: &[Family::Name(fam)],
+                    weight: Weight::BOLD,
+                    style: Style::Italic,
+                    ..Query::default()
+                })
+            })
+            .unwrap_or(if term_italic_id != term_reg_id {
+                term_italic_id
+            } else {
+                term_bold_id
+            });
+
         let ui_candidates = [
             "Segoe UI",
             "Inter",
@@ -152,6 +172,7 @@ impl GlyphAtlas {
         let term_regular = load(&db, &mut face_cache, term_reg_id, term_px);
         let term_bold = load(&db, &mut face_cache, term_bold_id, term_px);
         let term_italic = load(&db, &mut face_cache, term_italic_id, term_px);
+        let term_bold_italic = load(&db, &mut face_cache, term_bold_italic_id, term_px);
         let ui_regular = load(&db, &mut face_cache, ui_reg_id, 12.5 * scale);
         let ui_medium = load(&db, &mut face_cache, ui_med_id, 12.5 * scale);
         let ui_small = load(&db, &mut face_cache, ui_reg_id, 11.2 * scale);
@@ -194,11 +215,12 @@ impl GlyphAtlas {
         let nerd_fonts = [
             nf_term.clone(),
             nf_term.clone(),
-            nf_term,
+            nf_term.clone(),
             nf_ui_reg.clone(),
             nf_ui_reg,
             nf_ui_small,
             nf_ui_tiny,
+            nf_term,
         ];
 
         // Pre-rank a bounded fallback list for symbols, CJK, and box-drawing glyphs.
@@ -266,6 +288,7 @@ impl GlyphAtlas {
             ui_medium,
             ui_small,
             ui_tiny,
+            term_bold_italic,
         ];
 
         let mut cap_heights = [ascent * 0.72; FONT_FACE_COUNT];
@@ -293,9 +316,10 @@ impl GlyphAtlas {
             cache: HashMap::with_capacity(512),
             pending_uploads: Vec::with_capacity(64),
             needs_clear: true,
-            cursor_x: 1,
-            cursor_y: 1,
-            row_height: 0,
+            packer: ShelfPacker::new(ATLAS_SIZE),
+            pending_color_uploads: Vec::new(),
+            needs_clear_color: true,
+            color_packer: ShelfPacker::new(COLOR_ATLAS_SIZE),
             scale,
             term_metrics: CellMetrics {
                 cell_w,
@@ -313,6 +337,36 @@ impl GlyphAtlas {
 
     pub fn drain_pending_uploads(&mut self) -> std::vec::Drain<'_, PendingGlyphUpload> {
         self.pending_uploads.drain(..)
+    }
+
+    pub fn take_needs_clear_color(&mut self) -> bool {
+        std::mem::replace(&mut self.needs_clear_color, false)
+    }
+
+    pub fn drain_pending_color_uploads(&mut self) -> std::vec::Drain<'_, PendingGlyphUpload> {
+        self.pending_color_uploads.drain(..)
+    }
+
+    /// Call once per frame after the frame's uploads were drained and drawn. If an atlas
+    /// overflowed during the frame, evicts everything so the next frame re-rasterizes into
+    /// empty atlases; returns true when the caller must request a redraw.
+    pub fn finish_frame(&mut self) -> bool {
+        if !(self.packer.overflowed() || self.color_packer.overflowed()) {
+            return false;
+        }
+        self.packer.reset();
+        self.color_packer.reset();
+        self.pending_uploads.clear();
+        self.pending_color_uploads.clear();
+        self.ascii_cache = [[None; 128]; FONT_FACE_COUNT];
+        self.cache.clear();
+        self.needs_clear = true;
+        self.needs_clear_color = true;
+        true
+    }
+
+    fn atlas_overflowed(&self) -> bool {
+        self.packer.overflowed() || self.color_packer.overflowed()
     }
 
     #[inline]
@@ -339,7 +393,10 @@ impl GlyphAtlas {
                 return g;
             }
             let glyph = self.rasterize_glyph(face, ch);
-            self.ascii_cache[f_idx][c_idx] = Some(glyph);
+            // Never cache a placeholder produced by an overflowing atlas: it is retried after the reset.
+            if !self.atlas_overflowed() {
+                self.ascii_cache[f_idx][c_idx] = Some(glyph);
+            }
             return glyph;
         }
 
@@ -349,7 +406,9 @@ impl GlyphAtlas {
         }
 
         let glyph = self.rasterize_glyph(face, ch);
-        self.cache.insert(key, glyph);
+        if !self.atlas_overflowed() {
+            self.cache.insert(key, glyph);
+        }
         glyph
     }
 
@@ -414,48 +473,18 @@ impl GlyphAtlas {
 
     fn rasterize_glyph(&mut self, face: FontFace, ch: char) -> CachedGlyph {
         let Some((font, glyph_id)) = self.resolve_glyph_font(face, ch) else {
-            return CachedGlyph {
-                uv_x: 0.0,
-                uv_y: 0.0,
-                uv_w: 0.0,
-                uv_h: 0.0,
-                width: 0.0,
-                height: 0.0,
-                bearing_x: 0.0,
-                bearing_y: 0.0,
-                advance: self.term_metrics.cell_w,
-            };
+            return CachedGlyph::blank(self.term_metrics.cell_w);
         };
 
         let Some(fr) = font.font_ref() else {
-            return CachedGlyph {
-                uv_x: 0.0,
-                uv_y: 0.0,
-                uv_w: 0.0,
-                uv_h: 0.0,
-                width: 0.0,
-                height: 0.0,
-                bearing_x: 0.0,
-                bearing_y: 0.0,
-                advance: self.term_metrics.cell_w,
-            };
+            return CachedGlyph::blank(self.term_metrics.cell_w);
         };
 
         let advance_pt = fr.glyph_metrics(&[]).scale(font.size_px).advance_width(glyph_id)
             / self.scale;
 
         if ch == ' ' {
-            return CachedGlyph {
-                uv_x: 0.0,
-                uv_y: 0.0,
-                uv_w: 0.0,
-                uv_h: 0.0,
-                width: 0.0,
-                height: 0.0,
-                bearing_x: 0.0,
-                bearing_y: 0.0,
-                advance: advance_pt.max(3.5),
-            };
+            return CachedGlyph::blank(advance_pt.max(3.5));
         }
 
         let mut scaler = self
@@ -473,37 +502,43 @@ impl GlyphAtlas {
         ])
         .format(Format::Alpha)
         .render(&mut scaler, glyph_id) else {
-            return CachedGlyph {
-                uv_x: 0.0,
-                uv_y: 0.0,
-                uv_w: 0.0,
-                uv_h: 0.0,
-                width: 0.0,
-                height: 0.0,
-                bearing_x: 0.0,
-                bearing_y: 0.0,
-                advance: advance_pt.max(3.5),
-            };
+            return CachedGlyph::blank(advance_pt.max(3.5));
         };
 
         let bmp_w = (img.placement.width as usize).min(256);
         let bmp_h = (img.placement.height as usize).min(256);
         if bmp_w == 0 || bmp_h == 0 {
-            return CachedGlyph {
-                uv_x: 0.0,
-                uv_y: 0.0,
-                uv_w: 0.0,
-                uv_h: 0.0,
-                width: 0.0,
-                height: 0.0,
-                bearing_x: 0.0,
-                bearing_y: 0.0,
-                advance: advance_pt.max(3.5),
-            };
+            return CachedGlyph::blank(advance_pt.max(3.5));
         }
 
-        // Convert color bitmap RGBA -> single-channel alpha if needed; Format::Alpha yields 1 byte/px.
-        let pixels = if img.data.len() == bmp_w * bmp_h * 4 {
+        // Colour bitmaps / colour outlines come back as RGBA (`Content::Color`) and go to the
+        // colour atlas untinted; everything else is a coverage mask for the R8 atlas.
+        let is_color = img.content == Content::Color && img.data.len() >= bmp_w * bmp_h * 4;
+        let full = if is_color {
+            self.color_packer.overflowed()
+        } else {
+            self.packer.overflowed()
+        };
+        if full {
+            // Atlas full this frame: stop inserting; the reset happens in `finish_frame`.
+            return CachedGlyph::blank(advance_pt);
+        }
+
+        let pixels: Vec<u8> = if is_color {
+            // Straight alpha -> premultiplied, which the colour pipeline expects.
+            img.data[..bmp_w * bmp_h * 4]
+                .chunks_exact(4)
+                .flat_map(|px| {
+                    let a = px[3] as u32;
+                    [
+                        ((px[0] as u32 * a + 127) / 255) as u8,
+                        ((px[1] as u32 * a + 127) / 255) as u8,
+                        ((px[2] as u32 * a + 127) / 255) as u8,
+                        px[3],
+                    ]
+                })
+                .collect()
+        } else if img.data.len() == bmp_w * bmp_h * 4 {
             img.data.chunks_exact(4).map(|px| px[3]).collect()
         } else if img.data.len() >= bmp_w * bmp_h {
             img.data[..bmp_w * bmp_h].to_vec()
@@ -511,35 +546,29 @@ impl GlyphAtlas {
             vec![0u8; bmp_w * bmp_h]
         };
 
-        // Pack into shelf atlas
-        if self.cursor_x + bmp_w + 1 >= ATLAS_SIZE {
-            self.cursor_x = 1;
-            self.cursor_y += self.row_height + 1;
-            self.row_height = 0;
-        }
-        if self.cursor_y + bmp_h + 1 >= ATLAS_SIZE {
-            self.pending_uploads.clear();
-            self.needs_clear = true;
-            self.ascii_cache = [[None; 128]; FONT_FACE_COUNT];
-            self.cache.clear();
-            self.cursor_x = 1;
-            self.cursor_y = 1;
-            self.row_height = 0;
-        }
-
-        let ax = self.cursor_x;
-        let ay = self.cursor_y;
-        self.pending_uploads.push(PendingGlyphUpload {
+        let atlas_size = if is_color { COLOR_ATLAS_SIZE } else { ATLAS_SIZE };
+        let packer = if is_color {
+            &mut self.color_packer
+        } else {
+            &mut self.packer
+        };
+        let Some((ax, ay)) = packer.alloc(bmp_w, bmp_h) else {
+            return CachedGlyph::blank(advance_pt);
+        };
+        let upload = PendingGlyphUpload {
             x: ax,
             y: ay,
             w: bmp_w,
             h: bmp_h,
             pixels,
-        });
-        self.cursor_x += bmp_w + 1;
-        self.row_height = self.row_height.max(bmp_h);
+        };
+        if is_color {
+            self.pending_color_uploads.push(upload);
+        } else {
+            self.pending_uploads.push(upload);
+        }
 
-        let inv = 1.0 / ATLAS_SIZE as f32;
+        let inv = 1.0 / atlas_size as f32;
         CachedGlyph {
             uv_x: ax as f32 * inv,
             uv_y: ay as f32 * inv,
@@ -550,6 +579,7 @@ impl GlyphAtlas {
             bearing_x: img.placement.left as f32 / self.scale,
             bearing_y: img.placement.top as f32 / self.scale,
             advance: advance_pt,
+            is_color,
         }
     }
 }
