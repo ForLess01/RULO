@@ -2940,6 +2940,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     dragging_session_param,
                     self.app_metrics,
                     &self.warp_prompts,
+                    Some(self.ime.preedit()).filter(|p| !p.is_empty()),
                 );
                 self.hit_regions = frame.hit_regions;
                 self.sidebar_list_rect = frame.sidebar_list_rect;

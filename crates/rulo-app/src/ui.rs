@@ -268,6 +268,18 @@ fn cursor_draw(
 }
 
 /// First column of a selection row; a start on a wide-glyph spacer moves left onto the glyph.
+/// Lays out IME preedit text from the cursor: each char with its cell offset, plus the
+/// total width in cells (wide CJK chars take two cells).
+fn preedit_layout(text: &str) -> (Vec<(char, usize)>, usize) {
+    let mut col = 0;
+    let mut out = Vec::with_capacity(text.chars().count());
+    for ch in text.chars() {
+        out.push((ch, col));
+        col += crate::warp_prompt::char_cells(ch);
+    }
+    (out, col)
+}
+
 fn selection_start_col(sc: usize, start_flags: u8) -> usize {
     if sc > 0 && start_flags & FLAG_WIDE_SPACER != 0 {
         sc - 1
@@ -339,6 +351,7 @@ pub fn build_ui_frame(
     dragging_session: Option<(&str, f32)>,
     app_metrics: AppResourceMetrics,
     warp_prompts: &WarpPromptStore,
+    ime_preedit: Option<&str>,
 ) -> UiFrameOutput {
     dl.clear();
     let mut hits: Vec<HitRegion> = Vec::with_capacity(80);
@@ -2998,6 +3011,34 @@ pub fn build_ui_frame(
                         }
                     }
 
+                    // IME preedit: underlined composition text drawn over the cursor cell.
+                    if let Some(pre) = ime_preedit.filter(|p| {
+                        !p.is_empty() && is_focused && !warp_active && !chrome.search_focused
+                    }) && compact.cursor_row < snap_rows
+                    {
+                        let (chars, width_cells) = preedit_layout(pre);
+                        let px = origin_x + compact.cursor_col as f32 * cell_w;
+                        let py = origin_y + compact.cursor_row as f32 * cell_h;
+                        let w = width_cells as f32 * cell_w;
+                        dl.rect(Rect::new(px, py, w, cell_h), theme.terminal_bg, Some(output_rect));
+                        for (ch, off) in chars {
+                            dl.cell_char(
+                                atlas,
+                                px + off as f32 * cell_w,
+                                py,
+                                ch,
+                                FontFace::TermRegular,
+                                theme.text_primary,
+                                output_rect,
+                            );
+                        }
+                        dl.rect(
+                            Rect::new(px, py + cell_h - 1.5, w, 1.5),
+                            theme.text_primary,
+                            Some(output_rect),
+                        );
+                    }
+
                     if compact.display_offset > 0 {
                         let label = "Jump to bottom (click) ↓";
                         let lw = atlas.measure_text(FontFace::UiSmall, label);
@@ -5365,6 +5406,17 @@ mod hit_tests {
         assert_eq!(selection_start_col(5, 0), 5);
         assert_eq!(selection_start_col(5, FLAG_WIDE_SPACER), 4);
         assert_eq!(selection_start_col(0, FLAG_WIDE_SPACER), 0);
+    }
+
+    #[test]
+    fn preedit_layout_places_wide_chars_by_cell() {
+        assert_eq!(
+            preedit_layout("日本a"),
+            (vec![('日', 0), ('本', 2), ('a', 4)], 5)
+        );
+        assert_eq!(preedit_layout(""), (vec![], 0));
+        // Plain ASCII keeps one cell per char.
+        assert_eq!(preedit_layout("ab"), (vec![('a', 0), ('b', 1)], 2));
     }
 
     #[test]

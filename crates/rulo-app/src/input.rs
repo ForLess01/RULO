@@ -596,7 +596,6 @@ impl ImeState {
         !self.preedit.is_empty()
     }
 
-    #[allow(dead_code)] // consumed by ui.rs once it draws the preedit
     pub fn preedit(&self) -> &str {
         &self.preedit
     }
