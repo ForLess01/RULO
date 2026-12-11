@@ -30,8 +30,60 @@ pub const AVAILABLE_SOUND_PRESETS: &[&str] = &[
 
 static SOUND_GEN: AtomicU64 = AtomicU64::new(0);
 
-fn active_sound_proc() -> &'static Mutex<Option<Child>> {
-    static PROC: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
+/// Alert severity for sound arbitration: urgent alerts are never cut off by lesser ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SoundSeverity {
+    Test,
+    Complete,
+    Urgent,
+}
+
+pub(crate) fn severity_for(transition: NotificationTransition) -> SoundSeverity {
+    match transition {
+        NotificationTransition::Blocked
+        | NotificationTransition::RateLimited
+        | NotificationTransition::Failed => SoundSeverity::Urgent,
+        NotificationTransition::Complete => SoundSeverity::Complete,
+        NotificationTransition::Test => SoundSeverity::Test,
+    }
+}
+
+/// `playing` is the severity of a sound that is still audible, if any.
+pub(crate) fn should_interrupt(playing: Option<SoundSeverity>, incoming: SoundSeverity) -> bool {
+    playing.is_none_or(|p| incoming >= p)
+}
+
+struct ActiveSound {
+    severity: SoundSeverity,
+    child: Option<Child>,
+    /// A repeat thread of the current generation is still running.
+    repeating: bool,
+}
+
+impl ActiveSound {
+    fn is_playing(&mut self) -> bool {
+        if self.repeating {
+            return true;
+        }
+        match self.child.as_mut() {
+            Some(c) => c.try_wait().ok().flatten().is_none(),
+            None => false,
+        }
+    }
+
+    fn kill(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            if c.try_wait().ok().flatten().is_none() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+        self.repeating = false;
+    }
+}
+
+fn active_sound() -> &'static Mutex<Option<ActiveSound>> {
+    static PROC: OnceLock<Mutex<Option<ActiveSound>>> = OnceLock::new();
     PROC.get_or_init(|| Mutex::new(None))
 }
 
@@ -335,17 +387,6 @@ fn play_windows_wav(path: &std::path::Path, sync_play: bool) -> bool {
     unsafe { PlaySoundW(wide.as_ptr(), std::ptr::null_mut(), flags) != 0 }
 }
 
-fn kill_active_sound() {
-    let mut guard = active_sound_proc().lock();
-    if let Some(ref mut prev) = *guard {
-        if prev.try_wait().ok().flatten().is_none() {
-            let _ = prev.kill();
-            let _ = prev.wait();
-        }
-    }
-    *guard = None;
-}
-
 pub fn play_sound_async(agent: AgentKind, transition: NotificationTransition, volume: f32) {
     play_sound_configured(agent, transition, volume, 1, None);
 }
@@ -367,9 +408,24 @@ pub fn play_sound_configured(
         return;
     }
     let count = repeat.clamp(1, 5);
-    let my_gen = SOUND_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-
-    kill_active_sound();
+    let severity = severity_for(transition);
+    let my_gen = {
+        let mut guard = active_sound().lock();
+        if let Some(prev) = guard.as_mut() {
+            let playing = prev.is_playing().then_some(prev.severity);
+            if !should_interrupt(playing, severity) {
+                return;
+            }
+            prev.kill();
+        }
+        let new_gen = SOUND_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        *guard = Some(ActiveSound {
+            severity,
+            child: None,
+            repeating: cfg!(not(target_os = "windows")) && count > 1,
+        });
+        new_gen
+    };
 
     #[cfg(target_os = "windows")]
     {
@@ -399,7 +455,9 @@ pub fn play_sound_configured(
     {
         if count == 1 {
             if let Some(child) = spawn_sound_player(&path, vol) {
-                *active_sound_proc().lock() = Some(child);
+                if let Some(a) = active_sound().lock().as_mut() {
+                    a.child = Some(child);
+                }
             } else {
                 tracing::warn!("failed to play sound {:?}", path);
             }
@@ -409,16 +467,38 @@ pub fn play_sound_configured(
         let _ = thread::Builder::new()
             .name("rulo-sound-repeat".to_string())
             .spawn(move || {
-                for i in 0..count {
-                    if SOUND_GEN.load(Ordering::SeqCst) != my_gen {
+                'repeat: for i in 0..count {
+                    let Some(child) = spawn_sound_player(&path, vol) else {
+                        tracing::warn!("failed to play sound {:?}", path);
                         break;
-                    }
-                    match spawn_sound_player(&path, vol) {
-                        Some(mut c) => {
-                            let _ = c.wait();
+                    };
+                    {
+                        // Store the child so a newer alert can cancel it; the generation check
+                        // under the lock closes the race with that alert.
+                        let mut guard = active_sound().lock();
+                        match guard.as_mut() {
+                            Some(a) if SOUND_GEN.load(Ordering::SeqCst) == my_gen => {
+                                a.child = Some(child);
+                            }
+                            _ => {
+                                let mut child = child;
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                break;
+                            }
                         }
-                        None => {
-                            tracing::warn!("failed to play sound {:?}", path);
+                    }
+                    loop {
+                        thread::sleep(Duration::from_millis(40));
+                        let mut guard = active_sound().lock();
+                        if SOUND_GEN.load(Ordering::SeqCst) != my_gen {
+                            break 'repeat;
+                        }
+                        let running = guard
+                            .as_mut()
+                            .and_then(|a| a.child.as_mut())
+                            .is_some_and(|c| c.try_wait().ok().flatten().is_none());
+                        if !running {
                             break;
                         }
                     }
@@ -426,6 +506,37 @@ pub fn play_sound_configured(
                         thread::sleep(Duration::from_millis(260));
                     }
                 }
+                let mut guard = active_sound().lock();
+                if SOUND_GEN.load(Ordering::SeqCst) == my_gen {
+                    if let Some(a) = guard.as_mut() {
+                        a.repeating = false;
+                    }
+                }
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn severity_ranks_urgent_above_complete_above_test() {
+        assert!(severity_for(NotificationTransition::Blocked) > severity_for(NotificationTransition::Complete));
+        assert_eq!(
+            severity_for(NotificationTransition::RateLimited),
+            severity_for(NotificationTransition::Failed)
+        );
+        assert!(severity_for(NotificationTransition::Complete) > severity_for(NotificationTransition::Test));
+    }
+
+    #[test]
+    fn lower_severity_never_interrupts_higher_but_equal_or_higher_does() {
+        use SoundSeverity::*;
+        assert!(!should_interrupt(Some(Urgent), Complete));
+        assert!(!should_interrupt(Some(Complete), Test));
+        assert!(should_interrupt(Some(Complete), Complete));
+        assert!(should_interrupt(Some(Complete), Urgent));
+        assert!(should_interrupt(None, Test));
     }
 }

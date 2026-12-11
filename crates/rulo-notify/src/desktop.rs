@@ -48,6 +48,9 @@ pub fn open_macos_notification_settings() -> bool {
     }
 }
 
+/// Upper bound for how long a blocked-agent notification (and its waiter thread) lives.
+const BLOCKED_TIMEOUT_MS: u32 = 10 * 60 * 1000;
+
 pub struct RuloNotifier {
     callback: Arc<dyn Fn(NotifyCallbackEvent) + Send + Sync>,
     active_ids: Arc<Mutex<HashMap<String, u64>>>,
@@ -95,7 +98,7 @@ impl RuloNotifier {
             );
         }
 
-        let summary = format!("{} · {}", event.title, event.subtitle);
+        let summary = crate::join_summary(&event.title, &event.subtitle);
         let body = event.body.clone();
         let urgency = match event.transition {
             NotificationTransition::Failed
@@ -104,11 +107,13 @@ impl RuloNotifier {
             NotificationTransition::Complete | NotificationTransition::Test => Urgency::Normal,
         };
         let timeout = match event.transition {
-            NotificationTransition::Blocked => Timeout::Never,
+            // Bounded: wait_for_action blocks its thread until the notification closes, and
+            // `Timeout::Never` would pin that thread forever.
+            NotificationTransition::Blocked => Timeout::Milliseconds(BLOCKED_TIMEOUT_MS),
             _ => Timeout::Milliseconds(8000),
         };
 
-        let is_blocked_plan = event.transition == NotificationTransition::Blocked;
+        let is_blocked_plan = event.plan.kind.is_blocked_kind();
         let actions: Vec<(String, NotificationAction)> = event
             .plan
             .actions
@@ -194,6 +199,10 @@ impl RuloNotifier {
             });
     }
 
+    /// Forgets the pane so a still-visible notification is ignored when acted on.
+    ///
+    /// notify-rust's `wait_for_action` consumes the handle, so the notification cannot be
+    /// closed from here; the waiter thread ends when the server closes it (bounded timeout).
     pub fn dismiss_pane(&self, pane_id: &str) {
         self.active_ids.lock().remove(pane_id);
     }

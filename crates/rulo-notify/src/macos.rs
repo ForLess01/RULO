@@ -1,5 +1,5 @@
 use crate::sound::play_sound_configured;
-use crate::NotifyCallbackEvent;
+use crate::{category_signature, prune_categories, NotifyCallbackEvent, PlanStore};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject};
@@ -31,15 +31,16 @@ use std::sync::{Arc, OnceLock};
 unsafe extern "C" {}
 
 const REPLY_ACTION_ID: &str = "rulo.reply";
+const MAX_TRACKED_PLANS: usize = 64;
+const MAX_CATEGORIES: usize = 48;
 const AUTH_UNKNOWN: u8 = 0;
 const AUTH_DENIED: u8 = 1;
 const AUTH_AUTHORIZED: u8 = 2;
 
 struct SharedNotifyState {
-    plans_by_pane: Mutex<HashMap<String, PromptPlan>>,
+    plans_by_request: Mutex<PlanStore<PromptPlan>>,
     delivered_ids_by_pane: Mutex<HashMap<String, Vec<String>>>,
     callback: Mutex<Option<Arc<dyn Fn(NotifyCallbackEvent) + Send + Sync>>>,
-    category_seq: AtomicU64,
     notification_seq: AtomicU64,
     auth_state: AtomicU8,
 }
@@ -47,10 +48,9 @@ struct SharedNotifyState {
 fn shared_state() -> &'static SharedNotifyState {
     static STATE: OnceLock<SharedNotifyState> = OnceLock::new();
     STATE.get_or_init(|| SharedNotifyState {
-        plans_by_pane: Mutex::new(HashMap::new()),
+        plans_by_request: Mutex::new(PlanStore::new(MAX_TRACKED_PLANS)),
         delivered_ids_by_pane: Mutex::new(HashMap::new()),
         callback: Mutex::new(None),
-        category_seq: AtomicU64::new(1),
         notification_seq: AtomicU64::new(1),
         auth_state: AtomicU8::new(AUTH_UNKNOWN),
     })
@@ -133,8 +133,11 @@ fn handle_notification_response(response: &UNNotificationResponse) {
     let action_id = response.actionIdentifier().to_string();
     let pane_id = extract_pane_id_from_response(response);
 
+    let request_id = response.notification().request().identifier().to_string();
+
     let dismiss_id = unsafe { UNNotificationDismissActionIdentifier.to_string() };
     if action_id == dismiss_id {
+        shared_state().plans_by_request.lock().remove(&request_id);
         return;
     }
 
@@ -145,11 +148,19 @@ fn handle_notification_response(response: &UNNotificationResponse) {
     };
 
     if action_id == default_id {
+        shared_state().plans_by_request.lock().remove(&request_id);
         cb(NotifyCallbackEvent::FocusPane { pane_id });
         return;
     }
 
-    let plan = shared_state().plans_by_pane.lock().get(&pane_id).cloned();
+    // Each banner resolves against its own plan (keyed by request id), never the pane's newest one.
+    // The entry is consumed: a pane dismissed/superseded since delivery has no entry and is ignored.
+    let plan = {
+        let mut store = shared_state().plans_by_request.lock();
+        let entry = store.get(&request_id);
+        store.remove(&request_id);
+        entry.map(|e| e.plan)
+    };
 
     if action_id == REPLY_ACTION_ID {
         if let Some(text_resp) = response.downcast_ref::<UNTextInputNotificationResponse>() {
@@ -184,7 +195,13 @@ fn handle_notification_response(response: &UNNotificationResponse) {
 pub struct RuloNotifier {
     bundled: bool,
     _delegate: Option<Retained<RuloNotificationDelegate>>,
-    categories: Mutex<Vec<Retained<UNNotificationCategory>>>,
+    categories: Mutex<CategoryRegistry>,
+}
+
+#[derive(Default)]
+struct CategoryRegistry {
+    order: Vec<String>,
+    by_id: HashMap<String, Retained<UNNotificationCategory>>,
 }
 
 impl RuloNotifier {
@@ -199,7 +216,7 @@ impl RuloNotifier {
             return Self {
                 bundled: false,
                 _delegate: None,
-                categories: Mutex::new(Vec::new()),
+                categories: Mutex::new(CategoryRegistry::default()),
             };
         }
 
@@ -235,7 +252,7 @@ impl RuloNotifier {
         let notifier = Self {
             bundled: true,
             _delegate: Some(delegate),
-            categories: Mutex::new(Vec::new()),
+            categories: Mutex::new(CategoryRegistry::default()),
         };
         notifier.refresh_authorization_status();
         notifier
@@ -313,13 +330,17 @@ impl RuloNotifier {
             return;
         }
 
-        shared_state()
-            .plans_by_pane
-            .lock()
-            .insert(event.pane_id.clone(), event.plan.clone());
+        let seq = shared_state().notification_seq.fetch_add(1, Ordering::Relaxed);
+        let req_id_str = format!("rulo:{}:{seq}", event.pane_id);
 
         let center = UNUserNotificationCenter::currentNotificationCenter();
-        let category_id = self.register_category_for_plan(&center, &event.pane_id, &event.plan);
+        let category_id = self.register_category_for_plan(&center, &event.plan);
+        shared_state().plans_by_request.lock().insert(
+            &req_id_str,
+            &event.pane_id,
+            category_id.clone(),
+            event.plan.clone(),
+        );
 
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(&event.title));
@@ -347,8 +368,6 @@ impl RuloNotifier {
                 .unwrap_or_else(|| Retained::into_super(content));
 
         // Unique per-notification ID so multiple alerts stack & group cleanly by agent
-        let seq = shared_state().notification_seq.fetch_add(1, Ordering::Relaxed);
-        let req_id_str = format!("rulo:{}:{seq}", event.pane_id);
         {
             let mut map = shared_state().delivered_ids_by_pane.lock();
             let entry = map.entry(event.pane_id.clone()).or_default();
@@ -378,15 +397,23 @@ impl RuloNotifier {
     fn register_category_for_plan(
         &self,
         center: &UNUserNotificationCenter,
-        pane_id: &str,
         plan: &PromptPlan,
     ) -> Option<String> {
         if plan.actions.is_empty() && plan.reply_placeholder.is_none() {
             return None;
         }
 
-        let seq = shared_state().category_seq.fetch_add(1, Ordering::Relaxed);
-        let cat_id = format!("rulo.cat.{pane_id}.{seq}");
+        let shown: Vec<(&str, &str)> = plan
+            .actions
+            .iter()
+            .take(4)
+            .map(|a| (a.id.as_str(), a.label.as_str()))
+            .collect();
+        let cat_id = category_signature(&shown, plan.reply_placeholder.as_deref());
+        // One category per identical action signature: banners already on screen keep their buttons.
+        if self.categories.lock().by_id.contains_key(&cat_id) {
+            return Some(cat_id);
+        }
 
         let mut ns_actions: Vec<Retained<UNNotificationAction>> = Vec::new();
         for action in plan.actions.iter().take(4) {
@@ -422,13 +449,14 @@ impl RuloNotifier {
             UNNotificationCategoryOptions::CustomDismissAction,
         );
 
+        let in_use = shared_state().plans_by_request.lock().category_ids();
         let mut cats = self.categories.lock();
-        cats.push(category);
-        if cats.len() > 24 {
-            let drain_count = cats.len() - 24;
-            cats.drain(0..drain_count);
+        cats.order.push(cat_id.clone());
+        cats.by_id.insert(cat_id.clone(), category);
+        for gone in prune_categories(&mut cats.order, &in_use, &cat_id, MAX_CATEGORIES) {
+            cats.by_id.remove(&gone);
         }
-        let cat_refs: Vec<&UNNotificationCategory> = cats.iter().map(|c| &**c).collect();
+        let cat_refs: Vec<&UNNotificationCategory> = cats.by_id.values().map(|c| &**c).collect();
         let cat_set = NSSet::from_slice(&cat_refs);
         center.setNotificationCategories(&cat_set);
 
@@ -436,7 +464,7 @@ impl RuloNotifier {
     }
 
     pub fn dismiss_pane(&self, pane_id: &str) {
-        shared_state().plans_by_pane.lock().remove(pane_id);
+        shared_state().plans_by_request.lock().remove_pane(pane_id);
         let mut tracked = shared_state()
             .delivered_ids_by_pane
             .lock()
