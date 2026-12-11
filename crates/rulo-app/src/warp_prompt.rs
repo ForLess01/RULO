@@ -281,7 +281,8 @@ impl WarpPromptState {
                 let mut col_count = 0usize;
                 for (rel_i, ch) in seg.char_indices() {
                     let abs_i = pos + rel_i;
-                    if col_count >= max_cols {
+                    let w = char_cells(ch);
+                    if col_count > 0 && col_count + w > max_cols {
                         lines.push(WrappedLine {
                             text: &self.text[chunk_start..abs_i],
                             byte_start: chunk_start,
@@ -290,8 +291,7 @@ impl WarpPromptState {
                         chunk_start = abs_i;
                         col_count = 0;
                     }
-                    col_count += 1;
-                    let _ = ch;
+                    col_count += w;
                 }
                 lines.push(WrappedLine {
                     text: &self.text[chunk_start..nl],
@@ -328,12 +328,12 @@ impl WarpPromptState {
                 {
                     continue;
                 }
-                let col = self.text[line.byte_start..self.cursor].chars().count();
+                let col = str_cells(&self.text[line.byte_start..self.cursor]);
                 return (i, col);
             }
         }
         let last = lines.len().saturating_sub(1);
-        let col = lines[last].text.chars().count();
+        let col = str_cells(lines[last].text);
         (last, col)
     }
 
@@ -343,11 +343,14 @@ impl WarpPromptState {
         let clamped_line = line_idx.min(lines.len().saturating_sub(1));
         let line = &lines[clamped_line];
         let mut target = line.byte_end;
-        for (ci, (rel_i, _)) in line.text.char_indices().enumerate() {
-            if ci == col {
+        let mut acc = 0usize;
+        for (rel_i, ch) in line.text.char_indices() {
+            let w = char_cells(ch);
+            if acc + w > col {
                 target = line.byte_start + rel_i;
                 break;
             }
+            acc += w;
         }
         self.set_cursor(target, false);
     }
@@ -691,6 +694,23 @@ impl WarpPromptState {
     }
 }
 
+/// Tab stop width used by the Warp dock editor.
+const TAB_CELLS: usize = 4;
+
+/// Terminal cells occupied by `ch` in the dock editor (tabs count as 4, wide CJK/emoji as 2).
+pub fn char_cells(ch: char) -> usize {
+    if ch == '\t' {
+        TAB_CELLS
+    } else {
+        unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)
+    }
+}
+
+/// Terminal cells occupied by `s` in the dock editor.
+pub fn str_cells(s: &str) -> usize {
+    s.chars().map(char_cells).sum()
+}
+
 fn byte_at_char_offset(text: &str, start: usize, end: usize, char_col: usize) -> usize {
     for (ci, (rel_i, _)) in text[start..end].char_indices().enumerate() {
         if ci == char_col {
@@ -917,12 +937,14 @@ fn complete_filesystem_token(cwd: &Path, token: &str) -> Vec<String> {
         }
     };
 
+    /// Upper bound on directory entries scanned so a huge directory cannot freeze the UI.
+    const MAX_SCANNED_ENTRIES: usize = 2000;
     let Ok(entries) = fs::read_dir(&search_dir) else {
         return Vec::new();
     };
     let show_hidden = file_prefix.starts_with('.');
     let mut matches: Vec<String> = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(MAX_SCANNED_ENTRIES) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !show_hidden && name.starts_with('.') {
             continue;
@@ -1015,5 +1037,31 @@ mod tests {
             matches.iter().any(|m| m == "Cargo.toml"),
             "expected Cargo.toml in {matches:?}"
         );
+    }
+
+    #[test]
+    fn wrapped_lines_ascii_unchanged_and_wide_chars_wrap_by_cells() {
+        let mut st = WarpPromptState::default();
+        st.insert_str("abcdefghij");
+        let l = st.wrapped_lines(8);
+        assert_eq!(l.iter().map(|x| x.text).collect::<Vec<_>>(), vec!["abcdefgh", "ij"]);
+
+        let mut st = WarpPromptState::default();
+        st.insert_str("日本語日本語"); // 6 chars, 12 cells
+        let l = st.wrapped_lines(8);
+        assert_eq!(l.iter().map(|x| x.text).collect::<Vec<_>>(), vec!["日本語日", "本語"]);
+        assert_eq!(st.cursor_visual_pos(8), (1, 4));
+    }
+
+    #[test]
+    fn click_column_maps_through_wide_chars_and_tabs() {
+        let mut st = WarpPromptState::default();
+        st.insert_str("日a\tb");
+        st.set_cursor_from_visual_pos(40, 0, 2);
+        assert_eq!(st.cursor, "日".len());
+        st.set_cursor_from_visual_pos(40, 0, 3);
+        assert_eq!(st.cursor, "日a".len());
+        st.set_cursor_from_visual_pos(40, 0, 7);
+        assert_eq!(st.cursor, "日a\t".len());
     }
 }

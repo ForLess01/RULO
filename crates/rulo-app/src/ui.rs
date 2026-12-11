@@ -186,6 +186,51 @@ pub enum HitTarget {
     PreviewOpenFinder,
 }
 
+const FLAG_BOLD: u8 = 1 << 0;
+const FLAG_ITALIC: u8 = 1 << 1;
+const FLAG_UNDERLINE: u8 = 1 << 2;
+const FLAG_WIDE: u8 = 1 << 4;
+const FLAG_WIDE_SPACER: u8 = 1 << 5;
+
+/// Intersection of two rects, or `None` when they do not overlap with positive area.
+fn intersect_rect(a: Rect, b: Rect) -> Option<Rect> {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = (a.x + a.w).min(b.x + b.w);
+    let y1 = (a.y + a.h).min(b.y + b.h);
+    if x1 > x0 && y1 > y0 {
+        Some(Rect::new(x0, y0, x1 - x0, y1 - y0))
+    } else {
+        None
+    }
+}
+
+/// Pushes a hit region clipped to `clip` so scrolled-out list rows never steal hits
+/// from widgets drawn above the list. Skipped entirely when fully clipped.
+fn push_hit_clipped(hits: &mut Vec<HitRegion>, rect: Rect, clip: Rect, target: HitTarget) {
+    if let Some(rect) = intersect_rect(rect, clip) {
+        hits.push(HitRegion { rect, target });
+    }
+}
+
+/// Width in cells of the terminal cursor: double when the cell under it is a wide glyph.
+fn cursor_cell_span(flags: u8) -> usize {
+    if flags & FLAG_WIDE != 0 {
+        2
+    } else {
+        1
+    }
+}
+
+/// First column of a selection row; a start on a wide-glyph spacer moves left onto the glyph.
+fn selection_start_col(sc: usize, start_flags: u8) -> usize {
+    if sc > 0 && start_flags & FLAG_WIDE_SPACER != 0 {
+        sc - 1
+    } else {
+        sc
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HitRegion {
     pub rect: Rect,
@@ -2536,15 +2581,19 @@ pub fn build_ui_frame(
                         Some(list_rect),
                     );
 
-                    hits.push(HitRegion {
-                        rect: row_rect,
-                        target: HitTarget::SessionRow(s.pane_id.clone()),
-                    });
+                    push_hit_clipped(
+                        &mut hits,
+                        row_rect,
+                        list_rect,
+                        HitTarget::SessionRow(s.pane_id.clone()),
+                    );
                     if show_archive_btn {
-                        hits.push(HitRegion {
-                            rect: archive_btn,
-                            target: HitTarget::ArchiveSession(s.pane_id.clone()),
-                        });
+                        push_hit_clipped(
+                            &mut hits,
+                            archive_btn,
+                            list_rect,
+                            HitTarget::ArchiveSession(s.pane_id.clone()),
+                        );
                     }
                 }
                 sy += row_stride;
@@ -2804,12 +2853,6 @@ pub fn build_ui_frame(
                     };
                     pane_output_layouts.push((pane_id.clone(), output_rect, origin_y));
 
-                    const FLAG_BOLD: u8 = 1 << 0;
-                    const FLAG_ITALIC: u8 = 1 << 1;
-                    const FLAG_UNDERLINE: u8 = 1 << 2;
-                    const FLAG_WIDE: u8 = 1 << 4;
-                    const FLAG_WIDE_SPACER: u8 = 1 << 5;
-
                     let pane_sel = selection.and_then(|(sel_pid, a, b)| {
                         if sel_pid == pane_id {
                             Some(if a <= b { (a, b) } else { (b, a) })
@@ -2921,7 +2964,11 @@ pub fn build_ui_frame(
 
                         if let Some(((r0, c0), (r1, c1))) = pane_sel {
                             if r >= r0 && r <= r1 {
-                                let sc = if r == r0 { c0.min(snap_cols - 1) } else { 0 };
+                                let sc = if r == r0 {
+                                    selection_start_col(c0.min(snap_cols - 1), row_slice[c0.min(snap_cols - 1)].3)
+                                } else {
+                                    0
+                                };
                                 let ec = if r == r1 {
                                     c1.min(snap_cols - 1)
                                 } else {
@@ -3004,9 +3051,17 @@ pub fn build_ui_frame(
                     {
                         let cur_x = origin_x + compact.cursor_col as f32 * cell_w;
                         let cur_y = origin_y + compact.cursor_row as f32 * cell_h;
+                        let cur_flags = compact.cells
+                            [compact.cursor_row * snap_cols + compact.cursor_col]
+                            .3;
+                        let cur_w = if compact.cursor_col + cursor_cell_span(cur_flags) <= snap_cols {
+                            cursor_cell_span(cur_flags) as f32 * cell_w
+                        } else {
+                            cell_w
+                        };
                         if active_block_cursor {
                             dl.rounded_rect(
-                                Rect::new(cur_x, cur_y + 1.0, cell_w.max(2.0), cell_h - 2.0),
+                                Rect::new(cur_x, cur_y + 1.0, cur_w.max(2.0), cell_h - 2.0),
                                 1.5,
                                 theme.cursor_bg.with_alpha(0.88),
                                 Rgba::new(0.0, 0.0, 0.0, 0.0),
@@ -3015,7 +3070,7 @@ pub fn build_ui_frame(
                             );
                         } else {
                             dl.rounded_rect(
-                                Rect::new(cur_x, cur_y + 1.0, cell_w.max(2.0), cell_h - 2.0),
+                                Rect::new(cur_x, cur_y + 1.0, cur_w.max(2.0), cell_h - 2.0),
                                 1.5,
                                 Rgba::new(0.0, 0.0, 0.0, 0.0),
                                 theme.cursor_bg.with_alpha(0.55),
@@ -5295,8 +5350,8 @@ fn draw_warp_command_dock(
                 if sel_e > line.byte_start && sel_s < line.byte_end {
                     let cs = sel_s.max(line.byte_start);
                     let ce = sel_e.min(line.byte_end);
-                    let col_start = prompt.text[line.byte_start..cs].chars().count();
-                    let col_end = prompt.text[line.byte_start..ce].chars().count();
+                    let col_start = crate::warp_prompt::str_cells(&prompt.text[line.byte_start..cs]);
+                    let col_end = crate::warp_prompt::str_cells(&prompt.text[line.byte_start..ce]);
                     if col_end > col_start {
                         dl.rounded_rect(
                             Rect::new(
@@ -5317,7 +5372,7 @@ fn draw_warp_command_dock(
 
             let mut col_i = 0usize;
             for ch in line.text.chars() {
-                if ch != ' ' && ch != '\0' {
+                if ch != ' ' && ch != '\0' && ch != '\t' {
                     dl.cell_char(
                         atlas,
                         text_origin_x + col_i as f32 * cell_w,
@@ -5328,7 +5383,7 @@ fn draw_warp_command_dock(
                         editor_clip,
                     );
                 }
-                col_i += 1;
+                col_i += crate::warp_prompt::char_cells(ch);
             }
 
             // Dim ghost autosuggestion suffix right after the caret on the last line
@@ -5338,7 +5393,7 @@ fn draw_warp_command_dock(
                         if col_i >= max_cols {
                             break;
                         }
-                        if ch != ' ' && ch != '\0' {
+                        if ch != ' ' && ch != '\0' && ch != '\t' {
                             dl.cell_char(
                                 atlas,
                                 text_origin_x + col_i as f32 * cell_w,
@@ -5349,7 +5404,7 @@ fn draw_warp_command_dock(
                                 editor_clip,
                             );
                         }
-                        col_i += 1;
+                        col_i += crate::warp_prompt::char_cells(ch);
                     }
                 }
             }
@@ -5382,5 +5437,40 @@ fn draw_warp_command_dock(
         text_origin_y,
         max_cols,
         scroll_line,
+    }
+}
+
+#[cfg(test)]
+mod hit_tests {
+    use super::*;
+
+    #[test]
+    fn hit_regions_are_clipped_to_the_list() {
+        let list = Rect::new(0.0, 100.0, 200.0, 300.0);
+        let mut hits = Vec::new();
+        push_hit_clipped(&mut hits, Rect::new(0.0, 80.0, 200.0, 40.0), list, HitTarget::SessionRow("a".into()));
+        assert_eq!((hits[0].rect.y, hits[0].rect.h), (100.0, 20.0));
+        // Fully inside: unchanged. Fully outside: skipped.
+        push_hit_clipped(&mut hits, Rect::new(0.0, 150.0, 200.0, 40.0), list, HitTarget::SessionRow("b".into()));
+        assert_eq!((hits[1].rect.y, hits[1].rect.h), (150.0, 40.0));
+        push_hit_clipped(&mut hits, Rect::new(0.0, 20.0, 200.0, 40.0), list, HitTarget::SessionRow("c".into()));
+        assert_eq!(hits.len(), 2);
+        // Zero-size list rect clips everything.
+        push_hit_clipped(&mut hits, Rect::new(0.0, 150.0, 200.0, 40.0), Rect::new(0.0, 100.0, 0.0, 0.0), HitTarget::SessionRow("d".into()));
+        assert_eq!(hits.len(), 2);
+    }
+
+    #[test]
+    fn wide_cell_cursor_and_selection_start() {
+        assert_eq!(cursor_cell_span(0), 1);
+        assert_eq!(cursor_cell_span(FLAG_BOLD | FLAG_WIDE), 2);
+        assert_eq!(selection_start_col(5, 0), 5);
+        assert_eq!(selection_start_col(5, FLAG_WIDE_SPACER), 4);
+        assert_eq!(selection_start_col(0, FLAG_WIDE_SPACER), 0);
+    }
+
+    #[test]
+    fn no_clip_sentinel_is_not_a_real_clip() {
+        assert!(crate::renderer::NO_CLIP[2] < 0.0);
     }
 }

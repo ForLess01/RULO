@@ -90,7 +90,7 @@ fn sd_squircle(p: vec2<f32>, b: vec2<f32>, n: f32) -> f32 {
 
 @fragment
 fn quad_fragment(in: QuadOut) -> @location(0) vec4<f32> {
-    if (in.clip_rect.z > 0.0) {
+    if (in.clip_rect.z >= 0.0) {
         if (in.screen_pos.x < in.clip_rect.x ||
             in.screen_pos.y < in.clip_rect.y ||
             in.screen_pos.x > in.clip_rect.x + in.clip_rect.z ||
@@ -294,7 +294,7 @@ fn glyph_vertex(
 
 @fragment
 fn glyph_fragment(in: GlyphOut) -> @location(0) vec4<f32> {
-    if (in.clip_rect.z > 0.0) {
+    if (in.clip_rect.z >= 0.0) {
         if (in.screen_pos.x < in.clip_rect.x ||
             in.screen_pos.y < in.clip_rect.y ||
             in.screen_pos.x > in.clip_rect.x + in.clip_rect.z ||
@@ -311,7 +311,7 @@ fn glyph_fragment(in: GlyphOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn icon_fragment(in: GlyphOut) -> @location(0) vec4<f32> {
-    if (in.clip_rect.z > 0.0) {
+    if (in.clip_rect.z >= 0.0) {
         if (in.screen_pos.x < in.clip_rect.x ||
             in.screen_pos.y < in.clip_rect.y ||
             in.screen_pos.x > in.clip_rect.x + in.clip_rect.z ||
@@ -745,10 +745,12 @@ impl WgpuRenderer {
             );
         }
 
+        let mut suboptimal = false;
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex) => tex,
             wgpu::CurrentSurfaceTexture::Suboptimal(tex) => {
-                self.surface.configure(&self.device, &self.surface_config);
+                // Draw into this frame and present it first; reconfigure afterwards.
+                suboptimal = true;
                 tex
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -891,6 +893,9 @@ impl WgpuRenderer {
 
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(frame);
+        if suboptimal {
+            self.surface.configure(&self.device, &self.surface_config);
+        }
     }
 }
 

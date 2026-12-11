@@ -125,7 +125,7 @@ float sd_squircle(float2 p, float2 b, float n) {
 }
 
 fragment float4 quad_fragment(QuadOut in [[stage_in]]) {
-    if (in.clip_rect.z > 0.0) {
+    if (in.clip_rect.z >= 0.0) {
         if (in.screen_pos.x < in.clip_rect.x ||
             in.screen_pos.y < in.clip_rect.y ||
             in.screen_pos.x > in.clip_rect.x + in.clip_rect.z ||
@@ -319,7 +319,7 @@ fragment float4 glyph_fragment(
     GlyphOut in [[stage_in]],
     texture2d<float> atlas [[texture(0)]]
 ) {
-    if (in.clip_rect.z > 0.0) {
+    if (in.clip_rect.z >= 0.0) {
         if (in.screen_pos.x < in.clip_rect.x ||
             in.screen_pos.y < in.clip_rect.y ||
             in.screen_pos.x > in.clip_rect.x + in.clip_rect.z ||
@@ -340,7 +340,7 @@ fragment float4 icon_fragment(
     GlyphOut in [[stage_in]],
     texture2d<float> icon_atlas [[texture(0)]]
 ) {
-    if (in.clip_rect.z > 0.0) {
+    if (in.clip_rect.z >= 0.0) {
         if (in.screen_pos.x < in.clip_rect.x ||
             in.screen_pos.y < in.clip_rect.y ||
             in.screen_pos.x > in.clip_rect.x + in.clip_rect.z ||
@@ -364,6 +364,10 @@ pub struct ViewportUniform {
     pub size: [f32; 2],
     pub _pad: [f32; 2],
 }
+
+/// Sentinel clip value meaning "no clip". A negative width can never be a real
+/// clip (real clips have `w >= 0`), so a legitimately zero-width clip still clips.
+pub const NO_CLIP: [f32; 4] = [0.0, 0.0, -1.0, 0.0];
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -490,7 +494,7 @@ impl DrawList {
     ) {
         let clip_arr = clip
             .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+            .unwrap_or(NO_CLIP);
         self.push_quad(QuadInstance {
             rect: [r.x, r.y, r.w, r.h],
             color: fill.to_array(),
@@ -514,7 +518,7 @@ impl DrawList {
     ) {
         let clip_arr = clip
             .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+            .unwrap_or(NO_CLIP);
         self.push_quad(QuadInstance {
             rect: [r.x, r.y, r.w, r.h],
             color: fill.to_array(),
@@ -536,7 +540,7 @@ impl DrawList {
     ) {
         let clip_arr = clip
             .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+            .unwrap_or(NO_CLIP);
         self.push_quad(QuadInstance {
             rect: [r.x, r.y, r.w, r.h],
             color: fill.to_array(),
@@ -559,7 +563,7 @@ impl DrawList {
     ) {
         let clip_arr = clip
             .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+            .unwrap_or(NO_CLIP);
         self.push_quad(QuadInstance {
             rect: [r.x, r.y, r.w, r.h],
             color: fill.to_array(),
@@ -584,7 +588,7 @@ impl DrawList {
     ) {
         let clip_arr = clip
             .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+            .unwrap_or(NO_CLIP);
         self.push_quad(QuadInstance {
             rect: [cx - radius, cy - radius, radius * 2.0, radius * 2.0],
             color: track_color.to_array(),
@@ -620,7 +624,7 @@ impl DrawList {
         let uv = icons.uv(id);
         let clip_arr = clip
             .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+            .unwrap_or(NO_CLIP);
         let x = (cx - size * 0.5).round();
         let y = (cy - size * 0.5).round();
         self.push_icon(GlyphInstance {
@@ -657,7 +661,7 @@ impl DrawList {
         let scale = atlas.scale;
         let clip_arr = clip
             .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+            .unwrap_or(NO_CLIP);
         let mut pen_x = x;
 
         for ch in text.chars() {
@@ -725,7 +729,7 @@ impl DrawList {
         let scale = atlas.scale;
         let clip_arr = clip
             .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or([0.0, 0.0, 0.0, 0.0]);
+            .unwrap_or(NO_CLIP);
         let gx = ((rect.x + (rect.w - g.width) * 0.5) * scale).round() / scale;
         let gy = ((rect.y + (rect.h - g.height) * 0.5) * scale).round() / scale;
         self.push_glyph(GlyphInstance {
