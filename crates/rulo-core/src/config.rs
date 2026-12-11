@@ -32,6 +32,19 @@ impl Default for TerminalInputMode {
     }
 }
 
+/// Which macOS Option key acts as Alt/Meta (Ghostty's `macos-option-as-alt`).
+/// `False` keeps Option composing characters, which international layouts need
+/// to type `@`, `[`, `{`, `#`, ...
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MacosOptionAsAlt {
+    #[default]
+    False,
+    Left,
+    Right,
+    True,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -69,6 +82,7 @@ pub struct AppConfig {
 
     // Terminal Input Mode (Classic direct PTY vs Warp-style bottom command bar)
     pub input_mode: TerminalInputMode,
+    pub macos_option_as_alt: MacosOptionAsAlt,
 
     // Ghostty-style editable keybinds: `"super+d=split_vertical"`, `"super+l=clear_terminal"`, `"super+x=unbind"`, `"super+k=text:\x0c"`
     pub keybinds: Vec<String>,
@@ -100,6 +114,7 @@ impl Default for AppConfig {
             notify_on_rate_limit: true,
             quota_ring_mode: QuotaRingMode::Remaining,
             input_mode: TerminalInputMode::Classic,
+            macos_option_as_alt: MacosOptionAsAlt::False,
             keybinds: default_keybinds(),
         }
     }
@@ -473,6 +488,13 @@ impl AppConfig {
                     "classic" | "top" | "direct" => cfg.input_mode = TerminalInputMode::Classic,
                     _ => {}
                 },
+                "macos-option-as-alt" => match val.to_ascii_lowercase().as_str() {
+                    "false" => cfg.macos_option_as_alt = MacosOptionAsAlt::False,
+                    "left" => cfg.macos_option_as_alt = MacosOptionAsAlt::Left,
+                    "right" => cfg.macos_option_as_alt = MacosOptionAsAlt::Right,
+                    "true" => cfg.macos_option_as_alt = MacosOptionAsAlt::True,
+                    _ => {}
+                },
                 "keybind" => {
                     saw_keybind = true;
                     if !val.is_empty() {
@@ -551,10 +573,21 @@ impl AppConfig {
             }
         ));
         out.push_str(&format!(
-            "input-mode = {}\n\n",
+            "input-mode = {}\n",
             match self.input_mode {
                 TerminalInputMode::Classic => "classic",
                 TerminalInputMode::Warp => "warp",
+            }
+        ));
+        out.push_str("# Which Option key acts as Alt/Meta on macOS: false | left | right | true.\n");
+        out.push_str("# Keep false on layouts that type @ [ { # with Option.\n");
+        out.push_str(&format!(
+            "macos-option-as-alt = {}\n\n",
+            match self.macos_option_as_alt {
+                MacosOptionAsAlt::False => "false",
+                MacosOptionAsAlt::Left => "left",
+                MacosOptionAsAlt::Right => "right",
+                MacosOptionAsAlt::True => "true",
             }
         ));
 
@@ -738,6 +771,27 @@ keybind = super+alt+digit_2=select_agent:2
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn parses_and_round_trips_macos_option_as_alt() {
+        assert_eq!(
+            AppConfig::default().macos_option_as_alt,
+            MacosOptionAsAlt::False
+        );
+        for (raw, expected) in [
+            ("false", MacosOptionAsAlt::False),
+            ("left", MacosOptionAsAlt::Left),
+            ("right", MacosOptionAsAlt::Right),
+            ("true", MacosOptionAsAlt::True),
+        ] {
+            let cfg = AppConfig::parse_ghostty_config(&format!("macos-option-as-alt = {raw}\n"));
+            assert_eq!(cfg.macos_option_as_alt, expected, "{raw}");
+            let reparsed = AppConfig::parse_ghostty_config(&cfg.to_ghostty_config());
+            assert_eq!(reparsed.macos_option_as_alt, expected, "{raw} round trip");
+        }
+        let invalid = AppConfig::parse_ghostty_config("macos-option-as-alt = sideways\n");
+        assert_eq!(invalid.macos_option_as_alt, MacosOptionAsAlt::False);
     }
 
     #[test]

@@ -484,10 +484,39 @@ fn unescape_ghostty_text(s: &str) -> Vec<u8> {
 ///
 /// Honors `TermMode::APP_CURSOR`, `TermMode::DISAMBIGUATE_ESC_CODES`,
 /// `TermMode::REPORT_ALL_KEYS_AS_ESC`, and `TermMode::REPORT_EVENT_TYPES`.
+/// Whether the Option key(s) currently held act as Alt/Meta under `setting`.
+pub fn option_acts_as_alt(
+    setting: rulo_core::MacosOptionAsAlt,
+    left_pressed: bool,
+    right_pressed: bool,
+) -> bool {
+    use rulo_core::MacosOptionAsAlt::*;
+    match setting {
+        False => false,
+        Left => left_pressed,
+        Right => right_pressed,
+        True => left_pressed || right_pressed,
+    }
+}
+
+/// Bytes for a character typed with Alt/Option held. As Meta it is ESC-prefixed
+/// (readline Alt+b/f/d); otherwise it is the character the layout composed.
+pub fn encode_alt_character(s: &str, alt_as_meta: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len() + 1);
+    if alt_as_meta {
+        out.push(0x1b);
+    }
+    out.extend_from_slice(s.as_bytes());
+    out
+}
+
+/// `alt_as_meta` says whether a held Alt/Option should be sent as Meta (ESC prefix)
+/// for printable characters; on macOS that depends on `macos-option-as-alt`.
 pub fn encode_key_for_pty(
     event: &KeyEvent,
     mods: ModifiersState,
     mode: TermMode,
+    alt_as_meta: bool,
 ) -> Option<Vec<u8>> {
     let report_types = mode.contains(TermMode::REPORT_EVENT_TYPES);
     if event.state == ElementState::Released && !report_types {
@@ -656,9 +685,7 @@ pub fn encode_key_for_pty(
                 }
             }
             if alt {
-                let mut out = vec![0x1b];
-                out.extend_from_slice(s.as_bytes());
-                return Some(out);
+                return Some(encode_alt_character(s, alt_as_meta));
             }
             if let Some(ref text) = event.text {
                 if !text.is_empty() {
@@ -757,6 +784,28 @@ fn encode_csi_tilde(num: u8, mod_param: u8, event_type: Option<u8>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rulo_core::config::MacosOptionAsAlt;
+
+    #[test]
+    fn option_side_decides_whether_it_acts_as_alt() {
+        use MacosOptionAsAlt::*;
+        assert!(!option_acts_as_alt(False, true, true));
+        assert!(option_acts_as_alt(Left, true, false));
+        assert!(!option_acts_as_alt(Left, false, true));
+        assert!(option_acts_as_alt(Right, false, true));
+        assert!(!option_acts_as_alt(Right, true, false));
+        assert!(option_acts_as_alt(True, true, false));
+        assert!(option_acts_as_alt(True, false, true));
+    }
+
+    #[test]
+    fn composed_option_characters_are_typed_not_escaped() {
+        // Spanish/LatAm layouts type '@', '[', '#' with Option: they must reach the shell as-is.
+        assert_eq!(encode_alt_character("@", false), b"@".to_vec());
+        assert_eq!(encode_alt_character("[", false), b"[".to_vec());
+        // When Option acts as Alt/Meta, readline gets ESC-prefixed keys (Alt+b, Alt+f, ...).
+        assert_eq!(encode_alt_character("b", true), b"\x1bb".to_vec());
+    }
 
     #[test]
     fn parses_ghostty_keybinds_including_unbind_and_text_escapes() {

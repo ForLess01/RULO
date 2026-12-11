@@ -14,7 +14,7 @@ mod ui;
 mod warp_prompt;
 
 use crate::input::{
-    encode_key_for_pty, format_trigger_for_config, AppShortcut, KeybindTable,
+    encode_key_for_pty, format_trigger_for_config, option_acts_as_alt, AppShortcut, KeybindTable,
 };
 use crate::menu::{MenuAction, NativeMenuBar};
 use crate::path_preview::{
@@ -54,7 +54,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::keyboard::{Key, ModifiersKeyState, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
 #[derive(Debug)]
@@ -107,6 +107,8 @@ struct RuloApp {
     notifier: RuloNotifier,
     theme: Theme,
     modifiers: ModifiersState,
+    /// Which Option/Alt keys are held (left, right), for `macos-option-as-alt`.
+    alt_sides: (bool, bool),
     mouse_pos: (f32, f32),
     window_focused: bool,
     window_occluded: bool,
@@ -191,6 +193,7 @@ impl RuloApp {
             notifier,
             theme,
             modifiers: ModifiersState::empty(),
+            alt_sides: (false, false),
             mouse_pos: (0.0, 0.0),
             window_focused: true,
             window_occluded: false,
@@ -246,7 +249,29 @@ impl RuloApp {
         }
     }
 
+    /// Whether a held Alt/Option is sent to the PTY as Meta (ESC prefix). Off macOS
+    /// Alt is always Meta; on macOS it follows `macos-option-as-alt`.
+    fn alt_as_meta(&self) -> bool {
+        if cfg!(target_os = "macos") {
+            let (left, right) = self.alt_sides;
+            option_acts_as_alt(self.config.macos_option_as_alt, left, right)
+        } else {
+            true
+        }
+    }
+
+    /// Applies `macos-option-as-alt` to the window so AppKit stops composing
+    /// characters for the Option key(s) that act as Alt.
+    fn apply_option_as_alt(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(window) = self.window.as_ref() {
+            use winit::platform::macos::WindowExtMacOS;
+            window.set_option_as_alt(winit_option_as_alt(self.config.macos_option_as_alt));
+        }
+    }
+
     fn apply_config_and_save(&mut self) {
+        self.apply_option_as_alt();
         self.config.clamp();
         self.chrome.sidebar_width = self.config.sidebar_width;
         self.keybinds = KeybindTable::from_config(&self.config.keybinds);
@@ -266,6 +291,7 @@ impl RuloApp {
         if let Some(ref mut r) = self.renderer {
             r.set_font(&self.config.font_family, self.config.font_size);
         }
+        self.apply_option_as_alt();
         self.show_toast("Config reloaded");
         self.request_redraw();
     }
@@ -1880,6 +1906,20 @@ impl RuloApp {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn winit_option_as_alt(
+    setting: rulo_core::MacosOptionAsAlt,
+) -> winit::platform::macos::OptionAsAlt {
+    use rulo_core::MacosOptionAsAlt;
+    use winit::platform::macos::OptionAsAlt;
+    match setting {
+        MacosOptionAsAlt::False => OptionAsAlt::None,
+        MacosOptionAsAlt::Left => OptionAsAlt::OnlyLeft,
+        MacosOptionAsAlt::Right => OptionAsAlt::OnlyRight,
+        MacosOptionAsAlt::True => OptionAsAlt::Both,
+    }
+}
+
 impl ApplicationHandler<AppEvent> for RuloApp {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -1889,6 +1929,11 @@ impl ApplicationHandler<AppEvent> for RuloApp {
             .with_title("RULO")
             .with_inner_size(LogicalSize::new(1360.0, 840.0))
             .with_min_inner_size(LogicalSize::new(720.0, 480.0));
+        #[cfg(target_os = "macos")]
+        let attrs = {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attrs.with_option_as_alt(winit_option_as_alt(self.config.macos_option_as_alt))
+        };
 
         let window = Arc::new(
             event_loop
@@ -1979,6 +2024,10 @@ impl ApplicationHandler<AppEvent> for RuloApp {
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods.state();
+                self.alt_sides = (
+                    mods.lalt_state() == ModifiersKeyState::Pressed,
+                    mods.ralt_state() == ModifiersKeyState::Pressed,
+                );
                 let url_changed = self.update_hovered_url();
                 self.update_cursor_icon();
                 if url_changed {
@@ -2442,7 +2491,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                         && !self.chrome.search_focused
                         && term_mode.contains(alacritty_terminal::term::TermMode::REPORT_EVENT_TYPES)
                     {
-                        if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, term_mode) {
+                        if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, term_mode, self.alt_as_meta()) {
                             if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
                                 self.client.send(ClientRequest::WriteBytes {
                                     pane_id: pid,
@@ -2583,7 +2632,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     }
                 }
 
-                if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, term_mode) {
+                if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, term_mode, self.alt_as_meta()) {
                     self.selection = None;
                     self.active_preview = None;
                     if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {

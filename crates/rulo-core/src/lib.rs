@@ -36,7 +36,7 @@ pub fn home_dir() -> PathBuf {
 }
 
 pub use client::DaemonClient;
-pub use config::{parse_hex_color, AppConfig, QuotaRingMode, TerminalInputMode};
+pub use config::{parse_hex_color, AppConfig, MacosOptionAsAlt, QuotaRingMode, TerminalInputMode};
 pub use git::{GitRepoStats, GitStatsCache};
 pub use ipc::{
     pack_rgba, unpack_rgba, AgentChatGroup, ClientRequest, CompactCell, CompactPaneSnapshot,
