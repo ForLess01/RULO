@@ -1197,7 +1197,7 @@ impl Workspace {
 
             // Preserve the session/project name! Only adopt an OSC title if it's a real
             // descriptive conversation title (NOT a generic shell/agent/user@host string).
-            let clean_osc = raw_title.trim();
+            let clean_osc = strip_title_status_prefix(&raw_title);
             let osc_lower = clean_osc.to_ascii_lowercase();
             let osc_is_generic = clean_osc.is_empty()
                 || matches!(
@@ -1265,9 +1265,40 @@ pub fn resolve_project_name(cwd: &Path) -> String {
         .unwrap_or_else(|| "home".to_string())
 }
 
+/// Agents (Claude Code, Codex, ...) prefix their terminal title with a status glyph or
+/// spinner frame (`✳`, `◐`, `⠋`). RULO already draws the agent logo and status, so the
+/// leading run of such glyphs is dropped from the title it shows.
+pub fn strip_title_status_prefix(title: &str) -> &str {
+    let is_status_glyph = |c: char| {
+        c.is_whitespace()
+            || matches!(c, '*' | '·' | '•')
+            // Arrows, technical, box/block, geometric shapes, misc symbols, dingbats,
+            // braille spinners, misc symbols and arrows.
+            || ('\u{2190}'..='\u{2BFF}').contains(&c)
+            // Pictographic emoji.
+            || ('\u{1F300}'..='\u{1FAFF}').contains(&c)
+            || c == '\u{FE0F}'
+    };
+    title.trim_start_matches(is_status_glyph).trim_end()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_status_glyphs_are_stripped_from_osc_titles() {
+        assert_eq!(strip_title_status_prefix("✳ Proyecto completo"), "Proyecto completo");
+        assert_eq!(strip_title_status_prefix("◐ Propuestas de mejora"), "Propuestas de mejora");
+        assert_eq!(strip_title_status_prefix("⠋ Fix login"), "Fix login");
+        assert_eq!(strip_title_status_prefix("✶✻ * · Refactor"), "Refactor");
+        // Titles without a status prefix are untouched.
+        assert_eq!(strip_title_status_prefix("Fix login"), "Fix login");
+        assert_eq!(strip_title_status_prefix("[WIP] Fix"), "[WIP] Fix");
+        assert_eq!(strip_title_status_prefix("¿Qué hago?"), "¿Qué hago?");
+        // A bare glyph becomes empty (treated as generic by the caller).
+        assert_eq!(strip_title_status_prefix("✳ "), "");
+    }
 
     #[test]
     fn split_tree_layouts_vertical_and_removes_cleanly() {
