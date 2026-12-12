@@ -4,7 +4,7 @@ use crate::ipc::{
     IPC_PROTOCOL_VERSION,
 };
 use crate::process::{compute_cpu_percent, sample_pid_usage};
-use crate::terminal::{write_pty_chunked, TerminalPane};
+use crate::terminal::{PtyInput, TerminalPane};
 use crate::theme::Theme;
 use crate::transport::{IpcListener, IpcStream};
 use crate::workspace::Workspace;
@@ -728,15 +728,15 @@ fn handle_client_connection(
         let mut need_broadcast = true;
         let mut stop_after = false;
         let mut direct_reply: Option<DaemonMessage> = None;
-        let mut deferred_pty_write: Option<(Arc<Mutex<Box<dyn std::io::Write + Send>>>, Vec<u8>)> =
+        let mut deferred_pty_write: Option<(PtyInput, Vec<u8>)> =
             None;
         let mut deferred_submit: Option<(
             Arc<TerminalPane>,
-            Arc<Mutex<Box<dyn std::io::Write + Send>>>,
+            PtyInput,
             Vec<u8>,
         )> = None;
         let mut deferred_named_keys: Option<(
-            Arc<Mutex<Box<dyn std::io::Write + Send>>>,
+            PtyInput,
             Vec<String>,
         )> = None;
 
@@ -907,20 +907,20 @@ fn handle_client_connection(
                     if bytes == b"\r" {
                         s.pane.enter_ai_overlay_if_launching();
                     }
-                    deferred_pty_write = Some((s.pane.writer_arc(), bytes));
+                    deferred_pty_write = Some((s.pane.input(), bytes));
                 }
                 need_broadcast = false;
             }
             ClientRequest::SendText { pane_id, text } => {
                 if let Some(s) = st.workspace.session(&pane_id) {
-                    deferred_pty_write = Some((s.pane.writer_arc(), text.into_bytes()));
+                    deferred_pty_write = Some((s.pane.input(), text.into_bytes()));
                 }
                 need_broadcast = false;
             }
             ClientRequest::PasteText { pane_id, text } => {
                 if let Some(s) = st.workspace.session(&pane_id) {
                     let bytes = s.pane.prepare_paste_bytes(&text);
-                    deferred_pty_write = Some((s.pane.writer_arc(), bytes));
+                    deferred_pty_write = Some((s.pane.input(), bytes));
                 }
                 need_broadcast = false;
             }
@@ -930,13 +930,13 @@ fn handle_client_connection(
                         s.pane.scroll_to_bottom();
                     }
                     let bytes = s.pane.prepare_paste_bytes(&text);
-                    deferred_submit = Some((Arc::clone(&s.pane), s.pane.writer_arc(), bytes));
+                    deferred_submit = Some((Arc::clone(&s.pane), s.pane.input(), bytes));
                 }
                 need_broadcast = false;
             }
             ClientRequest::SendNamedKeys { pane_id, keys } => {
                 if let Some(s) = st.workspace.session(&pane_id) {
-                    deferred_named_keys = Some((s.pane.writer_arc(), keys));
+                    deferred_named_keys = Some((s.pane.input(), keys));
                 }
                 need_broadcast = false;
             }
@@ -950,7 +950,7 @@ fn handle_client_connection(
                 if let Some(s) = st.workspace.session(&pane_id) {
                     let (local_changed, pty_bytes) = s.pane.scroll_at(delta, col, row, mods);
                     if let Some(bytes) = pty_bytes {
-                        deferred_pty_write = Some((s.pane.writer_arc(), bytes));
+                        deferred_pty_write = Some((s.pane.input(), bytes));
                         need_broadcast = false;
                     } else {
                         need_broadcast = local_changed;
@@ -970,7 +970,7 @@ fn handle_client_connection(
                 if let Some(s) = st.workspace.session(&pane_id) {
                     if let Some(bytes) = s.pane.prepare_mouse_event(button, action, col, row, mods)
                     {
-                        deferred_pty_write = Some((s.pane.writer_arc(), bytes));
+                        deferred_pty_write = Some((s.pane.input(), bytes));
                     }
                 }
                 need_broadcast = false;
@@ -978,7 +978,7 @@ fn handle_client_connection(
             ClientRequest::FocusChanged { pane_id, focused } => {
                 if let Some(s) = st.workspace.session(&pane_id) {
                     if let Some(bytes) = s.pane.prepare_focus_bytes(focused) {
-                        deferred_pty_write = Some((s.pane.writer_arc(), bytes));
+                        deferred_pty_write = Some((s.pane.input(), bytes));
                     }
                 }
                 need_broadcast = false;
@@ -1036,13 +1036,20 @@ fn handle_client_connection(
         }
 
         if let Some((writer, bytes)) = deferred_pty_write {
-            write_pty_chunked(&writer, &bytes);
+            writer.send(&bytes);
         }
         if let Some((pane, writer, bytes)) = deferred_submit {
-            write_pty_chunked(&writer, &bytes);
-            thread::sleep(Duration::from_millis(35));
-            pane.enter_ai_overlay_if_launching();
-            write_pty_chunked(&writer, b"\r");
+            // Sequenced on the pane's writer thread so the pause and the AI overlay switch
+            // happen after the text actually reached the child, however large it is.
+            writer.send(&bytes);
+            writer.pause(Duration::from_millis(35));
+            let pane = Arc::downgrade(&pane);
+            writer.then(move || {
+                if let Some(pane) = pane.upgrade() {
+                    pane.enter_ai_overlay_if_launching();
+                }
+            });
+            writer.send(b"\r");
         }
         if let Some((writer, keys)) = deferred_named_keys {
             for key in keys {
@@ -1058,12 +1065,12 @@ fn handle_client_connection(
                     "backspace" => b"\x7f",
                     "ctrl+c" => b"\x03",
                     other => {
-                        write_pty_chunked(&writer, other.as_bytes());
+                        writer.send(other.as_bytes());
                         continue;
                     }
                 };
-                write_pty_chunked(&writer, seq);
-                thread::sleep(Duration::from_millis(20));
+                writer.send(seq);
+                writer.pause(Duration::from_millis(20));
             }
         }
     }
@@ -1284,12 +1291,12 @@ mod tests {
         st.workspace.spawn_tab(tmp.clone(), None, 80, 24).unwrap();
         st.workspace.spawn_tab(tmp, None, 80, 24).unwrap();
         let ids: Vec<String> = st.workspace.sessions.iter().map(|s| s.pane_id.clone()).collect();
-        let writer = st.workspace.session(&ids[0]).unwrap().pane.writer_arc();
+        let writer = st.workspace.session(&ids[0]).unwrap().pane.input();
 
         st.reap_exited_panes();
         assert_eq!(st.workspace.sessions.len(), 2, "live panes are never reaped");
 
-        write_pty_chunked(&writer, b"exit\r");
+        writer.send(b"exit\r");
         let deadline = Instant::now() + Duration::from_secs(10);
         while st.workspace.sessions.len() == 2 {
             assert!(Instant::now() < deadline, "exited pane was never reaped");
@@ -1308,8 +1315,8 @@ mod tests {
         st.clients.push(client);
         st.workspace.spawn_tab(std::env::temp_dir(), None, 80, 24).unwrap();
         let id = st.workspace.sessions[0].pane_id.clone();
-        let writer = st.workspace.session(&id).unwrap().pane.writer_arc();
-        write_pty_chunked(&writer, b"exit\r");
+        let writer = st.workspace.session(&id).unwrap().pane.input();
+        writer.send(b"exit\r");
         let deadline = Instant::now() + Duration::from_secs(10);
         while !st.shutdown.load(Ordering::Acquire) {
             assert!(Instant::now() < deadline, "last exited pane was never reaped");

@@ -14,7 +14,8 @@ use parking_lot::Mutex;
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -145,10 +146,142 @@ impl Dimensions for TermDimensions {
     }
 }
 
+/// Upper bound on input bytes waiting for a child that stopped reading stdin. Past it,
+/// new input is dropped instead of growing without limit.
+const MAX_QUEUED_PTY_INPUT: usize = 4 * 1024 * 1024;
+const PTY_WRITE_CHUNK: usize = 2048;
+/// Queued small writes are merged up to this size; anything larger is a paste and is paced.
+const PTY_COALESCE_LIMIT: usize = PTY_WRITE_CHUNK * 2;
+
+/// Non-blocking handle to a PTY's input side.
+///
+/// Every write (keystrokes, pastes, mouse reports and replies to terminal queries such as
+/// DA/DSR) goes through one queue drained by a dedicated `rulo-pty-writer` thread, in order.
+/// A blocking `write` on the PTY master (input queue full because the child is busy and not
+/// reading stdin) therefore stalls only that thread, never the PTY reader or a daemon client
+/// thread. Blocking the reader was a deadlock: the child then blocks writing its output,
+/// never drains stdin, and the reader holds the terminal lock the broadcaster needs.
+#[derive(Clone)]
+pub struct PtyInput {
+    tx: mpsc::Sender<PtyInputItem>,
+    queued: Arc<AtomicUsize>,
+}
+
+enum PtyInputItem {
+    Bytes(Vec<u8>),
+    /// Waits after every earlier item was written, so a pause before Enter is measured from
+    /// the moment the text actually reached the child, not from when it was queued.
+    Pause(Duration),
+    /// Runs on the writer thread once every earlier item was written.
+    Run(Box<dyn FnOnce() + Send>),
+}
+
+impl PtyInput {
+    pub fn spawn(mut writer: Box<dyn Write + Send>) -> Self {
+        let (tx, rx) = mpsc::channel::<PtyInputItem>();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let pending = Arc::clone(&queued);
+        let spawned = thread::Builder::new()
+            .name("rulo-pty-writer".to_string())
+            .spawn(move || {
+                let mut broken = false;
+                // An item taken from the queue while coalescing, handled next.
+                let mut carried: Option<PtyInputItem> = None;
+                // Ends when every sender (pane, terminal proxies) has been dropped.
+                while let Some(item) = carried.take().or_else(|| rx.recv().ok()) {
+                    let mut bytes = match item {
+                        PtyInputItem::Bytes(bytes) => bytes,
+                        PtyInputItem::Pause(pause) => {
+                            if !broken {
+                                thread::sleep(pause);
+                            }
+                            continue;
+                        }
+                        PtyInputItem::Run(action) => {
+                            if !broken {
+                                action();
+                            }
+                            continue;
+                        }
+                    };
+                    // Merge keystrokes and mouse reports that queued up behind a slow child
+                    // into one write, keeping order; pastes and pauses stay separate.
+                    while bytes.len() < PTY_COALESCE_LIMIT {
+                        match rx.try_recv() {
+                            Ok(PtyInputItem::Bytes(more))
+                                if bytes.len() + more.len() <= PTY_COALESCE_LIMIT =>
+                            {
+                                bytes.extend_from_slice(&more);
+                            }
+                            Ok(other) => {
+                                carried = Some(other);
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    pending.fetch_sub(bytes.len(), Ordering::AcqRel);
+                    if broken {
+                        continue;
+                    }
+                    let paced = bytes.len() > PTY_COALESCE_LIMIT;
+                    for chunk in bytes.chunks(PTY_WRITE_CHUNK) {
+                        if writer.write_all(chunk).is_err() {
+                            broken = true;
+                            break;
+                        }
+                        let _ = writer.flush();
+                        if paced {
+                            // Large pastes: give the child a moment to drain its input queue.
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                }
+            });
+        if let Err(err) = spawned {
+            tracing::error!("failed to spawn PTY writer thread: {err}");
+        }
+        Self { tx, queued }
+    }
+
+    /// Queues `bytes` for the child without blocking. Returns `false` when they were dropped
+    /// because the child is not reading its input or the PTY is gone.
+    pub fn send(&self, bytes: &[u8]) -> bool {
+        if bytes.is_empty() {
+            return true;
+        }
+        let before = self.queued.fetch_add(bytes.len(), Ordering::AcqRel);
+        if before + bytes.len() > MAX_QUEUED_PTY_INPUT {
+            self.queued.fetch_sub(bytes.len(), Ordering::AcqRel);
+            tracing::warn!(
+                "dropping {} byte(s) of PTY input: child is not reading its input",
+                bytes.len()
+            );
+            return false;
+        }
+        if self.tx.send(PtyInputItem::Bytes(bytes.to_vec())).is_err() {
+            self.queued.fetch_sub(bytes.len(), Ordering::AcqRel);
+            return false;
+        }
+        true
+    }
+
+    /// Queues a pause between the input already queued and the input queued next.
+    pub fn pause(&self, pause: Duration) {
+        let _ = self.tx.send(PtyInputItem::Pause(pause));
+    }
+
+    /// Queues `action` to run on the writer thread once the input already queued was written.
+    /// It must not block, and must not keep the pane alive (capture a `Weak`).
+    pub fn then(&self, action: impl FnOnce() + Send + 'static) {
+        let _ = self.tx.send(PtyInputItem::Run(Box::new(action)));
+    }
+}
+
 #[derive(Clone)]
 struct TermEventProxy {
     title: Arc<Mutex<String>>,
-    pty_writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    pty_writer: PtyInput,
     wake: Arc<dyn Fn() + Send + Sync>,
     exited: Arc<AtomicBool>,
     dirty_gen: Arc<AtomicU64>,
@@ -168,10 +301,8 @@ impl EventListener for TermEventProxy {
                 (self.wake)();
             }
             Event::PtyWrite(text) => {
-                if let Some(mut w) = self.pty_writer.try_lock() {
-                    let _ = w.write_all(text.as_bytes());
-                    let _ = w.flush();
-                }
+                // Runs on the PTY reader thread with the terminal locked: must never block.
+                self.pty_writer.send(text.as_bytes());
             }
             Event::Wakeup => {
                 (self.wake)();
@@ -195,7 +326,7 @@ struct AiOverlayState {
 pub struct TerminalPane {
     term: Arc<Mutex<Term<TermEventProxy>>>,
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    writer: PtyInput,
     proxy: TermEventProxy,
     ai_overlay: Arc<Mutex<Option<AiOverlayState>>>,
     title: Arc<Mutex<String>>,
@@ -282,11 +413,11 @@ impl TerminalPane {
         let killer = Mutex::new(child.clone_killer());
         drop(pair.slave);
 
-        let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(
+        let writer = PtyInput::spawn(
             pair.master
                 .take_writer()
                 .map_err(|e| format!("failed to acquire PTY writer: {e}"))?,
-        ));
+        );
         let mut reader = pair
             .master
             .try_clone_reader()
@@ -303,7 +434,7 @@ impl TerminalPane {
 
         let proxy = TermEventProxy {
             title: Arc::clone(&title),
-            pty_writer: Arc::clone(&writer),
+            pty_writer: writer.clone(),
             wake: Arc::clone(&wake),
             exited: Arc::clone(&exited),
             dirty_gen: Arc::clone(&dirty_gen),
@@ -409,12 +540,12 @@ impl TerminalPane {
         })
     }
 
-    pub fn writer_arc(&self) -> Arc<Mutex<Box<dyn Write + Send>>> {
-        Arc::clone(&self.writer)
+    pub fn input(&self) -> PtyInput {
+        self.writer.clone()
     }
 
     pub fn write_bytes(&self, bytes: &[u8]) {
-        write_pty_chunked(&self.writer, bytes);
+        self.writer.send(bytes);
     }
 
     pub fn send_text(&self, text: &str) {
@@ -909,30 +1040,6 @@ impl TerminalPane {
             title: self.title.lock().clone(),
             term_mode,
         }
-    }
-}
-
-/// Writes bytes to a PTY writer safely, chunking large payloads so kernel PTY buffers never stall.
-pub fn write_pty_chunked(writer: &Arc<Mutex<Box<dyn Write + Send>>>, bytes: &[u8]) {
-    if bytes.is_empty() {
-        return;
-    }
-    const CHUNK_SIZE: usize = 2048;
-    if bytes.len() <= CHUNK_SIZE * 2 {
-        let mut w = writer.lock();
-        let _ = w.write_all(bytes);
-        let _ = w.flush();
-        return;
-    }
-    for chunk in bytes.chunks(CHUNK_SIZE) {
-        {
-            let mut w = writer.lock();
-            if w.write_all(chunk).is_err() {
-                break;
-            }
-            let _ = w.flush();
-        }
-        thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -1521,5 +1628,185 @@ mod tests {
         assert!(!is_ai_cli_launch_command("❯ echo agy"));
         assert!(!is_ai_cli_launch_command("❯ git status"));
         assert!(!is_ai_cli_launch_command("bck-i-search: agy"));
+    }
+
+    /// A writer whose `write` never returns, like a PTY master whose input queue is full
+    /// because the child stopped reading stdin.
+    struct StalledWriter;
+    impl Write for StalledWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            loop {
+                thread::park();
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Records everything written, in order.
+    #[derive(Clone, Default)]
+    struct RecordingWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for RecordingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn wait_for(cond: impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if cond() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        cond()
+    }
+
+    #[test]
+    fn terminal_query_reply_never_blocks_the_pty_reader_on_a_stalled_pty() {
+        let proxy = TermEventProxy {
+            title: Arc::new(Mutex::new(String::new())),
+            pty_writer: PtyInput::spawn(Box::new(StalledWriter)),
+            wake: Arc::new(|| {}),
+            exited: Arc::new(AtomicBool::new(false)),
+            dirty_gen: Arc::new(AtomicU64::new(0)),
+        };
+        let (done_tx, done_rx) = mpsc::channel();
+        thread::spawn(move || {
+            // Reply to a primary device attributes query, as `Term` does mid-parse.
+            proxy.send_event(Event::PtyWrite("\x1b[?6c".to_string()));
+            proxy.send_event(Event::PtyWrite("\x1b[?6c".to_string()));
+            let _ = done_tx.send(());
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(500)).is_ok(),
+            "PtyWrite blocked the PTY reader thread on a stalled PTY"
+        );
+    }
+
+    #[test]
+    fn pty_input_send_never_blocks_and_caps_queued_bytes_for_a_stalled_child() {
+        let input = PtyInput::spawn(Box::new(StalledWriter));
+        let (done_tx, done_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let chunk = vec![b'x'; 1024 * 1024];
+            let mut accepted = vec![input.send(&chunk)];
+            // Let the writer thread take the first chunk and stall on it.
+            wait_for(|| input.queued.load(Ordering::Acquire) == 0);
+            accepted.extend((0..5).map(|_| input.send(&chunk)));
+            let _ = done_tx.send(accepted);
+        });
+        let accepted = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("PtyInput::send blocked on a stalled PTY");
+        // The writer thread takes the first chunk and stalls on it; the next four fill the
+        // 4 MiB queue; the sixth is dropped instead of growing without limit.
+        assert_eq!(accepted, vec![true, true, true, true, true, false]);
+    }
+
+    #[test]
+    fn pty_input_delivers_bytes_in_order_including_large_pastes() {
+        let sink = RecordingWriter::default();
+        let input = PtyInput::spawn(Box::new(sink.clone()));
+        let paste: Vec<u8> = (0..20_000u32).map(|i| b'a' + (i % 26) as u8).collect();
+        let mut expected = b"ls".to_vec();
+        expected.extend_from_slice(&paste);
+        expected.extend_from_slice(b"\r");
+        assert!(input.send(b"ls"));
+        assert!(input.send(&paste));
+        assert!(input.send(b"\r"));
+        assert!(input.send(b""));
+        assert!(
+            wait_for(|| sink.0.lock().len() == expected.len()),
+            "PTY writer did not deliver every queued byte"
+        );
+        assert_eq!(*sink.0.lock(), expected);
+    }
+
+    /// Records when each write finished.
+    #[derive(Clone, Default)]
+    struct TimedWriter(Arc<Mutex<Vec<(Vec<u8>, Instant)>>>);
+    impl Write for TimedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            // A slow child: every write takes a while to be accepted.
+            thread::sleep(Duration::from_millis(60));
+            self.0.lock().push((buf.to_vec(), Instant::now()));
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pty_input_pause_and_then_are_measured_from_the_actual_write() {
+        let sink = TimedWriter::default();
+        let input = PtyInput::spawn(Box::new(sink.clone()));
+        let ran_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+        input.send(b"claude");
+        input.pause(Duration::from_millis(40));
+        let ran = Arc::clone(&ran_at);
+        input.then(move || *ran.lock() = Some(Instant::now()));
+        input.send(b"\r");
+        assert!(wait_for(|| sink.0.lock().len() == 2), "both writes should land");
+
+        let writes = sink.0.lock().clone();
+        assert_eq!(writes[0].0, b"claude");
+        assert_eq!(writes[1].0, b"\r");
+        let ran_at = ran_at.lock().expect("queued action should run");
+        assert!(
+            ran_at.duration_since(writes[0].1) >= Duration::from_millis(40),
+            "pause must start after the text was written"
+        );
+        assert!(ran_at <= writes[1].1, "action must run before the later input");
+    }
+
+    /// Blocks its first write until released, then records every write call separately.
+    struct GatedWriter {
+        gate: Option<mpsc::Receiver<()>>,
+        calls: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+    impl Write for GatedWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if let Some(gate) = self.gate.take() {
+                let _ = gate.recv();
+            }
+            self.calls.lock().push(buf.to_vec());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pty_input_coalesces_queued_keystrokes_into_one_write_in_order() {
+        let (release, gate) = mpsc::channel();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let input = PtyInput::spawn(Box::new(GatedWriter {
+            gate: Some(gate),
+            calls: Arc::clone(&calls),
+        }));
+        input.send(b"a");
+        // The writer is now stuck on "a"; these queue up behind it.
+        thread::sleep(Duration::from_millis(50));
+        for key in [b"b", b"c", b"d"] {
+            input.send(key);
+        }
+        input.pause(Duration::from_millis(1));
+        input.send(b"e");
+        release.send(()).unwrap();
+        assert!(wait_for(|| calls.lock().len() == 3), "expected 3 writes");
+        assert_eq!(
+            *calls.lock(),
+            vec![b"a".to_vec(), b"bcd".to_vec(), b"e".to_vec()],
+            "keystrokes behind a slow child merge, but never across a pause"
+        );
     }
 }
