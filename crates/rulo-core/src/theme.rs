@@ -30,6 +30,17 @@ impl Rgba {
     pub const fn to_array(self) -> [f32; 4] {
         [self.r, self.g, self.b, self.a]
     }
+
+    /// Linear blend in sRGB space: `t = 0` is `self`, `t = 1` is `other`. Alpha comes from `self`.
+    pub fn mix(self, other: Rgba, t: f32) -> Rgba {
+        let t = t.clamp(0.0, 1.0);
+        Rgba::new(
+            self.r + (other.r - self.r) * t,
+            self.g + (other.g - self.g) * t,
+            self.b + (other.b - self.b) * t,
+            self.a,
+        )
+    }
 }
 
 /// UI + Terminal color palette tuned to the reference screenshot & Kanagawa Wave.

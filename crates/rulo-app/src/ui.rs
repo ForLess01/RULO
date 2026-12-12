@@ -45,6 +45,7 @@ const NF_MUSIC: char = '\u{f001}';
 const NF_PLAY: char = '\u{f04b}';
 const NF_RESET: char = '\u{f0e2}';
 const NF_BOLT: char = '\u{f0e7}';
+const NF_PAINT: char = '\u{f1fc}';
 
 #[derive(Debug, Clone)]
 pub struct UiChromeState {
@@ -96,6 +97,7 @@ impl UiChromeState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     General,
+    Appearance,
     Panes,
     Notifications,
     Shortcuts,
@@ -155,6 +157,12 @@ pub enum HitTarget {
     SettingsSidebarInc,
     SettingsInputClassic,
     SettingsInputWarp,
+    // Appearance Settings
+    SettingsTheme(String),
+    /// Accent override as `#RRGGBB`, or empty to follow the theme.
+    SettingsAccent(String),
+    SettingsTintDec,
+    SettingsTintInc,
     // Panes Settings
     SettingsDimDec,
     SettingsDimInc,
@@ -407,6 +415,7 @@ mod titlebar;
 mod warp_dock;
 
 use settings::{draw_folder_tab_content, draw_settings_modal};
+pub(crate) use settings::appearance_max_scroll;
 use warp_dock::draw_warp_command_dock;
 
 /// Everything `build_ui_frame` needs from the app for one frame.

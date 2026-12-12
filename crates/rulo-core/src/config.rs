@@ -55,7 +55,12 @@ pub struct AppConfig {
     pub background: String,
     pub cursor_color: String,
     pub cursor_text: String,
+    /// Empty means "use the theme's own accent".
     pub accent_color: String,
+    /// Built-in theme name (see `themes::theme_infos`); unknown names fall back to the default.
+    pub theme: String,
+    /// 0.0..=0.2: how far the terminal background is blended toward the accent colour.
+    pub terminal_bg_tint: f32,
 
     // Ghostty / Warp-style Panes
     pub unfocused_split_dim: f32,
@@ -98,6 +103,8 @@ impl Default for AppConfig {
             cursor_color: "#C8C093".to_string(),
             cursor_text: "#1F1F28".to_string(),
             accent_color: "#E07A3D".to_string(),
+            theme: crate::themes::DEFAULT_THEME.to_string(),
+            terminal_bg_tint: 0.0,
             unfocused_split_dim: 0.24,
             focus_follows_mouse: true,
             copy_on_select: true,
@@ -400,8 +407,18 @@ impl AppConfig {
                     }
                 }
                 "accent-color" => {
-                    if parse_hex_color(val).is_some() {
+                    if val.is_empty() || parse_hex_color(val).is_some() {
                         cfg.accent_color = val.to_string();
+                    }
+                }
+                "theme" => {
+                    cfg.theme = crate::themes::canonical_theme_name(val)
+                        .unwrap_or(crate::themes::DEFAULT_THEME)
+                        .to_string();
+                }
+                "terminal-bg-tint" => {
+                    if let Ok(v) = val.parse::<f32>() {
+                        cfg.terminal_bg_tint = v;
                     }
                 }
                 "unfocused-split-dim" => {
@@ -536,7 +553,12 @@ impl AppConfig {
         out.push_str(&format!("background = \"{}\"\n", self.background));
         out.push_str(&format!("cursor-color = \"{}\"\n", self.cursor_color));
         out.push_str(&format!("cursor-text = \"{}\"\n", self.cursor_text));
-        out.push_str(&format!("accent-color = \"{}\"\n\n", self.accent_color));
+        out.push_str("# Empty accent-color = use the theme's accent.\n");
+        out.push_str(&format!("accent-color = \"{}\"\n", self.accent_color));
+        out.push_str("# theme: rulo-dark, midnight, arctic, solar-dark, ember, vampire, neon-city,\n");
+        out.push_str("#   mocha, graphite, rosewood, daylight, paper\n");
+        out.push_str(&format!("theme = {}\n", self.theme));
+        out.push_str(&format!("terminal-bg-tint = {:.2}\n\n", self.terminal_bg_tint));
 
         out.push_str("# --- Panes & Interaction ----------------------------------------------------\n");
         out.push_str(&format!("pane-padding = {:.0}\n", self.pane_padding));
@@ -626,6 +648,13 @@ impl AppConfig {
         self.sound_repeat = self.sound_repeat.clamp(1, 5);
         self.unfocused_split_dim = self.unfocused_split_dim.clamp(0.0, 0.55);
         self.pane_padding = self.pane_padding.clamp(6.0, 24.0);
+        if !self.terminal_bg_tint.is_finite() {
+            self.terminal_bg_tint = 0.0;
+        }
+        self.terminal_bg_tint = self.terminal_bg_tint.clamp(0.0, 0.2);
+        self.theme = crate::themes::canonical_theme_name(&self.theme)
+            .unwrap_or(crate::themes::DEFAULT_THEME)
+            .to_string();
     }
 
     /// Returns the configured sound preset for an agent id (`"default"` if not overridden).
@@ -824,6 +853,37 @@ keybind = super+alt+digit_2=select_agent:2
         assert_eq!(reparsed.sound_repeat, 3);
         assert_eq!(reparsed.sound_for_agent("agy"), "Glass");
         assert_eq!(reparsed.keybinds, cfg.keybinds);
+    }
+
+    #[test]
+    fn theme_defaults_and_round_trips_for_every_builtin_name() {
+        assert_eq!(AppConfig::default().theme, "rulo-dark");
+        for info in crate::themes::theme_infos() {
+            let mut cfg = AppConfig::default();
+            cfg.theme = info.name.to_string();
+            cfg.terminal_bg_tint = 0.1;
+            cfg.accent_color = String::new();
+            let back = AppConfig::parse_ghostty_config(&cfg.to_ghostty_config());
+            assert_eq!(back.theme, info.name);
+            assert_eq!(back.accent_color, "");
+            assert!((back.terminal_bg_tint - 0.1).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn unknown_theme_name_falls_back_to_default_without_crashing() {
+        let cfg = AppConfig::parse_ghostty_config("theme = definitely-not-a-theme\n");
+        assert_eq!(cfg.theme, "rulo-dark");
+        let cfg = AppConfig::parse_ghostty_config("theme = Neon_City\n");
+        assert_eq!(cfg.theme, "neon-city");
+    }
+
+    #[test]
+    fn existing_color_keys_still_parse_after_theme_support() {
+        let cfg = AppConfig::parse_ghostty_config("background = \"#102030\"\naccent-color = \"#112233\"\nterminal-bg-tint = 9\n");
+        assert_eq!(cfg.background, "#102030");
+        assert_eq!(cfg.accent_color, "#112233");
+        assert_eq!(cfg.terminal_bg_tint, 0.2);
     }
 
     fn scratch_dir(tag: &str) -> PathBuf {

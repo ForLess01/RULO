@@ -93,19 +93,35 @@ pub(crate) fn winit_option_as_alt(
 }
 
 pub(crate) fn theme_from_config(cfg: &AppConfig) -> Theme {
-    let mut theme = Theme::default();
-    if let Some(bg) = parse_hex_color(&cfg.background) {
-        theme.terminal_bg = Rgba::from_hex(bg);
+    let defaults = AppConfig::default();
+    let is_default_theme = cfg.theme == rulo_core::themes::DEFAULT_THEME;
+    let mut theme = rulo_core::themes::theme_by_name(&cfg.theme);
+    // The default theme keeps its historical behaviour (config colours always win). On other
+    // themes a colour only overrides when the user changed it from the stock default, so picking
+    // a theme is not undone by the untouched default `background`/`cursor`/`accent` values.
+    let wants = |value: &str, stock: &str| is_default_theme || !value.eq_ignore_ascii_case(stock);
+    if wants(&cfg.background, &defaults.background) {
+        if let Some(bg) = parse_hex_color(&cfg.background) {
+            theme.terminal_bg = Rgba::from_hex(bg);
+        }
     }
-    if let Some(cc) = parse_hex_color(&cfg.cursor_color) {
-        theme.cursor_bg = Rgba::from_hex(cc);
+    if wants(&cfg.cursor_color, &defaults.cursor_color) {
+        if let Some(cc) = parse_hex_color(&cfg.cursor_color) {
+            theme.cursor_bg = Rgba::from_hex(cc);
+        }
     }
-    if let Some(ct) = parse_hex_color(&cfg.cursor_text) {
-        theme.cursor_fg = Rgba::from_hex(ct);
+    if wants(&cfg.cursor_text, &defaults.cursor_text) {
+        if let Some(ct) = parse_hex_color(&cfg.cursor_text) {
+            theme.cursor_fg = Rgba::from_hex(ct);
+        }
     }
-    if let Some(ac) = parse_hex_color(&cfg.accent_color) {
-        theme.accent_orange = Rgba::from_hex(ac);
+    if wants(&cfg.accent_color, &defaults.accent_color) {
+        if let Some(ac) = parse_hex_color(&cfg.accent_color) {
+            theme.accent_orange = Rgba::from_hex(ac);
+        }
     }
+    let accent = theme.accent_orange;
+    rulo_core::themes::tint_terminal_background(&mut theme, accent, cfg.terminal_bg_tint);
     theme
 }
 
@@ -132,6 +148,38 @@ pub(crate) fn config_save_step(dirty: bool, since_last_save: Option<Duration>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_config_builds_the_unchanged_default_theme() {
+        let t = theme_from_config(&AppConfig::default());
+        let d = Theme::default();
+        assert_eq!(t.window_bg, d.window_bg);
+        assert_eq!(t.terminal_bg, d.terminal_bg);
+        assert_eq!(t.cursor_bg, d.cursor_bg);
+        // historical behaviour: the stock accent-color overrides the theme accent
+        assert_eq!(t.accent_orange, Rgba::from_hex(0xE07A3D));
+    }
+
+    #[test]
+    fn selecting_a_theme_is_not_undone_by_stock_colour_defaults() {
+        let mut cfg = AppConfig::default();
+        cfg.theme = "arctic".into();
+        let t = theme_from_config(&cfg);
+        let arctic = rulo_core::themes::theme_by_name("arctic");
+        assert_eq!(t.terminal_bg, arctic.terminal_bg);
+        assert_eq!(t.accent_orange, arctic.accent_orange);
+        cfg.accent_color = "#112233".into();
+        assert_eq!(theme_from_config(&cfg).accent_orange, Rgba::from_hex(0x112233));
+    }
+
+    #[test]
+    fn tint_moves_terminal_background_toward_the_accent() {
+        let mut cfg = AppConfig::default();
+        cfg.theme = "arctic".into();
+        let base = theme_from_config(&cfg).terminal_bg;
+        cfg.terminal_bg_tint = 0.2;
+        assert_ne!(theme_from_config(&cfg).terminal_bg, base);
+    }
 
     #[test]
     fn config_save_is_debounced() {

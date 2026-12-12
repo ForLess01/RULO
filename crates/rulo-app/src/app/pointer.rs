@@ -221,6 +221,26 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
+            HitTarget::SettingsTheme(name) => {
+                self.config.theme = name;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsAccent(hex) => {
+                self.config.accent_color = hex;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsTintDec => {
+                self.config.terminal_bg_tint -= 0.02;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsTintInc => {
+                self.config.terminal_bg_tint += 0.02;
+                self.apply_config_and_save();
+                return;
+            }
             HitTarget::SettingsDimDec => {
                 self.config.unfocused_split_dim -= 0.05;
                 self.apply_config_and_save();
@@ -949,12 +969,17 @@ impl RuloApp {
 
     pub(crate) fn on_mouse_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
         if self.settings_open {
-            if self.settings_tab == SettingsTab::Shortcuts {
+            if matches!(self.settings_tab, SettingsTab::Shortcuts | SettingsTab::Appearance) {
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
                     MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32),
                 };
-                self.settings_scroll = (self.settings_scroll + dy).clamp(0.0, 420.0);
+                let max = if self.settings_tab == SettingsTab::Appearance {
+                    crate::ui::appearance_max_scroll()
+                } else {
+                    420.0
+                };
+                self.settings_scroll = (self.settings_scroll + dy).clamp(0.0, max);
                 self.request_redraw();
             }
             return;

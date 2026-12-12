@@ -6,6 +6,7 @@ pub mod ipc;
 pub mod process;
 pub mod terminal;
 pub mod theme;
+pub mod themes;
 pub mod transport;
 pub mod workspace;
 

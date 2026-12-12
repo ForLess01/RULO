@@ -86,7 +86,7 @@ pub(super) fn draw_settings_modal(
         target: HitTarget::SettingsClose,
     });
 
-    // 4-Tab Bar with Nerd Font Icons: General | Panes | Notifications | Shortcuts
+    // Tab bar with Nerd Font icons: General | Appearance | Panes | Notifications | Shortcuts
     let left_x = card.x + 20.0;
     let right_edge = card.x + card.w - 20.0;
     let tab_bar_w = right_edge - left_x;
@@ -95,11 +95,12 @@ pub(super) fn draw_settings_modal(
 
     let tabs = [
         (SettingsTab::General, NF_GEAR, "General"),
+        (SettingsTab::Appearance, NF_PAINT, "Appearance"),
         (SettingsTab::Panes, NF_COLUMNS, "Panes"),
         (SettingsTab::Notifications, NF_BELL, "Notifications"),
         (SettingsTab::Shortcuts, NF_KEYBOARD, "Shortcuts"),
     ];
-    let seg_w = (tab_bar.w - 6.0) / 4.0;
+    let seg_w = (tab_bar.w - 6.0) / tabs.len() as f32;
     for (i, (st, icon_ch, label)) in tabs.iter().enumerate() {
         let r = Rect::new(
             tab_bar.x + 3.0 + i as f32 * seg_w,
@@ -288,6 +289,139 @@ pub(super) fn draw_settings_modal(
                     Some(r),
                 );
                 hits.push(HitRegion { rect: r, target });
+            }
+        }
+        SettingsTab::Appearance => {
+            let scroll = settings_scroll.clamp(0.0, appearance_max_scroll());
+            let mut y = y - scroll;
+            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, NF_PAINT, "THEME");
+            y += 20.0;
+
+            // Theme grid: two columns of cards with name + colour swatches.
+            let col_gap = 12.0;
+            let cw = (right_edge - left_x - col_gap) * 0.5;
+            for (i, info) in rulo_core::themes::theme_infos().iter().enumerate() {
+                let col = (i % 2) as f32;
+                let row = (i / 2) as f32;
+                let r = Rect::new(
+                    left_x + col * (cw + col_gap),
+                    y + row * (THEME_CARD_H + THEME_CARD_GAP),
+                    cw,
+                    THEME_CARD_H,
+                );
+                let Some(vis) = intersect_rect(r, body_clip) else {
+                    continue;
+                };
+                let preview = rulo_core::themes::theme_by_name(info.name);
+                let active = config.theme == info.name;
+                let hover = vis.contains(mx, my);
+                dl.rounded_rect(
+                    r,
+                    7.0,
+                    if hover { theme.pill_hover_bg } else { theme.pill_bg },
+                    if active { theme.accent_orange } else { theme.border },
+                    if active { 1.5 } else { 1.0 },
+                    Some(body_clip),
+                );
+                dl.text_vcentered(
+                    atlas,
+                    r.x + 12.0,
+                    r.y + r.h * 0.5,
+                    info.label,
+                    FontFace::UiSmall,
+                    if active { theme.text_primary } else { theme.text_secondary },
+                    Some(vis),
+                );
+                let swatches = [
+                    preview.window_bg,
+                    preview.sidebar_bg,
+                    preview.accent_orange,
+                    preview.ansi[1],
+                    preview.ansi[2],
+                    preview.ansi[4],
+                ];
+                let sw = 13.0;
+                let sw_gap = 3.0;
+                let strip_w = swatches.len() as f32 * (sw + sw_gap) - sw_gap;
+                let sx0 = r.x + r.w - 12.0 - strip_w;
+                for (k, c) in swatches.iter().enumerate() {
+                    dl.rounded_rect(
+                        Rect::new(sx0 + k as f32 * (sw + sw_gap), r.y + (r.h - sw) * 0.5, sw, sw),
+                        3.5,
+                        *c,
+                        theme.border,
+                        1.0,
+                        Some(body_clip),
+                    );
+                }
+                hits.push(HitRegion {
+                    rect: vis,
+                    target: HitTarget::SettingsTheme(info.name.to_string()),
+                });
+            }
+            let rows = rulo_core::themes::theme_infos().len().div_ceil(2) as f32;
+            y += rows * (THEME_CARD_H + THEME_CARD_GAP) + 10.0;
+
+            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, NF_SLIDERS, "ACCENT COLOR");
+            y += 22.0;
+            let defaults = AppConfig::default();
+            let follows_theme = config.accent_color.is_empty()
+                || config.accent_color.eq_ignore_ascii_case(&defaults.accent_color);
+            let theme_pill = Rect::new(left_x, y, 58.0, 24.0);
+            if let Some(vis) = intersect_rect(theme_pill, body_clip) {
+                dl.rounded_rect(
+                    theme_pill,
+                    6.0,
+                    if follows_theme { theme.pill_active_bg } else { theme.pill_bg },
+                    if follows_theme { theme.accent_orange } else { theme.border },
+                    1.0,
+                    Some(body_clip),
+                );
+                dl.text_centered_in(atlas, theme_pill, "Theme", FontFace::UiSmall, theme.text_primary, Some(vis));
+                hits.push(HitRegion {
+                    rect: vis,
+                    target: HitTarget::SettingsAccent(String::new()),
+                });
+            }
+            for (k, hex) in ACCENT_PRESETS.iter().enumerate() {
+                let cx = left_x + 58.0 + 22.0 + k as f32 * 30.0;
+                let cy = y + 12.0;
+                let r = Rect::new(cx - 12.0, cy - 12.0, 24.0, 24.0);
+                let Some(vis) = intersect_rect(r, body_clip) else {
+                    continue;
+                };
+                let selected = config.accent_color.eq_ignore_ascii_case(hex);
+                let col = rulo_core::parse_hex_color(hex).map(Rgba::from_hex).unwrap_or(theme.accent_orange);
+                if selected {
+                    dl.circle(cx, cy, 12.0, theme.text_primary, Some(body_clip));
+                    dl.circle(cx, cy, 10.5, theme.dialog_bg, Some(body_clip));
+                }
+                dl.circle(cx, cy, 8.5, col, Some(body_clip));
+                hits.push(HitRegion {
+                    rect: vis,
+                    target: HitTarget::SettingsAccent((*hex).to_string()),
+                });
+            }
+            y += 36.0;
+
+            let tint_row = Rect::new(left_x, y, right_edge - left_x, 28.0);
+            if intersect_rect(tint_row, body_clip).is_some_and(|v| v.h >= 28.0) {
+                draw_stepper_row(
+                    dl,
+                    hits,
+                    theme,
+                    atlas,
+                    body_clip,
+                    left_x,
+                    right_edge,
+                    y,
+                    NF_PAINT,
+                    "Terminal Background Tint",
+                    &format!("{:.0}%", config.terminal_bg_tint * 100.0),
+                    HitTarget::SettingsTintDec,
+                    HitTarget::SettingsTintInc,
+                    mouse_pos,
+                );
             }
         }
         SettingsTab::Panes => {
@@ -922,6 +1056,24 @@ pub(super) fn draw_settings_modal(
     });
 }
 
+const THEME_CARD_H: f32 = 40.0;
+const THEME_CARD_GAP: f32 = 6.0;
+/// Accent presets offered in Settings (`#RRGGBB`). "Theme" (empty) follows the theme's own accent.
+pub(crate) const ACCENT_PRESETS: [&str; 7] = [
+    "#5B8CFF", "#A78BFA", "#F472B6", "#4ADE80", "#2DD4BF", "#FACC15", "#F87171",
+];
+/// Height of the Appearance content (header .. last row) used for scroll limits.
+const APPEARANCE_CONTENT_H: f32 = 20.0 + 6.0 * (THEME_CARD_H + THEME_CARD_GAP) + 10.0 + 22.0 + 36.0 + 28.0 + 8.0;
+/// Visible body height of the standard-size Settings card.
+const SETTINGS_BODY_H: f32 = 412.0 - 14.0;
+
+pub(crate) fn appearance_max_scroll() -> f32 {
+    let rows = rulo_core::themes::theme_infos().len().div_ceil(2) as f32;
+    let content = APPEARANCE_CONTENT_H - 6.0 * (THEME_CARD_H + THEME_CARD_GAP)
+        + rows * (THEME_CARD_H + THEME_CARD_GAP);
+    (content - SETTINGS_BODY_H).max(0.0)
+}
+
 fn draw_settings_section_header(
     dl: &mut DrawList,
     atlas: &mut GlyphAtlas,
@@ -1233,5 +1385,25 @@ pub(super) fn draw_folder_tab_content(
             theme.status_waiting,
             Some(tab_rect),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appearance_scroll_range_fits_every_theme_row() {
+        let max = appearance_max_scroll();
+        assert!(max.is_finite() && max >= 0.0);
+        // 12+ themes cannot fit the standard body without scrolling.
+        assert!(max > 0.0);
+    }
+
+    #[test]
+    fn accent_presets_are_valid_hex_colours() {
+        for hex in ACCENT_PRESETS {
+            assert!(rulo_core::parse_hex_color(hex).is_some(), "{hex}");
+        }
     }
 }
