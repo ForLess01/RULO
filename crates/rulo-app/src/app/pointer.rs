@@ -231,6 +231,11 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
+            HitTarget::SettingsAppIcon(name) => {
+                self.config.app_icon = name;
+                self.apply_config_and_save();
+                return;
+            }
             HitTarget::SettingsTintDec => {
                 self.config.terminal_bg_tint -= 0.02;
                 self.apply_config_and_save();

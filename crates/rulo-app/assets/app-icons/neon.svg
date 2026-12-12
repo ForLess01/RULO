@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 640 640" role="img" aria-label="RULO Neon">
+<title>RULO — Neon</title><desc>Icono vectorial con cabello rizado, dos ojos y fondo índigo oscuro.</desc>
+<defs>
+ <linearGradient id="neon" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#5EF2FF"/><stop offset="1" stop-color="#FF4FD8"/></linearGradient>
+ <filter id="glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="9" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+ <linearGradient id="background" x1="0.18" y1="0" x2="0.8" y2="1"><stop stop-color="#3B3B5C"/><stop offset="0.5" stop-color="#222137"/><stop offset="1" stop-color="#0C0C17"/></linearGradient>
+ <radialGradient id="light" cx="0.18" cy="0.03" r="0.85"><stop stop-color="#7776A0" stop-opacity=".18"/><stop offset="1" stop-color="#7776A0" stop-opacity="0"/></radialGradient>
+ <linearGradient id="white" x1="0" y1="0" x2="0.12" y2="1"><stop stop-color="#FFFFFF"/><stop offset=".55" stop-color="#F8F7FC"/><stop offset="1" stop-color="#EDECF4"/></linearGradient>
+ 
+</defs>
+<g id="app-background"><rect x="8" y="8" width="624" height="624" rx="150" fill="#0B0B1A"/><rect x="9" y="9" width="622" height="622" rx="149" fill="none" stroke="#5EF2FF" stroke-opacity=".25" stroke-width="2"/></g>
+<g id="mascot" filter="url(#glow)" transform="translate(0 0) scale(.965 1.045)"><path d="M137 490 C77 461 43 397 57 320 C70 245 129 181 199 154 C225 144 253 140 277 143 C300 91 348 57 407 57 C477 56 535 104 533 168 C533 182 530 195 526 205 C577 236 609 291 609 351 C610 412 581 462 530 490 C505 544 462 567 332 568 C211 569 163 548 137 490 Z M140 442 C105 418 91 372 100 324 C113 259 164 208 219 188 C248 178 276 177 302 188 C320 139 358 102 410 102 C456 102 489 133 489 170 C489 197 473 218 450 218 C431 218 420 208 421 195 C422 185 430 179 440 183 C449 186 452 173 442 163 C429 150 413 151 399 162 C374 182 378 216 398 237 C422 264 468 266 506 237 C541 262 563 301 566 342 C569 386 550 423 526 442 C525 393 497 354 451 334 C405 369 347 370 294 333 C232 317 149 353 140 442 Z M260.5 391 A23.5 23.5 0 0 1 284 414.5 V457.5 A23.5 23.5 0 0 1 237 457.5 V414.5 A23.5 23.5 0 0 1 260.5 391 Z M406.5 391 A23.5 23.5 0 0 1 430 414.5 V457.5 A23.5 23.5 0 0 1 383 457.5 V414.5 A23.5 23.5 0 0 1 406.5 391 Z" fill-rule="evenodd" fill="url(#neon)"/></g>
+</svg>

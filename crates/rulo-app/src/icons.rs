@@ -35,6 +35,8 @@ pub enum IconId {
     Walk1,
     Walk2,
     Walk3,
+    /// Preview of the app-icon variant at this index of `app_icon::VARIANTS`.
+    AppIcon(u8),
 }
 
 impl IconId {
@@ -164,7 +166,13 @@ impl IconAtlas {
         let cols = (ICON_ATLAS_SIZE as u32) / ICON_CELL_PX;
         let opts = Options::default();
 
-        for (idx, (id, svg_bytes)) in IconId::all().iter().enumerate() {
+        let app_icons: Vec<(IconId, &'static [u8])> = crate::app_icon::VARIANTS
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (IconId::AppIcon(i as u8), v.svg.as_bytes()))
+            .collect();
+        let entries = IconId::all().iter().copied().chain(app_icons);
+        for (idx, (id, svg_bytes)) in entries.enumerate() {
             let cell_col = (idx as u32) % cols;
             let cell_row = (idx as u32) / cols;
             let dst_x = (cell_col * ICON_CELL_PX) as usize;
@@ -203,7 +211,7 @@ impl IconAtlas {
             // Inset UV slightly by 2px inside the 4px padding for crisp edges
             let inset = 2.0f32;
             uvs.insert(
-                *id,
+                id,
                 IconUv {
                     u: (dst_x as f32 + inset) * inv,
                     v: (dst_y as f32 + inset) * inv,

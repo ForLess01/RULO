@@ -423,6 +423,62 @@ pub(super) fn draw_settings_modal(
                     mouse_pos,
                 );
             }
+            y += 38.0;
+
+            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, NF_PAINT, "APP ICON");
+            y += 22.0;
+            for (i, v) in crate::app_icon::VARIANTS.iter().enumerate() {
+                let r = Rect::new(
+                    left_x + (i % ICON_COLS) as f32 * (ICON_CELL_W + ICON_CELL_GAP),
+                    y + (i / ICON_COLS) as f32 * (ICON_CELL_H + ICON_CELL_GAP),
+                    ICON_CELL_W,
+                    ICON_CELL_H,
+                );
+                let Some(vis) = intersect_rect(r, body_clip) else {
+                    continue;
+                };
+                let active = config.app_icon == v.name;
+                dl.rounded_rect(
+                    r,
+                    8.0,
+                    if vis.contains(mx, my) { theme.pill_hover_bg } else { theme.pill_bg },
+                    if active { theme.accent_orange } else { theme.border },
+                    if active { 1.5 } else { 1.0 },
+                    Some(body_clip),
+                );
+                dl.icon_centered(
+                    icons,
+                    r.x + r.w * 0.5,
+                    r.y + 28.0,
+                    44.0,
+                    IconId::AppIcon(i as u8),
+                    1.0,
+                    Some(vis),
+                );
+                dl.text_centered_in(
+                    atlas,
+                    Rect::new(r.x, r.y + 54.0, r.w, 18.0),
+                    v.label,
+                    FontFace::UiTiny,
+                    if active { theme.text_primary } else { theme.text_secondary },
+                    Some(vis),
+                );
+                hits.push(HitRegion {
+                    rect: vis,
+                    target: HitTarget::SettingsAppIcon(v.name.to_string()),
+                });
+            }
+            let icon_rows = crate::app_icon::VARIANTS.len().div_ceil(ICON_COLS) as f32;
+            y += icon_rows * (ICON_CELL_H + ICON_CELL_GAP) + 4.0;
+            dl.text_vcentered(
+                atlas,
+                left_x,
+                y,
+                "Changes the Dock icon while RULO runs; the Finder icon stays Classic.",
+                FontFace::UiTiny,
+                theme.text_muted,
+                Some(body_clip),
+            );
         }
         SettingsTab::Panes => {
             draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, NF_COLUMNS, "SPLIT PANES");
@@ -1062,16 +1118,24 @@ const THEME_CARD_GAP: f32 = 6.0;
 pub(crate) const ACCENT_PRESETS: [&str; 7] = [
     "#5B8CFF", "#A78BFA", "#F472B6", "#4ADE80", "#2DD4BF", "#FACC15", "#F87171",
 ];
-/// Height of the Appearance content (header .. last row) used for scroll limits.
-const APPEARANCE_CONTENT_H: f32 = 20.0 + 6.0 * (THEME_CARD_H + THEME_CARD_GAP) + 10.0 + 22.0 + 36.0 + 28.0 + 8.0;
+const ICON_CELL_W: f32 = 96.0;
+const ICON_CELL_H: f32 = 78.0;
+const ICON_CELL_GAP: f32 = 6.0;
+const ICON_COLS: usize = 5;
 /// Visible body height of the standard-size Settings card.
 const SETTINGS_BODY_H: f32 = 412.0 - 14.0;
 
+/// Height of the Appearance content (first header .. footnote) used for scroll limits.
+fn appearance_content_h() -> f32 {
+    let theme_rows = rulo_core::themes::theme_infos().len().div_ceil(2) as f32;
+    let icon_rows = crate::app_icon::VARIANTS.len().div_ceil(ICON_COLS) as f32;
+    20.0 + theme_rows * (THEME_CARD_H + THEME_CARD_GAP) + 10.0 // themes
+        + 22.0 + 36.0 + 38.0 // accent + tint
+        + 22.0 + icon_rows * (ICON_CELL_H + ICON_CELL_GAP) + 18.0 // app icon
+}
+
 pub(crate) fn appearance_max_scroll() -> f32 {
-    let rows = rulo_core::themes::theme_infos().len().div_ceil(2) as f32;
-    let content = APPEARANCE_CONTENT_H - 6.0 * (THEME_CARD_H + THEME_CARD_GAP)
-        + rows * (THEME_CARD_H + THEME_CARD_GAP);
-    (content - SETTINGS_BODY_H).max(0.0)
+    (appearance_content_h() - SETTINGS_BODY_H).max(0.0)
 }
 
 fn draw_settings_section_header(

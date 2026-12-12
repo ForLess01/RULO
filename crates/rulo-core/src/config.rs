@@ -45,6 +45,19 @@ pub enum MacosOptionAsAlt {
     True,
 }
 
+/// Default app-icon variant: the original artwork.
+pub const DEFAULT_APP_ICON: &str = "classic";
+/// Valid `app-icon` names (the artwork lives in rulo-app; a test there keeps both in sync).
+pub const APP_ICON_NAMES: [&str; 9] = [
+    "classic", "ocean", "sunset", "forest", "rose", "flat", "line", "paper", "neon",
+];
+
+/// Canonical app-icon name for `raw`, or `None` when unknown.
+pub fn canonical_app_icon(raw: &str) -> Option<&'static str> {
+    let norm = raw.trim().to_ascii_lowercase();
+    APP_ICON_NAMES.iter().copied().find(|n| *n == norm)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -61,6 +74,8 @@ pub struct AppConfig {
     pub theme: String,
     /// 0.0..=0.2: how far the terminal background is blended toward the accent colour.
     pub terminal_bg_tint: f32,
+    /// Dock icon variant (see `APP_ICON_NAMES`); unknown names fall back to `classic`.
+    pub app_icon: String,
 
     // Ghostty / Warp-style Panes
     pub unfocused_split_dim: f32,
@@ -105,6 +120,7 @@ impl Default for AppConfig {
             accent_color: "#E07A3D".to_string(),
             theme: crate::themes::DEFAULT_THEME.to_string(),
             terminal_bg_tint: 0.0,
+            app_icon: DEFAULT_APP_ICON.to_string(),
             unfocused_split_dim: 0.24,
             focus_follows_mouse: true,
             copy_on_select: true,
@@ -416,6 +432,9 @@ impl AppConfig {
                         .unwrap_or(crate::themes::DEFAULT_THEME)
                         .to_string();
                 }
+                "app-icon" => {
+                    cfg.app_icon = canonical_app_icon(val).unwrap_or(DEFAULT_APP_ICON).to_string();
+                }
                 "terminal-bg-tint" => {
                     if let Ok(v) = val.parse::<f32>() {
                         cfg.terminal_bg_tint = v;
@@ -558,7 +577,9 @@ impl AppConfig {
         out.push_str("# theme: rulo-dark, midnight, arctic, solar-dark, ember, vampire, neon-city,\n");
         out.push_str("#   mocha, graphite, rosewood, daylight, paper\n");
         out.push_str(&format!("theme = {}\n", self.theme));
-        out.push_str(&format!("terminal-bg-tint = {:.2}\n\n", self.terminal_bg_tint));
+        out.push_str(&format!("terminal-bg-tint = {:.2}\n", self.terminal_bg_tint));
+        out.push_str("# app-icon (Dock icon): classic, ocean, sunset, forest, rose, flat, line, paper, neon\n");
+        out.push_str(&format!("app-icon = {}\n\n", self.app_icon));
 
         out.push_str("# --- Panes & Interaction ----------------------------------------------------\n");
         out.push_str(&format!("pane-padding = {:.0}\n", self.pane_padding));
@@ -652,6 +673,9 @@ impl AppConfig {
             self.terminal_bg_tint = 0.0;
         }
         self.terminal_bg_tint = self.terminal_bg_tint.clamp(0.0, 0.2);
+        self.app_icon = canonical_app_icon(&self.app_icon)
+            .unwrap_or(DEFAULT_APP_ICON)
+            .to_string();
         self.theme = crate::themes::canonical_theme_name(&self.theme)
             .unwrap_or(crate::themes::DEFAULT_THEME)
             .to_string();
@@ -884,6 +908,19 @@ keybind = super+alt+digit_2=select_agent:2
         assert_eq!(cfg.background, "#102030");
         assert_eq!(cfg.accent_color, "#112233");
         assert_eq!(cfg.terminal_bg_tint, 0.2);
+    }
+
+    #[test]
+    fn app_icon_defaults_round_trips_and_falls_back_to_classic() {
+        assert_eq!(AppConfig::default().app_icon, "classic");
+        for name in APP_ICON_NAMES {
+            let mut cfg = AppConfig::default();
+            cfg.app_icon = name.to_string();
+            let back = AppConfig::parse_ghostty_config(&cfg.to_ghostty_config());
+            assert_eq!(back.app_icon, name);
+        }
+        let cfg = AppConfig::parse_ghostty_config("app-icon = nope\n");
+        assert_eq!(cfg.app_icon, "classic");
     }
 
     fn scratch_dir(tag: &str) -> PathBuf {

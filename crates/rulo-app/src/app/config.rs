@@ -22,12 +22,27 @@ impl RuloApp {
         }
     }
 
+    /// Applies `app-icon` to the Dock icon, only when it changed since the last application so
+    /// unrelated settings clicks do not re-rasterize it.
+    pub(crate) fn apply_app_icon(&mut self) {
+        if self.applied_app_icon.as_deref() == Some(self.config.app_icon.as_str()) {
+            return;
+        }
+        // At startup the bundle icon is already the classic one; nothing to do.
+        let first = self.applied_app_icon.is_none();
+        if !(first && self.config.app_icon == rulo_core::DEFAULT_APP_ICON) {
+            crate::app_icon::apply_dock_icon(&self.config.app_icon);
+        }
+        self.applied_app_icon = Some(self.config.app_icon.clone());
+    }
+
     pub(crate) fn apply_config_and_save(&mut self) {
         self.apply_option_as_alt();
         self.config.clamp();
         self.chrome.sidebar_width = self.config.sidebar_width;
         self.keybinds = KeybindTable::from_config(&self.config.keybinds);
         self.theme = theme_from_config(&self.config);
+        self.apply_app_icon();
         if let Some(ref mut r) = self.renderer {
             r.set_font(&self.config.font_family, self.config.font_size);
         }
@@ -72,6 +87,7 @@ impl RuloApp {
             r.set_font(&self.config.font_family, self.config.font_size);
         }
         self.apply_option_as_alt();
+        self.apply_app_icon();
         self.rebuild_menu_if_needed();
         self.show_toast("Config reloaded");
         self.request_redraw();

@@ -4,6 +4,7 @@
 )]
 
 mod app;
+mod app_icon;
 mod command;
 mod glyphs;
 mod icons;
@@ -117,6 +118,8 @@ struct RuloApp {
     settings_tab: SettingsTab,
     capturing_shortcut: Option<String>,
     settings_scroll: f32,
+    /// App-icon variant last applied to the Dock (None until first applied).
+    applied_app_icon: Option<String>,
     hit_regions: Vec<HitRegion>,
     sidebar_list_rect: Option<Rect>,
     action_row_rects: Option<(Rect, Rect)>,
@@ -194,6 +197,7 @@ impl RuloApp {
             settings_tab: SettingsTab::General,
             capturing_shortcut: None,
             settings_scroll: 0.0,
+            applied_app_icon: None,
             hit_regions: Vec::new(),
             sidebar_list_rect: None,
             action_row_rects: None,
@@ -315,6 +319,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
             tracing::warn!("macOS chrome configuration error: {}", err);
         }
 
+        self.apply_app_icon();
         self.menu_keybinds = self.config.keybinds.clone();
         let menu_proxy = self.proxy.clone();
         self._menu_bar = NativeMenuBar::install(

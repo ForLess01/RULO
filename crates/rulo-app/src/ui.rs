@@ -163,6 +163,7 @@ pub enum HitTarget {
     SettingsAccent(String),
     SettingsTintDec,
     SettingsTintInc,
+    SettingsAppIcon(String),
     // Panes Settings
     SettingsDimDec,
     SettingsDimInc,
