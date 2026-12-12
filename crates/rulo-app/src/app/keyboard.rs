@@ -1,0 +1,175 @@
+use crate::*;
+
+impl RuloApp {
+    pub(crate) fn on_keyboard_input(&mut self, event: winit::event::KeyEvent) {
+        let term_mode = self.focused_pane_term_mode();
+        if event.state != ElementState::Pressed {
+            // Forward key release events only when Kitty REPORT_EVENT_TYPES is enabled
+            if !self.settings_open
+                && !self.chrome.search_focused
+                && term_mode.contains(alacritty_terminal::term::TermMode::REPORT_EVENT_TYPES)
+            {
+                if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, term_mode, self.alt_as_meta()) {
+                    if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+                        self.client.send(ClientRequest::WriteBytes {
+                            pane_id: pid,
+                            bytes,
+                        });
+                    }
+                }
+            }
+            return;
+        }
+        // Interactive shortcut capture in Settings -> Shortcuts takes top priority!
+        if self.settings_open {
+            if let Some(action) = self.capturing_shortcut.clone() {
+                if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+                    self.capturing_shortcut = None;
+                    self.request_redraw();
+                    return;
+                }
+                if let Some(trigger) = format_trigger_for_config(&event, self.modifiers) {
+                    self.config.rebind_action(&action, &trigger);
+                    self.capturing_shortcut = None;
+                    self.apply_config_and_save();
+                    self.show_toast(&format!(
+                        "Shortcut updated: {}",
+                        crate::input::format_trigger_display(&trigger)
+                    ));
+                }
+                return;
+            }
+        }
+        if let Some(shortcut) = self.keybinds.match_event(&event, self.modifiers) {
+            if !event.repeat || shortcut_allows_repeat(&shortcut) {
+                self.dispatch(shortcut);
+            }
+            return;
+        }
+
+        if self.settings_open {
+            if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+                self.settings_open = false;
+                self.capturing_shortcut = None;
+                self.request_redraw();
+            }
+            return;
+        }
+
+        // While composing (or for a duplicate of just-committed text) the IME owns
+        // the key; do not also deliver it to the search box, dock or PTY.
+        if self
+            .ime
+            .should_suppress_key(event.text.as_deref(), Instant::now())
+        {
+            return;
+        }
+
+        if self.chrome.search_focused {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) | Key::Named(NamedKey::Enter) => {
+                    self.chrome.search_focused = false;
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    self.chrome.search_query.pop();
+                }
+                _ => {
+                    if let Some(txt) = event.text.as_ref().filter(|_| !self.modifiers.super_key()) {
+                        for ch in txt.chars() {
+                            if !ch.is_control() {
+                                self.chrome.search_query.push(ch);
+                            }
+                        }
+                    }
+                }
+            }
+            self.request_redraw();
+            return;
+        }
+
+        // Route keyboard input to the Warp Command Dock when active for the focused Shell pane
+        if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+            if self.is_pane_warp_dock_active(&pid) {
+                if self.modifiers.super_key()
+                    && !self.modifiers.control_key()
+                    && !self.modifiers.alt_key()
+                {
+                    if let Key::Character(ref s) = event.logical_key {
+                        if s.eq_ignore_ascii_case("x") {
+                            if let Some(cut) =
+                                self.warp_prompts.get_mut(&pid).cut_selection()
+                            {
+                                if copy_to_clipboard(&cut) {
+                                    self.show_toast("Cut");
+                                }
+                                self.request_redraw();
+                            }
+                            return;
+                        }
+                    }
+                }
+
+                let cwd = self
+                    .view
+                    .session(&pid)
+                    .map(|s| s.cwd.clone())
+                    .unwrap_or_else(initial_working_dir);
+                let action = self.warp_prompts.handle_key(
+                    &pid,
+                    &event,
+                    self.modifiers,
+                    &cwd,
+                );
+                match action {
+                    WarpKeyAction::Handled => {
+                        self.interaction.selection = None;
+                        self.active_preview = None;
+                        self.request_redraw();
+                        return;
+                    }
+                    WarpKeyAction::Submit(cmd) => {
+                        self.interaction.selection = None;
+                        self.active_preview = None;
+                        if cmd.is_empty() {
+                            self.client.send(ClientRequest::WriteBytes {
+                                pane_id: pid,
+                                bytes: b"\r".to_vec(),
+                            });
+                        } else {
+                            self.client.send(ClientRequest::SubmitText {
+                                pane_id: pid,
+                                text: cmd,
+                            });
+                        }
+                        self.request_redraw();
+                        return;
+                    }
+                    WarpKeyAction::PassThroughBytes(bytes) => {
+                        self.interaction.selection = None;
+                        self.active_preview = None;
+                        self.client.send(ClientRequest::WriteBytes {
+                            pane_id: pid,
+                            bytes,
+                        });
+                        self.request_redraw();
+                        return;
+                    }
+                    WarpKeyAction::Ignored => {
+                        return;
+                    }
+                }
+            }
+        }
+
+        if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, term_mode, self.alt_as_meta()) {
+            self.interaction.selection = None;
+            self.active_preview = None;
+            if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+                self.client.send(ClientRequest::WriteBytes {
+                    pane_id: pid,
+                    bytes,
+                });
+            }
+        }
+    }
+}

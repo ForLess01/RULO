@@ -1,0 +1,1055 @@
+use crate::*;
+
+impl RuloApp {
+    pub(crate) fn term_mods(&self) -> TermModifiers {
+        TermModifiers {
+            shift: self.modifiers.shift_key(),
+            alt: self.modifiers.alt_key(),
+            ctrl: self.modifiers.control_key(),
+        }
+    }
+
+    pub(crate) fn pane_mouse_reporting(&self, pane_id: &str) -> bool {
+        self.view
+            .visible_panes
+            .get(pane_id)
+            .map(|s| s.mouse_reporting())
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn pane_mouse_drag(&self, pane_id: &str) -> bool {
+        self.view
+            .visible_panes
+            .get(pane_id)
+            .map(|s| s.mouse_drag())
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn pane_mouse_motion(&self, pane_id: &str) -> bool {
+        self.view
+            .visible_panes
+            .get(pane_id)
+            .map(|s| s.mouse_motion())
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn focused_pane_term_mode(&self) -> alacritty_terminal::term::TermMode {
+        self.view
+            .focused_pane_id()
+            .and_then(|pid| self.view.visible_panes.get(pid))
+            .map(|s| s.mode())
+            .unwrap_or_else(alacritty_terminal::term::TermMode::empty)
+    }
+
+    /// Clears every in-progress pointer interaction (drags, selection, TUI mouse-down). A TUI that
+    /// received a press gets a matching release so it never stays in a drag state.
+    pub(crate) fn reset_pointer_state(&mut self) {
+        if let Some((pid, button)) = self.interaction.mouse_down_in_tui.take() {
+            let (mx, my) = self.mouse_pos;
+            let (row, col) = self.cell_at_point(&pid, mx, my).unwrap_or((0, 0));
+            self.client.send(ClientRequest::MouseEvent {
+                pane_id: pid,
+                button,
+                action: TermMouseAction::Release,
+                col,
+                row,
+                mods: self.term_mods(),
+            });
+        }
+        let was_dragging_sidebar = self.interaction.dragging_sidebar;
+        self.interaction.reset_pointer();
+        if was_dragging_sidebar {
+            self.chrome.sidebar_dragging = false;
+            self.apply_config_and_save();
+        }
+        self.request_redraw();
+    }
+
+    pub(crate) fn handle_non_left_mouse_input(&mut self, button: TermMouseButton, pressed: bool) {
+        // A release must always reach a TUI that got the matching press, even if Shift was
+        // pressed or settings opened in between; otherwise `mouse_down_in_tui` sticks forever.
+        if !pressed {
+            if let Some((pid, down_btn)) = self.interaction.mouse_down_in_tui.clone() {
+                if down_btn == button {
+                    self.interaction.mouse_down_in_tui = None;
+                    self.interaction.last_tui_motion_cell = None;
+                    let (mx, my) = self.mouse_pos;
+                    let (row, col) = self.cell_at_point(&pid, mx, my).unwrap_or((0, 0));
+                    self.client.send(ClientRequest::MouseEvent {
+                        pane_id: pid,
+                        button,
+                        action: TermMouseAction::Release,
+                        col,
+                        row,
+                        mods: self.term_mods(),
+                    });
+                }
+            }
+            return;
+        }
+        if self.settings_open || self.modifiers.shift_key() {
+            return;
+        }
+        let (mx, my) = self.mouse_pos;
+        {
+            let Some((pane_id, _)) = self
+                .pane_rects
+                .iter()
+                .find(|(_, r)| r.contains(mx, my))
+                .cloned()
+            else {
+                return;
+            };
+            if !self.pane_mouse_reporting(&pane_id) {
+                return;
+            }
+            if let Some((row, col)) = self.cell_at_point(&pane_id, mx, my) {
+                self.active_preview = None;
+                self.client.send(ClientRequest::FocusPane {
+                    pane_id: pane_id.clone(),
+                });
+                self.client.send(ClientRequest::MouseEvent {
+                    pane_id: pane_id.clone(),
+                    button,
+                    action: TermMouseAction::Press,
+                    col,
+                    row,
+                    mods: self.term_mods(),
+                });
+                self.interaction.mouse_down_in_tui = Some((pane_id.clone(), button));
+                self.interaction.last_tui_motion_cell = Some((pane_id, row, col));
+            }
+        }
+    }
+
+    /// Switches pane focus optimistically on the client for 0ms visual latency and
+    /// deduplicates redundant `FocusPane` IPC traffic during high-frequency mouse moves or clicks.
+    pub(crate) fn focus_pane_optimistic(&mut self, pane_id: &str) {
+        if self.view.focused_pane_id() == Some(pane_id) {
+            return;
+        }
+        if let Some(tab) = self.view.tabs.get_mut(self.view.active_tab) {
+            if tab.root.pane_ids().iter().any(|id| id == pane_id) {
+                tab.focused_pane = pane_id.to_string();
+                self.request_redraw();
+            }
+        }
+        self.notifier.dismiss_pane(pane_id);
+        self.client.send(ClientRequest::FocusPane {
+            pane_id: pane_id.to_string(),
+        });
+    }
+
+    pub(crate) fn handle_mouse_press(&mut self) {
+        let (mx, my) = self.mouse_pos;
+        let target = self
+            .hit_regions
+            .iter()
+            .rev()
+            .find(|hr| hr.rect.contains(mx, my))
+            .map(|hr| hr.target.clone());
+
+        let Some(target) = target else {
+            return;
+        };
+
+        if !matches!(
+            target,
+            HitTarget::PreviewCard
+                | HitTarget::PreviewCopyContent
+                | HitTarget::PreviewCopyPath
+                | HitTarget::PreviewOpenFinder
+        ) {
+            self.active_preview = None;
+        }
+
+        if target != HitTarget::SearchBox {
+            self.chrome.search_focused = false;
+        }
+
+        if let Some(cmd) = Command::from_hit_target(&target, self.modifiers.shift_key()) {
+            self.dispatch(cmd);
+            self.request_redraw();
+            return;
+        }
+
+        match target {
+            HitTarget::SettingsBackdrop | HitTarget::SettingsClose => {
+                self.settings_open = false;
+                self.capturing_shortcut = None;
+            }
+            HitTarget::SettingsCard => {
+                self.capturing_shortcut = None;
+            }
+            HitTarget::SettingsTabSelect(t) => {
+                self.settings_tab = t;
+                self.capturing_shortcut = None;
+                self.settings_scroll = 0.0;
+            }
+            HitTarget::SettingsCycleFont => {
+                self.config.cycle_font_family();
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsFontDec => {
+                self.config.font_size -= 0.5;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsFontInc => {
+                self.config.font_size += 0.5;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsSidebarDec => {
+                self.config.sidebar_width -= 15.0;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsSidebarInc => {
+                self.config.sidebar_width += 15.0;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsInputClassic => {
+                self.config.input_mode = TerminalInputMode::Classic;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsInputWarp => {
+                self.config.input_mode = TerminalInputMode::Warp;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsDimDec => {
+                self.config.unfocused_split_dim -= 0.05;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsDimInc => {
+                self.config.unfocused_split_dim += 0.05;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsToggleFocusMouse => {
+                self.config.focus_follows_mouse = !self.config.focus_follows_mouse;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsToggleCopySelect => {
+                self.config.copy_on_select = !self.config.copy_on_select;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsToggleActiveBorder => {
+                self.config.active_pane_border = !self.config.active_pane_border;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsPaddingDec => {
+                self.config.pane_padding -= 2.0;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsPaddingInc => {
+                self.config.pane_padding += 2.0;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsToggleNotify => {
+                self.config.notifications_enabled = !self.config.notifications_enabled;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsToggleSound => {
+                self.config.sound_enabled = !self.config.sound_enabled;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsVolDec => {
+                self.config.sound_volume -= 0.1;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsVolInc => {
+                self.config.sound_volume += 0.1;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsRepeatDec => {
+                self.config.sound_repeat = self.config.sound_repeat.saturating_sub(1).max(1);
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsRepeatInc => {
+                self.config.sound_repeat = (self.config.sound_repeat + 1).min(5);
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsCycleAgentSound(agent) => {
+                let current = self.config.sound_for_agent(agent.id());
+                let idx = AVAILABLE_SOUND_PRESETS
+                    .iter()
+                    .position(|p| p.eq_ignore_ascii_case(current))
+                    .unwrap_or(0);
+                let next = AVAILABLE_SOUND_PRESETS[(idx + 1) % AVAILABLE_SOUND_PRESETS.len()];
+                self.config.set_sound_for_agent(agent.id(), next);
+                self.apply_config_and_save();
+                if self.config.sound_enabled && !next.eq_ignore_ascii_case("none") {
+                    play_sound_configured(
+                        agent,
+                        NotificationTransition::Complete,
+                        self.config.sound_volume,
+                        1,
+                        Some(next),
+                    );
+                }
+                return;
+            }
+            HitTarget::SettingsPreviewAgentSound(agent) => {
+                let preset = self.config.sound_for_agent(agent.id()).to_string();
+                play_sound_configured(
+                    agent,
+                    NotificationTransition::Complete,
+                    self.config.sound_volume.max(0.25),
+                    self.config.sound_repeat,
+                    Some(&preset),
+                );
+                return;
+            }
+            HitTarget::SettingsStartRebind(action) => {
+                if self.capturing_shortcut.as_deref() == Some(action.as_str()) {
+                    self.capturing_shortcut = None;
+                } else {
+                    self.capturing_shortcut = Some(action);
+                }
+                self.request_redraw();
+                return;
+            }
+            HitTarget::SettingsResetShortcuts => {
+                self.capturing_shortcut = None;
+                self.config.keybinds = rulo_core::config::default_keybinds();
+                self.apply_config_and_save();
+                self.show_toast("Shortcuts reset to defaults");
+                return;
+            }
+            HitTarget::SettingsToggleComplete => {
+                self.config.notify_on_complete = !self.config.notify_on_complete;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsToggleBlocked => {
+                self.config.notify_on_blocked = !self.config.notify_on_blocked;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsToggleFailed => {
+                let next = !(self.config.notify_on_failed && self.config.notify_on_rate_limit);
+                self.config.notify_on_failed = next;
+                self.config.notify_on_rate_limit = next;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::TitlebarDrag | HitTarget::AppMetrics => {
+                if let Some(ref w) = self.window {
+                    begin_window_drag(w);
+                }
+            }
+            HitTarget::SidebarToggle => {
+                self.chrome.sidebar_expanded = !self.chrome.sidebar_expanded;
+                if !self.chrome.sidebar_expanded {
+                    self.chrome.search_focused = false;
+                }
+            }
+            HitTarget::SidebarResize => {
+                let now = Instant::now();
+                if let Some(prev) = self.interaction.last_sidebar_border_click {
+                    if now.saturating_duration_since(prev) < Duration::from_millis(320) {
+                        self.interaction.last_sidebar_border_click = None;
+                        self.interaction.dragging_sidebar = false;
+                        self.chrome.sidebar_dragging = false;
+                        self.chrome.sidebar_expanded = true;
+                        self.config.sidebar_width = 260.0;
+                        self.apply_config_and_save();
+                        return;
+                    }
+                }
+                self.interaction.last_sidebar_border_click = Some(now);
+                self.interaction.dragging_sidebar = true;
+                self.chrome.sidebar_dragging = true;
+            }
+            HitTarget::NewProjectBtn => {
+                self.chrome.show_all_tabs = false;
+                self.dispatch(Command::NewSpace);
+            }
+            HitTarget::SearchBox => {
+                self.chrome.sidebar_expanded = true;
+                self.chrome.search_focused = true;
+            }
+            HitTarget::FilterAll => {
+                self.chrome.archived_expanded = false;
+                self.chrome.filter = SessionFilter::All;
+            }
+            HitTarget::FilterWaiting => {
+                self.chrome.archived_expanded = false;
+                self.chrome.filter = SessionFilter::Waiting;
+            }
+            HitTarget::FilterWorking => {
+                self.chrome.archived_expanded = false;
+                self.chrome.filter = SessionFilter::Working;
+            }
+            HitTarget::FilterCycle => {
+                self.chrome.archived_expanded = false;
+                self.chrome.filter = match self.chrome.filter {
+                    SessionFilter::All => SessionFilter::Waiting,
+                    SessionFilter::Waiting => SessionFilter::Working,
+                    SessionFilter::Working => SessionFilter::All,
+                };
+            }
+            HitTarget::SelectProject(space_opt) => match space_opt {
+                Some(space_id) => {
+                    self.chrome.show_all_tabs = false;
+                    self.client.send(ClientRequest::SelectSpace { space_id });
+                }
+                None => {
+                    self.chrome.show_all_tabs = !self.chrome.show_all_tabs;
+                }
+            },
+            HitTarget::ToggleProjectGroup(key) => {
+                if !self.chrome.collapsed_projects.remove(&key) {
+                    self.chrome.collapsed_projects.insert(key);
+                }
+            }
+            HitTarget::SessionRow(pane_id) => {
+                if self.modifiers.alt_key() {
+                    self.client.send(ClientRequest::ArchivePane { pane_id });
+                } else {
+                    if let Some(group) = self
+                        .session_row_rects
+                        .iter()
+                        .find(|(id, _, _)| *id == pane_id)
+                        .map(|(_, g, _)| g.clone())
+                    {
+                        self.interaction.dragging_session = Some(SessionDrag {
+                            pane_id: pane_id.clone(),
+                            group,
+                            start_y: my,
+                            current_y: my,
+                            active: false,
+                        });
+                    }
+                    self.notifier.dismiss_pane(&pane_id);
+                    self.client.send(ClientRequest::FocusPane { pane_id });
+                }
+            }
+            HitTarget::ArchiveSession(pane_id) => {
+                self.client.send(ClientRequest::ArchivePane { pane_id });
+            }
+            HitTarget::ArchivedToggle => {
+                self.chrome.archived_expanded = !self.chrome.archived_expanded;
+            }
+            HitTarget::Tab(idx) => {
+                self.client.send(ClientRequest::SelectTab { index: idx });
+                self.interaction.dragging_tab = Some(TabDrag {
+                    tab_idx: idx,
+                    start_x: mx,
+                    current_x: mx,
+                    active: false,
+                });
+            }
+            // Plain launch/split buttons are resolved by `Command::from_hit_target` above.
+            HitTarget::NewSessionBtn
+            | HitTarget::NewTabBtn
+            | HitTarget::SplitVertBtn
+            | HitTarget::SplitHorizBtn
+            | HitTarget::QuickAgent(_) => {}
+            HitTarget::SoundToggleBtn => {
+                self.config.sound_enabled = !self.config.sound_enabled;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::NotifyTestBtn => {
+                self.send_test_notification();
+            }
+            HitTarget::Divider {
+                path,
+                direction,
+                container_rect,
+            } => {
+                let now = Instant::now();
+                if let Some(prev) = self.interaction.last_divider_click {
+                    if now.saturating_duration_since(prev) < Duration::from_millis(320) {
+                        self.client.send(ClientRequest::EqualizeSplits);
+                        self.interaction.last_divider_click = None;
+                        self.interaction.dragging_divider = None;
+                        return;
+                    }
+                }
+                self.interaction.last_divider_click = Some(now);
+                self.interaction.dragging_divider = Some(DividerDrag {
+                    path,
+                    direction,
+                    container_rect,
+                });
+            }
+            HitTarget::PreviewCard => {}
+            HitTarget::PreviewCopyContent => {
+                if let Some(path) = self
+                    .active_preview
+                    .as_ref()
+                    .map(|p| (p.detected.resolved_path.clone(), p.detected.is_dir))
+                {
+                    match read_file_for_copy(&path.0) {
+                        Ok(content) => {
+                            if copy_to_clipboard(&content) {
+                                self.show_toast(if path.1 {
+                                    "Copied folder list"
+                                } else {
+                                    "Copied file content"
+                                });
+                            }
+                        }
+                        Err(err) => self.show_toast(err),
+                    }
+                }
+            }
+            HitTarget::PreviewCopyPath => {
+                if let Some(path_str) = self
+                    .active_preview
+                    .as_ref()
+                    .map(|p| p.detected.resolved_path.display().to_string())
+                {
+                    if copy_to_clipboard(&path_str) {
+                        self.show_toast("Copied path");
+                    }
+                }
+            }
+            HitTarget::PreviewOpenFinder => {
+                if let Some(path) = self
+                    .active_preview
+                    .as_ref()
+                    .map(|p| p.detected.resolved_path.clone())
+                {
+                    if reveal_in_finder(&path) {
+                        self.active_preview = None;
+                        self.show_toast("Revealed in Finder");
+                    }
+                }
+            }
+            HitTarget::Pane(pane_id) => {
+                self.active_preview = None;
+                self.focus_pane_optimistic(&pane_id);
+
+                // Cmd+Click (macOS) / Ctrl+Click (Linux & Windows) opens clickable URLs or paths
+                if self.link_modifier_held() {
+                    if let Some((row, col)) = self.cell_at_point(&pane_id, mx, my) {
+                        if let Some(snap) = self.view.visible_panes.get(&pane_id) {
+                            if let Some(detected_url) = detect_url_at(&pane_id, snap, row, col) {
+                                if open_target(&detected_url.url) {
+                                    self.show_toast("Opened URL");
+                                }
+                                return;
+                            }
+                            if let Some(cwd) = self.view.session(&pane_id).map(|s| s.cwd.clone()) {
+                                if let Some(detected_path) =
+                                    self.path_cache.detect_at(&pane_id, snap, row, col, &cwd)
+                                {
+                                    if open_path(&detected_path.resolved_path) {
+                                        let label = detected_path
+                                            .resolved_path
+                                            .file_name()
+                                            .map(|n| format!("Opened {}", n.to_string_lossy()))
+                                            .unwrap_or_else(|| "Opened path".to_string());
+                                        self.show_toast(label);
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // When the running TUI (OpenCode, Claude Code, vim, tmux, etc.) enabled mouse
+                // reporting and Shift is not held, forward the click directly to the PTY instead
+                // of starting a native selection highlight. Hold Shift to force native selection.
+                if self.pane_mouse_reporting(&pane_id) && !self.modifiers.shift_key() {
+                    self.interaction.selection = None;
+                    self.interaction.selecting_pane = false;
+                    if let Some((row, col)) = self.cell_at_point(&pane_id, mx, my) {
+                        self.client.send(ClientRequest::MouseEvent {
+                            pane_id: pane_id.clone(),
+                            button: TermMouseButton::Left,
+                            action: TermMouseAction::Press,
+                            col,
+                            row,
+                            mods: self.term_mods(),
+                        });
+                        self.interaction.mouse_down_in_tui = Some((pane_id.clone(), TermMouseButton::Left));
+                        self.interaction.last_tui_motion_cell = Some((pane_id, row, col));
+                    }
+                    self.request_redraw();
+                    return;
+                }
+
+                if let Some(cell) = self.cell_at_point(&pane_id, mx, my) {
+                    let now = Instant::now();
+                    let click_count = match self.interaction.last_pane_click.as_ref() {
+                        Some((ts, prev_pid, prev_cell, count))
+                            if *prev_pid == pane_id
+                                && prev_cell.0 == cell.0
+                                && prev_cell.1.abs_diff(cell.1) <= 1
+                                && now.saturating_duration_since(*ts)
+                                    < Duration::from_millis(360) =>
+                        {
+                            (*count % 3) + 1
+                        }
+                        _ => 1,
+                    };
+                    self.interaction.last_pane_click = Some((now, pane_id.clone(), cell, click_count));
+
+                    if click_count == 2 {
+                        let bounds = self
+                            .view
+                            .visible_panes
+                            .get(&pane_id)
+                            .and_then(|snap| select_word_bounds_in_snapshot(snap, cell.0, cell.1));
+                        if let Some((a, b)) = bounds {
+                            self.interaction.selection = Some((pane_id, a, b));
+                            self.interaction.selecting_pane = false;
+                            if self.config.copy_on_select {
+                                self.request_copy_active_selection();
+                            }
+                        } else {
+                            self.interaction.selection = Some((pane_id, cell, cell));
+                            self.interaction.selecting_pane = true;
+                        }
+                    } else if click_count == 3 {
+                        let bounds = self
+                            .view
+                            .visible_panes
+                            .get(&pane_id)
+                            .and_then(|snap| select_line_bounds_in_snapshot(snap, cell.0));
+                        if let Some((a, b)) = bounds {
+                            self.interaction.selection = Some((pane_id, a, b));
+                            self.interaction.selecting_pane = false;
+                            if self.config.copy_on_select {
+                                self.request_copy_active_selection();
+                            }
+                        } else {
+                            self.interaction.selection = Some((pane_id, cell, cell));
+                            self.interaction.selecting_pane = true;
+                        }
+                    } else {
+                        self.interaction.selection = Some((pane_id, cell, cell));
+                        self.interaction.selecting_pane = true;
+                    }
+                } else {
+                    self.interaction.selection = None;
+                }
+            }
+            HitTarget::JumpToBottom(pane_id) => {
+                self.client.send(ClientRequest::ScrollToBottom {
+                    pane_id: pane_id.clone(),
+                });
+                self.client.send(ClientRequest::FocusPane { pane_id });
+            }
+            HitTarget::WarpDock(pane_id) => {
+                self.interaction.selection = None;
+                self.active_preview = None;
+                self.focus_pane_optimistic(&pane_id);
+                if let (Some(layout), Some(renderer)) = (
+                    self.warp_dock_layouts
+                        .iter()
+                        .find(|l| l.pane_id == pane_id)
+                        .cloned(),
+                    self.renderer.as_ref(),
+                ) {
+                    let cell_w = renderer.atlas.term_metrics.cell_w;
+                    let cell_h = renderer.atlas.term_metrics.cell_h;
+                    let vis_line = ((my - layout.text_origin_y) / cell_h).floor().max(0.0) as usize;
+                    let col = ((mx - layout.text_origin_x) / cell_w).round().max(0.0) as usize;
+                    self.warp_prompts.get_mut(&pane_id).set_cursor_from_visual_pos(
+                        layout.max_cols,
+                        layout.scroll_line + vis_line,
+                        col,
+                    );
+                }
+            }
+        }
+        self.request_redraw();
+    }
+
+    pub(crate) fn on_cursor_moved(&mut self, position: winit::dpi::PhysicalPosition<f64>) {
+        let scale = self
+            .window
+            .as_ref()
+            .map(|w| w.scale_factor() as f32)
+            .unwrap_or(1.0);
+        let mx = position.x as f32 / scale;
+        let my = position.y as f32 / scale;
+        self.mouse_pos = (mx, my);
+
+        if let Some(mut drag) = self.interaction.dragging_tab.take() {
+            drag.current_x = mx;
+            if !drag.active && (mx - drag.start_x).abs() > 6.0 {
+                drag.active = true;
+                self.active_preview = None;
+            }
+            if drag.active {
+                let cur_rect_x = self
+                    .tab_rects
+                    .iter()
+                    .find(|(i, _)| *i == drag.tab_idx)
+                    .map(|(_, r)| r.x);
+                let swap_target = self.tab_rects.iter().find_map(|&(other_idx, other_rect)| {
+                    if other_idx == drag.tab_idx {
+                        return None;
+                    }
+                    let mid = other_rect.x + other_rect.w * 0.5;
+                    if (other_idx > drag.tab_idx && mx > mid)
+                        || (other_idx < drag.tab_idx && mx < mid)
+                    {
+                        Some((other_idx, other_rect.x))
+                    } else {
+                        None
+                    }
+                });
+                if let Some((to_idx, target_x)) = swap_target {
+                    let from_idx = drag.tab_idx;
+                    self.client.send(ClientRequest::MoveTab {
+                        from: from_idx,
+                        to: to_idx,
+                    });
+                    if from_idx < self.view.tabs.len() && to_idx < self.view.tabs.len() {
+                        let tab = self.view.tabs.remove(from_idx);
+                        self.view.tabs.insert(to_idx, tab);
+                        if self.view.active_tab == from_idx {
+                            self.view.active_tab = to_idx;
+                        }
+                    }
+                    if let Some(old_x) = cur_rect_x {
+                        drag.start_x += target_x - old_x;
+                    } else {
+                        drag.start_x = mx;
+                    }
+                    drag.tab_idx = to_idx;
+                }
+            }
+            self.interaction.dragging_tab = Some(drag);
+            self.update_cursor_icon();
+            self.request_redraw();
+            return;
+        }
+
+        if let Some(mut sdrag) = self.interaction.dragging_session.take() {
+            sdrag.current_y = my;
+            if !sdrag.active && (my - sdrag.start_y).abs() > 6.0 {
+                sdrag.active = true;
+                self.active_preview = None;
+            }
+            if sdrag.active {
+                let cur_pos = self
+                    .session_row_rects
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (id, _, _))| *id == sdrag.pane_id)
+                    .map(|(i, (_, _, r))| (i, r.y));
+                if let Some((cur_order, old_y)) = cur_pos {
+                    let target = self
+                        .session_row_rects
+                        .iter()
+                        .enumerate()
+                        .find_map(|(other_order, (other_id, other_group, other_rect))| {
+                            if *other_id == sdrag.pane_id || *other_group != sdrag.group {
+                                return None;
+                            }
+                            let mid = other_rect.y + other_rect.h * 0.5;
+                            if (other_order > cur_order && my > mid)
+                                || (other_order < cur_order && my < mid)
+                            {
+                                Some((other_id.clone(), other_rect.y))
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some((target_id, target_y)) = target {
+                        self.client.send(ClientRequest::MoveSession {
+                            pane_id: sdrag.pane_id.clone(),
+                            target_pane_id: target_id.clone(),
+                        });
+                        // Optimistic local reorder for instant smooth visual feedback
+                        if let (Some(from_i), Some(to_i)) = (
+                            self.view
+                                .sessions
+                                .iter()
+                                .position(|s| s.pane_id == sdrag.pane_id),
+                            self.view
+                                .sessions
+                                .iter()
+                                .position(|s| s.pane_id == target_id),
+                        ) {
+                            let item = self.view.sessions.remove(from_i);
+                            let ins = to_i.min(self.view.sessions.len());
+                            self.view.sessions.insert(ins, item);
+                        }
+                        sdrag.start_y += target_y - old_y;
+                    }
+                }
+            }
+            self.interaction.dragging_session = Some(sdrag);
+            self.update_cursor_icon();
+            self.request_redraw();
+            return;
+        }
+
+        if self.interaction.dragging_sidebar {
+            let win_w = self
+                .renderer
+                .as_ref()
+                .map(|r| r.logical_size().0)
+                .unwrap_or(1360.0);
+            if mx < 125.0 {
+                self.chrome.sidebar_expanded = false;
+                self.chrome.search_focused = false;
+            } else {
+                self.chrome.sidebar_expanded = true;
+                let max_w = (win_w * 0.45).max(200.0).min(440.0);
+                let new_w = mx.clamp(190.0, max_w);
+                self.chrome.sidebar_width = new_w;
+                self.config.sidebar_width = new_w;
+            }
+            self.update_cursor_icon();
+            self.request_redraw();
+            return;
+        }
+
+        if let Some(ref drag) = self.interaction.dragging_divider {
+            let new_ratio = match drag.direction {
+                SplitDirection::Vertical => {
+                    (mx - drag.container_rect.x) / drag.container_rect.w.max(1.0)
+                }
+                SplitDirection::Horizontal => {
+                    (my - drag.container_rect.y) / drag.container_rect.h.max(1.0)
+                }
+            };
+            self.client.send(ClientRequest::SetDividerRatio {
+                path: drag.path.clone(),
+                ratio: new_ratio,
+            });
+            self.update_cursor_icon();
+            return;
+        }
+
+        if let Some((pid, btn)) = self.interaction.mouse_down_in_tui.clone() {
+            if self.pane_mouse_drag(&pid) {
+                if let Some((row, col)) = self.cell_at_point(&pid, mx, my) {
+                    let key = (pid.clone(), row, col);
+                    if self.interaction.last_tui_motion_cell.as_ref() != Some(&key) {
+                        self.interaction.last_tui_motion_cell = Some(key);
+                        self.client.send(ClientRequest::MouseEvent {
+                            pane_id: pid,
+                            button: btn,
+                            action: TermMouseAction::Move,
+                            col,
+                            row,
+                            mods: self.term_mods(),
+                        });
+                    }
+                }
+            }
+            return;
+        }
+
+        if self.interaction.selecting_pane {
+            if let Some(pid_clone) = self.interaction.selection.as_ref().map(|(pid, _, _)| pid.clone())
+            {
+                if let Some(cell) = self.cell_at_point(&pid_clone, mx, my) {
+                    if let Some((_, _, ref mut end)) = self.interaction.selection {
+                        *end = cell;
+                    }
+                }
+            }
+        } else if self.config.focus_follows_mouse
+            && !self.settings_open
+            && !self.chrome.search_focused
+            && self.pane_rects.len() > 1
+        {
+            let over_popover = self
+                .active_preview
+                .as_ref()
+                .and_then(|p| p.popover_rect)
+                .map(|r| r.contains(mx, my))
+                .unwrap_or(false);
+            if !over_popover {
+                if let Some((pid, _)) = self
+                    .pane_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(mx, my))
+                {
+                    let pid_owned = pid.clone();
+                    self.focus_pane_optimistic(&pid_owned);
+                }
+            }
+        }
+
+        if !self.interaction.selecting_pane
+            && !self.settings_open
+            && !self.modifiers.shift_key()
+        {
+            if let Some((pid, _)) = self
+                .pane_rects
+                .iter()
+                .find(|(_, r)| r.contains(mx, my))
+                .cloned()
+            {
+                if self.pane_mouse_motion(&pid) {
+                    if let Some((row, col)) = self.cell_at_point(&pid, mx, my) {
+                        let key = (pid.clone(), row, col);
+                        if self.interaction.last_tui_motion_cell.as_ref() != Some(&key) {
+                            self.interaction.last_tui_motion_cell = Some(key);
+                            self.client.send(ClientRequest::MouseEvent {
+                                pane_id: pid,
+                                button: TermMouseButton::None,
+                                action: TermMouseAction::Move,
+                                col,
+                                row,
+                                mods: self.term_mods(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let preview_changed = self.update_hover_preview();
+        let url_changed = self.update_hovered_url();
+        self.update_cursor_icon();
+
+        // Skip redundant 120Hz full GPU redraws when moving the cursor within the same
+        // static hit target (pane, tab, project, chat row, metrics pill, titlebar, etc.)
+        // with no selection drag, hover preview change, or target transition!
+        let current_target = self
+            .hit_regions
+            .iter()
+            .rev()
+            .find(|hr| hr.rect.contains(mx, my))
+            .map(|hr| hr.target.clone());
+        let target_changed = current_target != self.interaction.last_hovered_target;
+        let steady_hover = !target_changed
+            && !preview_changed
+            && !url_changed
+            && !self.interaction.selecting_pane
+            && !self.settings_open;
+        self.interaction.last_hovered_target = current_target;
+
+        if !steady_hover {
+            self.request_redraw();
+        }
+    }
+
+    pub(crate) fn on_mouse_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
+        if self.settings_open {
+            if self.settings_tab == SettingsTab::Shortcuts {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
+                    MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32),
+                };
+                self.settings_scroll = (self.settings_scroll + dy).clamp(0.0, 420.0);
+                self.request_redraw();
+            }
+            return;
+        }
+        if matches!(
+            phase,
+            TouchPhase::Started | TouchPhase::Ended | TouchPhase::Cancelled
+        ) {
+            self.interaction.scroll_accum_y = 0.0;
+        }
+
+        let scale = self
+            .window
+            .as_ref()
+            .map(|w| w.scale_factor())
+            .unwrap_or(1.0)
+            .max(1.0);
+        let cell_h = self
+            .renderer
+            .as_ref()
+            .map(|r| r.atlas.term_metrics.cell_h as f64)
+            .unwrap_or(18.0)
+            .clamp(12.0, 26.0);
+
+        let (mx, my) = self.mouse_pos;
+        if let Some(srect) = self.sidebar_list_rect {
+            if srect.contains(mx, my) {
+                let px_delta = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y as f64 * 40.0,
+                    MouseScrollDelta::PixelDelta(pos) => pos.y / scale,
+                };
+                if px_delta.abs() > 0.01 {
+                    self.chrome.sidebar_scroll =
+                        (self.chrome.sidebar_scroll - px_delta as f32).max(0.0);
+                    self.request_redraw();
+                }
+                return;
+            }
+        }
+
+        let hovered_pane = self
+            .pane_rects
+            .iter()
+            .find(|(_, r)| r.contains(mx, my))
+            .map(|(id, _)| id.clone());
+        let Some(pane_id) = hovered_pane else {
+            return;
+        };
+
+        if self.interaction.scroll_accum_pane.as_deref() != Some(pane_id.as_str()) {
+            self.interaction.scroll_accum_pane = Some(pane_id.clone());
+            self.interaction.scroll_accum_y = 0.0;
+        }
+
+        let lines: i32 = match delta {
+            MouseScrollDelta::LineDelta(_, y) => {
+                let scaled = (y * 3.0).round() as i32;
+                if scaled == 0 && y.abs() > 0.01 {
+                    y.signum() as i32
+                } else {
+                    scaled
+                }
+            }
+            MouseScrollDelta::PixelDelta(pos) => {
+                let logical_dy = pos.y / scale;
+                if logical_dy.abs() < 0.01 {
+                    0
+                } else {
+                    // Reset immediately when user reverses scroll direction
+                    if (self.interaction.scroll_accum_y > 0.0 && logical_dy < 0.0)
+                        || (self.interaction.scroll_accum_y < 0.0 && logical_dy > 0.0)
+                    {
+                        self.interaction.scroll_accum_y = 0.0;
+                    }
+                    self.interaction.scroll_accum_y += logical_dy;
+                    let step_px = cell_h;
+                    let emitted = (self.interaction.scroll_accum_y / step_px).trunc() as i32;
+                    if emitted != 0 {
+                        self.interaction.scroll_accum_y -= emitted as f64 * step_px;
+                    }
+                    emitted
+                }
+            }
+        };
+
+        if lines != 0 {
+            self.active_preview = None;
+            let (row, col) = self.cell_at_point(&pane_id, mx, my).unwrap_or((0, 0));
+            self.client.send(ClientRequest::ScrollLines {
+                pane_id,
+                delta: lines,
+                col,
+                row,
+                mods: self.term_mods(),
+            });
+        }
+    }
+}
