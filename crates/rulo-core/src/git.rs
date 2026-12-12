@@ -818,6 +818,8 @@ mod tests {
         ));
     }
 
+    // Real-time refresh uses FSEvents and exists only on macOS; other platforms refresh on a 5 s TTL.
+    #[cfg(target_os = "macos")]
     #[test]
     fn updates_git_stats_in_real_time_on_file_edit_and_triggers_wake() {
         let tmp = std::env::temp_dir().join(format!(

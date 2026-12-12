@@ -1015,6 +1015,8 @@ keybind = super+alt+digit_2=select_agent:2
         assert_eq!(invalid.macos_option_as_alt, MacosOptionAsAlt::False);
     }
 
+    // Pins the macOS (Cmd-based) default keybinds; other platforms use ctrl+shift defaults.
+    #[cfg(target_os = "macos")]
     #[test]
     fn equalize_splits_default_does_not_shadow_font_size_increase() {
         let defaults = default_keybinds();
