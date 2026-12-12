@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 
+mod command;
 mod glyphs;
 mod icons;
 mod input;
@@ -14,9 +15,10 @@ mod renderer;
 mod ui;
 mod warp_prompt;
 
+use crate::command::Command;
 use crate::input::{
     encode_key_for_pty, format_trigger_for_config, option_acts_as_alt, shortcut_allows_repeat,
-    AppShortcut, ImeState, KeybindTable,
+    ImeState, KeybindTable,
 };
 use crate::menu::{MenuAction, NativeMenuBar};
 use crate::path_preview::{
@@ -1169,287 +1171,6 @@ impl RuloApp {
         );
     }
 
-    fn handle_menu_action(&mut self, action: MenuAction, event_loop: &ActiveEventLoop) {
-        match action {
-            MenuAction::OpenSettings => self.handle_shortcut(AppShortcut::OpenSettings, event_loop),
-            MenuAction::ReloadConfig => self.handle_shortcut(AppShortcut::ReloadConfig, event_loop),
-            MenuAction::TestNotification => {
-                self.handle_shortcut(AppShortcut::TestNotification, event_loop)
-            }
-            MenuAction::NewSession => self.handle_shortcut(AppShortcut::NewSession, event_loop),
-            MenuAction::SplitVertical => {
-                self.handle_shortcut(AppShortcut::SplitVertical, event_loop)
-            }
-            MenuAction::SplitHorizontal => {
-                self.handle_shortcut(AppShortcut::SplitHorizontal, event_loop)
-            }
-            MenuAction::ToggleZoomPane => {
-                self.handle_shortcut(AppShortcut::ToggleZoomPane, event_loop)
-            }
-            MenuAction::EqualizeSplits => {
-                self.handle_shortcut(AppShortcut::EqualizeSplits, event_loop)
-            }
-            MenuAction::CyclePanePrev => {
-                self.handle_shortcut(AppShortcut::CyclePanePrev, event_loop)
-            }
-            MenuAction::CyclePaneNext => {
-                self.handle_shortcut(AppShortcut::CyclePaneNext, event_loop)
-            }
-            MenuAction::PrevTab => self.handle_shortcut(AppShortcut::PrevTab, event_loop),
-            MenuAction::NextTab => self.handle_shortcut(AppShortcut::NextTab, event_loop),
-            MenuAction::ClosePane => self.handle_shortcut(AppShortcut::ClosePane, event_loop),
-            MenuAction::CloseTab => self.handle_shortcut(AppShortcut::CloseTab, event_loop),
-            MenuAction::JumpWaitingAgent => {
-                self.handle_shortcut(AppShortcut::JumpWaitingAgent, event_loop)
-            }
-            MenuAction::LaunchAgent(agent) => {
-                self.settings_open = false;
-                self.client.send(ClientRequest::SpawnTab {
-                    cwd: None,
-                    agent: Some(agent),
-                    cols: 100,
-                    rows: 32,
-                });
-                self.request_redraw();
-            }
-            MenuAction::CopySelection => {
-                self.handle_shortcut(AppShortcut::CopySelection, event_loop)
-            }
-            MenuAction::PasteClipboard => {
-                self.handle_shortcut(AppShortcut::PasteClipboard, event_loop)
-            }
-            MenuAction::FocusSearch => self.handle_shortcut(AppShortcut::FocusSearch, event_loop),
-            MenuAction::ClearTerminal => {
-                self.handle_shortcut(AppShortcut::ClearTerminal, event_loop)
-            }
-            MenuAction::ToggleSidebar => {
-                self.handle_shortcut(AppShortcut::ToggleSidebar, event_loop)
-            }
-            MenuAction::ToggleFullscreen => {
-                self.handle_shortcut(AppShortcut::ToggleFullscreen, event_loop)
-            }
-            MenuAction::FontSizeIncrease => {
-                self.handle_shortcut(AppShortcut::FontSizeIncrease, event_loop)
-            }
-            MenuAction::FontSizeDecrease => {
-                self.handle_shortcut(AppShortcut::FontSizeDecrease, event_loop)
-            }
-            MenuAction::FontSizeReset => {
-                self.handle_shortcut(AppShortcut::FontSizeReset, event_loop)
-            }
-        }
-    }
-
-    fn handle_shortcut(&mut self, shortcut: AppShortcut, _event_loop: &ActiveEventLoop) {
-        match shortcut {
-            AppShortcut::OpenSettings => {
-                self.settings_open = !self.settings_open;
-            }
-            AppShortcut::ReloadConfig => {
-                self.reload_config();
-                return;
-            }
-            AppShortcut::FontSizeIncrease => {
-                self.config.font_size += 1.0;
-                self.apply_config_and_save();
-                return;
-            }
-            AppShortcut::FontSizeDecrease => {
-                self.config.font_size -= 1.0;
-                self.apply_config_and_save();
-                return;
-            }
-            AppShortcut::FontSizeReset => {
-                self.config.font_size = 13.5;
-                self.apply_config_and_save();
-                return;
-            }
-            AppShortcut::NewSession => {
-                self.settings_open = false;
-                self.chrome.search_focused = false;
-                self.selection = None;
-                self.client.send(ClientRequest::SpawnTab {
-                    cwd: None,
-                    agent: None,
-                    cols: 100,
-                    rows: 32,
-                });
-            }
-            AppShortcut::ClosePane => {
-                if self.settings_open {
-                    self.settings_open = false;
-                    self.request_redraw();
-                    return;
-                }
-                if let Some(id) = self.view.focused_pane_id().map(str::to_string) {
-                    self.client.send(ClientRequest::ClosePane { pane_id: id });
-                }
-            }
-            AppShortcut::CloseTab => {
-                self.client.send(ClientRequest::CloseTab {
-                    tab_idx: self.view.active_tab,
-                });
-            }
-            AppShortcut::PrevTab => {
-                self.cycle_visible_tab(-1);
-            }
-            AppShortcut::NextTab => {
-                self.cycle_visible_tab(1);
-            }
-            AppShortcut::SplitVertical => {
-                self.settings_open = false;
-                self.client.send(ClientRequest::SplitFocused {
-                    direction: SplitDirection::Vertical,
-                    agent: None,
-                    cols: 80,
-                    rows: 32,
-                });
-            }
-            AppShortcut::SplitHorizontal => {
-                self.settings_open = false;
-                self.client.send(ClientRequest::SplitFocused {
-                    direction: SplitDirection::Horizontal,
-                    agent: None,
-                    cols: 100,
-                    rows: 18,
-                });
-            }
-            AppShortcut::FocusSpatial(dir) => {
-                self.client.send(ClientRequest::FocusSpatial {
-                    dir,
-                    main_rect: self.main_rect,
-                });
-            }
-            AppShortcut::CyclePaneNext => {
-                self.client
-                    .send(ClientRequest::CycleFocusInTab { delta: 1 });
-            }
-            AppShortcut::CyclePanePrev => {
-                self.client
-                    .send(ClientRequest::CycleFocusInTab { delta: -1 });
-            }
-            AppShortcut::ToggleZoomPane => {
-                self.client.send(ClientRequest::ToggleZoom);
-            }
-            AppShortcut::ResizeSplit(dir) => {
-                self.client
-                    .send(ClientRequest::ResizeFocusedSplit { dir, step: 0.05 });
-            }
-            AppShortcut::EqualizeSplits => {
-                self.client.send(ClientRequest::EqualizeSplits);
-            }
-            AppShortcut::ToggleSidebar => {
-                self.chrome.sidebar_expanded = !self.chrome.sidebar_expanded;
-                if !self.chrome.sidebar_expanded {
-                    self.chrome.search_focused = false;
-                }
-            }
-            AppShortcut::NewProject => {
-                self.settings_open = false;
-                self.chrome.search_focused = false;
-                self.selection = None;
-                self.chrome.show_all_tabs = false;
-                // Herdr / Ghostty Spaces style: immediately create a brand-new Space with its own
-                // isolated tab bar (following current CWD), with zero Finder modal interruption!
-                self.client.send(ClientRequest::NewSpace {
-                    cwd: None,
-                    agent: None,
-                    cols: 100,
-                    rows: 32,
-                });
-            }
-            AppShortcut::PrevProject => {
-                self.cycle_project(-1);
-            }
-            AppShortcut::NextProject => {
-                self.cycle_project(1);
-            }
-            AppShortcut::FocusSearch => {
-                self.settings_open = false;
-                self.chrome.sidebar_expanded = true;
-                self.chrome.search_focused = true;
-            }
-            AppShortcut::NextAgent => {
-                self.client.send(ClientRequest::FocusNextAgent { delta: 1 });
-            }
-            AppShortcut::PrevAgent => {
-                self.client
-                    .send(ClientRequest::FocusNextAgent { delta: -1 });
-            }
-            AppShortcut::JumpWaitingAgent => {
-                self.client.send(ClientRequest::FocusNextWaitingAgent);
-            }
-            AppShortcut::SelectAgent(idx) => {
-                let flat = self
-                    .view
-                    .sidebar_pane_order(SessionFilter::All, "", false);
-                if let Some(pid) = flat.get(idx).cloned() {
-                    self.notifier.dismiss_pane(&pid);
-                    self.client.send(ClientRequest::FocusPane { pane_id: pid });
-                }
-            }
-            AppShortcut::SendText(bytes) => {
-                if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
-                    self.client.send(ClientRequest::WriteBytes {
-                        pane_id: pid,
-                        bytes,
-                    });
-                }
-            }
-            AppShortcut::SelectTab(idx) => {
-                let visible = self
-                    .view
-                    .visible_tab_indices(self.active_tab_space_filter());
-                if let Some(&real_idx) = visible.get(idx) {
-                    self.client.send(ClientRequest::SelectTab { index: real_idx });
-                }
-            }
-            AppShortcut::CopySelection => {
-                if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
-                    if self.is_pane_warp_dock_active(&pid) {
-                        if let Some(sel) = self
-                            .warp_prompts
-                            .get(&pid)
-                            .and_then(|p| p.selected_text())
-                            .map(str::to_string)
-                        {
-                            if !sel.is_empty() && copy_to_clipboard(&sel) {
-                                self.show_toast("Copied");
-                            }
-                            self.request_redraw();
-                            return;
-                        }
-                    }
-                }
-                self.request_copy_active_selection();
-            }
-            AppShortcut::PasteClipboard => {
-                self.handle_paste_clipboard();
-            }
-            AppShortcut::ClearTerminal => {
-                if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
-                    self.client.send(ClientRequest::WriteBytes {
-                        pane_id: pid,
-                        bytes: vec![0x0c],
-                    });
-                }
-            }
-            AppShortcut::ToggleFullscreen => {
-                if let Some(ref w) = self.window {
-                    if w.fullscreen().is_some() {
-                        w.set_fullscreen(None);
-                    } else {
-                        w.set_fullscreen(Some(Fullscreen::Borderless(None)));
-                    }
-                }
-            }
-            AppShortcut::TestNotification => {
-                self.send_test_notification();
-            }
-        }
-        self.request_redraw();
-    }
-
     fn handle_mouse_press(&mut self) {
         let (mx, my) = self.mouse_pos;
         let target = self
@@ -1475,6 +1196,12 @@ impl RuloApp {
 
         if target != HitTarget::SearchBox {
             self.chrome.search_focused = false;
+        }
+
+        if let Some(cmd) = Command::from_hit_target(&target, self.modifiers.shift_key()) {
+            self.dispatch(cmd);
+            self.request_redraw();
+            return;
         }
 
         match target {
@@ -1682,22 +1409,9 @@ impl RuloApp {
                 self.dragging_sidebar = true;
                 self.chrome.sidebar_dragging = true;
             }
-            HitTarget::NewSessionBtn | HitTarget::NewTabBtn => {
-                self.client.send(ClientRequest::SpawnTab {
-                    cwd: None,
-                    agent: None,
-                    cols: 100,
-                    rows: 32,
-                });
-            }
             HitTarget::NewProjectBtn => {
                 self.chrome.show_all_tabs = false;
-                self.client.send(ClientRequest::NewSpace {
-                    cwd: None,
-                    agent: None,
-                    cols: 100,
-                    rows: 32,
-                });
+                self.dispatch(Command::NewSpace);
             }
             HitTarget::SearchBox => {
                 self.chrome.sidebar_expanded = true;
@@ -1774,39 +1488,12 @@ impl RuloApp {
                     active: false,
                 });
             }
-            HitTarget::SplitVertBtn => {
-                self.client.send(ClientRequest::SplitFocused {
-                    direction: SplitDirection::Vertical,
-                    agent: None,
-                    cols: 80,
-                    rows: 32,
-                });
-            }
-            HitTarget::SplitHorizBtn => {
-                self.client.send(ClientRequest::SplitFocused {
-                    direction: SplitDirection::Horizontal,
-                    agent: None,
-                    cols: 100,
-                    rows: 18,
-                });
-            }
-            HitTarget::QuickAgent(agent) => {
-                if self.modifiers.shift_key() {
-                    self.client.send(ClientRequest::SplitFocused {
-                        direction: SplitDirection::Vertical,
-                        agent: Some(agent),
-                        cols: 80,
-                        rows: 32,
-                    });
-                } else {
-                    self.client.send(ClientRequest::SpawnTab {
-                        cwd: None,
-                        agent: Some(agent),
-                        cols: 100,
-                        rows: 32,
-                    });
-                }
-            }
+            // Plain launch/split buttons are resolved by `Command::from_hit_target` above.
+            HitTarget::NewSessionBtn
+            | HitTarget::NewTabBtn
+            | HitTarget::SplitVertBtn
+            | HitTarget::SplitHorizBtn
+            | HitTarget::QuickAgent(_) => {}
             HitTarget::SoundToggleBtn => {
                 self.config.sound_enabled = !self.config.sound_enabled;
                 self.apply_config_and_save();
@@ -2152,7 +1839,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
         match event {
             AppEvent::Daemon(msg) => self.handle_daemon_message(msg, event_loop),
             AppEvent::NotifyCallback(cb) => self.handle_notify_callback(cb),
-            AppEvent::Menu(act) => self.handle_menu_action(act, event_loop),
+            AppEvent::Menu(act) => self.dispatch(Command::from(act)),
             AppEvent::DelayedSubmit { pane_id, text } => {
                 self.client.send(ClientRequest::SubmitText { pane_id, text });
             }
@@ -2743,7 +2430,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 }
                 if let Some(shortcut) = self.keybinds.match_event(&event, self.modifiers) {
                     if !event.repeat || shortcut_allows_repeat(&shortcut) {
-                        self.handle_shortcut(shortcut, event_loop);
+                        self.dispatch(shortcut);
                     }
                     return;
                 }

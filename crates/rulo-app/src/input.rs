@@ -1,51 +1,9 @@
 use alacritty_terminal::term::TermMode;
+use crate::command::Command;
 use rulo_core::NavDirection;
 use std::collections::HashMap;
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AppShortcut {
-    // Tabs & Sessions
-    NewSession,
-    ClosePane,
-    CloseTab,
-    PrevTab,
-    NextTab,
-    SelectTab(usize),
-    // Splits & Panes (Ghostty / Warp style)
-    SplitVertical,
-    SplitHorizontal,
-    FocusSpatial(NavDirection),
-    CyclePanePrev,
-    CyclePaneNext,
-    ToggleZoomPane,
-    ResizeSplit(NavDirection),
-    EqualizeSplits,
-    // Projects, Agents & Sidebar
-    ToggleSidebar,
-    NewProject,
-    PrevProject,
-    NextProject,
-    FocusSearch,
-    NextAgent,
-    PrevAgent,
-    JumpWaitingAgent,
-    SelectAgent(usize),
-    // Clipboard, Terminal & Window
-    CopySelection,
-    PasteClipboard,
-    ClearTerminal,
-    ToggleFullscreen,
-    SendText(Vec<u8>),
-    // Settings & Notifications
-    OpenSettings,
-    ReloadConfig,
-    TestNotification,
-    FontSizeIncrease,
-    FontSizeDecrease,
-    FontSizeReset,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct KeyTrigger {
@@ -71,7 +29,7 @@ enum TriggerKey {
 
 #[derive(Debug, Clone)]
 pub struct KeybindTable {
-    map: HashMap<KeyTrigger, AppShortcut>,
+    map: HashMap<KeyTrigger, Command>,
 }
 
 impl KeybindTable {
@@ -103,7 +61,7 @@ impl KeybindTable {
         Self { map }
     }
 
-    pub fn match_event(&self, event: &KeyEvent, mods: ModifiersState) -> Option<AppShortcut> {
+    pub fn match_event(&self, event: &KeyEvent, mods: ModifiersState) -> Option<Command> {
         let key = event_to_trigger_key(event)?;
         let trigger = KeyTrigger {
             super_key: mods.super_key(),
@@ -120,7 +78,7 @@ impl KeybindTable {
     /// increase the font size even though the physical key is `=`: the default
     /// `super+shift+equal=equalize_splits` would otherwise shadow it. An explicit user binding of
     /// shift+equal to anything other than the default equalize action still wins.
-    fn resolve(&self, trigger: KeyTrigger, logical_plus: bool) -> Option<AppShortcut> {
+    fn resolve(&self, trigger: KeyTrigger, logical_plus: bool) -> Option<Command> {
         let is_equal_key = matches!(trigger.key, TriggerKey::Char('=') | TriggerKey::Char('+'));
         if is_equal_key && (logical_plus || trigger.shift) {
             let base = KeyTrigger {
@@ -128,12 +86,12 @@ impl KeybindTable {
                 key: TriggerKey::Char('='),
                 ..trigger
             };
-            if self.map.get(&base) == Some(&AppShortcut::FontSizeIncrease) {
+            if self.map.get(&base) == Some(&Command::FontSizeIncrease) {
                 let shifted = KeyTrigger { shift: true, ..base };
                 let explicit_other =
-                    matches!(self.map.get(&shifted), Some(a) if *a != AppShortcut::EqualizeSplits);
+                    matches!(self.map.get(&shifted), Some(a) if *a != Command::EqualizeSplits);
                 if !explicit_other {
-                    return Some(AppShortcut::FontSizeIncrease);
+                    return Some(Command::FontSizeIncrease);
                 }
             }
         }
@@ -143,7 +101,7 @@ impl KeybindTable {
     /// Menu key equivalents for `shortcut`, in a stable order. Only triggers carrying a
     /// Cmd/Ctrl/Alt modifier qualify (a bare key would hijack typing) and a trigger shadowed by
     /// the font-size `+` resolution is skipped so AppKit does not consume it.
-    pub fn accelerators_for(&self, shortcut: &AppShortcut) -> Vec<MenuAccelerator> {
+    pub fn accelerators_for(&self, shortcut: &Command) -> Vec<MenuAccelerator> {
         let mut out: Vec<MenuAccelerator> = self
             .map
             .iter()
@@ -190,15 +148,15 @@ pub struct MenuAccelerator {
 
 /// Whether a shortcut may fire again on OS key auto-repeat. Everything else (close, new tab,
 /// split, ...) must fire once per physical press.
-pub fn shortcut_allows_repeat(shortcut: &AppShortcut) -> bool {
+pub fn shortcut_allows_repeat(shortcut: &Command) -> bool {
     matches!(
         shortcut,
-        AppShortcut::FontSizeIncrease
-            | AppShortcut::FontSizeDecrease
-            | AppShortcut::PrevTab
-            | AppShortcut::NextTab
-            | AppShortcut::CyclePanePrev
-            | AppShortcut::CyclePaneNext
+        Command::FontSizeIncrease
+            | Command::FontSizeDecrease
+            | Command::PrevTab
+            | Command::NextTab
+            | Command::CyclePanePrev
+            | Command::CyclePaneNext
     )
 }
 
@@ -452,57 +410,57 @@ fn parse_trigger(spec: &str) -> Option<KeyTrigger> {
     })
 }
 
-fn parse_action(spec: &str) -> Option<AppShortcut> {
+fn parse_action(spec: &str) -> Option<Command> {
     if let Some(raw_text) = spec.strip_prefix("text:") {
-        return Some(AppShortcut::SendText(unescape_ghostty_text(raw_text)));
+        return Some(Command::SendText(unescape_ghostty_text(raw_text)));
     }
     let lower = spec.to_ascii_lowercase();
     if let Some(num) = lower.strip_prefix("select_tab:") {
         let idx = num.parse::<usize>().ok()?.checked_sub(1)?;
-        return Some(AppShortcut::SelectTab(idx));
+        return Some(Command::SelectTab(idx));
     }
     if let Some(num) = lower.strip_prefix("select_agent:") {
         let idx = num.parse::<usize>().ok()?.checked_sub(1)?;
-        return Some(AppShortcut::SelectAgent(idx));
+        return Some(Command::SelectAgent(idx));
     }
     match lower.as_str() {
-        "new_tab" | "new_session" => Some(AppShortcut::NewSession),
-        "close_pane" | "close_surface" => Some(AppShortcut::ClosePane),
-        "close_tab" => Some(AppShortcut::CloseTab),
-        "prev_tab" | "previous_tab" => Some(AppShortcut::PrevTab),
-        "next_tab" => Some(AppShortcut::NextTab),
-        "split_vertical" | "new_split:right" => Some(AppShortcut::SplitVertical),
-        "split_horizontal" | "new_split:down" => Some(AppShortcut::SplitHorizontal),
-        "focus_left" | "goto_split:left" => Some(AppShortcut::FocusSpatial(NavDirection::Left)),
-        "focus_right" | "goto_split:right" => Some(AppShortcut::FocusSpatial(NavDirection::Right)),
-        "focus_up" | "goto_split:up" => Some(AppShortcut::FocusSpatial(NavDirection::Up)),
-        "focus_down" | "goto_split:down" => Some(AppShortcut::FocusSpatial(NavDirection::Down)),
-        "cycle_pane_prev" => Some(AppShortcut::CyclePanePrev),
-        "cycle_pane_next" => Some(AppShortcut::CyclePaneNext),
-        "toggle_zoom" | "toggle_split_zoom" => Some(AppShortcut::ToggleZoomPane),
-        "resize_split_left" => Some(AppShortcut::ResizeSplit(NavDirection::Left)),
-        "resize_split_right" => Some(AppShortcut::ResizeSplit(NavDirection::Right)),
-        "resize_split_up" => Some(AppShortcut::ResizeSplit(NavDirection::Up)),
-        "resize_split_down" => Some(AppShortcut::ResizeSplit(NavDirection::Down)),
-        "equalize_splits" => Some(AppShortcut::EqualizeSplits),
-        "toggle_sidebar" => Some(AppShortcut::ToggleSidebar),
-        "new_project" | "new_space" => Some(AppShortcut::NewProject),
-        "prev_project" => Some(AppShortcut::PrevProject),
-        "next_project" => Some(AppShortcut::NextProject),
-        "focus_search" => Some(AppShortcut::FocusSearch),
-        "prev_agent" => Some(AppShortcut::PrevAgent),
-        "next_agent" => Some(AppShortcut::NextAgent),
-        "jump_waiting_agent" => Some(AppShortcut::JumpWaitingAgent),
-        "copy" | "copy_to_clipboard" => Some(AppShortcut::CopySelection),
-        "paste" | "paste_from_clipboard" => Some(AppShortcut::PasteClipboard),
-        "clear_terminal" | "clear_screen" => Some(AppShortcut::ClearTerminal),
-        "toggle_fullscreen" => Some(AppShortcut::ToggleFullscreen),
-        "open_settings" => Some(AppShortcut::OpenSettings),
-        "reload_config" => Some(AppShortcut::ReloadConfig),
-        "test_notification" => Some(AppShortcut::TestNotification),
-        "font_size_increase" | "increase_font_size" => Some(AppShortcut::FontSizeIncrease),
-        "font_size_decrease" | "decrease_font_size" => Some(AppShortcut::FontSizeDecrease),
-        "font_size_reset" | "reset_font_size" => Some(AppShortcut::FontSizeReset),
+        "new_tab" | "new_session" => Some(Command::NewSession),
+        "close_pane" | "close_surface" => Some(Command::ClosePane),
+        "close_tab" => Some(Command::CloseTab),
+        "prev_tab" | "previous_tab" => Some(Command::PrevTab),
+        "next_tab" => Some(Command::NextTab),
+        "split_vertical" | "new_split:right" => Some(Command::SplitVertical),
+        "split_horizontal" | "new_split:down" => Some(Command::SplitHorizontal),
+        "focus_left" | "goto_split:left" => Some(Command::FocusSpatial(NavDirection::Left)),
+        "focus_right" | "goto_split:right" => Some(Command::FocusSpatial(NavDirection::Right)),
+        "focus_up" | "goto_split:up" => Some(Command::FocusSpatial(NavDirection::Up)),
+        "focus_down" | "goto_split:down" => Some(Command::FocusSpatial(NavDirection::Down)),
+        "cycle_pane_prev" => Some(Command::CyclePanePrev),
+        "cycle_pane_next" => Some(Command::CyclePaneNext),
+        "toggle_zoom" | "toggle_split_zoom" => Some(Command::ToggleZoomPane),
+        "resize_split_left" => Some(Command::ResizeSplit(NavDirection::Left)),
+        "resize_split_right" => Some(Command::ResizeSplit(NavDirection::Right)),
+        "resize_split_up" => Some(Command::ResizeSplit(NavDirection::Up)),
+        "resize_split_down" => Some(Command::ResizeSplit(NavDirection::Down)),
+        "equalize_splits" => Some(Command::EqualizeSplits),
+        "toggle_sidebar" => Some(Command::ToggleSidebar),
+        "new_project" | "new_space" => Some(Command::NewProject),
+        "prev_project" => Some(Command::PrevProject),
+        "next_project" => Some(Command::NextProject),
+        "focus_search" => Some(Command::FocusSearch),
+        "prev_agent" => Some(Command::PrevAgent),
+        "next_agent" => Some(Command::NextAgent),
+        "jump_waiting_agent" => Some(Command::JumpWaitingAgent),
+        "copy" | "copy_to_clipboard" => Some(Command::CopySelection),
+        "paste" | "paste_from_clipboard" => Some(Command::PasteClipboard),
+        "clear_terminal" | "clear_screen" => Some(Command::ClearTerminal),
+        "toggle_fullscreen" => Some(Command::ToggleFullscreen),
+        "open_settings" => Some(Command::OpenSettings),
+        "reload_config" => Some(Command::ReloadConfig),
+        "test_notification" => Some(Command::TestNotification),
+        "font_size_increase" | "increase_font_size" => Some(Command::FontSizeIncrease),
+        "font_size_decrease" | "decrease_font_size" => Some(Command::FontSizeDecrease),
+        "font_size_reset" | "reset_font_size" => Some(Command::FontSizeReset),
         _ => None,
     }
 }
@@ -671,7 +629,7 @@ pub fn encode_key_for_pty(
     }
 
     // Native macOS text-editing shortcuts (Cmd+Arrows / Cmd+Backspace / Cmd+Delete) when not
-    // claimed by an AppShortcut in KeybindTable.
+    // claimed by an Command in KeybindTable.
     if mods.super_key() {
         if event.state != ElementState::Pressed || mods.control_key() || mods.alt_key() {
             return None;
@@ -943,18 +901,18 @@ mod tests {
 
     #[test]
     fn only_font_size_and_cycling_shortcuts_repeat() {
-        assert!(shortcut_allows_repeat(&AppShortcut::FontSizeIncrease));
-        assert!(shortcut_allows_repeat(&AppShortcut::FontSizeDecrease));
-        assert!(shortcut_allows_repeat(&AppShortcut::PrevTab));
-        assert!(shortcut_allows_repeat(&AppShortcut::NextTab));
-        assert!(shortcut_allows_repeat(&AppShortcut::CyclePanePrev));
-        assert!(shortcut_allows_repeat(&AppShortcut::CyclePaneNext));
+        assert!(shortcut_allows_repeat(&Command::FontSizeIncrease));
+        assert!(shortcut_allows_repeat(&Command::FontSizeDecrease));
+        assert!(shortcut_allows_repeat(&Command::PrevTab));
+        assert!(shortcut_allows_repeat(&Command::NextTab));
+        assert!(shortcut_allows_repeat(&Command::CyclePanePrev));
+        assert!(shortcut_allows_repeat(&Command::CyclePaneNext));
         // Destructive / spawning shortcuts must fire once per physical press.
-        assert!(!shortcut_allows_repeat(&AppShortcut::ClosePane));
-        assert!(!shortcut_allows_repeat(&AppShortcut::CloseTab));
-        assert!(!shortcut_allows_repeat(&AppShortcut::NewSession));
-        assert!(!shortcut_allows_repeat(&AppShortcut::SplitVertical));
-        assert!(!shortcut_allows_repeat(&AppShortcut::FontSizeReset));
+        assert!(!shortcut_allows_repeat(&Command::ClosePane));
+        assert!(!shortcut_allows_repeat(&Command::CloseTab));
+        assert!(!shortcut_allows_repeat(&Command::NewSession));
+        assert!(!shortcut_allows_repeat(&Command::SplitVertical));
+        assert!(!shortcut_allows_repeat(&Command::FontSizeReset));
     }
 
     #[test]
@@ -962,7 +920,7 @@ mod tests {
         let table = default_table();
         assert_eq!(
             table.resolve(trig("super+w"), false),
-            Some(AppShortcut::ClosePane)
+            Some(Command::ClosePane)
         );
     }
 
@@ -972,22 +930,22 @@ mod tests {
         // Cmd+=
         assert_eq!(
             table.resolve(trig("super+equal"), false),
-            Some(AppShortcut::FontSizeIncrease)
+            Some(Command::FontSizeIncrease)
         );
         // Cmd+Shift+= (logical '+' on US layouts) beats the default equalize binding.
         assert_eq!(
             table.resolve(trig("super+shift+equal"), true),
-            Some(AppShortcut::FontSizeIncrease)
+            Some(Command::FontSizeIncrease)
         );
         // Even when the platform reports only the physical key.
         assert_eq!(
             table.resolve(trig("super+shift+equal"), false),
-            Some(AppShortcut::FontSizeIncrease)
+            Some(Command::FontSizeIncrease)
         );
         // Layouts where '+' needs no shift.
         assert_eq!(
             table.resolve(trig("super+equal"), true),
-            Some(AppShortcut::FontSizeIncrease)
+            Some(Command::FontSizeIncrease)
         );
     }
 
@@ -998,32 +956,32 @@ mod tests {
         let table = KeybindTable::from_config(&lines);
         assert_eq!(
             table.resolve(trig("super+shift+equal"), true),
-            Some(AppShortcut::ToggleSidebar)
+            Some(Command::ToggleSidebar)
         );
         assert_eq!(
             table.resolve(trig("super+equal"), false),
-            Some(AppShortcut::FontSizeIncrease)
+            Some(Command::FontSizeIncrease)
         );
     }
 
     #[test]
     fn menu_accelerators_follow_the_keybind_table() {
         let table = default_table();
-        let acc = table.accelerators_for(&AppShortcut::ClosePane);
+        let acc = table.accelerators_for(&Command::ClosePane);
         assert_eq!(acc.len(), 1);
         assert_eq!(acc[0].key, "w");
         assert!(acc[0].super_key && !acc[0].shift);
 
         // Cmd+K and Cmd+L both clear the terminal: both are exposed.
         let keys: Vec<_> = table
-            .accelerators_for(&AppShortcut::ClearTerminal)
+            .accelerators_for(&Command::ClearTerminal)
             .into_iter()
             .map(|a| a.key)
             .collect();
         assert_eq!(keys, vec!["k".to_string(), "l".to_string()]);
 
         // Equalize splits defaults to Cmd+Ctrl+= so it no longer shadows Cmd++.
-        let eq = table.accelerators_for(&AppShortcut::EqualizeSplits);
+        let eq = table.accelerators_for(&Command::EqualizeSplits);
         assert_eq!(eq.len(), 1);
         assert!(eq[0].super_key && eq[0].ctrl && !eq[0].shift);
 
@@ -1031,13 +989,13 @@ mod tests {
             "super+w=unbind".to_string(),
             "super+q=close_pane".to_string(),
         ]);
-        let acc = rebound.accelerators_for(&AppShortcut::ClosePane);
+        let acc = rebound.accelerators_for(&Command::ClosePane);
         assert_eq!(acc.len(), 1);
         assert_eq!(acc[0].key, "q");
 
         // Unmodified keys must never become menu key equivalents.
         let plain = KeybindTable::from_config(&["a=close_pane".to_string()]);
-        assert!(plain.accelerators_for(&AppShortcut::ClosePane).is_empty());
+        assert!(plain.accelerators_for(&Command::ClosePane).is_empty());
     }
 
     #[test]
@@ -1075,19 +1033,19 @@ mod tests {
         assert!(table.map.get(&parse_trigger("super+d").unwrap()).is_none());
         assert_eq!(
             table.map.get(&parse_trigger("super+l").unwrap()),
-            Some(&AppShortcut::ClearTerminal)
+            Some(&Command::ClearTerminal)
         );
         assert_eq!(
             table.map.get(&parse_trigger("super+alt+digit_3").unwrap()),
-            Some(&AppShortcut::SelectAgent(2))
+            Some(&Command::SelectAgent(2))
         );
         assert_eq!(
             table.map.get(&parse_trigger("super+ctrl+up").unwrap()),
-            Some(&AppShortcut::PrevProject)
+            Some(&Command::PrevProject)
         );
         assert_eq!(
             table.map.get(&parse_trigger("super+k").unwrap()),
-            Some(&AppShortcut::SendText(vec![0x0c]))
+            Some(&Command::SendText(vec![0x0c]))
         );
     }
 

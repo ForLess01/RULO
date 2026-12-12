@@ -1,0 +1,416 @@
+//! Single command vocabulary: keybinds, native menu items and hit-target clicks all
+//! resolve to a [`Command`] and run through [`RuloApp::dispatch`].
+
+use crate::menu::MenuAction;
+use crate::ui::HitTarget;
+use crate::*;
+use rulo_core::NavDirection;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    // Tabs & Sessions
+    NewSession,
+    ClosePane,
+    CloseTab,
+    PrevTab,
+    NextTab,
+    SelectTab(usize),
+    // Splits & Panes (Ghostty / Warp style)
+    SplitVertical,
+    SplitHorizontal,
+    FocusSpatial(NavDirection),
+    CyclePanePrev,
+    CyclePaneNext,
+    ToggleZoomPane,
+    ResizeSplit(NavDirection),
+    EqualizeSplits,
+    // Projects, Agents & Sidebar
+    ToggleSidebar,
+    NewProject,
+    PrevProject,
+    NextProject,
+    FocusSearch,
+    NextAgent,
+    PrevAgent,
+    JumpWaitingAgent,
+    SelectAgent(usize),
+    // Clipboard, Terminal & Window
+    CopySelection,
+    PasteClipboard,
+    ClearTerminal,
+    ToggleFullscreen,
+    SendText(Vec<u8>),
+    // Settings & Notifications
+    OpenSettings,
+    ReloadConfig,
+    TestNotification,
+    FontSizeIncrease,
+    FontSizeDecrease,
+    FontSizeReset,
+    // Launch / split primitives shared by the menu, the hit targets and the keybinds
+    LaunchAgent(AgentKind),
+    SpawnTab { agent: Option<AgentKind> },
+    SplitPane { direction: SplitDirection, agent: Option<AgentKind> },
+    NewSpace,
+}
+
+impl From<MenuAction> for Command {
+    fn from(action: MenuAction) -> Self {
+        match action {
+            MenuAction::OpenSettings => Command::OpenSettings,
+            MenuAction::ReloadConfig => Command::ReloadConfig,
+            MenuAction::TestNotification => Command::TestNotification,
+            MenuAction::NewSession => Command::NewSession,
+            MenuAction::SplitVertical => Command::SplitVertical,
+            MenuAction::SplitHorizontal => Command::SplitHorizontal,
+            MenuAction::ToggleZoomPane => Command::ToggleZoomPane,
+            MenuAction::EqualizeSplits => Command::EqualizeSplits,
+            MenuAction::CyclePanePrev => Command::CyclePanePrev,
+            MenuAction::CyclePaneNext => Command::CyclePaneNext,
+            MenuAction::PrevTab => Command::PrevTab,
+            MenuAction::NextTab => Command::NextTab,
+            MenuAction::ClosePane => Command::ClosePane,
+            MenuAction::CloseTab => Command::CloseTab,
+            MenuAction::JumpWaitingAgent => Command::JumpWaitingAgent,
+            MenuAction::LaunchAgent(agent) => Command::LaunchAgent(agent),
+            MenuAction::CopySelection => Command::CopySelection,
+            MenuAction::PasteClipboard => Command::PasteClipboard,
+            MenuAction::FocusSearch => Command::FocusSearch,
+            MenuAction::ClearTerminal => Command::ClearTerminal,
+            MenuAction::ToggleSidebar => Command::ToggleSidebar,
+            MenuAction::ToggleFullscreen => Command::ToggleFullscreen,
+            MenuAction::FontSizeIncrease => Command::FontSizeIncrease,
+            MenuAction::FontSizeDecrease => Command::FontSizeDecrease,
+            MenuAction::FontSizeReset => Command::FontSizeReset,
+        }
+    }
+}
+
+impl Command {
+    /// Hit targets whose click is a plain command (no drag or focus side effects).
+    pub(crate) fn from_hit_target(target: &HitTarget, shift_held: bool) -> Option<Command> {
+        match target {
+            HitTarget::NewSessionBtn | HitTarget::NewTabBtn => {
+                Some(Command::SpawnTab { agent: None })
+            }
+            HitTarget::SplitVertBtn => Some(Command::SplitPane {
+                direction: SplitDirection::Vertical,
+                agent: None,
+            }),
+            HitTarget::SplitHorizBtn => Some(Command::SplitPane {
+                direction: SplitDirection::Horizontal,
+                agent: None,
+            }),
+            HitTarget::QuickAgent(agent) if shift_held => Some(Command::SplitPane {
+                direction: SplitDirection::Vertical,
+                agent: Some(*agent),
+            }),
+            HitTarget::QuickAgent(agent) => Some(Command::SpawnTab {
+                agent: Some(*agent),
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl RuloApp {
+    pub(crate) fn dispatch(&mut self, command: Command) {
+        match command {
+            Command::OpenSettings => {
+                self.settings_open = !self.settings_open;
+            }
+            Command::ReloadConfig => {
+                self.reload_config();
+                return;
+            }
+            Command::FontSizeIncrease => {
+                self.config.font_size += 1.0;
+                self.apply_config_and_save();
+                return;
+            }
+            Command::FontSizeDecrease => {
+                self.config.font_size -= 1.0;
+                self.apply_config_and_save();
+                return;
+            }
+            Command::FontSizeReset => {
+                self.config.font_size = 13.5;
+                self.apply_config_and_save();
+                return;
+            }
+            Command::NewSession => {
+                self.settings_open = false;
+                self.chrome.search_focused = false;
+                self.selection = None;
+                self.spawn_tab(None);
+            }
+            Command::ClosePane => {
+                if self.settings_open {
+                    self.settings_open = false;
+                    self.request_redraw();
+                    return;
+                }
+                if let Some(id) = self.view.focused_pane_id().map(str::to_string) {
+                    self.client.send(ClientRequest::ClosePane { pane_id: id });
+                }
+            }
+            Command::CloseTab => {
+                self.client.send(ClientRequest::CloseTab {
+                    tab_idx: self.view.active_tab,
+                });
+            }
+            Command::PrevTab => {
+                self.cycle_visible_tab(-1);
+            }
+            Command::NextTab => {
+                self.cycle_visible_tab(1);
+            }
+            Command::SplitVertical => {
+                self.settings_open = false;
+                self.split_pane(SplitDirection::Vertical, None);
+            }
+            Command::SplitHorizontal => {
+                self.settings_open = false;
+                self.split_pane(SplitDirection::Horizontal, None);
+            }
+            Command::FocusSpatial(dir) => {
+                self.client.send(ClientRequest::FocusSpatial {
+                    dir,
+                    main_rect: self.main_rect,
+                });
+            }
+            Command::CyclePaneNext => {
+                self.client
+                    .send(ClientRequest::CycleFocusInTab { delta: 1 });
+            }
+            Command::CyclePanePrev => {
+                self.client
+                    .send(ClientRequest::CycleFocusInTab { delta: -1 });
+            }
+            Command::ToggleZoomPane => {
+                self.client.send(ClientRequest::ToggleZoom);
+            }
+            Command::ResizeSplit(dir) => {
+                self.client
+                    .send(ClientRequest::ResizeFocusedSplit { dir, step: 0.05 });
+            }
+            Command::EqualizeSplits => {
+                self.client.send(ClientRequest::EqualizeSplits);
+            }
+            Command::ToggleSidebar => {
+                self.chrome.sidebar_expanded = !self.chrome.sidebar_expanded;
+                if !self.chrome.sidebar_expanded {
+                    self.chrome.search_focused = false;
+                }
+            }
+            Command::NewProject => {
+                self.settings_open = false;
+                self.chrome.search_focused = false;
+                self.selection = None;
+                self.chrome.show_all_tabs = false;
+                // Herdr / Ghostty Spaces style: immediately create a brand-new Space with its own
+                // isolated tab bar (following current CWD), with zero Finder modal interruption!
+                self.new_space();
+            }
+            Command::PrevProject => {
+                self.cycle_project(-1);
+            }
+            Command::NextProject => {
+                self.cycle_project(1);
+            }
+            Command::FocusSearch => {
+                self.settings_open = false;
+                self.chrome.sidebar_expanded = true;
+                self.chrome.search_focused = true;
+            }
+            Command::NextAgent => {
+                self.client.send(ClientRequest::FocusNextAgent { delta: 1 });
+            }
+            Command::PrevAgent => {
+                self.client
+                    .send(ClientRequest::FocusNextAgent { delta: -1 });
+            }
+            Command::JumpWaitingAgent => {
+                self.client.send(ClientRequest::FocusNextWaitingAgent);
+            }
+            Command::SelectAgent(idx) => {
+                let flat = self
+                    .view
+                    .sidebar_pane_order(SessionFilter::All, "", false);
+                if let Some(pid) = flat.get(idx).cloned() {
+                    self.notifier.dismiss_pane(&pid);
+                    self.client.send(ClientRequest::FocusPane { pane_id: pid });
+                }
+            }
+            Command::SendText(bytes) => {
+                if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+                    self.client.send(ClientRequest::WriteBytes {
+                        pane_id: pid,
+                        bytes,
+                    });
+                }
+            }
+            Command::SelectTab(idx) => {
+                let visible = self
+                    .view
+                    .visible_tab_indices(self.active_tab_space_filter());
+                if let Some(&real_idx) = visible.get(idx) {
+                    self.client.send(ClientRequest::SelectTab { index: real_idx });
+                }
+            }
+            Command::CopySelection => {
+                if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+                    if self.is_pane_warp_dock_active(&pid) {
+                        if let Some(sel) = self
+                            .warp_prompts
+                            .get(&pid)
+                            .and_then(|p| p.selected_text())
+                            .map(str::to_string)
+                        {
+                            if !sel.is_empty() && copy_to_clipboard(&sel) {
+                                self.show_toast("Copied");
+                            }
+                            self.request_redraw();
+                            return;
+                        }
+                    }
+                }
+                self.request_copy_active_selection();
+            }
+            Command::PasteClipboard => {
+                self.handle_paste_clipboard();
+            }
+            Command::ClearTerminal => {
+                if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+                    self.client.send(ClientRequest::WriteBytes {
+                        pane_id: pid,
+                        bytes: vec![0x0c],
+                    });
+                }
+            }
+            Command::ToggleFullscreen => {
+                if let Some(ref w) = self.window {
+                    if w.fullscreen().is_some() {
+                        w.set_fullscreen(None);
+                    } else {
+                        w.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                    }
+                }
+            }
+            Command::TestNotification => {
+                self.send_test_notification();
+            }
+            Command::LaunchAgent(agent) => {
+                self.settings_open = false;
+                self.spawn_tab(Some(agent));
+                self.request_redraw();
+                return;
+            }
+            Command::SpawnTab { agent } => {
+                self.spawn_tab(agent);
+                return;
+            }
+            Command::SplitPane { direction, agent } => {
+                self.split_pane(direction, agent);
+                return;
+            }
+            Command::NewSpace => {
+                self.new_space();
+                return;
+            }
+        }
+        self.request_redraw();
+    }
+
+    fn spawn_tab(&mut self, agent: Option<AgentKind>) {
+        self.client.send(ClientRequest::SpawnTab {
+            cwd: None,
+            agent,
+            cols: 100,
+            rows: 32,
+        });
+    }
+
+    fn split_pane(&mut self, direction: SplitDirection, agent: Option<AgentKind>) {
+        let (cols, rows) = match direction {
+            SplitDirection::Vertical => (80, 32),
+            SplitDirection::Horizontal => (100, 18),
+        };
+        self.client.send(ClientRequest::SplitFocused {
+            direction,
+            agent,
+            cols,
+            rows,
+        });
+    }
+
+    fn new_space(&mut self) {
+        self.client.send(ClientRequest::NewSpace {
+            cwd: None,
+            agent: None,
+            cols: 100,
+            rows: 32,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_actions_map_to_the_same_named_command() {
+        assert_eq!(Command::from(MenuAction::NewSession), Command::NewSession);
+        assert_eq!(Command::from(MenuAction::ClosePane), Command::ClosePane);
+        assert_eq!(
+            Command::from(MenuAction::FontSizeReset),
+            Command::FontSizeReset
+        );
+        assert_eq!(
+            Command::from(MenuAction::LaunchAgent(AgentKind::Claude)),
+            Command::LaunchAgent(AgentKind::Claude)
+        );
+    }
+
+    #[test]
+    fn plain_hit_targets_map_to_commands() {
+        assert_eq!(
+            Command::from_hit_target(&HitTarget::NewSessionBtn, false),
+            Some(Command::SpawnTab { agent: None })
+        );
+        assert_eq!(
+            Command::from_hit_target(&HitTarget::NewTabBtn, true),
+            Some(Command::SpawnTab { agent: None })
+        );
+        assert_eq!(
+            Command::from_hit_target(&HitTarget::SplitHorizBtn, false),
+            Some(Command::SplitPane {
+                direction: SplitDirection::Horizontal,
+                agent: None
+            })
+        );
+    }
+
+    #[test]
+    fn quick_agent_splits_only_with_shift() {
+        assert_eq!(
+            Command::from_hit_target(&HitTarget::QuickAgent(AgentKind::Codex), false),
+            Some(Command::SpawnTab {
+                agent: Some(AgentKind::Codex)
+            })
+        );
+        assert_eq!(
+            Command::from_hit_target(&HitTarget::QuickAgent(AgentKind::Codex), true),
+            Some(Command::SplitPane {
+                direction: SplitDirection::Vertical,
+                agent: Some(AgentKind::Codex)
+            })
+        );
+    }
+
+    #[test]
+    fn other_hit_targets_are_not_plain_commands() {
+        assert_eq!(Command::from_hit_target(&HitTarget::SearchBox, false), None);
+        assert_eq!(Command::from_hit_target(&HitTarget::Tab(2), false), None);
+    }
+}
