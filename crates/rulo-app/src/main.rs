@@ -30,7 +30,7 @@ use crate::platform::{
 };
 use crate::renderer::{DrawList, Renderer};
 use crate::ui::{
-    build_ui_frame, AppResourceMetrics, HitRegion, HitTarget, HoverPreviewView, SettingsTab,
+    build_ui_frame, AppResourceMetrics, UiFrameInput, HitRegion, HitTarget, HoverPreviewView, SettingsTab,
     UiChromeState, WarpDockLayout,
 };
 use crate::warp_prompt::{WarpKeyAction, WarpPromptStore};
@@ -2911,34 +2911,34 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     .hovered_url
                     .as_ref()
                     .map(|u| (u.pane_id.as_str(), u.row, u.col_start, u.col_end));
-                let frame = build_ui_frame(
-                    &mut self.draw_list,
-                    &self.view,
-                    &self.chrome,
-                    &self.config,
-                    &self.theme,
-                    &mut renderer.atlas,
-                    &renderer.icons,
-                    w,
-                    h,
-                    self.mouse_pos,
-                    self.window_focused,
-                    self.settings_open,
-                    self.settings_tab,
-                    self.capturing_shortcut.as_deref(),
-                    self.settings_scroll,
-                    sel_ref,
-                    preview_ref,
-                    hovered_url_ref,
-                    toast_ref,
-                    anim_time,
-                    &mut self.arc_anim,
-                    dragging_tab_param,
-                    dragging_session_param,
-                    self.app_metrics,
-                    &self.warp_prompts,
-                    Some(self.ime.preedit()).filter(|p| !p.is_empty()),
-                );
+                let frame = build_ui_frame(UiFrameInput {
+                    dl: &mut self.draw_list,
+                    view: &self.view,
+                    chrome: &self.chrome,
+                    config: &self.config,
+                    theme: &self.theme,
+                    atlas: &mut renderer.atlas,
+                    icons: &renderer.icons,
+                    width: w,
+                    height: h,
+                    mouse_pos: self.mouse_pos,
+                    window_focused: self.window_focused,
+                    settings_open: self.settings_open,
+                    settings_tab: self.settings_tab,
+                    capturing_shortcut: self.capturing_shortcut.as_deref(),
+                    settings_scroll: self.settings_scroll,
+                    selection: sel_ref,
+                    hover_preview: preview_ref,
+                    hovered_url: hovered_url_ref,
+                    toast: toast_ref,
+                    anim_time_secs: anim_time,
+                    arc_anim: &mut self.arc_anim,
+                    dragging_tab: dragging_tab_param,
+                    dragging_session: dragging_session_param,
+                    app_metrics: self.app_metrics,
+                    warp_prompts: &self.warp_prompts,
+                    ime_preedit: Some(self.ime.preedit()).filter(|p| !p.is_empty()),
+                });
                 self.hit_regions = frame.hit_regions;
                 self.sidebar_list_rect = frame.sidebar_list_rect;
                 self.action_row_rects = frame.action_row_rects;
