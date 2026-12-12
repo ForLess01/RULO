@@ -266,6 +266,14 @@ pub struct SessionView {
     pub cpu_percent: f32,
 }
 
+impl SessionView {
+    /// Title as shown in the sidebar and tabs. Older daemons stored the agent's status glyph
+    /// (`✳`, `◐`) as part of the title; RULO draws its own logo and status, so drop it.
+    pub fn display_title(&self) -> &str {
+        crate::workspace::strip_title_status_prefix(&self.title)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TabView {
     pub id: String,
@@ -739,7 +747,7 @@ impl WorkspaceView {
         if let Some(s) = self.session(&tab.focused_pane) {
             return (
                 s.agent,
-                s.title.clone(),
+                s.display_title().to_string(),
                 s.status,
                 tab.zoomed,
                 s.git_branch.clone(),
@@ -1158,6 +1166,18 @@ mod tests {
         assert_eq!(spaces[1].tab_indices, vec![2]);
         assert_eq!(view.active_space_id(), Some("space-2"));
         assert_eq!(view.visible_tab_indices(view.active_space_id()), vec![2]);
+    }
+
+    #[test]
+    fn displayed_titles_drop_agent_status_glyphs_from_older_daemons() {
+        let mut view = grouping_view();
+        let s = view.sessions.iter_mut().find(|s| s.pane_id == "p2").unwrap();
+        s.title = "✳ Proyecto completo".into();
+        assert_eq!(view.session("p2").unwrap().display_title(), "Proyecto completo");
+        let tab = view.tabs.iter().find(|t| t.focused_pane == "p2").unwrap().clone();
+        assert_eq!(view.tab_display_info(&tab).1, "Proyecto completo");
+        // Plain titles are unchanged.
+        assert_eq!(view.session("p3").unwrap().display_title(), "Fix login");
     }
 
     fn grouping_view() -> WorkspaceView {

@@ -1062,10 +1062,11 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 };
 
                 // Line 1 left: brand icon + clean primary title
-                let display_title = if s.title == s.project || s.title.is_empty() {
+                let clean_title = s.display_title();
+                let display_title = if clean_title == s.project || clean_title.is_empty() {
                     s.agent.display_name().to_string()
                 } else {
-                    s.title.clone()
+                    clean_title.to_string()
                 };
                 dl.text_vcentered_truncated(
                     atlas,

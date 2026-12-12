@@ -321,7 +321,7 @@ fn draw_rail_list(f: &mut Frame<'_>, st: &mut RailState) {
                         let src = if !s.project.is_empty() {
                             s.project.as_str()
                         } else {
-                            s.title.as_str()
+                            s.display_title()
                         };
                         project_initials(src)
                     })
@@ -471,10 +471,10 @@ fn draw_rail_list(f: &mut Frame<'_>, st: &mut RailState) {
                             "{} #{}  ·  {}",
                             s.agent.display_name(),
                             idx_in_group + 1,
-                            s.title
+                            s.display_title()
                         )
                     } else {
-                        format!("{}  ·  {}", s.agent.display_name(), s.title)
+                        format!("{}  ·  {}", s.agent.display_name(), s.display_title())
                     };
                     let l2 = format!(
                         "{NF_CPU} {}   {NF_RAM} {}   ·  {}",
