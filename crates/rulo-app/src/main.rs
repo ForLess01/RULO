@@ -6,6 +6,7 @@
 mod command;
 mod glyphs;
 mod icons;
+mod interaction;
 mod input;
 mod menu;
 mod orbital;
@@ -20,11 +21,12 @@ use crate::input::{
     encode_key_for_pty, format_trigger_for_config, option_acts_as_alt, shortcut_allows_repeat,
     ImeState, KeybindTable,
 };
+use crate::interaction::{DividerDrag, InteractionState, SessionDrag, TabDrag};
 use crate::menu::{MenuAction, NativeMenuBar};
 use crate::path_preview::{
     copy_to_clipboard, detect_url_at, extract_selection_from_snapshot, open_path, open_target,
     read_file_for_copy, reveal_in_finder, select_line_bounds_in_snapshot,
-    select_word_bounds_in_snapshot, DetectedPath, DetectedUrl, FilePreviewData, PathPreviewCache,
+    select_word_bounds_in_snapshot, DetectedPath, FilePreviewData, PathPreviewCache,
 };
 use crate::platform::{
     activate_app, begin_window_drag, configure_macos_window, format_paths_for_paste,
@@ -76,28 +78,6 @@ enum AppEvent {
     },
 }
 
-struct DividerDrag {
-    path: Vec<bool>,
-    direction: SplitDirection,
-    container_rect: Rect,
-}
-
-struct TabDrag {
-    tab_idx: usize,
-    start_x: f32,
-    current_x: f32,
-    active: bool,
-}
-
-struct SessionDrag {
-    pane_id: String,
-    /// Project group of the dragged row; rows only reorder within their group.
-    group: String,
-    start_y: f32,
-    current_y: f32,
-    active: bool,
-}
-
 struct ActivePathPreview {
     detected: DetectedPath,
     anchor_rect: Rect,
@@ -144,26 +124,12 @@ struct RuloApp {
     warp_dock_layouts: Vec<WarpDockLayout>,
     search_ime_anchor: Option<(f32, f32, f32)>,
     warp_prompts: WarpPromptStore,
+    /// Transient pointer, drag, hover and selection state (see `interaction.rs`).
+    interaction: InteractionState,
     last_pane_sizes: HashMap<String, (usize, usize)>,
-    dragging_divider: Option<DividerDrag>,
-    last_divider_click: Option<Instant>,
-    dragging_sidebar: bool,
-    last_sidebar_border_click: Option<Instant>,
-    dragging_tab: Option<TabDrag>,
-    dragging_session: Option<SessionDrag>,
-    selection: Option<(String, (usize, usize), (usize, usize))>,
     ime: ImeState,
-    selecting_pane: bool,
-    last_pane_click: Option<(Instant, String, (usize, usize), u8)>,
-    scroll_accum_y: f64,
-    scroll_accum_pane: Option<String>,
-    mouse_down_in_tui: Option<(String, TermMouseButton)>,
-    last_tui_motion_cell: Option<(String, usize, usize)>,
     pending_dropped_files: Vec<PathBuf>,
-    last_hover_cell: Option<(String, usize, usize)>,
-    last_hovered_target: Option<HitTarget>,
     protocol_warned: bool,
-    hovered_url: Option<DetectedUrl>,
     path_cache: PathPreviewCache,
     active_preview: Option<ActivePathPreview>,
     toast: Option<(String, Instant)>,
@@ -234,27 +200,12 @@ impl RuloApp {
             pane_output_layouts: Vec::new(),
             warp_dock_layouts: Vec::new(),
             search_ime_anchor: None,
+            interaction: InteractionState::default(),
             warp_prompts: WarpPromptStore::new(),
             last_pane_sizes: HashMap::new(),
-            dragging_divider: None,
-            last_divider_click: None,
-            dragging_sidebar: false,
-            last_sidebar_border_click: None,
-            dragging_tab: None,
-            dragging_session: None,
-            selection: None,
             ime: ImeState::default(),
-            selecting_pane: false,
-            last_pane_click: None,
-            scroll_accum_y: 0.0,
-            scroll_accum_pane: None,
-            mouse_down_in_tui: None,
-            last_tui_motion_cell: None,
             pending_dropped_files: Vec::new(),
-            last_hover_cell: None,
-            last_hovered_target: None,
             protocol_warned: false,
-            hovered_url: None,
             path_cache: PathPreviewCache::new(),
             active_preview: None,
             toast: None,
@@ -464,12 +415,12 @@ impl RuloApp {
     fn update_hovered_url(&mut self) -> bool {
         if !self.link_modifier_held()
             || self.settings_open
-            || self.dragging_sidebar
-            || self.dragging_divider.is_some()
-            || self.selecting_pane
+            || self.interaction.dragging_sidebar
+            || self.interaction.dragging_divider.is_some()
+            || self.interaction.selecting_pane
         {
-            let had = self.hovered_url.is_some();
-            self.hovered_url = None;
+            let had = self.interaction.hovered_url.is_some();
+            self.interaction.hovered_url = None;
             return had;
         }
         let (mx, my) = self.mouse_pos;
@@ -482,8 +433,8 @@ impl RuloApp {
                 let snap = self.view.visible_panes.get(pid)?;
                 detect_url_at(pid, snap, row, col)
             });
-        if next != self.hovered_url {
-            self.hovered_url = next;
+        if next != self.interaction.hovered_url {
+            self.interaction.hovered_url = next;
             true
         } else {
             false
@@ -511,7 +462,7 @@ impl RuloApp {
         let Some(pid) = self.view.focused_pane_id().map(str::to_string) else {
             return;
         };
-        self.selection = None;
+        self.interaction.selection = None;
         self.active_preview = None;
         let to_warp_dock = self.is_pane_warp_dock_active(&pid);
 
@@ -598,7 +549,7 @@ impl RuloApp {
     /// Clears every in-progress pointer interaction (drags, selection, TUI mouse-down). A TUI that
     /// received a press gets a matching release so it never stays in a drag state.
     fn reset_pointer_state(&mut self) {
-        if let Some((pid, button)) = self.mouse_down_in_tui.take() {
+        if let Some((pid, button)) = self.interaction.mouse_down_in_tui.take() {
             let (mx, my) = self.mouse_pos;
             let (row, col) = self.cell_at_point(&pid, mx, my).unwrap_or((0, 0));
             self.client.send(ClientRequest::MouseEvent {
@@ -610,13 +561,9 @@ impl RuloApp {
                 mods: self.term_mods(),
             });
         }
-        self.last_tui_motion_cell = None;
-        self.dragging_divider = None;
-        self.dragging_tab = None;
-        self.dragging_session = None;
-        self.selecting_pane = false;
-        if self.dragging_sidebar {
-            self.dragging_sidebar = false;
+        let was_dragging_sidebar = self.interaction.dragging_sidebar;
+        self.interaction.reset_pointer();
+        if was_dragging_sidebar {
             self.chrome.sidebar_dragging = false;
             self.apply_config_and_save();
         }
@@ -627,10 +574,10 @@ impl RuloApp {
         // A release must always reach a TUI that got the matching press, even if Shift was
         // pressed or settings opened in between; otherwise `mouse_down_in_tui` sticks forever.
         if !pressed {
-            if let Some((pid, down_btn)) = self.mouse_down_in_tui.clone() {
+            if let Some((pid, down_btn)) = self.interaction.mouse_down_in_tui.clone() {
                 if down_btn == button {
-                    self.mouse_down_in_tui = None;
-                    self.last_tui_motion_cell = None;
+                    self.interaction.mouse_down_in_tui = None;
+                    self.interaction.last_tui_motion_cell = None;
                     let (mx, my) = self.mouse_pos;
                     let (row, col) = self.cell_at_point(&pid, mx, my).unwrap_or((0, 0));
                     self.client.send(ClientRequest::MouseEvent {
@@ -674,14 +621,14 @@ impl RuloApp {
                     row,
                     mods: self.term_mods(),
                 });
-                self.mouse_down_in_tui = Some((pane_id.clone(), button));
-                self.last_tui_motion_cell = Some((pane_id, row, col));
+                self.interaction.mouse_down_in_tui = Some((pane_id.clone(), button));
+                self.interaction.last_tui_motion_cell = Some((pane_id, row, col));
             }
         }
     }
 
     fn request_copy_active_selection(&mut self) {
-        let Some((pid, a, b)) = self.selection.clone() else {
+        let Some((pid, a, b)) = self.interaction.selection.clone() else {
             return;
         };
         if let Some(snap) = self.view.visible_panes.get(&pid) {
@@ -779,7 +726,7 @@ impl RuloApp {
             if self.is_pane_warp_dock_active(&pid) {
                 self.warp_prompts.get_mut(&pid).insert_str(&text);
             } else {
-                self.selection = None;
+                self.interaction.selection = None;
                 self.active_preview = None;
                 self.client.send(ClientRequest::WriteBytes {
                     pane_id: pid,
@@ -844,11 +791,11 @@ impl RuloApp {
     /// Updates the hovered filesystem-path preview card. Returns `true` if visual state changed.
     fn update_hover_preview(&mut self) -> bool {
         if self.settings_open
-            || self.dragging_sidebar
-            || self.dragging_divider.is_some()
-            || self.selecting_pane
+            || self.interaction.dragging_sidebar
+            || self.interaction.dragging_divider.is_some()
+            || self.interaction.selecting_pane
         {
-            self.last_hover_cell = None;
+            self.interaction.last_hover_cell = None;
             let had = self.active_preview.is_some();
             self.active_preview = None;
             return had;
@@ -879,7 +826,7 @@ impl RuloApp {
                 let cell_key = (pane_id.clone(), row, col);
                 // Fast path: subpixel mouse motion inside the exact same terminal cell never changes
                 // path detection results unless the pane content changed (which clears last_hover_cell).
-                if self.last_hover_cell.as_ref() == Some(&cell_key) {
+                if self.interaction.last_hover_cell.as_ref() == Some(&cell_key) {
                     if let Some(ref mut preview) = self.active_preview {
                         if point_keeps_preview_open(
                             mx,
@@ -894,7 +841,7 @@ impl RuloApp {
                     }
                     return false;
                 }
-                self.last_hover_cell = Some(cell_key);
+                self.interaction.last_hover_cell = Some(cell_key);
 
                 if let (Some(snap), Some(sess)) = (
                     self.view.visible_panes.get(&pane_id),
@@ -934,7 +881,7 @@ impl RuloApp {
                 }
             }
         } else {
-            self.last_hover_cell = None;
+            self.interaction.last_hover_cell = None;
         }
 
         // Cursor is not directly on a path: keep open if inside bridge corridor, else start grace timer
@@ -967,7 +914,7 @@ impl RuloApp {
                     self.request_redraw();
                 }
                 if !view.visible_panes.is_empty() {
-                    self.last_hover_cell = None;
+                    self.interaction.last_hover_cell = None;
                 }
                 view.apply_delta_cache(&mut self.view.visible_panes);
                 let (_, waiting, _, _) = view.counts();
@@ -1394,10 +1341,10 @@ impl RuloApp {
             }
             HitTarget::SidebarResize => {
                 let now = Instant::now();
-                if let Some(prev) = self.last_sidebar_border_click {
+                if let Some(prev) = self.interaction.last_sidebar_border_click {
                     if now.saturating_duration_since(prev) < Duration::from_millis(320) {
-                        self.last_sidebar_border_click = None;
-                        self.dragging_sidebar = false;
+                        self.interaction.last_sidebar_border_click = None;
+                        self.interaction.dragging_sidebar = false;
                         self.chrome.sidebar_dragging = false;
                         self.chrome.sidebar_expanded = true;
                         self.config.sidebar_width = 260.0;
@@ -1405,8 +1352,8 @@ impl RuloApp {
                         return;
                     }
                 }
-                self.last_sidebar_border_click = Some(now);
-                self.dragging_sidebar = true;
+                self.interaction.last_sidebar_border_click = Some(now);
+                self.interaction.dragging_sidebar = true;
                 self.chrome.sidebar_dragging = true;
             }
             HitTarget::NewProjectBtn => {
@@ -1461,7 +1408,7 @@ impl RuloApp {
                         .find(|(id, _, _)| *id == pane_id)
                         .map(|(_, g, _)| g.clone())
                     {
-                        self.dragging_session = Some(SessionDrag {
+                        self.interaction.dragging_session = Some(SessionDrag {
                             pane_id: pane_id.clone(),
                             group,
                             start_y: my,
@@ -1481,7 +1428,7 @@ impl RuloApp {
             }
             HitTarget::Tab(idx) => {
                 self.client.send(ClientRequest::SelectTab { index: idx });
-                self.dragging_tab = Some(TabDrag {
+                self.interaction.dragging_tab = Some(TabDrag {
                     tab_idx: idx,
                     start_x: mx,
                     current_x: mx,
@@ -1508,16 +1455,16 @@ impl RuloApp {
                 container_rect,
             } => {
                 let now = Instant::now();
-                if let Some(prev) = self.last_divider_click {
+                if let Some(prev) = self.interaction.last_divider_click {
                     if now.saturating_duration_since(prev) < Duration::from_millis(320) {
                         self.client.send(ClientRequest::EqualizeSplits);
-                        self.last_divider_click = None;
-                        self.dragging_divider = None;
+                        self.interaction.last_divider_click = None;
+                        self.interaction.dragging_divider = None;
                         return;
                     }
                 }
-                self.last_divider_click = Some(now);
-                self.dragging_divider = Some(DividerDrag {
+                self.interaction.last_divider_click = Some(now);
+                self.interaction.dragging_divider = Some(DividerDrag {
                     path,
                     direction,
                     container_rect,
@@ -1604,8 +1551,8 @@ impl RuloApp {
                 // reporting and Shift is not held, forward the click directly to the PTY instead
                 // of starting a native selection highlight. Hold Shift to force native selection.
                 if self.pane_mouse_reporting(&pane_id) && !self.modifiers.shift_key() {
-                    self.selection = None;
-                    self.selecting_pane = false;
+                    self.interaction.selection = None;
+                    self.interaction.selecting_pane = false;
                     if let Some((row, col)) = self.cell_at_point(&pane_id, mx, my) {
                         self.client.send(ClientRequest::MouseEvent {
                             pane_id: pane_id.clone(),
@@ -1615,8 +1562,8 @@ impl RuloApp {
                             row,
                             mods: self.term_mods(),
                         });
-                        self.mouse_down_in_tui = Some((pane_id.clone(), TermMouseButton::Left));
-                        self.last_tui_motion_cell = Some((pane_id, row, col));
+                        self.interaction.mouse_down_in_tui = Some((pane_id.clone(), TermMouseButton::Left));
+                        self.interaction.last_tui_motion_cell = Some((pane_id, row, col));
                     }
                     self.request_redraw();
                     return;
@@ -1624,7 +1571,7 @@ impl RuloApp {
 
                 if let Some(cell) = self.cell_at_point(&pane_id, mx, my) {
                     let now = Instant::now();
-                    let click_count = match self.last_pane_click.as_ref() {
+                    let click_count = match self.interaction.last_pane_click.as_ref() {
                         Some((ts, prev_pid, prev_cell, count))
                             if *prev_pid == pane_id
                                 && prev_cell.0 == cell.0
@@ -1636,7 +1583,7 @@ impl RuloApp {
                         }
                         _ => 1,
                     };
-                    self.last_pane_click = Some((now, pane_id.clone(), cell, click_count));
+                    self.interaction.last_pane_click = Some((now, pane_id.clone(), cell, click_count));
 
                     if click_count == 2 {
                         let bounds = self
@@ -1645,14 +1592,14 @@ impl RuloApp {
                             .get(&pane_id)
                             .and_then(|snap| select_word_bounds_in_snapshot(snap, cell.0, cell.1));
                         if let Some((a, b)) = bounds {
-                            self.selection = Some((pane_id, a, b));
-                            self.selecting_pane = false;
+                            self.interaction.selection = Some((pane_id, a, b));
+                            self.interaction.selecting_pane = false;
                             if self.config.copy_on_select {
                                 self.request_copy_active_selection();
                             }
                         } else {
-                            self.selection = Some((pane_id, cell, cell));
-                            self.selecting_pane = true;
+                            self.interaction.selection = Some((pane_id, cell, cell));
+                            self.interaction.selecting_pane = true;
                         }
                     } else if click_count == 3 {
                         let bounds = self
@@ -1661,21 +1608,21 @@ impl RuloApp {
                             .get(&pane_id)
                             .and_then(|snap| select_line_bounds_in_snapshot(snap, cell.0));
                         if let Some((a, b)) = bounds {
-                            self.selection = Some((pane_id, a, b));
-                            self.selecting_pane = false;
+                            self.interaction.selection = Some((pane_id, a, b));
+                            self.interaction.selecting_pane = false;
                             if self.config.copy_on_select {
                                 self.request_copy_active_selection();
                             }
                         } else {
-                            self.selection = Some((pane_id, cell, cell));
-                            self.selecting_pane = true;
+                            self.interaction.selection = Some((pane_id, cell, cell));
+                            self.interaction.selecting_pane = true;
                         }
                     } else {
-                        self.selection = Some((pane_id, cell, cell));
-                        self.selecting_pane = true;
+                        self.interaction.selection = Some((pane_id, cell, cell));
+                        self.interaction.selecting_pane = true;
                     }
                 } else {
-                    self.selection = None;
+                    self.interaction.selection = None;
                 }
             }
             HitTarget::JumpToBottom(pane_id) => {
@@ -1685,7 +1632,7 @@ impl RuloApp {
                 self.client.send(ClientRequest::FocusPane { pane_id });
             }
             HitTarget::WarpDock(pane_id) => {
-                self.selection = None;
+                self.interaction.selection = None;
                 self.active_preview = None;
                 self.focus_pane_optimistic(&pane_id);
                 if let (Some(layout), Some(renderer)) = (
@@ -1718,17 +1665,17 @@ impl RuloApp {
             w.set_cursor(CursorIcon::Default);
             return;
         }
-        if self.dragging_tab.as_ref().map(|d| d.active).unwrap_or(false)
-            || self.dragging_session.as_ref().map(|d| d.active).unwrap_or(false)
+        if self.interaction.dragging_tab.as_ref().map(|d| d.active).unwrap_or(false)
+            || self.interaction.dragging_session.as_ref().map(|d| d.active).unwrap_or(false)
         {
             w.set_cursor(CursorIcon::Grabbing);
             return;
         }
-        if self.dragging_sidebar {
+        if self.interaction.dragging_sidebar {
             w.set_cursor(CursorIcon::ColResize);
             return;
         }
-        if let Some(ref drag) = self.dragging_divider {
+        if let Some(ref drag) = self.interaction.dragging_divider {
             w.set_cursor(match drag.direction {
                 SplitDirection::Vertical => CursorIcon::ColResize,
                 SplitDirection::Horizontal => CursorIcon::RowResize,
@@ -1750,6 +1697,7 @@ impl RuloApp {
                         .map(|p| p.anchor_rect.contains(mx, my))
                         .unwrap_or(false);
                     let over_url = self
+                        .interaction
                         .hovered_url
                         .as_ref()
                         .map(|u| u.pane_id == *pid)
@@ -1934,7 +1882,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 let my = position.y as f32 / scale;
                 self.mouse_pos = (mx, my);
 
-                if let Some(mut drag) = self.dragging_tab.take() {
+                if let Some(mut drag) = self.interaction.dragging_tab.take() {
                     drag.current_x = mx;
                     if !drag.active && (mx - drag.start_x).abs() > 6.0 {
                         drag.active = true;
@@ -1980,13 +1928,13 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                             drag.tab_idx = to_idx;
                         }
                     }
-                    self.dragging_tab = Some(drag);
+                    self.interaction.dragging_tab = Some(drag);
                     self.update_cursor_icon();
                     self.request_redraw();
                     return;
                 }
 
-                if let Some(mut sdrag) = self.dragging_session.take() {
+                if let Some(mut sdrag) = self.interaction.dragging_session.take() {
                     sdrag.current_y = my;
                     if !sdrag.active && (my - sdrag.start_y).abs() > 6.0 {
                         sdrag.active = true;
@@ -2041,13 +1989,13 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                             }
                         }
                     }
-                    self.dragging_session = Some(sdrag);
+                    self.interaction.dragging_session = Some(sdrag);
                     self.update_cursor_icon();
                     self.request_redraw();
                     return;
                 }
 
-                if self.dragging_sidebar {
+                if self.interaction.dragging_sidebar {
                     let win_w = self
                         .renderer
                         .as_ref()
@@ -2068,7 +2016,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     return;
                 }
 
-                if let Some(ref drag) = self.dragging_divider {
+                if let Some(ref drag) = self.interaction.dragging_divider {
                     let new_ratio = match drag.direction {
                         SplitDirection::Vertical => {
                             (mx - drag.container_rect.x) / drag.container_rect.w.max(1.0)
@@ -2085,12 +2033,12 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     return;
                 }
 
-                if let Some((pid, btn)) = self.mouse_down_in_tui.clone() {
+                if let Some((pid, btn)) = self.interaction.mouse_down_in_tui.clone() {
                     if self.pane_mouse_drag(&pid) {
                         if let Some((row, col)) = self.cell_at_point(&pid, mx, my) {
                             let key = (pid.clone(), row, col);
-                            if self.last_tui_motion_cell.as_ref() != Some(&key) {
-                                self.last_tui_motion_cell = Some(key);
+                            if self.interaction.last_tui_motion_cell.as_ref() != Some(&key) {
+                                self.interaction.last_tui_motion_cell = Some(key);
                                 self.client.send(ClientRequest::MouseEvent {
                                     pane_id: pid,
                                     button: btn,
@@ -2105,11 +2053,11 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     return;
                 }
 
-                if self.selecting_pane {
-                    if let Some(pid_clone) = self.selection.as_ref().map(|(pid, _, _)| pid.clone())
+                if self.interaction.selecting_pane {
+                    if let Some(pid_clone) = self.interaction.selection.as_ref().map(|(pid, _, _)| pid.clone())
                     {
                         if let Some(cell) = self.cell_at_point(&pid_clone, mx, my) {
-                            if let Some((_, _, ref mut end)) = self.selection {
+                            if let Some((_, _, ref mut end)) = self.interaction.selection {
                                 *end = cell;
                             }
                         }
@@ -2137,7 +2085,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     }
                 }
 
-                if !self.selecting_pane
+                if !self.interaction.selecting_pane
                     && !self.settings_open
                     && !self.modifiers.shift_key()
                 {
@@ -2150,8 +2098,8 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                         if self.pane_mouse_motion(&pid) {
                             if let Some((row, col)) = self.cell_at_point(&pid, mx, my) {
                                 let key = (pid.clone(), row, col);
-                                if self.last_tui_motion_cell.as_ref() != Some(&key) {
-                                    self.last_tui_motion_cell = Some(key);
+                                if self.interaction.last_tui_motion_cell.as_ref() != Some(&key) {
+                                    self.interaction.last_tui_motion_cell = Some(key);
                                     self.client.send(ClientRequest::MouseEvent {
                                         pane_id: pid,
                                         button: TermMouseButton::None,
@@ -2179,13 +2127,13 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     .rev()
                     .find(|hr| hr.rect.contains(mx, my))
                     .map(|hr| hr.target.clone());
-                let target_changed = current_target != self.last_hovered_target;
+                let target_changed = current_target != self.interaction.last_hovered_target;
                 let steady_hover = !target_changed
                     && !preview_changed
                     && !url_changed
-                    && !self.selecting_pane
+                    && !self.interaction.selecting_pane
                     && !self.settings_open;
-                self.last_hovered_target = current_target;
+                self.interaction.last_hovered_target = current_target;
 
                 if !steady_hover {
                     self.request_redraw();
@@ -2203,9 +2151,9 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 button: MouseButton::Left,
                 ..
             } => {
-                if matches!(self.mouse_down_in_tui, Some((_, TermMouseButton::Left))) {
-                    if let Some((pid, _)) = self.mouse_down_in_tui.take() {
-                        self.last_tui_motion_cell = None;
+                if matches!(self.interaction.mouse_down_in_tui, Some((_, TermMouseButton::Left))) {
+                    if let Some((pid, _)) = self.interaction.mouse_down_in_tui.take() {
+                        self.interaction.last_tui_motion_cell = None;
                         let (mx, my) = self.mouse_pos;
                         let (row, col) = self.cell_at_point(&pid, mx, my).unwrap_or((0, 0));
                         self.client.send(ClientRequest::MouseEvent {
@@ -2219,24 +2167,24 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     }
                 }
 
-                if self.dragging_tab.is_some() || self.dragging_session.is_some() {
-                    self.dragging_tab = None;
-                    self.dragging_session = None;
+                if self.interaction.dragging_tab.is_some() || self.interaction.dragging_session.is_some() {
+                    self.interaction.dragging_tab = None;
+                    self.interaction.dragging_session = None;
                     self.request_redraw();
                 }
 
-                if self.dragging_sidebar {
-                    self.dragging_sidebar = false;
+                if self.interaction.dragging_sidebar {
+                    self.interaction.dragging_sidebar = false;
                     self.chrome.sidebar_dragging = false;
                     self.apply_config_and_save();
                 }
-                self.dragging_divider = None;
+                self.interaction.dragging_divider = None;
 
-                if self.selecting_pane {
-                    self.selecting_pane = false;
-                    if let Some((_, a, b)) = self.selection {
+                if self.interaction.selecting_pane {
+                    self.interaction.selecting_pane = false;
+                    if let Some((_, a, b)) = self.interaction.selection {
                         if a == b {
-                            self.selection = None;
+                            self.interaction.selection = None;
                         } else if self.config.copy_on_select {
                             self.request_copy_active_selection();
                         }
@@ -2284,7 +2232,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     phase,
                     TouchPhase::Started | TouchPhase::Ended | TouchPhase::Cancelled
                 ) {
-                    self.scroll_accum_y = 0.0;
+                    self.interaction.scroll_accum_y = 0.0;
                 }
 
                 let scale = self
@@ -2325,9 +2273,9 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     return;
                 };
 
-                if self.scroll_accum_pane.as_deref() != Some(pane_id.as_str()) {
-                    self.scroll_accum_pane = Some(pane_id.clone());
-                    self.scroll_accum_y = 0.0;
+                if self.interaction.scroll_accum_pane.as_deref() != Some(pane_id.as_str()) {
+                    self.interaction.scroll_accum_pane = Some(pane_id.clone());
+                    self.interaction.scroll_accum_y = 0.0;
                 }
 
                 let lines: i32 = match delta {
@@ -2345,16 +2293,16 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                             0
                         } else {
                             // Reset immediately when user reverses scroll direction
-                            if (self.scroll_accum_y > 0.0 && logical_dy < 0.0)
-                                || (self.scroll_accum_y < 0.0 && logical_dy > 0.0)
+                            if (self.interaction.scroll_accum_y > 0.0 && logical_dy < 0.0)
+                                || (self.interaction.scroll_accum_y < 0.0 && logical_dy > 0.0)
                             {
-                                self.scroll_accum_y = 0.0;
+                                self.interaction.scroll_accum_y = 0.0;
                             }
-                            self.scroll_accum_y += logical_dy;
+                            self.interaction.scroll_accum_y += logical_dy;
                             let step_px = cell_h;
-                            let emitted = (self.scroll_accum_y / step_px).trunc() as i32;
+                            let emitted = (self.interaction.scroll_accum_y / step_px).trunc() as i32;
                             if emitted != 0 {
-                                self.scroll_accum_y -= emitted as f64 * step_px;
+                                self.interaction.scroll_accum_y -= emitted as f64 * step_px;
                             }
                             emitted
                         }
@@ -2510,13 +2458,13 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                         );
                         match action {
                             WarpKeyAction::Handled => {
-                                self.selection = None;
+                                self.interaction.selection = None;
                                 self.active_preview = None;
                                 self.request_redraw();
                                 return;
                             }
                             WarpKeyAction::Submit(cmd) => {
-                                self.selection = None;
+                                self.interaction.selection = None;
                                 self.active_preview = None;
                                 if cmd.is_empty() {
                                     self.client.send(ClientRequest::WriteBytes {
@@ -2533,7 +2481,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                                 return;
                             }
                             WarpKeyAction::PassThroughBytes(bytes) => {
-                                self.selection = None;
+                                self.interaction.selection = None;
                                 self.active_preview = None;
                                 self.client.send(ClientRequest::WriteBytes {
                                     pane_id: pid,
@@ -2550,7 +2498,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 }
 
                 if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, term_mode, self.alt_as_meta()) {
-                    self.selection = None;
+                    self.interaction.selection = None;
                     self.active_preview = None;
                     if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
                         self.client.send(ClientRequest::WriteBytes {
@@ -2569,6 +2517,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 };
                 let (w, h) = renderer.logical_size();
                 let sel_ref = self
+                    .interaction
                     .selection
                     .as_ref()
                     .map(|(pid, a, b)| (pid.as_str(), *a, *b));
@@ -2585,16 +2534,19 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 let anim_time = self.anim_epoch.elapsed().as_secs_f32();
                 self.last_anim_frame = now;
                 let dragging_tab_param = self
+                    .interaction
                     .dragging_tab
                     .as_ref()
                     .filter(|d| d.active)
                     .map(|d| (d.tab_idx, d.current_x - d.start_x));
                 let dragging_session_param = self
+                    .interaction
                     .dragging_session
                     .as_ref()
                     .filter(|d| d.active)
                     .map(|d| (d.pane_id.as_str(), d.current_y - d.start_y));
                 let hovered_url_ref = self
+                    .interaction
                     .hovered_url
                     .as_ref()
                     .map(|u| (u.pane_id.as_str(), u.row, u.col_start, u.col_end));
@@ -2673,7 +2625,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 .map(|(id, _)| id.clone())
                 .or_else(|| self.view.focused_pane_id().map(str::to_string));
             if let Some(pid) = target_pane {
-                self.selection = None;
+                self.interaction.selection = None;
                 self.active_preview = None;
                 self.client.send(ClientRequest::FocusPane {
                     pane_id: pid.clone(),
