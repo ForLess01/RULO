@@ -45,6 +45,29 @@ pub enum MacosOptionAsAlt {
     True,
 }
 
+/// What a right-click in a terminal pane does (when the pane's app is not capturing the mouse).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RightClickAction {
+    /// Native context menu (Copy, Paste, Select All, ...).
+    #[default]
+    Menu,
+    /// Paste the clipboard.
+    Paste,
+    /// Select the word under the cursor and copy it.
+    Select,
+}
+
+impl RightClickAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Menu => "menu",
+            Self::Paste => "paste",
+            Self::Select => "select",
+        }
+    }
+}
+
 /// Default app-icon variant: the original artwork.
 pub const DEFAULT_APP_ICON: &str = "classic";
 /// Valid `app-icon` names (the artwork lives in rulo-app; a test there keeps both in sync).
@@ -103,6 +126,8 @@ pub struct AppConfig {
     // Terminal Input Mode (Classic direct PTY vs Warp-style bottom command bar)
     pub input_mode: TerminalInputMode,
     pub macos_option_as_alt: MacosOptionAsAlt,
+    /// Right-click behaviour in terminal panes: `menu` (default), `paste` or `select`.
+    pub right_click_action: RightClickAction,
 
     // Ghostty-style editable keybinds: `"super+d=split_vertical"`, `"super+l=clear_terminal"`, `"super+x=unbind"`, `"super+k=text:\x0c"`
     pub keybinds: Vec<String>,
@@ -138,6 +163,7 @@ impl Default for AppConfig {
             quota_ring_mode: QuotaRingMode::Remaining,
             input_mode: TerminalInputMode::Classic,
             macos_option_as_alt: MacosOptionAsAlt::False,
+            right_click_action: RightClickAction::Menu,
             keybinds: default_keybinds(),
         }
     }
@@ -526,6 +552,12 @@ impl AppConfig {
                     "classic" | "top" | "direct" => cfg.input_mode = TerminalInputMode::Classic,
                     _ => {}
                 },
+                "right-click-action" => match val.to_ascii_lowercase().as_str() {
+                    "menu" | "context-menu" => cfg.right_click_action = RightClickAction::Menu,
+                    "paste" => cfg.right_click_action = RightClickAction::Paste,
+                    "select" | "copy" => cfg.right_click_action = RightClickAction::Select,
+                    _ => {}
+                },
                 "macos-option-as-alt" => match val.to_ascii_lowercase().as_str() {
                     "false" => cfg.macos_option_as_alt = MacosOptionAsAlt::False,
                     "left" => cfg.macos_option_as_alt = MacosOptionAsAlt::Left,
@@ -632,6 +664,9 @@ impl AppConfig {
                 TerminalInputMode::Warp => "warp",
             }
         ));
+        out.push_str("# Right-click in a pane: menu | paste | select (select word + copy).\n");
+        out.push_str("# Apps that capture the mouse still get right-clicks unless Shift is held.\n");
+        out.push_str(&format!("right-click-action = {}\n", self.right_click_action.as_str()));
         out.push_str("# Which Option key acts as Alt/Meta on macOS: false | left | right | true.\n");
         out.push_str("# Keep false on layouts that type @ [ { # with Option.\n");
         out.push_str(&format!(
@@ -921,6 +956,29 @@ keybind = super+alt+digit_2=select_agent:2
         }
         let cfg = AppConfig::parse_ghostty_config("app-icon = nope\n");
         assert_eq!(cfg.app_icon, "classic");
+    }
+
+    #[test]
+    fn right_click_action_defaults_to_menu_and_round_trips() {
+        assert_eq!(AppConfig::default().right_click_action, RightClickAction::Menu);
+        for a in [RightClickAction::Menu, RightClickAction::Paste, RightClickAction::Select] {
+            let mut cfg = AppConfig::default();
+            cfg.right_click_action = a;
+            let back = AppConfig::parse_ghostty_config(&cfg.to_ghostty_config());
+            assert_eq!(back.right_click_action, a);
+        }
+        let cfg = AppConfig::parse_ghostty_config("right-click-action = bogus\n");
+        assert_eq!(cfg.right_click_action, RightClickAction::Menu);
+    }
+
+    #[test]
+    fn input_mode_and_option_as_alt_still_parse_next_to_right_click_action() {
+        let cfg = AppConfig::parse_ghostty_config(
+            "input-mode = warp\nmacos-option-as-alt = left\nright-click-action = paste\n",
+        );
+        assert_eq!(cfg.input_mode, TerminalInputMode::Warp);
+        assert_eq!(cfg.macos_option_as_alt, MacosOptionAsAlt::Left);
+        assert_eq!(cfg.right_click_action, RightClickAction::Paste);
     }
 
     fn scratch_dir(tag: &str) -> PathBuf {

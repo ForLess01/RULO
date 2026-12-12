@@ -569,6 +569,40 @@ pub(super) fn draw_settings_modal(
                 HitTarget::SettingsPaddingInc,
                 mouse_pos,
             );
+            y += 38.0;
+
+            // Right-click behaviour: native menu, paste, or select word + copy.
+            let rc_w = 252.0;
+            let rc_seg = Rect::new(right_edge - rc_w, y, rc_w, 28.0);
+            draw_settings_row_label(dl, atlas, theme, body_clip, left_x, rc_seg.y + 14.0, NF_MOUSE, "Right-Click Action");
+            dl.rounded_rect(rc_seg, 6.0, theme.input_bg, theme.border, 1.0, None);
+            let seg_w = (rc_w - 4.0) / 3.0;
+            for (i, (label, action)) in [
+                ("Menu", RightClickAction::Menu),
+                ("Paste", RightClickAction::Paste),
+                ("Select Word", RightClickAction::Select),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let r = Rect::new(rc_seg.x + 2.0 + i as f32 * seg_w, rc_seg.y + 2.0, seg_w, 24.0);
+                let active = config.right_click_action == action;
+                if active {
+                    dl.rounded_rect(r, 5.0, theme.pill_active_bg, theme.control_active_border, 1.0, None);
+                }
+                dl.text_centered_in(
+                    atlas,
+                    r,
+                    label,
+                    FontFace::UiSmall,
+                    if active { theme.text_primary } else { theme.text_secondary },
+                    Some(r),
+                );
+                hits.push(HitRegion {
+                    rect: r,
+                    target: HitTarget::SettingsRightClick(action),
+                });
+            }
             y += 46.0;
 
             dl.text_vcentered(

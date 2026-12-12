@@ -52,6 +52,14 @@ pub enum Command {
     SpawnTab { agent: Option<AgentKind> },
     SplitPane { direction: SplitDirection, agent: Option<AgentKind> },
     NewSpace,
+    // Context menu actions
+    SelectAll,
+    OpenTarget(String),
+    OpenPath(std::path::PathBuf),
+    CopyText { text: String, toast: &'static str },
+    FocusSession(String),
+    ArchiveSession(String),
+    CloseSession(String),
 }
 
 impl From<MenuAction> for Command {
@@ -317,6 +325,46 @@ impl RuloApp {
             Command::NewSpace => {
                 self.new_space();
                 return;
+            }
+            Command::SelectAll => {
+                if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+                    if let Some(snap) = self.view.visible_panes.get(&pid) {
+                        if snap.rows > 0 && snap.cols > 0 {
+                            let end = (snap.rows - 1, snap.cols - 1);
+                            self.interaction.selection = Some((pid, (0, 0), end));
+                            self.interaction.selecting_pane = false;
+                        }
+                    }
+                }
+            }
+            Command::OpenTarget(url) => {
+                if open_target(&url) {
+                    self.show_toast("Opened URL");
+                }
+            }
+            Command::OpenPath(path) => {
+                if open_path(&path) {
+                    let label = path
+                        .file_name()
+                        .map(|n| format!("Opened {}", n.to_string_lossy()))
+                        .unwrap_or_else(|| "Opened path".to_string());
+                    self.show_toast(label);
+                }
+            }
+            Command::CopyText { text, toast } => {
+                if copy_to_clipboard(&text) {
+                    self.show_toast(toast);
+                }
+            }
+            Command::FocusSession(pane_id) => {
+                self.notifier.dismiss_pane(&pane_id);
+                self.client.send(ClientRequest::FocusPane { pane_id });
+            }
+            Command::ArchiveSession(pane_id) => {
+                self.client.send(ClientRequest::ArchivePane { pane_id });
+            }
+            Command::CloseSession(pane_id) => {
+                self.client.send(ClientRequest::ClosePane { pane_id });
             }
         }
         self.request_redraw();

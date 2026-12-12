@@ -123,6 +123,11 @@ RULO/
 ### Configuration (`~/.config/rulo/config`, Ghostty syntax)
 - Only a missing file triggers first-run creation; an unreadable file is never overwritten.
 - `macos-option-as-alt = false | left | right | true` (default `false`, so international layouts keep typing `@ [ { #` with Option).
+- `theme = rulo-dark | midnight | arctic | solar-dark | ember | vampire | neon-city | mocha | graphite | rosewood | daylight | paper` (default `rulo-dark`, the original palette; unknown names fall back to it). Picked live in Settings > Appearance.
+- `accent-color = "#RRGGBB"` overrides the theme accent (empty = use the theme's accent); `background`, `cursor-color` and `cursor-text` override those colours. On non-default themes a value equal to the stock default is ignored so the theme is not undone.
+- `terminal-bg-tint = 0.00..0.20` blends the terminal background toward the accent colour (default `0`).
+- `app-icon = classic | ocean | sunset | forest | rose | flat | line | paper | neon` (default `classic`, the original artwork). Changes the Dock icon at runtime on macOS; the Finder/bundle icon always stays the original.
+- `right-click-action = menu | paste | select` (default `menu`): native context menu, paste the clipboard, or select the word under the cursor and copy it. Panes whose app has mouse reporting enabled still receive right-clicks unless Shift is held.
 - `keybind = trigger=action`; menu accelerators are generated from the keybind table. Defaults include `super+equal` / `super+shift+equal` font size increase and `super+ctrl+equal` equalize splits (older saved defaults are migrated).
 
 ### Key Dependencies & Principles

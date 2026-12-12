@@ -8,7 +8,7 @@ use rulo_agents::{format_duration, AgentKind, AgentStatus};
 use std::collections::HashSet;
 use rulo_core::{
     AppConfig, CompactPaneSnapshot, Rect, Rgba, SessionFilter,
-    SessionView, SplitDirection, TerminalInputMode, Theme, WorkspaceView,
+    SessionView, SplitDirection, TerminalInputMode, Theme, WorkspaceView, RightClickAction,
 };
 
 pub const TOPBAR_H: f32 = 38.0;
@@ -172,6 +172,7 @@ pub enum HitTarget {
     SettingsToggleActiveBorder,
     SettingsPaddingDec,
     SettingsPaddingInc,
+    SettingsRightClick(RightClickAction),
     // Notifications Settings
     SettingsToggleNotify,
     SettingsToggleSound,

@@ -122,6 +122,115 @@ impl RuloApp {
         }
     }
 
+    /// Right button: forwards to a mouse-reporting TUI, otherwise follows `right-click-action`;
+    /// right-clicking a sidebar session row opens that row's menu.
+    pub(crate) fn handle_right_mouse_input(&mut self, pressed: bool) {
+        if !pressed {
+            self.handle_non_left_mouse_input(TermMouseButton::Right, false);
+            return;
+        }
+        if self.settings_open {
+            return;
+        }
+        let (mx, my) = self.mouse_pos;
+        let row_pane = self
+            .hit_regions
+            .iter()
+            .rev()
+            .find(|hr| hr.rect.contains(mx, my))
+            .and_then(|hr| match &hr.target {
+                HitTarget::SessionRow(id) | HitTarget::ArchiveSession(id) => Some(id.clone()),
+                _ => None,
+            });
+        if let Some(pane_id) = row_pane {
+            self.active_preview = None;
+            self.show_context_menu(crate::context_menu::session_menu_entries(&pane_id));
+            return;
+        }
+        let Some((pane_id, _)) = self
+            .pane_rects
+            .iter()
+            .find(|(_, r)| r.contains(mx, my))
+            .cloned()
+        else {
+            return;
+        };
+        let behavior = crate::context_menu::right_click_behavior(
+            self.config.right_click_action,
+            self.pane_mouse_reporting(&pane_id),
+            self.modifiers.shift_key(),
+        );
+        use crate::context_menu::RightClickBehavior;
+        match behavior {
+            RightClickBehavior::ForwardToTui => {
+                self.handle_non_left_mouse_input(TermMouseButton::Right, true);
+            }
+            RightClickBehavior::ShowMenu => {
+                self.active_preview = None;
+                self.focus_pane_optimistic(&pane_id);
+                let link = self
+                    .cell_at_point(&pane_id, mx, my)
+                    .and_then(|(row, col)| self.link_at(&pane_id, row, col));
+                let has_selection =
+                    matches!(&self.interaction.selection, Some((_, a, b)) if a != b);
+                self.show_context_menu(crate::context_menu::pane_menu_entries(
+                    link.as_ref(),
+                    has_selection,
+                ));
+            }
+            RightClickBehavior::Paste => {
+                self.active_preview = None;
+                self.focus_pane_optimistic(&pane_id);
+                self.handle_paste_clipboard();
+            }
+            RightClickBehavior::SelectWord => {
+                self.active_preview = None;
+                self.focus_pane_optimistic(&pane_id);
+                if let Some((row, col)) = self.cell_at_point(&pane_id, mx, my) {
+                    let bounds = self
+                        .view
+                        .visible_panes
+                        .get(&pane_id)
+                        .and_then(|snap| select_word_bounds_in_snapshot(snap, row, col));
+                    if let Some((a, b)) = bounds {
+                        self.interaction.selection = Some((pane_id, a, b));
+                        self.interaction.selecting_pane = false;
+                        self.request_copy_active_selection();
+                    }
+                }
+                self.request_redraw();
+            }
+        }
+    }
+
+    /// URL or existing path under cell `(row, col)` of `pane_id`.
+    fn link_at(
+        &mut self,
+        pane_id: &str,
+        row: usize,
+        col: usize,
+    ) -> Option<crate::context_menu::ContextLink> {
+        use crate::context_menu::ContextLink;
+        let snap = self.view.visible_panes.get(pane_id)?;
+        if let Some(url) = detect_url_at(pane_id, snap, row, col) {
+            return Some(ContextLink::Url(url.url));
+        }
+        let cwd = self.view.session(pane_id).map(|s| s.cwd.clone())?;
+        self.path_cache
+            .detect_at(pane_id, snap, row, col, &cwd)
+            .map(|p| ContextLink::Path(p.resolved_path))
+    }
+
+    fn show_context_menu(&mut self, entries: Vec<crate::context_menu::ContextEntry>) {
+        let proxy = self.proxy.clone();
+        crate::context_menu::popup(
+            entries,
+            Arc::new(move |cmd| {
+                let _ = proxy.send_event(AppEvent::Context(cmd));
+            }),
+        );
+    }
+
     /// Switches pane focus optimistically on the client for 0ms visual latency and
     /// deduplicates redundant `FocusPane` IPC traffic during high-frequency mouse moves or clicks.
     pub(crate) fn focus_pane_optimistic(&mut self, pane_id: &str) {
@@ -233,6 +342,11 @@ impl RuloApp {
             }
             HitTarget::SettingsAppIcon(name) => {
                 self.config.app_icon = name;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsRightClick(action) => {
+                self.config.right_click_action = action;
                 self.apply_config_and_save();
                 return;
             }

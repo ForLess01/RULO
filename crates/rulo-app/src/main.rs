@@ -6,6 +6,7 @@
 mod app;
 mod app_icon;
 mod command;
+mod context_menu;
 mod glyphs;
 mod icons;
 mod interaction;
@@ -74,6 +75,8 @@ enum AppEvent {
     Daemon(DaemonMessage),
     NotifyCallback(NotifyCallbackEvent),
     Menu(MenuAction),
+    /// A command chosen from the native context menu.
+    Context(Command),
     /// Second half of a notification quick reply, delivered after the TUI had time to react.
     DelayedSubmit { pane_id: String, text: String },
     /// A clipboard image finished encoding/saving on a worker thread.
@@ -346,6 +349,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
             AppEvent::Daemon(msg) => self.handle_daemon_message(msg, event_loop),
             AppEvent::NotifyCallback(cb) => self.handle_notify_callback(cb),
             AppEvent::Menu(act) => self.dispatch(Command::from(act)),
+            AppEvent::Context(cmd) => self.dispatch(cmd),
             AppEvent::DelayedSubmit { pane_id, text } => {
                 self.client.send(ClientRequest::SubmitText { pane_id, text });
             }
@@ -490,10 +494,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 button: MouseButton::Right,
                 ..
             } => {
-                self.handle_non_left_mouse_input(
-                    TermMouseButton::Right,
-                    state == ElementState::Pressed,
-                );
+                self.handle_right_mouse_input(state == ElementState::Pressed);
             }
             WindowEvent::MouseInput {
                 state,
