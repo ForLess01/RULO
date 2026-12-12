@@ -565,6 +565,7 @@ fn draw_rail_footer(f: &mut Frame<'_>, st: &mut RailState) {
             disp,
             theme.sidebar_bg,
             if hover { 1.0 } else { 0.94 },
+            true,
         );
         hits.push(HitRegion {
             rect: r,

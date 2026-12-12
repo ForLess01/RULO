@@ -482,7 +482,8 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     y += 38.0;
 
     let archived_h = 36.0;
-    let toolbar_h = 46.0;
+    // Tall enough for the reference-sized Orbital indicators and their inset numbers.
+    let toolbar_h = 58.0;
     let footer_top = (height - archived_h - toolbar_h).max(y + 40.0);
 
     let list_rect = Rect::new(0.0, y, sidebar_w - 1.0, (footer_top - y).max(0.0));
@@ -1216,16 +1217,19 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
     ];
     // Sound toggle SVG (vertically centered in toolbar) — compute first so rings never collide!
     let sound_rect = Rect::new(sidebar_w - pad - 28.0, tb_cy - 14.0, 28.0, 28.0);
-    let avail_rings_w = (sound_rect.x - (pad + 2.0) - 6.0).max(112.0);
-    let ring_gap = ((avail_rings_w - 4.0 * 32.0) / 3.0).clamp(3.0, 8.0);
-    let btn_sz = ((avail_rings_w - 3.0 * ring_gap) / 4.0).clamp(24.0, 32.0);
-    let ring_r = (btn_sz * 0.45).clamp(11.0, 14.5);
-    let icon_sz = (btn_sz * 0.45).clamp(11.5, 14.5);
-    let mut bx = pad + 2.0;
+    // Ring size follows the space and the real digit width, so the inset numbers keep the
+    // reference proportions and never touch a neighbour (see `orbital::footer_layout`).
+    let rings_x0 = 4.0;
+    let avail_rings_w = (sound_rect.x - 6.0 - rings_x0).max(112.0);
+    let digit_w = atlas.measure_text(FontFace::UiTiny, "0").max(4.0);
+    let layout = orbital::footer_layout(avail_rings_w, digit_w);
+    let ring_r = layout.ring_r;
+    let icon_sz = layout.logo;
+    let btn_sz = (2.0 * (ring_r + 3.0)).min(layout.stride - 2.0);
 
-    for agent in quick_agents {
-        let r = Rect::new(bx, tb_cy - btn_sz * 0.5, btn_sz, btn_sz);
-        let cx = r.x + r.w * 0.5;
+    for (i, agent) in quick_agents.into_iter().enumerate() {
+        let cx = rings_x0 + layout.edge + layout.stride * i as f32;
+        let r = Rect::new(cx - btn_sz * 0.5, tb_cy - btn_sz * 0.5, btn_sz, btn_sz);
         let hover = !settings_open && r.contains(mx, my);
 
         let quota = view.quota(agent);
@@ -1249,12 +1253,12 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
             disp,
             theme.sidebar_bg,
             if hover { 1.0 } else { 0.94 },
+            layout.numbers,
         );
         hits.push(HitRegion {
             rect: r,
             target: HitTarget::QuickAgent(agent),
         });
-        bx += btn_sz + ring_gap;
     }
 
     let sound_hover = !settings_open && sound_rect.contains(mx, my);

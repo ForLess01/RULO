@@ -203,7 +203,66 @@ pub fn value_center(side: Side, scale: f32) -> (f32, f32) {
 /// two digits always and three when the value is 100.
 pub fn bubble_size(scale: f32, digit_w: f32, cap_h: f32, cells: usize) -> (f32, f32) {
     let text_w = digit_w * cells as f32;
-    ((20.0 * scale).max(text_w + 4.0), (14.0 * scale).max(cap_h + 4.0))
+    ((20.0 * scale).max(text_w + 2.0), (14.0 * scale).max(cap_h + 4.0))
+}
+
+/// Extra space allowed between two neighbouring indicators beyond their number bubbles.
+pub const FOOTER_MAX_SPACING: f32 = 14.0;
+const FOOTER_MIN_R: f32 = 11.0;
+const FOOTER_MAX_R: f32 = 22.0;
+
+/// Horizontal layout of the four sidebar-footer indicators.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FooterLayout {
+    /// Arc centre-line radius.
+    pub ring_r: f32,
+    /// Logo size, ~26/50 of the ring diameter as in the reference.
+    pub logo: f32,
+    /// Half-width of one indicator including its widest ("100") number bubble.
+    pub edge: f32,
+    /// Distance between neighbouring centres.
+    pub stride: f32,
+    /// Whether the inset numbers fit; otherwise they only appear in the popover.
+    pub numbers: bool,
+}
+
+/// Half-width an indicator of radius `r` occupies: the ring alone, or counting a 3-digit
+/// number bubble when numbers are shown.
+fn indicator_half_width(r: f32, digit_w: f32, numbers: bool) -> f32 {
+    let scale = r / REF_ARC_R;
+    let stroke = (REF_STROKE * scale).max(1.5);
+    let ring = r + stroke * 0.5 + 1.0;
+    if !numbers {
+        return ring;
+    }
+    let (bw, _) = bubble_size(scale, digit_w, 0.0, 3);
+    ring.max(REF_VALUE_X * scale + bw * 0.5)
+}
+
+fn largest_fitting_r(avail_w: f32, digit_w: f32, numbers: bool) -> Option<f32> {
+    let mut r = FOOTER_MAX_R;
+    while r >= FOOTER_MIN_R {
+        if 8.0 * indicator_half_width(r, digit_w, numbers) + 6.0 <= avail_w {
+            return Some(r);
+        }
+        r -= 0.25;
+    }
+    None
+}
+
+/// Largest ring that fits four indicators in `avail_w` without any number bubble touching a
+/// neighbour (the reference proportions: 50 px ring with 10-11 px numbers), spread evenly.
+/// When even the smallest ring cannot fit its numbers (very narrow sidebar), the numbers are
+/// left to the hover popover and only the arcs are drawn.
+pub fn footer_layout(avail_w: f32, digit_w: f32) -> FooterLayout {
+    let (r, numbers) = match largest_fitting_r(avail_w, digit_w, true) {
+        Some(r) => (r, true),
+        None => (largest_fitting_r(avail_w, digit_w, false).unwrap_or(FOOTER_MIN_R), false),
+    };
+    let edge = indicator_half_width(r, digit_w, numbers);
+    let stride = ((avail_w - 2.0 * edge) / 3.0)
+        .clamp(2.0 * edge + 2.0, 2.0 * edge + FOOTER_MAX_SPACING);
+    FooterLayout { ring_r: r, logo: (r * 1.04).clamp(12.0, 24.0), edge, stride, numbers }
 }
 
 /// Number of digit cells reserved for a label: 2 minimum (`—`, 0..99), 3 for 100.
@@ -387,6 +446,7 @@ pub fn draw_orbital(
     displayed: [Option<f32>; 2],
     bg: Rgba,
     logo_alpha: f32,
+    show_numbers: bool,
 ) {
     let scale = arc_r / REF_ARC_R;
     let stroke = (REF_STROKE * scale).max(1.5);
@@ -405,6 +465,9 @@ pub fn draw_orbital(
 
     dl.agent_icon(icons, cx, cy, logo_size, agent, logo_alpha, None);
 
+    if !show_numbers {
+        return;
+    }
     // Numbers: opaque container-coloured bubble drawn after the arcs, digits in fixed cells.
     let face = FontFace::UiTiny;
     let digit_w = atlas.measure_text(face, "0").max(4.0);
@@ -777,6 +840,33 @@ pub fn draw_quota_popover(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footer_layout_uses_reference_proportions_in_the_default_sidebar() {
+        // Default 260 px sidebar leaves ~214 px for the four indicators (the outer number
+        // bubbles may use the side padding); UiTiny (10.5 pt) digits are ~6.3 px.
+        let l = footer_layout(214.0, 6.3);
+        assert!(l.numbers);
+        assert!(l.ring_r >= 18.5, "ring too small: {}", l.ring_r);
+        assert!(l.ring_r <= REF_ARC_R);
+    }
+
+    #[test]
+    fn footer_layout_never_overlaps_neighbouring_numbers_or_overflows() {
+        // Narrowest sidebar (190 px) leaves ~130 px; widest (440 px) ~380 px.
+        for avail in (130..=420).step_by(5) {
+            let avail = avail as f32;
+            let l = footer_layout(avail, 6.3);
+            // Worst case: "100" on both neighbours.
+            assert!(l.stride >= 2.0 * l.edge + 2.0, "avail {avail}: {l:?}");
+            assert!(2.0 * l.edge + 3.0 * l.stride <= avail + 0.01, "avail {avail}: {l:?}");
+            // Never wider than the rest of the footer needs.
+            assert!(l.stride <= 2.0 * l.edge + FOOTER_MAX_SPACING + 0.01, "avail {avail}: {l:?}");
+        }
+        // Too narrow for numbers: arcs only, still no overlap.
+        let narrow = footer_layout(130.0, 6.3);
+        assert!(!narrow.numbers);
+    }
     use rulo_agents::quota::{QuotaCost, QuotaNamedWindow};
 
     fn win(used: f32) -> QuotaWindow {
