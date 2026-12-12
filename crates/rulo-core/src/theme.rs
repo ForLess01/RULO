@@ -9,6 +9,9 @@ pub struct Rgba {
 }
 
 impl Rgba {
+    /// Fully transparent (used for "no border" / "no fill").
+    pub const TRANSPARENT: Rgba = Rgba::new(0.0, 0.0, 0.0, 0.0);
+
     pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
         Self { r, g, b, a }
     }
@@ -73,6 +76,72 @@ pub struct Theme {
     /// Neutral grey background track of the Orbital quota arcs.
     pub quota_track: Rgba,
 
+    // Overlays, cards, dock and control colours
+    /// Top-bar tab accent for non-AI (shell) tabs.
+    pub tab_shell_accent: Rgba,
+    /// Top-bar tab background on hover.
+    pub tab_hover_bg: Rgba,
+    /// Top-bar tab background at rest.
+    pub tab_idle_bg: Rgba,
+    /// Active top-bar tab border when the tab has no alert status.
+    pub tab_neutral_border: Rgba,
+    /// Hyperlink underline and directory badge foreground.
+    pub link_blue: Rgba,
+    /// Deferred tooltip background (drawn at 0.98 alpha).
+    pub tooltip_bg: Rgba,
+    /// Deferred tooltip border.
+    pub tooltip_border: Rgba,
+    /// Path-preview card background.
+    pub card_bg: Rgba,
+    /// Path-preview card border.
+    pub card_border: Rgba,
+    /// Path-preview directory badge background.
+    pub badge_dir_bg: Rgba,
+    /// Path-preview binary badge background.
+    pub badge_binary_bg: Rgba,
+    /// Path-preview binary badge foreground.
+    pub badge_binary_fg: Rgba,
+    /// Path-preview file badge background.
+    pub badge_file_bg: Rgba,
+    /// Path-preview code/listing area background.
+    pub code_bg: Rgba,
+    /// Path-preview hairline above the code area.
+    pub code_divider: Rgba,
+    /// Path-preview line-number gutter divider.
+    pub code_gutter_divider: Rgba,
+    /// Path-preview directory entry text.
+    pub dir_entry_text: Rgba,
+    /// Toast and menu item background.
+    pub overlay_item_bg: Rgba,
+    /// Modal dialog background.
+    pub dialog_bg: Rgba,
+    /// Modal dialog border.
+    pub dialog_border: Rgba,
+    /// Border of active segmented/pill controls.
+    pub control_active_border: Rgba,
+    /// Text drawn on an accent-coloured button.
+    pub text_on_accent: Rgba,
+    /// Toggle switch track when off.
+    pub toggle_off_bg: Rgba,
+    /// Toggle switch knob.
+    pub toggle_knob: Rgba,
+    /// Top-bar git branch chip background.
+    pub branch_chip_bg: Rgba,
+    /// Branch chip border and focused dock hairline.
+    pub branch_chip_border: Rgba,
+    /// Top-bar git branch chip text.
+    pub branch_chip_text: Rgba,
+    /// Warp dock surface background.
+    pub dock_bg: Rgba,
+    /// Warp dock context chip background.
+    pub dock_chip_bg: Rgba,
+    /// Warp dock context chip border.
+    pub dock_chip_border: Rgba,
+    /// Elevation shadow behind cards.
+    pub card_shadow: Rgba,
+    /// Full-window scrim behind modal dialogs.
+    pub modal_scrim: Rgba,
+
     // ANSI 16 palette (Kanagawa Wave)
     pub ansi: [Rgba; 16],
 }
@@ -117,6 +186,39 @@ impl Default for Theme {
             cursor_fg: Rgba::from_hex(0x1F1F28),
             selection_bg: Rgba::from_hex(0x2D4F67).with_alpha(0.55),
             quota_track: Rgba::from_hex(0x2E2E38),
+
+            tab_shell_accent: Rgba::from_hex(0x4A4A5E),
+            tab_hover_bg: Rgba::from_hex(0x16161F),
+            tab_idle_bg: Rgba::from_hex(0x111118),
+            tab_neutral_border: Rgba::from_hex(0x2D2D3C),
+            link_blue: Rgba::from_hex(0x60A5FA),
+            tooltip_bg: Rgba::from_hex(0x181820),
+            tooltip_border: Rgba::from_hex(0x323240),
+            card_bg: Rgba::from_hex(0x14141B),
+            card_border: Rgba::from_hex(0x313140),
+            badge_dir_bg: Rgba::from_hex(0x1D2B3A),
+            badge_binary_bg: Rgba::from_hex(0x2B2335),
+            badge_binary_fg: Rgba::from_hex(0xC084FC),
+            badge_file_bg: Rgba::from_hex(0x2B2118),
+            code_bg: Rgba::from_hex(0x0D0D13),
+            code_divider: Rgba::from_hex(0x242430),
+            code_gutter_divider: Rgba::from_hex(0x1C1C26),
+            dir_entry_text: Rgba::from_hex(0x93C5FD),
+            overlay_item_bg: Rgba::from_hex(0x181822),
+            dialog_bg: Rgba::from_hex(0x14141A),
+            dialog_border: Rgba::from_hex(0x2B2B36),
+            control_active_border: Rgba::from_hex(0x363646),
+            text_on_accent: Rgba::from_hex(0x0B0B0E),
+            toggle_off_bg: Rgba::from_hex(0x23232D),
+            toggle_knob: Rgba::from_hex(0xF4F4F6),
+            branch_chip_bg: Rgba::from_hex(0x20202A),
+            branch_chip_border: Rgba::from_hex(0x2D2D3A),
+            branch_chip_text: Rgba::from_hex(0x9BA3BE),
+            dock_bg: Rgba::from_hex(0x101015),
+            dock_chip_bg: Rgba::from_hex(0x1B1B23),
+            dock_chip_border: Rgba::from_hex(0x272733),
+            card_shadow: Rgba::new(0.0, 0.0, 0.0, 0.42),
+            modal_scrim: Rgba::new(0.0, 0.0, 0.0, 0.62),
 
             // Kanagawa Wave ANSI 16 colors
             ansi: [
@@ -255,5 +357,20 @@ mod tests {
         assert_eq!(hex(t.rail_tile_bg), 0x14141C);
         assert_eq!(hex(t.rail_tile_border), 0x232330);
         assert_eq!(hex(t.rail_badge_bg), 0x0E0E14);
+    }
+
+    #[test]
+    fn extracted_ui_colours_keep_their_original_values() {
+        let t = Theme::default();
+        assert_eq!(t.tab_shell_accent, Rgba::from_hex(0x4A4A5E));
+        assert_eq!(t.tooltip_bg, Rgba::from_hex(0x181820));
+        assert_eq!(t.dock_bg, Rgba::from_hex(0x101015));
+        assert_eq!(t.link_blue, Rgba::from_hex(0x60A5FA));
+        assert_eq!(t.card_shadow, Rgba::new(0.0, 0.0, 0.0, 0.42));
+        assert_eq!(t.modal_scrim, Rgba::new(0.0, 0.0, 0.0, 0.62));
+        assert_eq!(Rgba::TRANSPARENT, Rgba::new(0.0, 0.0, 0.0, 0.0));
+        // existing fields reused for identical literals stay untouched
+        assert_eq!(t.status_done, Rgba::from_hex(0x4ADE80));
+        assert_eq!(t.status_failed, Rgba::from_hex(0xF87171));
     }
 }

@@ -140,6 +140,7 @@ struct RuloApp {
     pane_rects: Vec<(String, Rect)>,
     pane_output_layouts: Vec<(String, Rect, f32)>,
     warp_dock_layouts: Vec<WarpDockLayout>,
+    search_ime_anchor: Option<(f32, f32, f32)>,
     warp_prompts: WarpPromptStore,
     last_pane_sizes: HashMap<String, (usize, usize)>,
     dragging_divider: Option<DividerDrag>,
@@ -230,6 +231,7 @@ impl RuloApp {
             pane_rects: Vec::new(),
             pane_output_layouts: Vec::new(),
             warp_dock_layouts: Vec::new(),
+            search_ime_anchor: None,
             warp_prompts: WarpPromptStore::new(),
             last_pane_sizes: HashMap::new(),
             dragging_divider: None,
@@ -725,13 +727,16 @@ impl RuloApp {
             let layout = self.warp_dock_layouts.iter().find(|l| l.pane_id == pid)?;
             let state = self.warp_prompts.get(pid)?;
             let (line, col) = state.cursor_visual_pos(layout.max_cols);
-            let vis_line = line.saturating_sub(layout.scroll_line);
-            return Some((
-                layout.text_origin_x + col as f32 * cell_w,
-                layout.text_origin_y + vis_line as f32 * cell_h,
+            let (x, y) = ui::dock_caret_xy(
+                layout.text_origin_x,
+                layout.text_origin_y,
+                layout.scroll_line,
+                line,
+                col,
                 cell_w,
                 cell_h,
-            ));
+            );
+            return Some((x, y, cell_w, cell_h));
         }
         let compact = self.view.visible_panes.get(pid)?;
         let (_, out_rect, oy) = self.pane_output_layouts.iter().find(|(id, _, _)| id == pid)?;
@@ -745,11 +750,15 @@ impl RuloApp {
 
     /// Positions the OS IME candidate window next to the focused cursor.
     fn update_ime_cursor_area(&self) {
-        if self.chrome.search_focused || self.settings_open {
+        if self.settings_open {
             return;
         }
-        let (Some(w), Some((x, y, cw, ch))) = (self.window.as_ref(), self.focused_cursor_rect())
-        else {
+        let rect = if self.chrome.search_focused {
+            self.search_ime_anchor.map(|(x, y, h)| (x, y, 1.0, h))
+        } else {
+            self.focused_cursor_rect()
+        };
+        let (Some(w), Some((x, y, cw, ch))) = (self.window.as_ref(), rect) else {
             return;
         };
         w.set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(cw, ch));
@@ -1371,15 +1380,9 @@ impl RuloApp {
                 self.client.send(ClientRequest::FocusNextWaitingAgent);
             }
             AppShortcut::SelectAgent(idx) => {
-                let groups = self.view.grouped_ai_chats(
-                    SessionFilter::All,
-                    "",
-                    false,
-                );
-                let flat: Vec<String> = groups
-                    .into_iter()
-                    .flat_map(|g| g.pane_ids.into_iter())
-                    .collect();
+                let flat = self
+                    .view
+                    .sidebar_pane_order(SessionFilter::All, "", false);
                 if let Some(pid) = flat.get(idx).cloned() {
                     self.notifier.dismiss_pane(&pid);
                     self.client.send(ClientRequest::FocusPane { pane_id: pid });
@@ -2946,6 +2949,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 self.pane_rects = frame.pane_rects;
                 self.pane_output_layouts = frame.pane_output_layouts;
                 self.warp_dock_layouts = frame.warp_dock_layouts;
+                self.search_ime_anchor = frame.search_ime_anchor;
                 if let Some(ref mut preview) = self.active_preview {
                     preview.popover_rect = frame.preview_popover_rect;
                 }

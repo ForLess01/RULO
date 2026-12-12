@@ -585,78 +585,23 @@ impl WorkspaceView {
         (0..self.tabs.len()).collect()
     }
 
-    /// Groups active AI CLI sessions by CLI agent (Antigravity, Claude Code, Codex, OpenCode, Gemini).
-    /// When `archived_expanded` is true, groups archived sessions by their agent/shell kind.
-    pub fn grouped_ai_chats(
+    /// Pane ids in sidebar order (project groups, shells included). Drives Cmd+N selection.
+    pub fn sidebar_pane_order(
         &self,
         filter: SessionFilter,
         search_query: &str,
         archived_expanded: bool,
-    ) -> Vec<AgentChatGroup> {
-        let query = search_query.trim().to_ascii_lowercase();
-        const ORDER: [AgentKind; 6] = [
-            AgentKind::Agy,
-            AgentKind::Claude,
-            AgentKind::Codex,
-            AgentKind::OpenCode,
-            AgentKind::Gemini,
-            AgentKind::Shell,
-        ];
-
-        let mut by_agent: HashMap<AgentKind, Vec<String>> = HashMap::new();
-        for s in &self.sessions {
-            if s.archived != archived_expanded {
-                continue;
-            }
-            if !archived_expanded && !s.agent.is_ai_agent() {
-                continue;
-            }
-            if !archived_expanded {
-                match filter {
-                    SessionFilter::All => {}
-                    SessionFilter::Waiting if !s.status.is_waiting() => continue,
-                    SessionFilter::Working if !s.status.is_working() => continue,
-                    _ => {}
-                }
-            }
-            if !query.is_empty() {
-                let hay = format!(
-                    "{} {} {} {}",
-                    s.project,
-                    s.title,
-                    s.agent.display_name(),
-                    s.status_detail
-                )
-                .to_ascii_lowercase();
-                if !hay.contains(&query) {
-                    continue;
-                }
-            }
-            by_agent
-                .entry(s.agent)
-                .or_default()
-                .push(s.pane_id.clone());
-        }
-
-        let mut out = Vec::new();
-        for kind in ORDER {
-            if let Some(pane_ids) = by_agent.remove(&kind) {
-                if !pane_ids.is_empty() {
-                    out.push(AgentChatGroup {
-                        agent: kind,
-                        pane_ids,
-                    });
-                }
-            }
-        }
-        out
+    ) -> Vec<String> {
+        self.grouped_by_project(filter, search_query, archived_expanded)
+            .into_iter()
+            .flat_map(|g| g.pane_ids)
+            .collect()
     }
 
     /// Groups every session (AI agents and shells) under its project header.
     /// Headers follow the order of `projects()`; sessions keep their order in `self.sessions`.
     /// Sessions that no longer belong to a tab are grouped by their own project name after them.
-    /// `filter` and `search_query` are ignored for the status/archived rules exactly as in
-    /// `grouped_ai_chats`: the status filter only applies to the active (non-archived) list.
+    /// The status filter only applies to the active (non-archived) list.
     pub fn grouped_by_project(
         &self,
         filter: SessionFilter,
@@ -1175,13 +1120,11 @@ mod tests {
         assert_eq!(view.visible_tab_indices(Some("space-2")), vec![2, 3]);
         assert_eq!(view.visible_tab_indices(None), vec![0, 1, 2, 3]);
 
-        // Active AI chats excludes plain Shell (p1) and groups by CLI (Agy, Claude)
-        let chats = view.grouped_ai_chats(SessionFilter::All, "", false);
-        assert_eq!(chats.len(), 2);
-        assert_eq!(chats[0].agent, AgentKind::Agy);
-        assert_eq!(chats[0].pane_ids, vec!["p2", "p4"]);
-        assert_eq!(chats[1].agent, AgentKind::Claude);
-        assert_eq!(chats[1].pane_ids, vec!["p3"]);
+        // Sidebar pane order includes the plain Shell (p1) like the project-grouped sidebar.
+        assert_eq!(
+            view.sidebar_pane_order(SessionFilter::All, "", false),
+            vec!["p1", "p2", "p3", "p4"]
+        );
         assert_eq!(view.ai_chat_counts(), (3, 1, 1, 0));
     }
 
@@ -1299,10 +1242,21 @@ mod tests {
     fn counts_include_shell_sessions_and_use_status_helpers() {
         let v = grouping_view();
         assert_eq!(v.counts(), (5, 1, 1, 0));
-        // existing behaviour: AI-only counts and AI grouping still exclude shells
+        // existing behaviour: AI-only counts still exclude shells
         assert_eq!(v.ai_chat_counts(), (2, 1, 1, 0));
-        let chats = v.grouped_ai_chats(SessionFilter::All, "", false);
-        assert_eq!(chats.iter().map(|c| c.pane_ids.len()).sum::<usize>(), 2);
+    }
+
+    #[test]
+    fn sidebar_pane_order_includes_shells_in_project_group_order() {
+        let v = grouping_view();
+        let flat: Vec<String> = v
+            .grouped_by_project(SessionFilter::All, "", false)
+            .into_iter()
+            .flat_map(|g| g.pane_ids)
+            .collect();
+        let order = v.sidebar_pane_order(SessionFilter::All, "", false);
+        assert_eq!(order, flat);
+        assert_eq!(order.len(), 5, "shells are included, not only AI chats");
     }
 
     #[test]

@@ -298,6 +298,58 @@ fn preedit_layout(text: &str) -> (Vec<(char, usize)>, usize) {
     (out, col)
 }
 
+/// Draws IME preedit text in monospace cells starting at (`px`, `py`): an opaque background,
+/// the composition glyphs and an underline. Shared by the terminal cursor and the Warp dock caret.
+#[allow(clippy::too_many_arguments)]
+fn draw_preedit_cells(
+    dl: &mut DrawList,
+    atlas: &mut GlyphAtlas,
+    theme: &Theme,
+    pre: &str,
+    px: f32,
+    py: f32,
+    cell_w: f32,
+    cell_h: f32,
+    clip: Rect,
+) {
+    let (chars, width_cells) = preedit_layout(pre);
+    let w = width_cells as f32 * cell_w;
+    dl.rect(Rect::new(px, py, w, cell_h), theme.terminal_bg, Some(clip));
+    for (ch, off) in chars {
+        dl.cell_char(
+            atlas,
+            px + off as f32 * cell_w,
+            py,
+            ch,
+            FontFace::TermRegular,
+            theme.text_primary,
+            clip,
+        );
+    }
+    dl.rect(
+        Rect::new(px, py + cell_h - 1.5, w, 1.5),
+        theme.text_primary,
+        Some(clip),
+    );
+}
+
+/// Top-left pixel of the Warp dock caret for a (line, col) visual position, accounting for the
+/// editor's vertical scroll. Used both to draw the caret and to place the IME candidate window.
+pub fn dock_caret_xy(
+    text_origin_x: f32,
+    text_origin_y: f32,
+    scroll_line: usize,
+    line: usize,
+    col: usize,
+    cell_w: f32,
+    cell_h: f32,
+) -> (f32, f32) {
+    (
+        text_origin_x + col as f32 * cell_w,
+        text_origin_y + line.saturating_sub(scroll_line) as f32 * cell_h,
+    )
+}
+
 fn selection_start_col(sc: usize, start_flags: u8) -> usize {
     if sc > 0 && start_flags & FLAG_WIDE_SPACER != 0 {
         sc - 1
@@ -339,6 +391,8 @@ pub struct UiFrameOutput {
     /// Per-pane `(pane_id, output_rect, origin_y)` for pixel-accurate hit-testing in Classic & Warp modes.
     pub pane_output_layouts: Vec<(String, Rect, f32)>,
     pub warp_dock_layouts: Vec<WarpDockLayout>,
+    /// Caret anchor (x, y, h) of the focused sidebar search box, for IME candidate placement.
+    pub search_ime_anchor: Option<(f32, f32, f32)>,
     pub pane_sizes: Vec<(String, usize, usize)>,
     pub preview_popover_rect: Option<Rect>,
 }
@@ -446,7 +500,7 @@ pub fn build_ui_frame(
             toggle_rect,
             6.0,
             theme.pill_hover_bg,
-            Rgba::new(0.0, 0.0, 0.0, 0.0),
+            Rgba::TRANSPARENT,
             0.0,
             None,
         );
@@ -724,7 +778,7 @@ pub fn build_ui_frame(
                 let [r, g, b] = agent.brand_rgb();
                 Rgba::new(r, g, b, 1.0)
             }
-            _ => Rgba::from_hex(0x4A4A5E),
+            _ => theme.tab_shell_accent,
         };
         if is_active {
             base.with_alpha(0.92)
@@ -749,9 +803,9 @@ pub fn build_ui_frame(
         let is_hover = !settings_open && tab_rect.contains(mx, my);
         let border_col = tab_accent_for(agent, status, false, is_hover);
         let bg = if is_hover {
-            Rgba::from_hex(0x16161F)
+            theme.tab_hover_bg
         } else {
-            Rgba::from_hex(0x111118)
+            theme.tab_idle_bg
         };
         dl.folder_tab(tab_rect, 8.5, bg, border_col, 1.15, true, None);
         draw_folder_tab_content(
@@ -819,10 +873,10 @@ pub fn build_ui_frame(
             if matches!(status, AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Blocked) {
                 tab_accent_for(agent, status, true, false).with_alpha(0.45)
             } else {
-                Rgba::from_hex(0x2D2D3C)
+                theme.tab_neutral_border
             }
         })
-        .unwrap_or_else(|| Rgba::from_hex(0x2D2D3C));
+        .unwrap_or_else(|| theme.tab_neutral_border);
     dl.rounded_rect(
         term_card_rect,
         11.0,
@@ -933,7 +987,7 @@ pub fn build_ui_frame(
                 plus_rect,
                 6.0,
                 theme.pill_hover_bg,
-                Rgba::new(0.0, 0.0, 0.0, 0.0),
+                Rgba::TRANSPARENT,
                 0.0,
                 None,
             );
@@ -973,7 +1027,7 @@ pub fn build_ui_frame(
                 rect,
                 6.0,
                 theme.pill_hover_bg,
-                Rgba::new(0.0, 0.0, 0.0, 0.0),
+                Rgba::TRANSPARENT,
                 0.0,
                 None,
             );
@@ -992,6 +1046,7 @@ pub fn build_ui_frame(
 
     // 4. Left Sidebar (Expanded full panel OR Minimized compact 48px rail)
     let mut sidebar_list_rect = None;
+    let mut search_ime_anchor: Option<(f32, f32, f32)> = None;
     let mut action_row_rects = None;
     let mut session_row_rects: Vec<(String, String, Rect)> = Vec::new();
     let mut filter_anim_interval_ms: Option<u64> = None;
@@ -1115,7 +1170,7 @@ pub fn build_ui_frame(
 
         // Scrollable compact rail: Projects badges first, then active AI CLI chat tiles
         let projects = view.projects();
-        let groups = view.grouped_ai_chats(
+        let groups = view.grouped_by_project(
             chrome.filter,
             &chrome.search_query,
             chrome.archived_expanded,
@@ -1297,7 +1352,7 @@ pub fn build_ui_frame(
                             Rect::new(1.5, tile.y + 8.0, 2.5, 18.0),
                             1.25,
                             brand.with_alpha(0.95),
-                            Rgba::new(0.0, 0.0, 0.0, 0.0),
+                            Rgba::TRANSPARENT,
                             0.0,
                             Some(list_rect),
                         );
@@ -1457,7 +1512,7 @@ pub fn build_ui_frame(
         let sound_rect = Rect::new(rail_cx - 14.0, sound_top + 3.0, 28.0, 28.0);
         let sound_hover = !settings_open && sound_rect.contains(mx, my);
         if sound_hover {
-            dl.rounded_rect(sound_rect, 7.0, theme.pill_hover_bg, Rgba::new(0.0, 0.0, 0.0, 0.0), 0.0, None);
+            dl.rounded_rect(sound_rect, 7.0, theme.pill_hover_bg, Rgba::TRANSPARENT, 0.0, None);
         }
         dl.icon_centered(
             icons,
@@ -1668,6 +1723,39 @@ pub fn build_ui_frame(
                     Some(search_rect),
                 );
             }
+            // IME preedit in the focused search box: underlined text at the caret.
+            if chrome.search_focused {
+                let text_x = search_rect.x + 30.0;
+                let avail = (search_rect.w - 30.0 - right_pad).max(16.0);
+                let typed_w = atlas.measure_text(FontFace::UiSmall, &chrome.search_query);
+                let caret_x = (text_x + typed_w).min(text_x + avail);
+                search_ime_anchor = Some((caret_x, row_cy - 8.0, 16.0));
+                if let Some(pre) = ime_preedit.filter(|p| !p.is_empty()) {
+                    let pw = atlas
+                        .measure_text(FontFace::UiSmall, pre)
+                        .min((text_x + avail - caret_x).max(8.0));
+                    dl.rect(
+                        Rect::new(caret_x, row_cy - 8.0, pw + 2.0, 16.0),
+                        theme.input_bg,
+                        Some(search_rect),
+                    );
+                    dl.text_vcentered_truncated(
+                        atlas,
+                        caret_x,
+                        row_cy,
+                        pw + 2.0,
+                        pre,
+                        FontFace::UiSmall,
+                        theme.text_primary,
+                        Some(search_rect),
+                    );
+                    dl.rect(
+                        Rect::new(caret_x, row_cy + 7.0, pw, 1.5),
+                        theme.text_primary,
+                        Some(search_rect),
+                    );
+                }
+            }
             if show_slash {
                 let slash_rect = Rect::new(
                     search_rect.x + search_rect.w - 23.0,
@@ -1784,7 +1872,7 @@ pub fn build_ui_frame(
             } else if hover {
                 theme.pill_hover_bg
             } else {
-                Rgba::new(0.0, 0.0, 0.0, 0.0)
+                Rgba::TRANSPARENT
             };
             if bg.a > 0.0 {
                 dl.rounded_rect(
@@ -1794,7 +1882,7 @@ pub fn build_ui_frame(
                     if active {
                         theme.pill_active_border
                     } else {
-                        Rgba::new(0.0, 0.0, 0.0, 0.0)
+                        Rgba::TRANSPARENT
                     },
                     if active { 1.0 } else { 0.0 },
                     None,
@@ -2067,7 +2155,7 @@ pub fn build_ui_frame(
                         hdr_rect,
                         6.5,
                         theme.row_hover_bg.with_alpha(0.75),
-                        Rgba::new(0.0, 0.0, 0.0, 0.0),
+                        Rgba::TRANSPARENT,
                         0.0,
                         Some(list_rect),
                     );
@@ -2091,7 +2179,7 @@ pub fn build_ui_frame(
                     } else {
                         theme.pill_bg
                     },
-                    Rgba::new(0.0, 0.0, 0.0, 0.0),
+                    Rgba::TRANSPARENT,
                     0.0,
                     Some(list_rect),
                 );
@@ -2272,7 +2360,7 @@ pub fn build_ui_frame(
                             Rect::new(row_rect.x, tick_y, 2.0, tick_h),
                             1.0,
                             tick_col,
-                            Rgba::new(0.0, 0.0, 0.0, 0.0),
+                            Rgba::TRANSPARENT,
                             0.0,
                             Some(list_rect),
                         );
@@ -2284,7 +2372,7 @@ pub fn build_ui_frame(
                     } else if is_hover {
                         theme.row_hover_bg
                     } else {
-                        Rgba::new(0.0, 0.0, 0.0, 0.0)
+                        Rgba::TRANSPARENT
                     };
                     if row_bg.a > 0.0 {
                         let (border_col, border_w) = if is_dragged_row {
@@ -2292,7 +2380,7 @@ pub fn build_ui_frame(
                         } else if is_selected {
                             (theme.row_selected_border, 1.0)
                         } else {
-                            (Rgba::new(0.0, 0.0, 0.0, 0.0), 0.0)
+                            (Rgba::TRANSPARENT, 0.0)
                         };
                         dl.rounded_rect(
                             row_rect,
@@ -2582,7 +2670,7 @@ pub fn build_ui_frame(
                 sound_rect,
                 7.0,
                 theme.pill_hover_bg,
-                Rgba::new(0.0, 0.0, 0.0, 0.0),
+                Rgba::TRANSPARENT,
                 0.0,
                 None,
             );
@@ -2922,7 +3010,7 @@ pub fn build_ui_frame(
                             let c1 = u_c1.min(snap_cols - 1);
                             let w = (c1.saturating_sub(u_c0) + 1) as f32 * cell_w;
                             let hx = origin_x + u_c0 as f32 * cell_w;
-                            let link_blue = Rgba::from_hex(0x60A5FA);
+                            let link_blue = theme.link_blue;
                             dl.rect(
                                 Rect::new(hx, cy, w, cell_h),
                                 link_blue.with_alpha(0.12),
@@ -2971,7 +3059,7 @@ pub fn build_ui_frame(
                                 cd.rect,
                                 cd.radius,
                                 theme.cursor_bg.with_alpha(0.88),
-                                Rgba::new(0.0, 0.0, 0.0, 0.0),
+                                Rgba::TRANSPARENT,
                                 0.0,
                                 Some(output_rect),
                             );
@@ -2979,7 +3067,7 @@ pub fn build_ui_frame(
                             dl.rounded_rect(
                                 cd.rect,
                                 cd.radius,
-                                Rgba::new(0.0, 0.0, 0.0, 0.0),
+                                Rgba::TRANSPARENT,
                                 theme.cursor_bg.with_alpha(0.55),
                                 1.0,
                                 Some(output_rect),
@@ -3017,26 +3105,10 @@ pub fn build_ui_frame(
                         !p.is_empty() && is_focused && !warp_active && !chrome.search_focused
                     }) && compact.cursor_row < snap_rows
                     {
-                        let (chars, width_cells) = preedit_layout(pre);
                         let px = origin_x + compact.cursor_col as f32 * cell_w;
                         let py = origin_y + compact.cursor_row as f32 * cell_h;
-                        let w = width_cells as f32 * cell_w;
-                        dl.rect(Rect::new(px, py, w, cell_h), theme.terminal_bg, Some(output_rect));
-                        for (ch, off) in chars {
-                            dl.cell_char(
-                                atlas,
-                                px + off as f32 * cell_w,
-                                py,
-                                ch,
-                                FontFace::TermRegular,
-                                theme.text_primary,
-                                output_rect,
-                            );
-                        }
-                        dl.rect(
-                            Rect::new(px, py + cell_h - 1.5, w, 1.5),
-                            theme.text_primary,
-                            Some(output_rect),
+                        draw_preedit_cells(
+                            dl, atlas, theme, pre, px, py, cell_w, cell_h, output_rect,
                         );
                     }
 
@@ -3101,6 +3173,7 @@ pub fn build_ui_frame(
                     session_opt,
                     prompt_state,
                     &warp_prompts.history,
+                    ime_preedit.filter(|p| !p.is_empty() && dock_focused),
                 );
                 warp_dock_layouts.push(dock_layout);
                 hits.push(HitRegion {
@@ -3177,8 +3250,8 @@ pub fn build_ui_frame(
         dl.rounded_rect(
             tip_rect,
             8.0,
-            Rgba::from_hex(0x181820).with_alpha(0.98),
-            Rgba::from_hex(0x323240),
+            theme.tooltip_bg.with_alpha(0.98),
+            theme.tooltip_border,
             1.0,
             None,
         );
@@ -3300,6 +3373,7 @@ pub fn build_ui_frame(
         pane_rects,
         pane_output_layouts,
         warp_dock_layouts,
+        search_ime_anchor,
         pane_sizes,
         preview_popover_rect,
     }
@@ -3350,16 +3424,16 @@ fn draw_file_preview_popover(
     dl.rounded_rect(
         Rect::new(card.x - 2.0, card.y + 4.0, card.w + 4.0, card.h + 4.0),
         12.0,
-        Rgba::new(0.0, 0.0, 0.0, 0.42),
-        Rgba::new(0.0, 0.0, 0.0, 0.0),
+        theme.card_shadow,
+        Rgba::TRANSPARENT,
         0.0,
         None,
     );
     dl.rounded_rect(
         card,
         10.0,
-        Rgba::from_hex(0x14141B),
-        Rgba::from_hex(0x313140),
+        theme.card_bg,
+        theme.card_border,
         1.0,
         None,
     );
@@ -3375,11 +3449,11 @@ fn draw_file_preview_popover(
     let badge_w = (atlas.measure_text(FontFace::UiTiny, &data.badge) + 12.0).clamp(28.0, 52.0);
     let badge_rect = Rect::new(card.x + 12.0, row1_cy - 8.5, badge_w, 17.0);
     let (badge_bg, badge_fg) = if data.is_dir {
-        (Rgba::from_hex(0x1D2B3A), Rgba::from_hex(0x60A5FA))
+        (theme.badge_dir_bg, theme.link_blue)
     } else if data.is_binary {
-        (Rgba::from_hex(0x2B2335), Rgba::from_hex(0xC084FC))
+        (theme.badge_binary_bg, theme.badge_binary_fg)
     } else {
-        (Rgba::from_hex(0x2B2118), theme.accent_orange)
+        (theme.badge_file_bg, theme.accent_orange)
     };
     dl.rounded_rect(badge_rect, 4.5, badge_bg, badge_fg.with_alpha(0.35), 1.0, Some(card));
     dl.text_centered_in(
@@ -3428,15 +3502,15 @@ fn draw_file_preview_popover(
 
     // Code / Directory Preview Area
     let code_rect = Rect::new(card.x + 1.0, card.y + header_h, card.w - 2.0, code_h);
-    dl.rect(code_rect, Rgba::from_hex(0x0D0D13), Some(card));
+    dl.rect(code_rect, theme.code_bg, Some(card));
     dl.rect(
         Rect::new(card.x + 1.0, code_rect.y, card.w - 2.0, 1.0),
-        Rgba::from_hex(0x242430),
+        theme.code_divider,
         Some(card),
     );
     dl.rect(
         Rect::new(card.x + 1.0, code_rect.y + code_rect.h - 1.0, card.w - 2.0, 1.0),
-        Rgba::from_hex(0x242430),
+        theme.code_divider,
         Some(card),
     );
 
@@ -3445,7 +3519,7 @@ fn draw_file_preview_popover(
     if has_line_nums {
         dl.rect(
             Rect::new(code_rect.x + gutter_w - 4.0, code_rect.y + 1.0, 1.0, code_rect.h - 2.0),
-            Rgba::from_hex(0x1C1C26),
+            theme.code_gutter_divider,
             Some(code_rect),
         );
     }
@@ -3486,7 +3560,7 @@ fn draw_file_preview_popover(
             );
         }
         let text_color = if data.is_dir && line.text.ends_with('/') {
-            Rgba::from_hex(0x93C5FD)
+            theme.dir_entry_text
         } else if data.is_binary || line.number.is_none() && !data.is_dir {
             theme.text_secondary
         } else if line.highlighted {
@@ -3606,7 +3680,7 @@ fn draw_toast(
     dl.rounded_rect(
         rect,
         14.0,
-        Rgba::from_hex(0x181822).with_alpha(0.96),
+        theme.overlay_item_bg.with_alpha(0.96),
         theme.status_done.with_alpha(0.55),
         1.0,
         None,
@@ -3641,7 +3715,7 @@ fn draw_settings_modal(
 ) {
     let (mx, my) = mouse_pos;
     let full = Rect::new(0.0, 0.0, width, height);
-    dl.rect(full, Rgba::new(0.0, 0.0, 0.0, 0.62), None);
+    dl.rect(full, theme.modal_scrim, None);
     hits.push(HitRegion {
         rect: full,
         target: HitTarget::SettingsBackdrop,
@@ -3656,8 +3730,8 @@ fn draw_settings_modal(
     dl.rounded_rect(
         card,
         12.0,
-        Rgba::from_hex(0x14141A),
-        Rgba::from_hex(0x2B2B36),
+        theme.dialog_bg,
+        theme.dialog_border,
         1.0,
         None,
     );
@@ -3692,7 +3766,7 @@ fn draw_settings_modal(
             close_rect,
             6.0,
             theme.pill_hover_bg,
-            Rgba::new(0.0, 0.0, 0.0, 0.0),
+            Rgba::TRANSPARENT,
             0.0,
             None,
         );
@@ -3737,7 +3811,7 @@ fn draw_settings_modal(
                 r,
                 5.5,
                 theme.pill_active_bg,
-                Rgba::from_hex(0x363646),
+                theme.control_active_border,
                 1.0,
                 None,
             );
@@ -3746,7 +3820,7 @@ fn draw_settings_modal(
                 r,
                 5.5,
                 theme.pill_hover_bg,
-                Rgba::new(0.0, 0.0, 0.0, 0.0),
+                Rgba::TRANSPARENT,
                 0.0,
                 None,
             );
@@ -3894,7 +3968,7 @@ fn draw_settings_modal(
                         r,
                         5.0,
                         theme.pill_active_bg,
-                        Rgba::from_hex(0x363646),
+                        theme.control_active_border,
                         1.0,
                         None,
                     );
@@ -4182,7 +4256,7 @@ fn draw_settings_modal(
                 dl.rounded_rect(
                     item_r,
                     7.0,
-                    Rgba::from_hex(0x181822),
+                    theme.overlay_item_bg,
                     theme.border,
                     1.0,
                     Some(body_clip),
@@ -4528,7 +4602,7 @@ fn draw_settings_modal(
         } else {
             theme.accent_orange.with_alpha(0.85)
         },
-        Rgba::new(0.0, 0.0, 0.0, 0.0),
+        Rgba::TRANSPARENT,
         0.0,
         None,
     );
@@ -4537,7 +4611,7 @@ fn draw_settings_modal(
         done_btn,
         "Done",
         FontFace::UiMedium,
-        Rgba::from_hex(0x0B0B0E),
+        theme.text_on_accent,
         Some(done_btn),
     );
     hits.push(HitRegion {
@@ -4682,7 +4756,7 @@ fn draw_toggle_row(
     } else if pill.contains(mx, my) {
         theme.pill_active_bg
     } else {
-        Rgba::from_hex(0x23232D)
+        theme.toggle_off_bg
     };
     dl.rounded_rect(
         pill,
@@ -4701,7 +4775,7 @@ fn draw_toggle_row(
         knob_x,
         row_cy,
         8.0,
-        Rgba::from_hex(0xF4F4F6),
+        theme.toggle_knob,
         None,
     );
     hits.push(HitRegion { rect: pill, target });
@@ -4812,8 +4886,8 @@ fn draw_folder_tab_content(
             dl.rounded_rect(
                 br,
                 4.5,
-                Rgba::from_hex(0x20202A),
-                Rgba::from_hex(0x2D2D3A),
+                theme.branch_chip_bg,
+                theme.branch_chip_border,
                 1.0,
                 Some(tab_rect),
             );
@@ -4822,7 +4896,7 @@ fn draw_folder_tab_content(
                 br,
                 &branch_label,
                 FontFace::UiTiny,
-                Rgba::from_hex(0x9BA3BE),
+                theme.branch_chip_text,
                 Some(br),
             );
             right_cursor -= pill_w + 6.0;
@@ -5003,12 +5077,13 @@ fn draw_warp_command_dock(
     session: Option<&SessionView>,
     prompt: &WarpPromptState,
     history: &CommandHistory,
+    ime_preedit: Option<&str>,
 ) -> WarpDockLayout {
     // Full-width docked bottom surface with a crisp 1px top hairline divider
-    let dock_bg = Rgba::from_hex(0x101015);
+    let dock_bg = theme.dock_bg;
     dl.rect(dock_rect, dock_bg, Some(dock_rect));
     let top_hairline = if focused {
-        Rgba::from_hex(0x2D2D3A)
+        theme.branch_chip_border
     } else {
         theme.border
     };
@@ -5021,8 +5096,8 @@ fn draw_warp_command_dock(
     // Row 1: Context chips — [user] [folder ~/path] [branch main]
     let chips_y = dock_rect.y + 1.0 + top_pad;
     let chips_cy = chips_y + chips_h * 0.5;
-    let chip_bg = Rgba::from_hex(0x1B1B23);
-    let chip_border = Rgba::from_hex(0x272733);
+    let chip_bg = theme.dock_chip_bg;
+    let chip_border = theme.dock_chip_border;
     let chip_gap = 6.0f32;
     let chip_pad_x = 7.0f32;
 
@@ -5069,9 +5144,9 @@ fn draw_warp_command_dock(
                 username,
                 FontFace::UiSmall,
                 if focused {
-                    Rgba::from_hex(0x4ADE80)
+                    theme.status_done
                 } else {
-                    Rgba::from_hex(0x4ADE80).with_alpha(0.70)
+                    theme.status_done.with_alpha(0.70)
                 },
                 Some(pill),
             );
@@ -5193,7 +5268,7 @@ fn draw_warp_command_dock(
                     chips_cy,
                     &s,
                     FontFace::UiTiny,
-                    Rgba::from_hex(0x4ADE80),
+                    theme.status_done,
                     Some(dock_rect),
                 );
                 cur_x += sw + 5.0;
@@ -5206,7 +5281,7 @@ fn draw_warp_command_dock(
                     chips_cy,
                     &s,
                     FontFace::UiTiny,
-                    Rgba::from_hex(0xF87171),
+                    theme.status_failed,
                     Some(dock_rect),
                 );
             }
@@ -5259,7 +5334,7 @@ fn draw_warp_command_dock(
                             ),
                             2.0,
                             theme.selection_bg,
-                            Rgba::new(0.0, 0.0, 0.0, 0.0),
+                            Rgba::TRANSPARENT,
                             0.0,
                             Some(editor_clip),
                         );
@@ -5311,8 +5386,16 @@ fn draw_warp_command_dock(
     // Crisp I-beam caret inside the bottom command editor
     let caret_vis_row = cur_line.saturating_sub(scroll_line);
     if caret_vis_row < max_vis_lines {
-        let caret_x = text_origin_x + cur_col as f32 * cell_w;
-        let caret_y = text_origin_y + caret_vis_row as f32 * cell_h + 1.0;
+        let (caret_x, caret_row_y) = dock_caret_xy(
+            text_origin_x,
+            text_origin_y,
+            scroll_line,
+            cur_line,
+            cur_col,
+            cell_w,
+            cell_h,
+        );
+        let caret_y = caret_row_y + 1.0;
         let caret_col = if focused {
             theme.text_primary
         } else {
@@ -5322,10 +5405,16 @@ fn draw_warp_command_dock(
             Rect::new(caret_x, caret_y, 2.0, (cell_h - 2.0).max(8.0)),
             1.0,
             caret_col,
-            Rgba::new(0.0, 0.0, 0.0, 0.0),
+            Rgba::TRANSPARENT,
             0.0,
             Some(editor_clip),
         );
+        // IME preedit: underlined composition text at the caret; committed text is untouched.
+        if let Some(pre) = ime_preedit {
+            draw_preedit_cells(
+                dl, atlas, theme, pre, caret_x, caret_row_y, cell_w, cell_h, editor_clip,
+            );
+        }
     }
 
     WarpDockLayout {
@@ -5374,6 +5463,14 @@ mod hit_tests {
         assert_eq!(filter_pill_content(75.0, 52.0, 8.0), (true, PillText::CountOnly));
         // Extremely narrow: the icon still wins over text.
         assert_eq!(filter_pill_content(20.0, 52.0, 8.0), (true, PillText::CountOnly));
+    }
+
+    #[test]
+    fn dock_caret_xy_accounts_for_scroll_and_cell_size() {
+        // line 5 with 3 lines scrolled off sits on visual row 2; col 4 -> 4 cells right.
+        assert_eq!(dock_caret_xy(10.0, 100.0, 3, 5, 4, 8.0, 16.0), (42.0, 132.0));
+        // caret above the scroll window saturates to the first visible row
+        assert_eq!(dock_caret_xy(10.0, 100.0, 3, 1, 0, 8.0, 16.0), (10.0, 100.0));
     }
 
     #[test]
