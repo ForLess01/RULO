@@ -915,6 +915,8 @@ mod tests {
         assert!(!shortcut_allows_repeat(&Command::FontSizeReset));
     }
 
+    // Pins the macOS default keybinds (Cmd-based); other platforms use ctrl+shift defaults.
+    #[cfg(target_os = "macos")]
     #[test]
     fn cmd_w_still_resolves_to_close_pane_once_bound() {
         let table = default_table();
@@ -924,6 +926,8 @@ mod tests {
         );
     }
 
+    // Pins the macOS default keybinds (Cmd-based); other platforms use ctrl+shift defaults.
+    #[cfg(target_os = "macos")]
     #[test]
     fn cmd_equal_and_cmd_plus_increase_font_size_by_default() {
         let table = default_table();
@@ -949,6 +953,8 @@ mod tests {
         );
     }
 
+    // Pins the macOS default keybinds (Cmd-based); other platforms use ctrl+shift defaults.
+    #[cfg(target_os = "macos")]
     #[test]
     fn explicit_shift_equal_binding_is_respected() {
         let mut lines = rulo_core::config::default_keybinds();
@@ -964,6 +970,8 @@ mod tests {
         );
     }
 
+    // Pins the macOS default keybinds (Cmd-based); other platforms use ctrl+shift defaults.
+    #[cfg(target_os = "macos")]
     #[test]
     fn menu_accelerators_follow_the_keybind_table() {
         let table = default_table();
