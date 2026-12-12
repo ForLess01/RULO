@@ -14,6 +14,7 @@ mod orbital;
 mod path_preview;
 mod platform;
 mod renderer;
+mod shaders;
 mod ui;
 mod warp_prompt;
 

@@ -6,6 +6,8 @@ use crate::icons::{IconAtlas, IconId};
 use crate::icons::ICON_ATLAS_SIZE;
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use crate::platform::attach_metal_layer;
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+use crate::shaders;
 use bytemuck::{Pod, Zeroable};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use objc2::rc::{autoreleasepool, Retained};
@@ -41,372 +43,6 @@ mod wgpu_backend;
 pub type Renderer = MetalRenderer;
 #[cfg(any(not(target_os = "macos"), feature = "wgpu-backend"))]
 pub type Renderer = wgpu_backend::WgpuRenderer;
-
-#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
-const MSL_SHADER: &str = r#"
-#include <metal_stdlib>
-using namespace metal;
-
-struct Viewport {
-    float2 size;
-};
-
-struct QuadInstance {
-    float4 rect;         // x, y, w, h (logical pts)
-    float4 color;        // fill rgba (or ring track color when mode == 1)
-    float4 border_color; // border rgba (or ring progress arc color when mode == 1)
-    float4 clip_rect;    // x, y, w, h
-    float2 params;       // x = corner radius, y = border/stroke width
-    float2 ring_params;  // x = mode (0=rect, 1=circular progress ring), y = progress (0..1)
-};
-
-struct QuadOut {
-    float4 position [[position]];
-    float2 local_pos;
-    float2 rect_size;
-    float2 screen_pos;
-    float4 color;
-    float4 border_color;
-    float4 clip_rect;
-    float radius;
-    float border_width;
-    float mode;
-    float progress;
-};
-
-vertex QuadOut quad_vertex(
-    uint vid [[vertex_id]],
-    uint iid [[instance_id]],
-    constant Viewport &vp [[buffer(0)]],
-    const device QuadInstance *instances [[buffer(1)]]
-) {
-    float2 corners[6] = {
-        float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
-        float2(1.0, 0.0), float2(1.0, 1.0), float2(0.0, 1.0)
-    };
-    QuadInstance inst = instances[iid];
-    float2 uv = corners[vid];
-    float2 pos = inst.rect.xy + uv * inst.rect.zw;
-    float2 ndc = float2((pos.x / vp.size.x) * 2.0 - 1.0, 1.0 - (pos.y / vp.size.y) * 2.0);
-
-    QuadOut out;
-    out.position = float4(ndc, 0.0, 1.0);
-    out.local_pos = uv * inst.rect.zw;
-    out.rect_size = inst.rect.zw;
-    out.screen_pos = pos;
-    out.color = inst.color;
-    out.border_color = inst.border_color;
-    out.clip_rect = inst.clip_rect;
-    out.radius = inst.params.x;
-    out.border_width = inst.params.y;
-    out.mode = inst.ring_params.x;
-    out.progress = inst.ring_params.y;
-    return out;
-}
-
-float sd_rounded_box(float2 p, float2 b, float r) {
-    float2 q = abs(p) - b + r;
-    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
-}
-
-// Apple continuous-curvature squircle (superellipse n ≈ 4.6) with Euclidean distance estimate
-float sd_squircle(float2 p, float2 b, float n) {
-    float2 nb = max(b, float2(0.001));
-    float2 q = abs(p) / nb;
-    float qx = pow(max(q.x, 1e-5), n);
-    float qy = pow(max(q.y, 1e-5), n);
-    float sum = qx + qy;
-    float v = pow(sum, 1.0 / n);
-    float2 grad = float2(
-        pow(max(q.x, 1e-5), n - 1.0) / nb.x,
-        pow(max(q.y, 1e-5), n - 1.0) / nb.y
-    ) * pow(max(sum, 1e-6), (1.0 / n) - 1.0);
-    return (v - 1.0) / max(length(grad), 1e-4);
-}
-
-fragment float4 quad_fragment(QuadOut in [[stage_in]]) {
-    if (in.clip_rect.z >= 0.0) {
-        if (in.screen_pos.x < in.clip_rect.x ||
-            in.screen_pos.y < in.clip_rect.y ||
-            in.screen_pos.x > in.clip_rect.x + in.clip_rect.z ||
-            in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
-            discard_fragment();
-        }
-    }
-
-    float2 half_size = in.rect_size * 0.5;
-    float2 p = in.local_pos - half_size;
-
-    // Mode 6: Orbital arc segment with round caps.
-    // radius = start angle (rad, clockwise from 12 o'clock), progress = sweep (rad), border_width = stroke.
-    // The quad is a square centred on the arc circle: half_size = R + stroke/2 + 1.
-    if (in.mode > 5.5) {
-        float stroke = max(in.border_width, 0.5);
-        float arc_r = half_size.x - stroke * 0.5 - 1.0;
-        float a0 = in.radius;
-        float sweep = clamp(in.progress, 0.0, 6.28318530718);
-        float theta = atan2(p.x, -p.y);
-        float delta = theta - a0;
-        delta = delta - 6.28318530718 * floor(delta / 6.28318530718);
-        float d;
-        if (delta <= sweep) {
-            d = abs(length(p) - arc_r) - stroke * 0.5;
-        } else {
-            float a1 = a0 + sweep;
-            float2 e0 = arc_r * float2(sin(a0), -cos(a0));
-            float2 e1 = arc_r * float2(sin(a1), -cos(a1));
-            d = min(length(p - e0), length(p - e1)) - stroke * 0.5;
-        }
-        float arc_alpha = 1.0 - smoothstep(-0.6, 0.6, d);
-        if (arc_alpha <= 0.001) {
-            discard_fragment();
-        }
-        float4 col = in.color;
-        col.a *= arc_alpha;
-        return col;
-    }
-
-    // Mode 5: Top-rounded open-bottom Folder Tab (fuses cleanly into terminal container!)
-    if (in.mode > 4.5) {
-        float r_top = min(in.radius, min(half_size.x, half_size.y));
-        float r_eff = (p.y < 0.0) ? r_top : 0.0;
-        float2 q = abs(p) - half_size + r_eff;
-        float d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r_eff;
-
-        float aa = 0.65;
-        float outer_alpha = 1.0 - smoothstep(-aa, aa, d);
-        if (outer_alpha <= 0.001) {
-            discard_fragment();
-        }
-
-        float4 col = in.color;
-        if (in.border_width > 0.0 && in.border_color.a > 0.001) {
-            // Leave bottom edge open when progress > 0.5 so active tab fuses into terminal card
-            bool open_bottom = in.progress > 0.5;
-            float inner_d = d + in.border_width;
-            if (open_bottom && p.y > half_size.y - in.border_width - 1.5 && abs(p.x) < half_size.x - in.border_width) {
-                inner_d = -10.0;
-            }
-            float border_t = smoothstep(-aa, aa, inner_d);
-            col = mix(in.color, in.border_color, border_t);
-        }
-        col.a *= outer_alpha;
-        return col;
-    }
-
-    // Mode 2 & 3: Apple continuous-corner squircle (mode 3 adds smooth animated loading border)
-    if (in.mode > 1.5) {
-        float d = sd_squircle(p, half_size, 4.6);
-        float aa = 0.65;
-        float outer_alpha = 1.0 - smoothstep(-aa, aa, d);
-        if (outer_alpha <= 0.001) {
-            discard_fragment();
-        }
-
-        float stroke = max(in.border_width, 1.0);
-        float inner_d = d + stroke;
-        float border_t = smoothstep(-aa, aa, inner_d);
-
-        if (in.mode > 2.5) {
-            // Mode 3: Refined animated loading squircle (smooth comet sweep + subtle counter-glint + breathing tint)
-            float angle = atan2(p.x, -p.y);
-            if (angle < 0.0) {
-                angle += 6.28318530718;
-            }
-            float frac = angle / 6.28318530718;
-            float phase = fract(in.progress);
-
-            // Primary comet behind the head in [0, 1) with smooth 48% tapering tail
-            float behind = fract(phase - frac);
-            float tail = pow(clamp(1.0 - behind / 0.48, 0.0, 1.0), 1.85);
-            float head_cap = smoothstep(0.0, 0.018, behind);
-            float head_spark = exp(-pow(behind / 0.035, 2.0)) * 0.45;
-            float comet = clamp(tail * head_cap + head_spark, 0.0, 1.0);
-
-            // Subtle counter-glint 180° opposite so the full perimeter feels balanced and fluid
-            float opp_behind = fract(phase + 0.5 - frac);
-            float opp_tail = pow(clamp(1.0 - opp_behind / 0.24, 0.0, 1.0), 2.2) * 0.22;
-            float sweep = clamp(comet + opp_tail, 0.0, 1.0);
-
-            float breath = 0.5 + 0.5 * sin(phase * 6.28318530718);
-
-            // Subtle brand-tinted inner fill with gentle breathing glow
-            float4 fill_col = in.color;
-            fill_col.rgb = mix(fill_col.rgb, in.border_color.rgb, 0.05 + 0.055 * breath);
-            fill_col.a = max(fill_col.a, 0.94);
-
-            // Refined base squircle track + luminous comet highlight along perimeter
-            float4 track_col = float4(in.border_color.rgb * 0.42, 0.34);
-            float4 head_col = float4(mix(in.border_color.rgb, float3(1.0), 0.32 * comet), 0.98);
-            float4 edge_col = mix(track_col, head_col, sweep);
-
-            float4 col = mix(fill_col, edge_col, border_t);
-            col.a *= outer_alpha;
-            return col;
-        }
-
-        float4 col = in.color;
-        if (in.border_width > 0.0 && in.border_color.a > 0.001) {
-            col = mix(in.color, in.border_color, border_t);
-        }
-        col.a *= outer_alpha;
-        return col;
-    }
-
-    // Mode 1: Circular progress ring (only outer stroke, clockwise from 12 o'clock)
-    if (in.mode > 0.5) {
-        float outer_r = min(half_size.x, half_size.y);
-        float stroke = max(in.border_width, 1.0);
-        float mid_r = outer_r - stroke * 0.5;
-        float dist = abs(length(p) - mid_r) - stroke * 0.5;
-        float aa = 0.6;
-        float ring_alpha = 1.0 - smoothstep(-aa, aa, dist);
-        if (ring_alpha <= 0.001) {
-            discard_fragment();
-        }
-
-        // Angle clockwise starting from top (12 o'clock) in [0, 1)
-        float angle = atan2(p.x, -p.y);
-        if (angle < 0.0) {
-            angle += 6.28318530718;
-        }
-        float frac = angle / 6.28318530718;
-        float prog = clamp(in.progress, 0.0, 1.0);
-
-        float4 col = in.color; // track color
-        if (prog >= 0.999) {
-            col = in.border_color;
-        } else if (prog > 0.001) {
-            // Smooth angular edge ~1px along circumference
-            float edge = 0.012;
-            float in_arc = 1.0 - smoothstep(prog - edge, prog + edge, frac);
-            col = mix(in.color, in.border_color, in_arc);
-        }
-        col.a *= ring_alpha;
-        return col;
-    }
-
-    float r = min(in.radius, min(half_size.x, half_size.y));
-    float d = sd_rounded_box(p, half_size, r);
-
-    float aa = 0.65;
-    float outer_alpha = 1.0 - smoothstep(-aa, aa, d);
-    if (outer_alpha <= 0.001) {
-        discard_fragment();
-    }
-
-    float4 col = in.color;
-    if (in.border_width > 0.0 && in.border_color.a > 0.001) {
-        float inner_d = d + in.border_width;
-        float border_t = smoothstep(-aa, aa, inner_d);
-        col = mix(in.color, in.border_color, border_t);
-    }
-    col.a *= outer_alpha;
-    return col;
-}
-
-struct GlyphInstance {
-    float4 rect;
-    float4 uv;
-    float4 color;
-    float4 clip_rect;
-};
-
-struct GlyphOut {
-    float4 position [[position]];
-    float2 uv;
-    float2 screen_pos;
-    float4 color;
-    float4 clip_rect;
-};
-
-vertex GlyphOut glyph_vertex(
-    uint vid [[vertex_id]],
-    uint iid [[instance_id]],
-    constant Viewport &vp [[buffer(0)]],
-    const device GlyphInstance *instances [[buffer(1)]]
-) {
-    float2 corners[6] = {
-        float2(0.0, 0.0), float2(1.0, 0.0), float2(0.0, 1.0),
-        float2(1.0, 0.0), float2(1.0, 1.0), float2(0.0, 1.0)
-    };
-    GlyphInstance inst = instances[iid];
-    float2 c = corners[vid];
-    float2 pos = inst.rect.xy + c * inst.rect.zw;
-    float2 ndc = float2((pos.x / vp.size.x) * 2.0 - 1.0, 1.0 - (pos.y / vp.size.y) * 2.0);
-
-    GlyphOut out;
-    out.position = float4(ndc, 0.0, 1.0);
-    out.uv = inst.uv.xy + c * inst.uv.zw;
-    out.screen_pos = pos;
-    out.color = inst.color;
-    out.clip_rect = inst.clip_rect;
-    return out;
-}
-
-fragment float4 glyph_fragment(
-    GlyphOut in [[stage_in]],
-    texture2d<float> atlas [[texture(0)]]
-) {
-    if (in.clip_rect.z >= 0.0) {
-        if (in.screen_pos.x < in.clip_rect.x ||
-            in.screen_pos.y < in.clip_rect.y ||
-            in.screen_pos.x > in.clip_rect.x + in.clip_rect.z ||
-            in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
-            discard_fragment();
-        }
-    }
-    constexpr sampler s(mag_filter::linear, min_filter::linear);
-    float cov = atlas.sample(s, in.uv).r;
-    if (cov <= 0.004) {
-        discard_fragment();
-    }
-    return float4(in.color.rgb, in.color.a * cov);
-}
-
-// Colour glyphs (emoji): premultiplied RGBA sampled directly; only the foreground alpha applies.
-fragment float4 color_glyph_fragment(
-    GlyphOut in [[stage_in]],
-    texture2d<float> color_atlas [[texture(0)]]
-) {
-    if (in.clip_rect.z >= 0.0) {
-        if (in.screen_pos.x < in.clip_rect.x ||
-            in.screen_pos.y < in.clip_rect.y ||
-            in.screen_pos.x > in.clip_rect.x + in.clip_rect.z ||
-            in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
-            discard_fragment();
-        }
-    }
-    constexpr sampler s(mag_filter::linear, min_filter::linear);
-    float4 tex = color_atlas.sample(s, in.uv);
-    if (tex.a <= 0.004) {
-        discard_fragment();
-    }
-    return tex * in.color.a;
-}
-
-// Premultiplied RGBA SVG Icon fragment shader
-fragment float4 icon_fragment(
-    GlyphOut in [[stage_in]],
-    texture2d<float> icon_atlas [[texture(0)]]
-) {
-    if (in.clip_rect.z >= 0.0) {
-        if (in.screen_pos.x < in.clip_rect.x ||
-            in.screen_pos.y < in.clip_rect.y ||
-            in.screen_pos.x > in.clip_rect.x + in.clip_rect.z ||
-            in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
-            discard_fragment();
-        }
-    }
-    constexpr sampler s(mag_filter::linear, min_filter::linear);
-    float4 tex = icon_atlas.sample(s, in.uv);
-    if (tex.a <= 0.004) {
-        discard_fragment();
-    }
-    // Premultiplied tint & opacity
-    return float4(tex.rgb * in.color.rgb * in.color.a, tex.a * in.color.a);
-}
-"#;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -973,16 +609,23 @@ impl MetalRenderer {
         layer.setDrawableSize(NSSize::new(inner.width as f64, inner.height as f64));
         attach_metal_layer(window, &layer)?;
 
-        let source = NSString::from_str(MSL_SHADER);
-        let library = device
-            .newLibraryWithSource_options_error(&source, None)
-            .map_err(|e| format!("failed to compile Metal shader library: {e:?}"))?;
+        // WGSL is the single shader source; MSL is generated from it once, here.
+        let quad_library = compile_msl_library(&device, shaders::QUAD_WGSL, "quad")?;
+        let glyph_library = compile_msl_library(&device, shaders::GLYPH_WGSL, "glyph")?;
 
-        let quad_pipeline = build_pipeline(&device, &library, "quad_vertex", "quad_fragment", false)?;
-        let glyph_pipeline = build_pipeline(&device, &library, "glyph_vertex", "glyph_fragment", false)?;
-        let icon_pipeline = build_pipeline(&device, &library, "glyph_vertex", "icon_fragment", true)?;
-        let color_glyph_pipeline =
-            build_pipeline(&device, &library, "glyph_vertex", "color_glyph_fragment", true)?;
+        let quad_pipeline =
+            build_pipeline(&device, &quad_library, "quad_vertex", "quad_fragment", false)?;
+        let glyph_pipeline =
+            build_pipeline(&device, &glyph_library, "glyph_vertex", "glyph_fragment", false)?;
+        let icon_pipeline =
+            build_pipeline(&device, &glyph_library, "glyph_vertex", "icon_fragment", true)?;
+        let color_glyph_pipeline = build_pipeline(
+            &device,
+            &glyph_library,
+            "glyph_vertex",
+            "color_glyph_fragment",
+            true,
+        )?;
 
         // Text glyph atlas (R8Unorm, 1024x1024 = 1 MB)
         let tex_desc = unsafe {
@@ -1338,7 +981,14 @@ impl MetalRenderer {
                 encoder.setVertexBytes_length_atIndex(
                     vp_ptr,
                     std::mem::size_of::<ViewportUniform>(),
-                    0,
+                    shaders::MSL_VIEWPORT_BUFFER as usize,
+                );
+                // naga's `_buffer_sizes` argument; the shaders never read a runtime-array length.
+                let sizes = [u32::MAX; 2];
+                encoder.setVertexBytes_length_atIndex(
+                    NonNull::from(&sizes).cast::<std::ffi::c_void>(),
+                    std::mem::size_of_val(&sizes),
+                    shaders::MSL_SIZES_BUFFER as usize,
                 );
             }
 
@@ -1356,20 +1006,20 @@ impl MetalRenderer {
                         DrawBatchKind::Glyphs => {
                             encoder.setRenderPipelineState(&self.glyph_pipeline);
                             unsafe {
-                                encoder.setFragmentTexture_atIndex(Some(&self.atlas_texture), 0);
+                                encoder.setFragmentTexture_atIndex(Some(&self.atlas_texture), shaders::MSL_ATLAS_TEXTURE as usize);
                             }
                         }
                         DrawBatchKind::ColorGlyphs => {
                             encoder.setRenderPipelineState(&self.color_glyph_pipeline);
                             unsafe {
                                 encoder
-                                    .setFragmentTexture_atIndex(Some(&self.color_atlas_texture), 0);
+                                    .setFragmentTexture_atIndex(Some(&self.color_atlas_texture), shaders::MSL_ATLAS_TEXTURE as usize);
                             }
                         }
                         DrawBatchKind::Icons => {
                             encoder.setRenderPipelineState(&self.icon_pipeline);
                             unsafe {
-                                encoder.setFragmentTexture_atIndex(Some(&self.icon_texture), 0);
+                                encoder.setFragmentTexture_atIndex(Some(&self.icon_texture), shaders::MSL_ATLAS_TEXTURE as usize);
                             }
                         }
                     }
@@ -1389,7 +1039,11 @@ impl MetalRenderer {
                     }
                 };
                 unsafe {
-                    encoder.setVertexBuffer_offset_atIndex(Some(buf), byte_offset, 1);
+                    encoder.setVertexBuffer_offset_atIndex(
+                        Some(buf),
+                        byte_offset,
+                        shaders::MSL_INSTANCE_BUFFER as usize,
+                    );
                     encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
                         MTLPrimitiveType::Triangle,
                         0,
@@ -1412,6 +1066,19 @@ impl MetalRenderer {
             self.window.request_redraw();
         }
     }
+}
+
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+fn compile_msl_library(
+    device: &ProtocolObject<dyn MTLDevice>,
+    wgsl: &str,
+    label: &str,
+) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, String> {
+    let msl = shaders::wgsl_to_msl(wgsl)
+        .map_err(|e| format!("failed to translate {label} WGSL to MSL: {e}"))?;
+    device
+        .newLibraryWithSource_options_error(&NSString::from_str(&msl), None)
+        .map_err(|e| format!("failed to compile {label} Metal shader library: {e:?}"))
 }
 
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
@@ -1450,4 +1117,26 @@ fn build_pipeline(
     device
         .newRenderPipelineStateWithDescriptor_error(&desc)
         .map_err(|e| format!("failed to build pipeline {vert_name}/{frag_name}: {e:?}"))
+}
+
+#[cfg(all(test, target_os = "macos", not(feature = "wgpu-backend")))]
+mod metal_shader_tests {
+    use super::*;
+
+    /// Builds every pipeline from the naga-generated MSL on the real Metal device; skipped when the
+    /// machine has no GPU (headless CI).
+    #[test]
+    fn generated_msl_builds_all_pipelines_on_metal() {
+        let Some(device) = MTLCreateSystemDefaultDevice() else {
+            return;
+        };
+        let quad = compile_msl_library(&device, shaders::QUAD_WGSL, "quad").expect("quad library");
+        let glyph =
+            compile_msl_library(&device, shaders::GLYPH_WGSL, "glyph").expect("glyph library");
+        build_pipeline(&device, &quad, "quad_vertex", "quad_fragment", false).expect("quad");
+        build_pipeline(&device, &glyph, "glyph_vertex", "glyph_fragment", false).expect("glyph");
+        build_pipeline(&device, &glyph, "glyph_vertex", "icon_fragment", true).expect("icon");
+        build_pipeline(&device, &glyph, "glyph_vertex", "color_glyph_fragment", true)
+            .expect("color glyph");
+    }
 }
