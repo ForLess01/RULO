@@ -8,9 +8,7 @@ RULO replaces the multi-layer stack of **Ghostty + Herdr + external Python notif
 
 ---
 
-## 2. Reference UI Specification
-
-Reference screenshot: [`docs/reference-ui.jpg`](docs/reference-ui.jpg)
+## 2. UI Specification
 
 ### 2.1 Window Chrome & Top Bar
 - **Unified borderless macOS titlebar** (`NSWindowStyleMaskFullSizeContentView`, hidden titlebar text, transparent titlebar) with native macOS traffic lights (`red`, `yellow`, `green`) positioned cleanly on the top-left above the sidebar.
@@ -96,8 +94,7 @@ RULO/
 ├── Cargo.toml                      # Workspace manifest
 ├── CONTEXT.md                      # This architecture & product context doc
 ├── docs/
-│   ├── app-icons.png               # App icon variants (README)
-│   └── reference-ui.jpg            # Target UI reference screenshot
+│   └── app-icons.png               # App icon variants (README)
 ├── assets/
 │   ├── Info.plist                  # macOS app bundle metadata (UNUserNotificationCenter)
 │   └── sounds/                     # Bundled RULO-*.aiff per-agent sounds
