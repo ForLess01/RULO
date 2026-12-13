@@ -1,0 +1,14 @@
+[package]
+name = "rulo-attach"
+version.workspace = true
+edition.workspace = true
+description = "Terminal client that attaches to the running RULO daemon (for SSH and mobile clients)"
+
+[dependencies]
+rulo-core = { path = "../rulo-core" }
+rulo-agents = { path = "../rulo-agents" }
+alacritty_terminal.workspace = true
+unicode-width.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
