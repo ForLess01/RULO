@@ -2269,6 +2269,7 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "rulo-agents",
+ "rulo-attach",
  "rulo-core",
  "rulo-notify",
  "swash",

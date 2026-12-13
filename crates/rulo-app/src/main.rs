@@ -560,6 +560,17 @@ fn initial_working_dir() -> PathBuf {
 }
 
 fn main() {
+    // `rulo attach` drives the daemon from any terminal, typically SSH from a phone. Logging
+    // stays off there: anything printed to the terminal would corrupt the screen it draws.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("attach") {
+        if let Err(err) = rulo_attach::run(&args[2..]) {
+            eprintln!("rulo attach: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
