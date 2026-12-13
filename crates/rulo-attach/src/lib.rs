@@ -4,6 +4,7 @@
 //! Termius...). It attaches to the same daemon as the desktop app, so every tab, chat and
 //! agent is there; the focused pane is shown full screen with a status line.
 
+pub mod inbox;
 pub mod input;
 pub mod render;
 #[cfg(test)]
@@ -98,14 +99,14 @@ mod platform {
 
 #[cfg(unix)]
 mod platform {
+    use crate::inbox::{Event, InboxReader, inbox};
     use crate::input::{Action, InputParser};
     use crate::render::{ENTER_SEQUENCE, LEAVE_SEQUENCE, Overlay, Renderer, pane_size};
     use crate::{requests_for, tty};
     use rulo_core::client::DaemonClient;
-    use rulo_core::ipc::{ClientRequest, DaemonMessage, WorkspaceView};
+    use rulo_core::ipc::{ClientRequest, WorkspaceView};
     use std::io::{self, Write};
     use std::sync::Arc;
-    use std::sync::mpsc::{self, Receiver, TryRecvError};
     use std::time::{Duration, Instant};
 
     /// At most ~30 redraws per second: plenty on a phone, light on a mobile link.
@@ -121,21 +122,17 @@ mod platform {
         if !tty::is_terminal() {
             return Err("needs an interactive terminal (over SSH: ssh -t host rulo attach)".into());
         }
-        let (tx, rx) = mpsc::channel();
+        let (writer, reader) = inbox();
         let cwd = std::env::current_dir().unwrap_or_else(|_| rulo_core::home_dir());
-        let client = DaemonClient::connect_or_spawn_remote(
-            cwd,
-            Arc::new(move |msg| {
-                let _ = tx.send(msg);
-            }),
-        )?;
+        let client =
+            DaemonClient::connect_or_spawn_remote(cwd, Arc::new(move |msg| writer.push(msg)))?;
         let raw = tty::RawMode::enable()
             .map_err(|e| format!("cannot switch the terminal to raw mode: {e}"))?;
         let mut out = io::stdout().lock();
         let _ = out.write_all(ENTER_SEQUENCE.as_bytes());
         let _ = out.flush();
 
-        let result = event_loop(&client, &rx, &mut out);
+        let result = event_loop(&client, &reader, &mut out);
 
         let _ = out.write_all(LEAVE_SEQUENCE.as_bytes());
         let _ = out.flush();
@@ -155,13 +152,14 @@ mod platform {
 
     fn event_loop(
         client: &DaemonClient,
-        rx: &Receiver<DaemonMessage>,
+        inbox: &InboxReader,
         out: &mut impl Write,
     ) -> Result<Exit, String> {
         let mut parser = InputParser::default();
         let mut renderer = Renderer::default();
         let mut view: Option<WorkspaceView> = None;
         let mut sent_size: Option<(String, (usize, usize))> = None;
+        let mut generation = client.connection_generation();
         let mut help_until: Option<Instant> = None;
         let mut screen = screen_size();
         let mut dirty = true;
@@ -194,22 +192,25 @@ mod platform {
                 dirty = true;
             }
 
-            loop {
-                match rx.try_recv() {
-                    Ok(DaemonMessage::State(mut next)) => {
-                        // Delta frames only carry panes whose content changed.
-                        let mut cache = view.take().map(|v| v.visible_panes).unwrap_or_default();
-                        next.apply_delta_cache(&mut cache);
-                        view = Some(next);
-                        dirty = true;
-                    }
-                    Ok(DaemonMessage::ShutdownEmpty) => return Ok(Exit::NoSessionsLeft),
-                    Ok(_) => {}
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        return Err("lost the connection to the RULO daemon".into());
-                    }
+            match inbox.take() {
+                Some(Event::State(mut next)) => {
+                    // Delta frames only carry panes whose content changed.
+                    let mut cache = view.take().map(|v| v.visible_panes).unwrap_or_default();
+                    next.apply_delta_cache(&mut cache);
+                    view = Some(*next);
+                    dirty = true;
                 }
+                Some(Event::Shutdown) => return Ok(Exit::NoSessionsLeft),
+                Some(Event::Disconnected) => {
+                    return Err("lost the connection to the RULO daemon".into());
+                }
+                None => {}
+            }
+            // A transparent re-attach starts a new daemon client with no remembered sizes.
+            let now_generation = client.connection_generation();
+            if now_generation != generation {
+                generation = now_generation;
+                sent_size = None;
             }
             if let Some(err) = client.protocol_error() {
                 return Err(err);
