@@ -4,14 +4,15 @@ use crate::ipc::{
     write_frame,
 };
 use crate::process::{compute_cpu_percent, sample_pid_usage};
+use crate::size_policy::{ClientId, PaneSize, PaneSizePolicy};
 use crate::terminal::{PtyInput, TerminalPane};
 use crate::theme::Theme;
 use crate::transport::{IpcListener, IpcStream};
 use crate::workspace::Workspace;
 use parking_lot::{Condvar, Mutex};
 use rulo_agents::{AgentKind, AgentMonitor, AgentNotificationEvent, MonitorEffect, QuotaTracker};
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -90,6 +91,10 @@ struct DaemonState {
     state_seq: u64,
     next_client_id: u64,
     gui_frontmost: bool,
+    /// Clients that attached as terminal clients (`rulo attach`) instead of the GUI.
+    remote_clients: HashSet<u64>,
+    /// Which client owns the PTY sizes: the one that attached or interacted last.
+    pane_sizes: PaneSizePolicy,
     wake_signal: Arc<WakeSignal>,
     shutdown: Arc<AtomicBool>,
     last_broadcast_fingerprint: u64,
@@ -367,10 +372,43 @@ impl DaemonState {
         deliveries
     }
 
+    /// Resizes panes to sizes chosen by the size policy; returns whether any pane exists to
+    /// resize (so the caller can broadcast the new geometry right away).
+    fn apply_pane_sizes(&mut self, sizes: Vec<(String, PaneSize)>) -> bool {
+        let mut applied = false;
+        for (pane_id, (cols, rows)) in sizes {
+            if let Some(s) = self.workspace.session(&pane_id) {
+                s.pane.resize(cols, rows);
+                applied = true;
+            }
+        }
+        let workspace = &self.workspace;
+        self.pane_sizes
+            .retain_panes(|pane_id| workspace.session(pane_id).is_some());
+        applied
+    }
+
+    /// Makes `client` the most recently active one; when it takes over the sizes, its own
+    /// pane sizes are applied (the mirror follows whoever is typing).
+    fn mark_client_active(&mut self, client: ClientId) -> bool {
+        let sizes = self.pane_sizes.activate(client);
+        self.apply_pane_sizes(sizes)
+    }
+
     fn remove_client(&mut self, id: u64) {
         self.clients.retain(|c| c.id != id);
-        if self.clients.is_empty() {
+        self.remote_clients.remove(&id);
+        let handed_over = self.pane_sizes.remove(id);
+        self.apply_pane_sizes(handed_over);
+        // Only a GUI client can be frontmost: with none left, desktop notifications resume.
+        if !self
+            .clients
+            .iter()
+            .any(|c| !self.remote_clients.contains(&c.id))
+        {
             self.gui_frontmost = false;
+        }
+        if self.clients.is_empty() {
             tracing::info!(
                 "GUI client detached — keeping {} session(s) alive in background daemon",
                 self.workspace.sessions.len()
@@ -420,9 +458,8 @@ fn drop_dead_clients(state: &Arc<Mutex<DaemonState>>, dead_ids: &[u64]) {
         return;
     }
     let mut st = state.lock();
-    st.clients.retain(|c| !dead_ids.contains(&c.id));
-    if st.clients.is_empty() {
-        st.gui_frontmost = false;
+    for &id in dead_ids {
+        st.remove_client(id);
     }
 }
 
@@ -494,6 +531,8 @@ pub fn run_daemon_at(
         state_seq: 0,
         next_client_id: 1,
         gui_frontmost: false,
+        remote_clients: HashSet::new(),
+        pane_sizes: PaneSizePolicy::default(),
         wake_signal: Arc::clone(&wake_signal),
         shutdown: Arc::clone(&shutdown),
         last_broadcast_fingerprint: 0,
@@ -675,7 +714,6 @@ pub fn run_daemon_at(
                         last_sent_gens: Mutex::new(HashMap::new()),
                         sent_seq: AtomicU64::new(0),
                     }));
-                    st.gui_frontmost = true;
                     id
                 };
                 let state_clone = Arc::clone(&state);
@@ -713,6 +751,19 @@ fn protocol_mismatch(client_version: u32) -> bool {
     client_version != 0 && client_version != IPC_PROTOCOL_VERSION
 }
 
+/// Requests that show the user is driving this client right now, so its sizes win. Layout
+/// reports, focus changes and read-only queries never steal the sizes from another client.
+fn counts_as_activity(req: &ClientRequest) -> bool {
+    !matches!(
+        req,
+        ClientRequest::Attach { .. }
+            | ClientRequest::ResizePane { .. }
+            | ClientRequest::FocusChanged { .. }
+            | ClientRequest::SetClientFocus { .. }
+            | ClientRequest::ExtractSelection { .. }
+    )
+}
+
 fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mutex<DaemonState>>) {
     loop {
         let req: ClientRequest = match read_frame(&mut reader) {
@@ -727,11 +778,13 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
         let mut deferred_pty_write: Option<(PtyInput, Vec<u8>)> = None;
         let mut deferred_submit: Option<(Arc<TerminalPane>, PtyInput, Vec<u8>)> = None;
         let mut deferred_named_keys: Option<(PtyInput, Vec<String>)> = None;
+        let sizes_changed = counts_as_activity(&req) && st.mark_client_active(client_id);
 
         match req {
             ClientRequest::Attach {
                 initial_cwd,
                 protocol_version,
+                remote,
             } => {
                 if protocol_mismatch(protocol_version) {
                     tracing::warn!(
@@ -753,7 +806,13 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                         };
                         let _ = st.workspace.spawn_tab(cwd, None, 120, 36);
                     }
-                    st.gui_frontmost = true;
+                    if remote {
+                        st.remote_clients.insert(client_id);
+                    } else {
+                        st.gui_frontmost = true;
+                    }
+                    // The newest client imposes its size (its ResizePane requests follow).
+                    st.mark_client_active(client_id);
                     let full_view = st.build_full_view();
                     if let Some(client) = st.clients.iter().find(|c| c.id == client_id) {
                         *client.last_sent_gens.lock() = full_view.pane_gens.clone();
@@ -880,8 +939,10 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                 cols,
                 rows,
             } => {
-                if let Some(s) = st.workspace.session(&pane_id) {
-                    s.pane.resize(cols, rows);
+                if let Some(size) = st.pane_sizes.request(client_id, &pane_id, (cols, rows)) {
+                    if let Some(s) = st.workspace.session(&pane_id) {
+                        s.pane.resize(size.0, size.1);
+                    }
                 }
                 need_broadcast = false;
             }
@@ -1000,7 +1061,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
         } else {
             None
         };
-        let state_deliveries = if need_broadcast && !stop_after {
+        let state_deliveries = if (need_broadcast || sizes_changed) && !stop_after {
             st.wake_signal.clear();
             st.prepare_state_broadcast()
         } else {
@@ -1113,6 +1174,8 @@ mod tests {
             state_seq: 0,
             next_client_id: 1,
             gui_frontmost: false,
+            remote_clients: HashSet::new(),
+            pane_sizes: PaneSizePolicy::default(),
             wake_signal,
             shutdown: Arc::new(AtomicBool::new(false)),
             last_broadcast_fingerprint: 0,
@@ -1253,6 +1316,7 @@ mod tests {
             &ClientRequest::Attach {
                 initial_cwd: std::env::temp_dir(),
                 protocol_version: IPC_PROTOCOL_VERSION + 7,
+                remote: false,
             },
         )
         .unwrap();
@@ -1272,6 +1336,37 @@ mod tests {
             "daemon must close the refused connection"
         );
         let _ = fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn remote_client_never_keeps_the_gui_frontmost() {
+        let mut st = test_state();
+        let (gui, _gui_side) = client_pair(1);
+        let (phone, _phone_side) = client_pair(2);
+        st.clients.push(gui);
+        st.clients.push(phone);
+        st.remote_clients.insert(2);
+        st.gui_frontmost = true;
+
+        // The GUI quits while the phone stays attached: notifications must resume.
+        st.remove_client(1);
+        assert!(!st.gui_frontmost);
+        assert_eq!(st.clients.len(), 1);
+    }
+
+    #[test]
+    fn remote_client_leaving_keeps_the_gui_frontmost() {
+        let mut st = test_state();
+        let (gui, _gui_side) = client_pair(1);
+        let (phone, _phone_side) = client_pair(2);
+        st.clients.push(gui);
+        st.clients.push(phone);
+        st.remote_clients.insert(2);
+        st.gui_frontmost = true;
+
+        st.remove_client(2);
+        assert!(st.gui_frontmost);
+        assert!(st.remote_clients.is_empty());
     }
 
     #[test]
