@@ -13,7 +13,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,8 @@ pub struct DaemonClient {
     closed: Arc<AtomicBool>,
     /// Daemon protocol version seen in a state frame when it differs from ours (0 = none).
     mismatched_daemon_protocol: Arc<AtomicU32>,
+    /// Incremented each time the rx thread re-attaches on a fresh connection.
+    generation: Arc<AtomicU64>,
 }
 
 /// Protocol version 0 means "unknown" and is accepted; anything else must match exactly.
@@ -153,8 +155,10 @@ impl DaemonClient {
             .map_err(|e| format!("failed to attach to daemon: {e}"))?;
 
         let closed = Arc::new(AtomicBool::new(false));
+        let generation = Arc::new(AtomicU64::new(0));
         let mismatched_daemon_protocol = Arc::new(AtomicU32::new(0));
         {
+            let generation = Arc::clone(&generation);
             let mismatched = Arc::clone(&mismatched_daemon_protocol);
             let writer = Arc::clone(&writer);
             let closed = Arc::clone(&closed);
@@ -210,6 +214,7 @@ impl DaemonClient {
                                 };
                                 reader = new_reader;
                                 *writer.lock() = stream;
+                                generation.fetch_add(1, Ordering::AcqRel);
                                 // The client may have been dropped while we were re-attaching.
                                 if closed.load(Ordering::Acquire) {
                                     let _ = writer.lock().shutdown();
@@ -226,6 +231,7 @@ impl DaemonClient {
             writer,
             closed,
             mismatched_daemon_protocol,
+            generation,
         })
     }
 
@@ -237,6 +243,13 @@ impl DaemonClient {
             0 => None,
             v => check_protocol_version(v).err(),
         }
+    }
+
+    /// How many times the connection was transparently re-established. Anything the
+    /// daemon keeps per connection (such as requested pane sizes) must be sent again
+    /// when this changes.
+    pub fn connection_generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     pub fn send(&self, req: ClientRequest) {
@@ -475,6 +488,7 @@ mod tests {
         let (mut first, _) = listener.accept().unwrap();
         let attach: ClientRequest = read_frame(&mut first).unwrap();
         assert!(matches!(attach, ClientRequest::Attach { .. }));
+        assert_eq!(client.connection_generation(), 0);
         // Daemon gives up on this client (e.g. write timeout) and closes the socket.
         first.shutdown(std::net::Shutdown::Both).unwrap();
 
@@ -497,9 +511,33 @@ mod tests {
             DaemonMessage::Dismiss(id) => assert_eq!(id, "pane-1"),
             _ => panic!("unexpected message"),
         }
+        // Callers that keep per-connection state (sent pane sizes) can see the re-attach.
+        assert_eq!(client.connection_generation(), 1);
 
         drop(client);
         let _ = fs::remove_file(&sock);
+    }
+
+    /// Discards frames already queued, so the next wait only sees frames sent afterwards.
+    fn drain(rx: &mpsc::Receiver<DaemonMessage>) {
+        while rx.try_recv().is_ok() {}
+    }
+
+    /// The next state frame that carries a snapshot of `pane_id`.
+    fn next_pane_cols(rx: &mpsc::Receiver<DaemonMessage>, pane_id: &str) -> usize {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(DaemonMessage::State(v)) => {
+                    if let Some(s) = v.visible_panes.get(pane_id) {
+                        return s.cols;
+                    }
+                }
+                Ok(_) => continue,
+                Err(_) => panic!("no state frame for pane {pane_id}"),
+            }
+        }
     }
 
     /// Waits until a state frame shows `pane_id` at `cols` columns.
@@ -585,18 +623,20 @@ mod tests {
         });
         wait_for_pane_cols(&phone_rx, &pane, 50);
 
-        // A GUI layout change while the phone owns the sizes is remembered, not applied...
+        // A GUI layout change while the phone owns the sizes is remembered, not applied:
+        // the next fresh frame (forced by a repaint request) still shows the phone's size.
         gui.send(ClientRequest::ResizePane {
             pane_id: pane.clone(),
             cols: 130,
             rows: 40,
         });
-        phone.send(ClientRequest::ScrollToBottom {
-            pane_id: pane.clone(),
-        });
-        wait_for_pane_cols(&phone_rx, &pane, 50);
+        thread::sleep(Duration::from_millis(100));
+        drain(&phone_rx);
+        phone.send(ClientRequest::SelectTab { index: 0 });
+        assert_eq!(next_pane_cols(&phone_rx, &pane), 50);
 
         // ...until the user types on the Mac: the GUI's latest size comes back.
+        drain(&phone_rx);
         gui.send(ClientRequest::SendText {
             pane_id: pane.clone(),
             text: String::new(),
@@ -604,13 +644,15 @@ mod tests {
         wait_for_pane_cols(&phone_rx, &pane, 130);
 
         // Typing on the phone again flips it back to the phone's size.
+        drain(&gui_rx);
         phone.send(ClientRequest::SendText {
             pane_id: pane.clone(),
             text: String::new(),
         });
         wait_for_pane_cols(&gui_rx, &pane, 50);
 
-        // The phone disconnects: the GUI gets its size back.
+        // The phone disconnects: the GUI gets its size back without doing anything.
+        drain(&gui_rx);
         drop(phone);
         wait_for_pane_cols(&gui_rx, &pane, 130);
 

@@ -402,6 +402,11 @@ impl DaemonState {
         let workspace = &self.workspace;
         self.pane_sizes
             .retain_panes(|pane_id| workspace.session(pane_id).is_some());
+        if applied {
+            // Every client should see the new geometry now, even if the program in the
+            // pane does not repaint on SIGWINCH.
+            self.wake_signal.notify();
+        }
         applied
     }
 
