@@ -939,10 +939,10 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                 cols,
                 rows,
             } => {
-                if let Some(size) = st.pane_sizes.request(client_id, &pane_id, (cols, rows)) {
-                    if let Some(s) = st.workspace.session(&pane_id) {
-                        s.pane.resize(size.0, size.1);
-                    }
+                if let Some(size) = st.pane_sizes.request(client_id, &pane_id, (cols, rows))
+                    && let Some(s) = st.workspace.session(&pane_id)
+                {
+                    s.pane.resize(size.0, size.1);
                 }
                 need_broadcast = false;
             }
