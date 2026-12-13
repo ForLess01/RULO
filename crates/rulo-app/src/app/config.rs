@@ -22,17 +22,15 @@ impl RuloApp {
         }
     }
 
-    /// Applies `app-icon` to the Dock icon, only when it changed since the last application so
-    /// unrelated settings clicks do not re-rasterize it.
+    /// Applies `app-icon` to the Dock and the app bundle's Finder icon, only when it changed
+    /// since the last application so unrelated settings clicks do not re-rasterize it.
     pub(crate) fn apply_app_icon(&mut self) {
         if self.applied_app_icon.as_deref() == Some(self.config.app_icon.as_str()) {
             return;
         }
-        // At startup the bundle icon is already the classic one; nothing to do.
-        let first = self.applied_app_icon.is_none();
-        if !(first && self.config.app_icon == rulo_core::DEFAULT_APP_ICON) {
-            crate::app_icon::apply_dock_icon(&self.config.app_icon);
-        }
+        // At startup this also repairs the bundle icon (e.g. after a reinstall), cheaply: the
+        // bundle is only rewritten when it does not already show the requested variant.
+        crate::app_icon::apply_app_icon(&self.config.app_icon);
         self.applied_app_icon = Some(self.config.app_icon.clone());
     }
 

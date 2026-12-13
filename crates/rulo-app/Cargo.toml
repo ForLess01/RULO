@@ -59,9 +59,11 @@ objc2-app-kit = { workspace = true, features = [
     "NSSavePanel",
     "NSView",
     "NSWindow",
+    "NSWorkspace",
 ] }
 objc2-foundation = { workspace = true, features = [
     "NSArray",
+    "NSBundle",
     "NSData",
     "NSDictionary",
     "NSGeometry",
