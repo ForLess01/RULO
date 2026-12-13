@@ -146,6 +146,13 @@ On Linux and Windows most shortcuts use `Ctrl+Shift` instead of `⌘` (for examp
 for a new tab), `Alt+1…9` selects tabs, and `Ctrl+=` / `Ctrl+-` change the font size. The full
 tables are in [`crates/rulo-core/src/config.rs`](crates/rulo-core/src/config.rs).
 
+### From your phone
+
+`rulo attach` connects any terminal to the running RULO, so an SSH client on your phone
+(Moshi, Blink, Termius...) gets the same tabs, chats and agents as the desktop app. The pane
+size follows whichever device you typed on last. Setup and keys are in
+[`docs/remote-access.md`](docs/remote-access.md).
+
 ## Configuration
 
 RULO reads `~/.config/rulo/config`, using Ghostty-style `key = value` syntax. The file is
@@ -169,13 +176,14 @@ them.
 
 ## Architecture
 
-RULO is a Cargo workspace with four crates:
+RULO is a Cargo workspace with five crates:
 
 | Crate | Responsibility |
 | --- | --- |
 | [`rulo-core`](crates/rulo-core) | Terminal emulation ([`alacritty_terminal`](https://github.com/alacritty/alacritty)), PTYs ([`portable-pty`](https://github.com/wez/wezterm/tree/main/pty)), workspace and split tree, themes, config, and the session daemon with its IPC protocol |
 | [`rulo-agents`](crates/rulo-agents) | Agent detection, the agent state machine, prompt extraction for notification actions, and failure and rate-limit classifiers |
 | [`rulo-notify`](crates/rulo-notify) | Native notifications (`UNUserNotificationCenter` on macOS, `notify-rust` elsewhere), action routing and sounds |
+| [`rulo-attach`](crates/rulo-attach) | `rulo attach`: a terminal client of the daemon for SSH and phone sessions (raw mode, ANSI renderer, `Ctrl+B` commands) |
 | [`rulo-app`](crates/rulo-app) | The application: winit + AppKit chrome, Metal/wgpu renderers, glyph atlas and UI |
 
 The GUI is a thin client. A detached `rulo --daemon` owns every PTY and streams per-pane state

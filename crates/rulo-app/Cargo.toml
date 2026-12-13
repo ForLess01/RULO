@@ -15,6 +15,7 @@ swash-glyphs = ["dep:fontdb", "dep:swash"]
 [dependencies]
 rulo-core = { path = "../rulo-core" }
 rulo-agents = { path = "../rulo-agents" }
+rulo-attach = { path = "../rulo-attach" }
 rulo-notify = { path = "../rulo-notify" }
 alacritty_terminal.workspace = true
 arboard.workspace = true
