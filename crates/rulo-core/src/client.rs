@@ -623,17 +623,30 @@ mod tests {
         });
         wait_for_pane_cols(&phone_rx, &pane, 50);
 
-        // A GUI layout change while the phone owns the sizes is remembered, not applied:
-        // the next fresh frame (forced by a repaint request) still shows the phone's size.
+        // A GUI layout change while the phone owns the sizes is remembered, not applied.
+        // The Selection reply proves the daemon handled the resize (same connection, in
+        // order); a fresh client's full first frame then shows the size actually in force.
         gui.send(ClientRequest::ResizePane {
             pane_id: pane.clone(),
             cols: 130,
             rows: 40,
         });
-        thread::sleep(Duration::from_millis(100));
-        drain(&phone_rx);
-        phone.send(ClientRequest::SelectTab { index: 0 });
-        assert_eq!(next_pane_cols(&phone_rx, &pane), 50);
+        gui.send(ClientRequest::ExtractSelection {
+            pane_id: pane.clone(),
+            start: (0, 0),
+            end: (0, 0),
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match gui_rx.recv_timeout(left).expect("selection reply") {
+                DaemonMessage::Selection { .. } => break,
+                _ => continue,
+            }
+        }
+        let (probe, probe_rx) = connect_with_channel(&sock, true);
+        assert_eq!(next_pane_cols(&probe_rx, &pane), 50);
+        drop(probe);
 
         // ...until the user types on the Mac: the GUI's latest size comes back.
         drain(&phone_rx);
