@@ -90,6 +90,40 @@ pub fn requests_for(
     req.into_iter().collect()
 }
 
+/// Decides when the focused pane's size must be sent to the daemon: on the first frame,
+/// when focus or the screen size changes, and after a transparent re-attach (the new
+/// connection starts with no remembered sizes).
+#[derive(Debug, Default)]
+pub struct SizeRequests {
+    sent: Option<(String, (usize, usize))>,
+    generation: u64,
+}
+
+impl SizeRequests {
+    pub fn next(
+        &mut self,
+        generation: u64,
+        view: Option<&WorkspaceView>,
+        screen: (usize, usize),
+    ) -> Option<ClientRequest> {
+        if generation != self.generation {
+            self.generation = generation;
+            self.sent = None;
+        }
+        let pane_id = view?.focused_pane_id()?;
+        let size = render::pane_size(screen.0, screen.1);
+        if self.sent.as_ref().map(|(p, s)| (p.as_str(), *s)) == Some((pane_id, size)) {
+            return None;
+        }
+        self.sent = Some((pane_id.to_string(), size));
+        Some(ClientRequest::ResizePane {
+            pane_id: pane_id.to_string(),
+            cols: size.0,
+            rows: size.1,
+        })
+    }
+}
+
 #[cfg(not(unix))]
 mod platform {
     pub fn run() -> Result<(), String> {
@@ -101,10 +135,10 @@ mod platform {
 mod platform {
     use crate::inbox::{Event, InboxReader, inbox};
     use crate::input::{Action, InputParser};
-    use crate::render::{ENTER_SEQUENCE, LEAVE_SEQUENCE, Overlay, Renderer, pane_size};
-    use crate::{requests_for, tty};
+    use crate::render::{ENTER_SEQUENCE, LEAVE_SEQUENCE, Overlay, Renderer};
+    use crate::{SizeRequests, requests_for, tty};
     use rulo_core::client::DaemonClient;
-    use rulo_core::ipc::{ClientRequest, WorkspaceView};
+    use rulo_core::ipc::WorkspaceView;
     use std::io::{self, Write};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -158,8 +192,7 @@ mod platform {
         let mut parser = InputParser::default();
         let mut renderer = Renderer::default();
         let mut view: Option<WorkspaceView> = None;
-        let mut sent_size: Option<(String, (usize, usize))> = None;
-        let mut generation = client.connection_generation();
+        let mut sizes = SizeRequests::default();
         let mut help_until: Option<Instant> = None;
         let mut screen = screen_size();
         let mut dirty = true;
@@ -206,12 +239,7 @@ mod platform {
                 }
                 None => {}
             }
-            // A transparent re-attach starts a new daemon client with no remembered sizes.
-            let now_generation = client.connection_generation();
-            if now_generation != generation {
-                generation = now_generation;
-                sent_size = None;
-            }
+
             if let Some(err) = client.protocol_error() {
                 return Err(err);
             }
@@ -227,16 +255,8 @@ mod platform {
 
             // Ask for the focused pane at this screen's size; the daemon applies it while
             // this device is the one being used and remembers it otherwise.
-            if let Some(pane_id) = view.as_ref().and_then(|v| v.focused_pane_id()) {
-                let want = pane_size(screen.0, screen.1);
-                if sent_size.as_ref().map(|(p, s)| (p.as_str(), *s)) != Some((pane_id, want)) {
-                    client.send(ClientRequest::ResizePane {
-                        pane_id: pane_id.to_string(),
-                        cols: want.0,
-                        rows: want.1,
-                    });
-                    sent_size = Some((pane_id.to_string(), want));
-                }
+            if let Some(req) = sizes.next(client.connection_generation(), view.as_ref(), screen) {
+                client.send(req);
             }
 
             if dirty && last_frame.elapsed() >= FRAME_INTERVAL {
@@ -326,6 +346,58 @@ mod tests {
         let view = view_with(snapshot(&["x"], 4));
         assert!(requests_for(&Action::Detach, Some(&view), (40, 20)).is_empty());
         assert!(requests_for(&Action::ToggleHelp, Some(&view), (40, 20)).is_empty());
+    }
+
+    fn resize_of(req: Option<ClientRequest>) -> Option<(String, usize, usize)> {
+        match req? {
+            ClientRequest::ResizePane {
+                pane_id,
+                cols,
+                rows,
+            } => Some((pane_id, cols, rows)),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pane_size_is_sent_once_per_pane_and_screen_size() {
+        let view = view_with(snapshot(&["x"], 4));
+        let mut sizes = SizeRequests::default();
+        assert_eq!(
+            resize_of(sizes.next(0, Some(&view), (45, 30))),
+            Some(("p1".into(), 45, 29))
+        );
+        assert!(sizes.next(0, Some(&view), (45, 30)).is_none());
+        // The phone rotates: the new size goes out.
+        assert_eq!(
+            resize_of(sizes.next(0, Some(&view), (90, 20))),
+            Some(("p1".into(), 90, 19))
+        );
+        assert!(sizes.next(0, None, (90, 20)).is_none());
+    }
+
+    #[test]
+    fn pane_size_is_sent_again_after_a_reattach() {
+        let view = view_with(snapshot(&["x"], 4));
+        let mut sizes = SizeRequests::default();
+        sizes.next(0, Some(&view), (45, 30));
+        assert!(sizes.next(0, Some(&view), (45, 30)).is_none());
+        assert_eq!(
+            resize_of(sizes.next(1, Some(&view), (45, 30))),
+            Some(("p1".into(), 45, 29))
+        );
+    }
+
+    #[test]
+    fn focusing_another_pane_sends_its_size() {
+        let mut view = view_with(snapshot(&["x"], 4));
+        let mut sizes = SizeRequests::default();
+        sizes.next(0, Some(&view), (45, 30));
+        view.active_tab = 1;
+        assert_eq!(
+            resize_of(sizes.next(0, Some(&view), (45, 30))),
+            Some(("p2".into(), 45, 29))
+        );
     }
 
     #[test]
