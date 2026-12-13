@@ -789,6 +789,10 @@ pub enum ClientRequest {
         initial_cwd: PathBuf,
         #[serde(default)]
         protocol_version: u32,
+        /// A terminal client (`rulo attach`, usually over SSH) rather than the desktop GUI.
+        /// It never marks the GUI as frontmost, so desktop notifications keep firing.
+        #[serde(default)]
+        remote: bool,
     },
     SpawnTab {
         cwd: Option<PathBuf>,

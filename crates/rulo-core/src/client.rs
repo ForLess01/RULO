@@ -40,24 +40,30 @@ pub fn check_protocol_version(daemon_version: u32) -> Result<(), String> {
 /// connection drops (the daemon disconnects clients whose socket writes time out).
 const REATTACH_WINDOW: Duration = Duration::from_secs(10);
 
-fn attach(stream: &mut IpcStream, initial_cwd: &Path) -> std::io::Result<()> {
+fn attach(stream: &mut IpcStream, initial_cwd: &Path, remote: bool) -> std::io::Result<()> {
     write_frame(
         stream,
         &ClientRequest::Attach {
             initial_cwd: initial_cwd.to_path_buf(),
             protocol_version: IPC_PROTOCOL_VERSION,
+            remote,
         },
     )
 }
 
 /// Re-attaches to an already running daemon. Never spawns one: if the daemon is gone
 /// on purpose, reviving an empty daemon from a background thread would be wrong.
-fn reattach(socket_path: &Path, initial_cwd: &Path, closed: &AtomicBool) -> Option<IpcStream> {
+fn reattach(
+    socket_path: &Path,
+    initial_cwd: &Path,
+    remote: bool,
+    closed: &AtomicBool,
+) -> Option<IpcStream> {
     let deadline = Instant::now() + REATTACH_WINDOW;
     let mut backoff = Duration::from_millis(50);
     while !closed.load(Ordering::Acquire) && Instant::now() < deadline {
         if let Ok(mut stream) = IpcStream::connect(socket_path)
-            && attach(&mut stream, initial_cwd).is_ok()
+            && attach(&mut stream, initial_cwd, remote).is_ok()
         {
             return Some(stream);
         }
@@ -73,7 +79,16 @@ impl DaemonClient {
         on_message: Arc<dyn Fn(DaemonMessage) + Send + Sync>,
     ) -> Result<Self, String> {
         let sock = default_socket_path();
-        Self::connect_or_spawn_at(&sock, initial_cwd, true, on_message)
+        Self::connect_or_spawn_at(&sock, initial_cwd, true, false, on_message)
+    }
+
+    /// Connects as a terminal client (`rulo attach`), spawning the daemon if none runs.
+    pub fn connect_or_spawn_remote(
+        initial_cwd: PathBuf,
+        on_message: Arc<dyn Fn(DaemonMessage) + Send + Sync>,
+    ) -> Result<Self, String> {
+        let sock = default_socket_path();
+        Self::connect_or_spawn_at(&sock, initial_cwd, true, true, on_message)
     }
 
     pub fn connect_at(
@@ -81,13 +96,23 @@ impl DaemonClient {
         initial_cwd: PathBuf,
         on_message: Arc<dyn Fn(DaemonMessage) + Send + Sync>,
     ) -> Result<Self, String> {
-        Self::connect_or_spawn_at(socket_path, initial_cwd, false, on_message)
+        Self::connect_or_spawn_at(socket_path, initial_cwd, false, false, on_message)
+    }
+
+    /// Connects as a terminal client to the daemon at `socket_path` without spawning one.
+    pub fn connect_remote_at(
+        socket_path: &Path,
+        initial_cwd: PathBuf,
+        on_message: Arc<dyn Fn(DaemonMessage) + Send + Sync>,
+    ) -> Result<Self, String> {
+        Self::connect_or_spawn_at(socket_path, initial_cwd, false, true, on_message)
     }
 
     fn connect_or_spawn_at(
         socket_path: &Path,
         initial_cwd: PathBuf,
         allow_spawn: bool,
+        remote: bool,
         on_message: Arc<dyn Fn(DaemonMessage) + Send + Sync>,
     ) -> Result<Self, String> {
         let stream = match IpcStream::connect(socket_path) {
@@ -123,7 +148,7 @@ impl DaemonClient {
             .map_err(|e| format!("failed to clone daemon stream: {e}"))?;
         let writer = Arc::new(Mutex::new(stream));
 
-        attach(&mut writer.lock(), &initial_cwd)
+        attach(&mut writer.lock(), &initial_cwd, remote)
             .map_err(|e| format!("failed to attach to daemon: {e}"))?;
 
         let closed = Arc::new(AtomicBool::new(false));
@@ -173,7 +198,7 @@ impl DaemonClient {
                                     }
                                 }
                                 tracing::warn!("lost connection to RULO daemon; re-attaching");
-                                let Some(stream) = reattach(&socket_path, &initial_cwd, &closed)
+                                let Some(stream) = reattach(&socket_path, &initial_cwd, remote, &closed)
                                 else {
                                     tracing::error!("could not re-attach to RULO daemon");
                                     break;
@@ -372,6 +397,123 @@ mod tests {
         }
 
         drop(client);
+        let _ = fs::remove_file(&sock);
+    }
+
+    /// Waits until a state frame shows `pane_id` at `cols` columns.
+    fn wait_for_pane_cols(rx: &mpsc::Receiver<DaemonMessage>, pane_id: &str, cols: usize) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(DaemonMessage::State(v))
+                    if v.visible_panes.get(pane_id).map(|s| s.cols) == Some(cols) =>
+                {
+                    return;
+                }
+                Ok(_) => continue,
+                Err(_) => panic!("pane {pane_id} never reached {cols} columns"),
+            }
+        }
+    }
+
+    fn connect_with_channel(
+        sock: &Path,
+        remote: bool,
+    ) -> (DaemonClient, mpsc::Receiver<DaemonMessage>) {
+        let (tx, rx) = mpsc::channel();
+        let on_msg: Arc<dyn Fn(DaemonMessage) + Send + Sync> = Arc::new(move |msg| {
+            let _ = tx.send(msg);
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let res = if remote {
+                DaemonClient::connect_remote_at(sock, std::env::temp_dir(), Arc::clone(&on_msg))
+            } else {
+                DaemonClient::connect_at(sock, std::env::temp_dir(), Arc::clone(&on_msg))
+            };
+            match res {
+                Ok(c) => return (c, rx),
+                Err(e) if Instant::now() >= deadline => panic!("client connects: {e}"),
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+
+    #[test]
+    fn latest_active_client_imposes_its_pane_size() {
+        let tmp = std::env::temp_dir();
+        let sock = tmp.join(format!("rulo-size-test-{}.sock", std::process::id()));
+        let _ = fs::remove_file(&sock);
+        let sock_srv = sock.clone();
+        thread::spawn(move || {
+            let _ = run_daemon_at(&sock_srv, None);
+        });
+
+        // The Mac GUI attaches and lays the pane out at 120 columns.
+        let (gui, gui_rx) = connect_with_channel(&sock, false);
+        let pane = loop {
+            match gui_rx
+                .recv_timeout(Duration::from_secs(3))
+                .expect("gui state")
+            {
+                DaemonMessage::State(v) => break v.tabs[0].focused_pane.clone(),
+                _ => continue,
+            }
+        };
+        gui.send(ClientRequest::ResizePane {
+            pane_id: pane.clone(),
+            cols: 120,
+            rows: 40,
+        });
+        gui.send(ClientRequest::ScrollToBottom {
+            pane_id: pane.clone(),
+        });
+        wait_for_pane_cols(&gui_rx, &pane, 120);
+
+        // The phone attaches last: its size wins.
+        let (phone, phone_rx) = connect_with_channel(&sock, true);
+        phone.send(ClientRequest::ResizePane {
+            pane_id: pane.clone(),
+            cols: 50,
+            rows: 20,
+        });
+        phone.send(ClientRequest::ScrollToBottom {
+            pane_id: pane.clone(),
+        });
+        wait_for_pane_cols(&phone_rx, &pane, 50);
+
+        // A GUI layout change while the phone owns the sizes is remembered, not applied...
+        gui.send(ClientRequest::ResizePane {
+            pane_id: pane.clone(),
+            cols: 130,
+            rows: 40,
+        });
+        phone.send(ClientRequest::ScrollToBottom {
+            pane_id: pane.clone(),
+        });
+        wait_for_pane_cols(&phone_rx, &pane, 50);
+
+        // ...until the user types on the Mac: the GUI's latest size comes back.
+        gui.send(ClientRequest::SendText {
+            pane_id: pane.clone(),
+            text: String::new(),
+        });
+        wait_for_pane_cols(&phone_rx, &pane, 130);
+
+        // Typing on the phone again flips it back to the phone's size.
+        phone.send(ClientRequest::SendText {
+            pane_id: pane.clone(),
+            text: String::new(),
+        });
+        wait_for_pane_cols(&gui_rx, &pane, 50);
+
+        // The phone disconnects: the GUI gets its size back.
+        drop(phone);
+        wait_for_pane_cols(&gui_rx, &pane, 130);
+
+        gui.send(ClientRequest::ClosePane { pane_id: pane });
+        thread::sleep(Duration::from_millis(120));
         let _ = fs::remove_file(&sock);
     }
 

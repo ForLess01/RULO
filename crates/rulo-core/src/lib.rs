@@ -4,6 +4,7 @@ pub mod daemon;
 pub mod git;
 pub mod ipc;
 pub mod process;
+pub mod size_policy;
 pub mod terminal;
 pub mod theme;
 pub mod themes;
