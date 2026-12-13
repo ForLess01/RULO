@@ -1128,7 +1128,7 @@ Done, the fix is in place.
     fn agy_welcome_screen_with_auto_approved_is_idle_not_blocked_and_strips_logo() {
         let screen = "\
     ▄▄██▄▄    Antigravity CLI 1.5.25
-   ████████   studentralfotar@gmail.com (Google AI Pro)
+   ████████   user@example.com (Google AI Pro)
   ███    ███  Gemini 4 Neon (High)
   ▀▀      ▀▀  ~/Developer
 ────────────────────────────────────────────────────────

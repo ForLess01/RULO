@@ -1,0 +1,208 @@
+<div align="center">
+
+<img src="assets/AppIcon.png" width="128" alt="RULO logo">
+
+# RULO
+
+**A native, GPU-accelerated terminal built for running AI coding agents side by side.**
+
+Written from scratch in Rust. Metal on macOS, wgpu elsewhere.
+
+[![CI](https://github.com/ForLess01/RULO/actions/workflows/ci.yml/badge.svg)](https://github.com/ForLess01/RULO/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
+![Rust](https://img.shields.io/badge/rust-2024%20edition-orange)
+
+</div>
+
+---
+
+Running Claude Code, Codex, Gemini CLI, OpenCode and Antigravity in parallel usually means a
+terminal, a multiplexer, a notifier daemon and a handful of wrapper scripts. RULO puts all of
+it in one native app: the terminal grid, the PTYs, the session manager, agent state detection
+and interactive notifications live together, so you always know which agent is working, which
+one is waiting for you, and which one just finished.
+
+## Features
+
+- **Agent-aware sessions.** RULO recognises each agent from the pane's foreground process and
+  tracks its state live: `Working`, `Waiting` (approval or input needed), `Done`, `Failed`
+  and `Rate limited`.
+- **Sidebar built for agents.** Sessions are grouped by repository, with filter pills
+  (`All`, `Waiting`, `Working`), live status lines, elapsed time and search.
+- **Interactive notifications.** On macOS, approve a prompt, pick a menu option or type a
+  quick reply straight from the notification banner. Banners for the focused pane are
+  suppressed and dismissed as soon as you look at it. Each agent has its own sound.
+- **Quota rings.** The sidebar footer shows each agent's usage windows (5-hour, weekly) as
+  orbital rings.
+- **Sessions that survive restarts.** PTYs live in a background `rulo --daemon`. Quit the
+  window and every session keeps running; reopen RULO and it re-attaches.
+- **Fast rendering.** A Metal renderer with a CoreText glyph atlas on macOS and a wgpu backend
+  on other platforms. Output is coalesced into frames and only changed panes are sent to the
+  UI.
+- **Splits and tabs.** Binary split tree, zoom, pane focus and resizing, all keyboard driven.
+- **Themes.** 12 built-in themes (`rulo-dark`, `midnight`, `arctic`, `solar-dark`, `ember`,
+  `vampire`, `neon-city`, `mocha`, `graphite`, `rosewood`, `daylight`, `paper`), plus accent
+  colour and background tint, all live in Settings › Appearance.
+- **App icon variants.** Nine icons to choose from. On macOS the choice applies to the Dock
+  and to the app bundle, so Finder and Spotlight show it too.
+- **Native context menu.** Copy, paste, select all and open links or paths, with a
+  configurable right-click action.
+- **Ghostty-style config** with fully remappable keybindings.
+
+<div align="center">
+<img src="docs/app-icons.png" alt="App icon variants: classic, ocean, sunset, forest, rose, flat, line, paper and neon" width="760">
+</div>
+
+## Supported agents
+
+| Agent | Detected as |
+| --- | --- |
+| Claude Code | `claude` |
+| Codex | `codex` |
+| Gemini CLI | `gemini` |
+| OpenCode | `opencode` |
+| Antigravity | `agy` |
+| Any other program | a regular shell session |
+
+## Platform support
+
+| Platform | Status |
+| --- | --- |
+| macOS 14+ (Apple Silicon) | Primary target: Metal renderer, native notifications, Dock badge and icon |
+| Linux (x86_64) | Builds and runs with the wgpu backend; desktop notifications; experimental |
+| Windows (x86_64) | Builds and runs with the wgpu backend; experimental |
+
+CI builds and tests all three on every push.
+
+## Installation
+
+Prebuilt archives are attached to [GitHub Releases](https://github.com/ForLess01/RULO/releases)
+when a version is tagged. To build from source you need a recent stable
+[Rust toolchain](https://rustup.rs).
+
+### macOS
+
+```sh
+git clone https://github.com/ForLess01/RULO.git
+cd RULO
+scripts/bundle-macos.sh release     # builds and ad-hoc signs dist/RULO.app
+open dist/RULO.app
+```
+
+Move `dist/RULO.app` to `/Applications` if you like. Because the build is ad-hoc signed,
+macOS may ask you to confirm the first launch of a downloaded copy
+(right-click › Open).
+
+### Linux
+
+Install the desktop development packages (Debian/Ubuntu names shown), then bundle:
+
+```sh
+sudo apt-get install pkg-config libx11-dev libxcb1-dev libxcb-render0-dev \
+  libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libwayland-dev libfontconfig1-dev
+scripts/bundle-linux.sh release     # outputs dist/rulo-linux
+dist/rulo-linux/bin/rulo
+```
+
+### Windows
+
+```powershell
+./scripts/bundle-windows.ps1 release   # outputs dist/rulo-windows
+```
+
+### Running from source
+
+```sh
+cargo run -p rulo-app --release
+```
+
+## Usage
+
+Open RULO and start agents the way you normally would: run `claude`, `codex`, `gemini`, etc.
+in any pane. RULO picks them up automatically.
+
+### Default shortcuts (macOS)
+
+| Action | Shortcut |
+| --- | --- |
+| New tab / session | `⌘T` |
+| New project | `⌘N` |
+| Split vertically / horizontally | `⌘D` / `⇧⌘D` |
+| Close pane / tab | `⌘W` / `⇧⌘W` |
+| Focus pane | `⌥⌘` + arrows |
+| Zoom pane | `⇧⌘↩` |
+| Equalize splits | `⌃⌘=` |
+| Select tab 1–9 | `⌘1` … `⌘9` |
+| Previous / next tab | `⇧⌘[` / `⇧⌘]` |
+| Toggle sidebar | `⌘B` |
+| Search sessions | `⌘F` |
+| Jump to the next waiting agent | `⇧⌘A` |
+| Previous / next agent | `⌥⌘K` / `⌥⌘J` |
+| Font size | `⌘=` / `⌘-` |
+
+On Linux and Windows most shortcuts use `Ctrl+Shift` instead of `⌘` (for example `Ctrl+Shift+T`
+for a new tab), `Alt+1…9` selects tabs, and `Ctrl+=` / `Ctrl+-` change the font size. The full
+tables are in [`crates/rulo-core/src/config.rs`](crates/rulo-core/src/config.rs).
+
+## Configuration
+
+RULO reads `~/.config/rulo/config`, using Ghostty-style `key = value` syntax. The file is
+created on first run, and most options can also be changed in Settings.
+
+```ini
+theme = midnight
+accent-color = "#7aa2f7"
+terminal-bg-tint = 0.05
+app-icon = ocean
+right-click-action = menu          # menu | paste | select
+macos-option-as-alt = left         # false | left | right | true
+
+# keybind = trigger=action ("unbind" removes a default, "text:" sends raw input)
+keybind = super+d=split_vertical
+keybind = super+k=text:\x0c
+```
+
+See [`CONTEXT.md`](CONTEXT.md) for the full list of options and the design notes behind
+them.
+
+## Architecture
+
+RULO is a Cargo workspace with four crates:
+
+| Crate | Responsibility |
+| --- | --- |
+| [`rulo-core`](crates/rulo-core) | Terminal emulation ([`alacritty_terminal`](https://github.com/alacritty/alacritty)), PTYs ([`portable-pty`](https://github.com/wez/wezterm/tree/main/pty)), workspace and split tree, themes, config, and the session daemon with its IPC protocol |
+| [`rulo-agents`](crates/rulo-agents) | Agent detection, the agent state machine, prompt extraction for notification actions, and failure and rate-limit classifiers |
+| [`rulo-notify`](crates/rulo-notify) | Native notifications (`UNUserNotificationCenter` on macOS, `notify-rust` elsewhere), action routing and sounds |
+| [`rulo-app`](crates/rulo-app) | The application: winit + AppKit chrome, Metal/wgpu renderers, glyph atlas and UI |
+
+The GUI is a thin client. A detached `rulo --daemon` owns every PTY and streams per-pane state
+deltas to the window over a local socket (Unix socket, or authenticated loopback TCP on
+Windows), so the window can close and reopen without losing anything.
+
+## Development
+
+```sh
+cargo test --workspace      # unit and integration tests
+cargo clippy --workspace --all-targets
+cargo fmt --all
+```
+
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+
+## Credits
+
+- Terminal emulation by [alacritty_terminal](https://github.com/alacritty/alacritty), PTYs by
+  [portable-pty](https://github.com/wez/wezterm), windowing by
+  [winit](https://github.com/rust-windowing/winit), SVG rendering by
+  [resvg](https://github.com/linebender/resvg).
+- Icon glyphs from [Symbols Nerd Font](https://www.nerdfonts.com) (MIT; the bundled icon sets
+  keep their own licenses).
+- Claude, Codex, Gemini, OpenCode and Antigravity are trademarks of their respective owners.
+  RULO is an independent project, not affiliated with or endorsed by any of them.
+
+## License
+
+[MIT](LICENSE) © Rendo

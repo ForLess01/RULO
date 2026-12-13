@@ -96,6 +96,7 @@ RULO/
 ├── Cargo.toml                      # Workspace manifest
 ├── CONTEXT.md                      # This architecture & product context doc
 ├── docs/
+│   ├── app-icons.png               # App icon variants (README)
 │   └── reference-ui.jpg            # Target UI reference screenshot
 ├── assets/
 │   ├── Info.plist                  # macOS app bundle metadata (UNUserNotificationCenter)

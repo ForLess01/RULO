@@ -12,6 +12,8 @@ version = "0.1.0"
 edition = "2024"
 authors = ["Rendo"]
 license = "MIT"
+repository = "https://github.com/ForLess01/RULO"
+description = "A native, GPU-accelerated terminal built for running AI coding agents side by side"
 
 [workspace.dependencies]
 alacritty_terminal = "0.26.0"
