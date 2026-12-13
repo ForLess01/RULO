@@ -258,54 +258,56 @@ fn spawn_codexbar_poller(quotas: Arc<Mutex<HashMap<AgentKind, AgentQuota>>>) {
 
     thread::Builder::new()
         .name("rulo-codexbar-quota".to_string())
-        .spawn(move || loop {
-            let mut got_codex = false;
-            if let Ok(output) = Command::new(&bin)
-                .args(["usage", "--json-only"])
-                .env("PATH", &enriched_path)
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-            {
-                // NOTE: codexbar exits with status 1 when ANY single provider fails (e.g. OpenCode HTTP 410)
-                // while still emitting valid JSON for all healthy providers (Codex, Antigravity, Claude) on stdout!
-                if !output.stdout.is_empty() {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    let parsed = parse_codexbar_json(&stdout, Instant::now());
-                    if !parsed.is_empty() {
-                        let mut map = quotas.lock();
-                        for (agent, q) in parsed {
-                            if agent == AgentKind::Codex {
-                                got_codex = true;
-                            }
-                            map.insert(agent, q);
-                        }
-                    }
-                }
-            }
-
-            // Targeted fallback if Codex was omitted or failed in the multi-provider batch
-            if !got_codex {
+        .spawn(move || {
+            loop {
+                let mut got_codex = false;
                 if let Ok(output) = Command::new(&bin)
-                    .args(["usage", "--provider", "codex", "--json-only"])
+                    .args(["usage", "--json-only"])
                     .env("PATH", &enriched_path)
                     .stdin(Stdio::null())
                     .stderr(Stdio::null())
                     .output()
                 {
+                    // NOTE: codexbar exits with status 1 when ANY single provider fails (e.g. OpenCode HTTP 410)
+                    // while still emitting valid JSON for all healthy providers (Codex, Antigravity, Claude) on stdout!
                     if !output.stdout.is_empty() {
                         let stdout = String::from_utf8_lossy(&output.stdout);
                         let parsed = parse_codexbar_json(&stdout, Instant::now());
                         if !parsed.is_empty() {
                             let mut map = quotas.lock();
                             for (agent, q) in parsed {
+                                if agent == AgentKind::Codex {
+                                    got_codex = true;
+                                }
                                 map.insert(agent, q);
                             }
                         }
                     }
                 }
+
+                // Targeted fallback if Codex was omitted or failed in the multi-provider batch
+                if !got_codex {
+                    if let Ok(output) = Command::new(&bin)
+                        .args(["usage", "--provider", "codex", "--json-only"])
+                        .env("PATH", &enriched_path)
+                        .stdin(Stdio::null())
+                        .stderr(Stdio::null())
+                        .output()
+                    {
+                        if !output.stdout.is_empty() {
+                            let stdout = String::from_utf8_lossy(&output.stdout);
+                            let parsed = parse_codexbar_json(&stdout, Instant::now());
+                            if !parsed.is_empty() {
+                                let mut map = quotas.lock();
+                                for (agent, q) in parsed {
+                                    map.insert(agent, q);
+                                }
+                            }
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_secs(45));
             }
-            thread::sleep(Duration::from_secs(45));
         })
         .ok();
 }
@@ -344,7 +346,10 @@ pub fn parse_codexbar_json(raw: &str, now: Instant) -> Vec<(AgentKind, AgentQuot
         };
 
         if let Some(mut quota) = extract_usage_from_codexbar(usage, now) {
-            if item.get("credits").and_then(|c| c.get("creditsAvailable")).and_then(|v| v.as_bool())
+            if item
+                .get("credits")
+                .and_then(|c| c.get("creditsAvailable"))
+                .and_then(|v| v.as_bool())
                 == Some(true)
             {
                 quota.credits = item
@@ -382,7 +387,10 @@ fn extract_usage_from_codexbar(usage: &Value, now: Instant) -> Option<AgentQuota
                     .and_then(|v| v.as_str())
                     .unwrap_or("USD")
                     .to_string(),
-                period: cost.get("period").and_then(|v| v.as_str()).map(str::to_string),
+                period: cost
+                    .get("period")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
             });
         }
     }
@@ -413,7 +421,11 @@ fn window_from_json(win: &Value) -> Option<(QuotaWindow, Option<u64>)> {
 /// windows whose usage is known.
 fn collect_codexbar_windows(
     usage: &Value,
-) -> (Option<QuotaWindow>, Option<QuotaWindow>, Vec<QuotaNamedWindow>) {
+) -> (
+    Option<QuotaWindow>,
+    Option<QuotaWindow>,
+    Vec<QuotaNamedWindow>,
+) {
     let mut five_hour: Option<QuotaWindow> = None;
     let mut weekly: Option<QuotaWindow> = None;
     let mut place = |slot: Option<WindowSlot>, w: QuotaWindow| match slot {
@@ -607,11 +619,7 @@ fn parse_iso8601_utc_to_unix(s: &str) -> Option<u64> {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     let total = days * 86_400 + hour * 3_600 + min * 60 + sec;
-    if total >= 0 {
-        Some(total as u64)
-    } else {
-        None
-    }
+    if total >= 0 { Some(total as u64) } else { None }
 }
 
 fn claude_week_re() -> &'static Regex {
@@ -905,7 +913,10 @@ mod tests {
         assert!((codex.1.used_percent.unwrap() - 17.0).abs() < 0.05);
         assert_eq!(codex.1.window_label.as_deref(), Some("week"));
 
-        let claude = parsed.iter().find(|(a, _)| *a == AgentKind::Claude).unwrap();
+        let claude = parsed
+            .iter()
+            .find(|(a, _)| *a == AgentKind::Claude)
+            .unwrap();
         assert!((claude.1.used_percent.unwrap() - 20.0).abs() < 0.05);
         assert_eq!(claude.1.resets_in.as_deref(), Some("8/40 USD"));
     }

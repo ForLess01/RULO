@@ -109,8 +109,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                             (last_non_empty_row(compact, default_bg_packed) + 1).min(snap_rows);
                         let avail_h = (output_rect.h - pad_y * 2.0).max(cell_h);
                         let used_h = (used_rows as f32 * cell_h).min(avail_h);
-                        (output_rect.y + output_rect.h - pad_y - used_h)
-                            .max(output_rect.y + pad_y)
+                        (output_rect.y + output_rect.h - pad_y - used_h).max(output_rect.y + pad_y)
                     } else {
                         output_rect.y + pad_y
                     };
@@ -228,7 +227,10 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                         if let Some(((r0, c0), (r1, c1))) = pane_sel {
                             if r >= r0 && r <= r1 {
                                 let sc = if r == r0 {
-                                    selection_start_col(c0.min(snap_cols - 1), row_slice[c0.min(snap_cols - 1)].3)
+                                    selection_start_col(
+                                        c0.min(snap_cols - 1),
+                                        row_slice[c0.min(snap_cols - 1)].3,
+                                    )
                                 } else {
                                     0
                                 };
@@ -238,13 +240,13 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                                     snap_cols - 1
                                 };
                                 if ec >= sc {
-                                    let extra_wide =
-                                        if (row_slice[ec].3 & FLAG_WIDE) != 0 && ec + 1 < snap_cols
-                                        {
-                                            1
-                                        } else {
-                                            0
-                                        };
+                                    let extra_wide = if (row_slice[ec].3 & FLAG_WIDE) != 0
+                                        && ec + 1 < snap_cols
+                                    {
+                                        1
+                                    } else {
+                                        0
+                                    };
                                     dl.rect(
                                         Rect::new(
                                             origin_x + sc as f32 * cell_w,
@@ -314,10 +316,10 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     {
                         let cur_x = origin_x + compact.cursor_col as f32 * cell_w;
                         let cur_y = origin_y + compact.cursor_row as f32 * cell_h;
-                        let cur_flags = compact.cells
-                            [compact.cursor_row * snap_cols + compact.cursor_col]
-                            .3;
-                        let cur_w = if compact.cursor_col + cursor_cell_span(cur_flags) <= snap_cols {
+                        let cur_flags =
+                            compact.cells[compact.cursor_row * snap_cols + compact.cursor_col].3;
+                        let cur_w = if compact.cursor_col + cursor_cell_span(cur_flags) <= snap_cols
+                        {
                             cursor_cell_span(cur_flags) as f32 * cell_w
                         } else {
                             cell_w
@@ -384,7 +386,15 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                         let px = origin_x + compact.cursor_col as f32 * cell_w;
                         let py = origin_y + compact.cursor_row as f32 * cell_h;
                         draw_preedit_cells(
-                            dl, atlas, theme, pre, px, py, cell_w, cell_h, output_rect,
+                            dl,
+                            atlas,
+                            theme,
+                            pre,
+                            px,
+                            py,
+                            cell_w,
+                            cell_h,
+                            output_rect,
                         );
                     }
 

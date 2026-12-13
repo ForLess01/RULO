@@ -151,12 +151,7 @@ pub enum PromptPlanKind {
 
 impl PromptPlanKind {
     pub fn is_blocked_kind(self) -> bool {
-        matches!(
-            self,
-            Self::TuiMenu
-                | Self::BinaryYn
-                | Self::OpenBlocked
-        )
+        matches!(self, Self::TuiMenu | Self::BinaryYn | Self::OpenBlocked)
     }
 }
 

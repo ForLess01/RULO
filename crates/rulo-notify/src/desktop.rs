@@ -1,7 +1,7 @@
 //! Native desktop notification backend for Linux (XDG D-Bus via `zbus`) and Windows 11 (WinRT Toast).
 
-use crate::sound::play_sound_configured;
 use crate::NotifyCallbackEvent;
+use crate::sound::play_sound_configured;
 use notify_rust::{Notification, Timeout, Urgency};
 use parking_lot::Mutex;
 use rulo_agents::{AgentNotificationEvent, NotificationAction, NotificationTransition};
@@ -129,9 +129,7 @@ impl RuloNotifier {
             *g = g.wrapping_add(1);
             id
         };
-        self.active_ids
-            .lock()
-            .insert(event.pane_id.clone(), my_gen);
+        self.active_ids.lock().insert(event.pane_id.clone(), my_gen);
 
         let pane_id = event.pane_id.clone();
         let callback = Arc::clone(&self.callback);
@@ -160,11 +158,8 @@ impl RuloNotifier {
                     Ok(handle) => {
                         handle.wait_for_action(|action_id| {
                             // Ignore stale notifications if pane was already dismissed/replaced.
-                            let still_active = active_ids
-                                .lock()
-                                .get(&pane_id)
-                                .copied()
-                                == Some(my_gen);
+                            let still_active =
+                                active_ids.lock().get(&pane_id).copied() == Some(my_gen);
                             if !still_active {
                                 return;
                             }
@@ -177,9 +172,7 @@ impl RuloNotifier {
                                 });
                                 return;
                             }
-                            if let Some((_, act)) =
-                                actions.iter().find(|(id, _)| id == action_id)
-                            {
+                            if let Some((_, act)) = actions.iter().find(|(id, _)| id == action_id) {
                                 (callback)(NotifyCallbackEvent::ExecuteAction {
                                     pane_id: pane_id.clone(),
                                     action: act.clone(),

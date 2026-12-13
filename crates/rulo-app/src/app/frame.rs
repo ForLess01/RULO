@@ -178,14 +178,16 @@ impl RuloApp {
                 Some((nr, sr)) => (nr.contains(mx, my), sr.contains(mx, my)),
                 None => (false, false),
             };
-            let target_split: f32 =
-                if self.chrome.search_focused || !self.chrome.search_query.is_empty() || hover_search {
-                    1.0
-                } else if hover_new {
-                    -1.0
-                } else {
-                    0.0
-                };
+            let target_split: f32 = if self.chrome.search_focused
+                || !self.chrome.search_query.is_empty()
+                || hover_search
+            {
+                1.0
+            } else if hover_new {
+                -1.0
+            } else {
+                0.0
+            };
 
             let dt = now
                 .saturating_duration_since(self.last_anim_frame)
@@ -206,15 +208,14 @@ impl RuloApp {
         }
 
         // Drive smooth 60fps animation when compact rail has Working AI chat OR action row is easing
-        let animate_compact_loader = !self.window_occluded
-            && self.window_focused
-            && !self.chrome.sidebar_expanded
-            && !self.settings_open
-            && self
-                .view
-                .sessions
-                .iter()
-                .any(|s| !s.archived && s.agent.is_ai_agent() && s.status == AgentStatus::Working);
+        let animate_compact_loader =
+            !self.window_occluded
+                && self.window_focused
+                && !self.chrome.sidebar_expanded
+                && !self.settings_open
+                && self.view.sessions.iter().any(|s| {
+                    !s.archived && s.agent.is_ai_agent() && s.status == AgentStatus::Working
+                });
         if animate_compact_loader || animate_action_row {
             let next_frame = self.last_anim_frame + Duration::from_millis(16);
             let wake_at = if now >= next_frame {

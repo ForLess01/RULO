@@ -679,10 +679,7 @@ impl WarpPromptState {
 
         if !super_k && !ctrl {
             if let Some(ref txt) = event.text {
-                let filtered: String = txt
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .collect();
+                let filtered: String = txt.chars().filter(|c| !c.is_control()).collect();
                 if !filtered.is_empty() {
                     self.insert_str(&filtered);
                     return WarpKeyAction::Handled;
@@ -1063,12 +1060,18 @@ mod tests {
         let mut st = WarpPromptState::default();
         st.insert_str("abcdefghij");
         let l = st.wrapped_lines(8);
-        assert_eq!(l.iter().map(|x| x.text).collect::<Vec<_>>(), vec!["abcdefgh", "ij"]);
+        assert_eq!(
+            l.iter().map(|x| x.text).collect::<Vec<_>>(),
+            vec!["abcdefgh", "ij"]
+        );
 
         let mut st = WarpPromptState::default();
         st.insert_str("日本語日本語"); // 6 chars, 12 cells
         let l = st.wrapped_lines(8);
-        assert_eq!(l.iter().map(|x| x.text).collect::<Vec<_>>(), vec!["日本語日", "本語"]);
+        assert_eq!(
+            l.iter().map(|x| x.text).collect::<Vec<_>>(),
+            vec!["日本語日", "本語"]
+        );
         assert_eq!(st.cursor_visual_pos(8), (1, 4));
     }
 

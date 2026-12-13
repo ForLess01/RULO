@@ -29,14 +29,7 @@ pub(super) fn draw_settings_modal(
     let card_y = ((height - card_h) * 0.5).round();
     let card = Rect::new(card_x, card_y, card_w, card_h);
 
-    dl.rounded_rect(
-        card,
-        12.0,
-        theme.dialog_bg,
-        theme.dialog_border,
-        1.0,
-        None,
-    );
+    dl.rounded_rect(card, 12.0, theme.dialog_bg, theme.dialog_border, 1.0, None);
     hits.push(HitRegion {
         rect: card,
         target: HitTarget::SettingsCard,
@@ -119,14 +112,7 @@ pub(super) fn draw_settings_modal(
                 None,
             );
         } else if r.contains(mx, my) {
-            dl.rounded_rect(
-                r,
-                5.5,
-                theme.pill_hover_bg,
-                Rgba::TRANSPARENT,
-                0.0,
-                None,
-            );
+            dl.rounded_rect(r, 5.5, theme.pill_hover_bg, Rgba::TRANSPARENT, 0.0, None);
         }
         let gw = atlas.get_or_rasterize(FontFace::UiTiny, *icon_ch).advance;
         let lw = atlas.measure_text(FontFace::UiSmall, label);
@@ -166,17 +152,40 @@ pub(super) fn draw_settings_modal(
     }
 
     let footer_y = card.y + card.h - 48.0;
-    let body_clip = Rect::new(card.x + 1.0, card.y + 84.0, card.w - 2.0, (footer_y - (card.y + 84.0)).max(1.0));
+    let body_clip = Rect::new(
+        card.x + 1.0,
+        card.y + 84.0,
+        card.w - 2.0,
+        (footer_y - (card.y + 84.0)).max(1.0),
+    );
     let mut y = card.y + 98.0;
 
     match tab {
         SettingsTab::General => {
-            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, NF_TERMINAL, "TERMINAL & TYPOGRAPHY");
+            draw_settings_section_header(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                y,
+                NF_TERMINAL,
+                "TERMINAL & TYPOGRAPHY",
+            );
             y += 20.0;
 
             let font_btn = Rect::new(right_edge - 172.0, y, 172.0, 28.0);
             let row_cy = font_btn.y + font_btn.h * 0.5;
-            draw_settings_row_label(dl, atlas, theme, body_clip, left_x, row_cy, NF_FONT, "Font Family");
+            draw_settings_row_label(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                row_cy,
+                NF_FONT,
+                "Font Family",
+            );
             dl.rounded_rect(
                 font_btn,
                 6.0,
@@ -243,7 +252,16 @@ pub(super) fn draw_settings_modal(
             let im_w = 196.0;
             let im_seg = Rect::new(right_edge - im_w, y, im_w, 28.0);
             let im_cy = im_seg.y + im_seg.h * 0.5;
-            draw_settings_row_label(dl, atlas, theme, body_clip, left_x, im_cy, NF_TERMINAL, "Input Mode");
+            draw_settings_row_label(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                im_cy,
+                NF_TERMINAL,
+                "Input Mode",
+            );
             dl.rounded_rect(im_seg, 6.0, theme.input_bg, theme.border, 1.0, None);
             let classic_r = Rect::new(im_seg.x + 2.0, im_seg.y + 2.0, im_w * 0.5 - 3.0, 24.0);
             let warp_r = Rect::new(
@@ -318,8 +336,16 @@ pub(super) fn draw_settings_modal(
                 dl.rounded_rect(
                     r,
                     7.0,
-                    if hover { theme.pill_hover_bg } else { theme.pill_bg },
-                    if active { theme.accent_orange } else { theme.border },
+                    if hover {
+                        theme.pill_hover_bg
+                    } else {
+                        theme.pill_bg
+                    },
+                    if active {
+                        theme.accent_orange
+                    } else {
+                        theme.border
+                    },
                     if active { 1.5 } else { 1.0 },
                     Some(body_clip),
                 );
@@ -329,7 +355,11 @@ pub(super) fn draw_settings_modal(
                     r.y + r.h * 0.5,
                     info.label,
                     FontFace::UiSmall,
-                    if active { theme.text_primary } else { theme.text_secondary },
+                    if active {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    },
                     Some(vis),
                 );
                 let swatches = [
@@ -346,7 +376,12 @@ pub(super) fn draw_settings_modal(
                 let sx0 = r.x + r.w - 12.0 - strip_w;
                 for (k, c) in swatches.iter().enumerate() {
                     dl.rounded_rect(
-                        Rect::new(sx0 + k as f32 * (sw + sw_gap), r.y + (r.h - sw) * 0.5, sw, sw),
+                        Rect::new(
+                            sx0 + k as f32 * (sw + sw_gap),
+                            r.y + (r.h - sw) * 0.5,
+                            sw,
+                            sw,
+                        ),
                         3.5,
                         *c,
                         theme.border,
@@ -362,22 +397,48 @@ pub(super) fn draw_settings_modal(
             let rows = rulo_core::themes::theme_infos().len().div_ceil(2) as f32;
             y += rows * (THEME_CARD_H + THEME_CARD_GAP) + 10.0;
 
-            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, NF_SLIDERS, "ACCENT COLOR");
+            draw_settings_section_header(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                y,
+                NF_SLIDERS,
+                "ACCENT COLOR",
+            );
             y += 22.0;
             let defaults = AppConfig::default();
             let follows_theme = config.accent_color.is_empty()
-                || config.accent_color.eq_ignore_ascii_case(&defaults.accent_color);
+                || config
+                    .accent_color
+                    .eq_ignore_ascii_case(&defaults.accent_color);
             let theme_pill = Rect::new(left_x, y, 58.0, 24.0);
             if let Some(vis) = intersect_rect(theme_pill, body_clip) {
                 dl.rounded_rect(
                     theme_pill,
                     6.0,
-                    if follows_theme { theme.pill_active_bg } else { theme.pill_bg },
-                    if follows_theme { theme.accent_orange } else { theme.border },
+                    if follows_theme {
+                        theme.pill_active_bg
+                    } else {
+                        theme.pill_bg
+                    },
+                    if follows_theme {
+                        theme.accent_orange
+                    } else {
+                        theme.border
+                    },
                     1.0,
                     Some(body_clip),
                 );
-                dl.text_centered_in(atlas, theme_pill, "Theme", FontFace::UiSmall, theme.text_primary, Some(vis));
+                dl.text_centered_in(
+                    atlas,
+                    theme_pill,
+                    "Theme",
+                    FontFace::UiSmall,
+                    theme.text_primary,
+                    Some(vis),
+                );
                 hits.push(HitRegion {
                     rect: vis,
                     target: HitTarget::SettingsAccent(String::new()),
@@ -391,7 +452,9 @@ pub(super) fn draw_settings_modal(
                     continue;
                 };
                 let selected = config.accent_color.eq_ignore_ascii_case(hex);
-                let col = rulo_core::parse_hex_color(hex).map(Rgba::from_hex).unwrap_or(theme.accent_orange);
+                let col = rulo_core::parse_hex_color(hex)
+                    .map(Rgba::from_hex)
+                    .unwrap_or(theme.accent_orange);
                 if selected {
                     dl.circle(cx, cy, 12.0, theme.text_primary, Some(body_clip));
                     dl.circle(cx, cy, 10.5, theme.dialog_bg, Some(body_clip));
@@ -425,7 +488,9 @@ pub(super) fn draw_settings_modal(
             }
             y += 38.0;
 
-            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, NF_PAINT, "APP ICON");
+            draw_settings_section_header(
+                dl, atlas, theme, body_clip, left_x, y, NF_PAINT, "APP ICON",
+            );
             y += 22.0;
             for (i, v) in crate::app_icon::VARIANTS.iter().enumerate() {
                 let r = Rect::new(
@@ -441,8 +506,16 @@ pub(super) fn draw_settings_modal(
                 dl.rounded_rect(
                     r,
                     8.0,
-                    if vis.contains(mx, my) { theme.pill_hover_bg } else { theme.pill_bg },
-                    if active { theme.accent_orange } else { theme.border },
+                    if vis.contains(mx, my) {
+                        theme.pill_hover_bg
+                    } else {
+                        theme.pill_bg
+                    },
+                    if active {
+                        theme.accent_orange
+                    } else {
+                        theme.border
+                    },
                     if active { 1.5 } else { 1.0 },
                     Some(body_clip),
                 );
@@ -460,7 +533,11 @@ pub(super) fn draw_settings_modal(
                     Rect::new(r.x, r.y + 54.0, r.w, 18.0),
                     v.label,
                     FontFace::UiTiny,
-                    if active { theme.text_primary } else { theme.text_secondary },
+                    if active {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    },
                     Some(vis),
                 );
                 hits.push(HitRegion {
@@ -481,7 +558,16 @@ pub(super) fn draw_settings_modal(
             );
         }
         SettingsTab::Panes => {
-            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, NF_COLUMNS, "SPLIT PANES");
+            draw_settings_section_header(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                y,
+                NF_COLUMNS,
+                "SPLIT PANES",
+            );
             y += 20.0;
 
             draw_stepper_row(
@@ -574,7 +660,16 @@ pub(super) fn draw_settings_modal(
             // Right-click behaviour: native menu, paste, or select word + copy.
             let rc_w = 252.0;
             let rc_seg = Rect::new(right_edge - rc_w, y, rc_w, 28.0);
-            draw_settings_row_label(dl, atlas, theme, body_clip, left_x, rc_seg.y + 14.0, NF_MOUSE, "Right-Click Action");
+            draw_settings_row_label(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                rc_seg.y + 14.0,
+                NF_MOUSE,
+                "Right-Click Action",
+            );
             dl.rounded_rect(rc_seg, 6.0, theme.input_bg, theme.border, 1.0, None);
             let seg_w = (rc_w - 4.0) / 3.0;
             for (i, (label, action)) in [
@@ -585,17 +680,33 @@ pub(super) fn draw_settings_modal(
             .into_iter()
             .enumerate()
             {
-                let r = Rect::new(rc_seg.x + 2.0 + i as f32 * seg_w, rc_seg.y + 2.0, seg_w, 24.0);
+                let r = Rect::new(
+                    rc_seg.x + 2.0 + i as f32 * seg_w,
+                    rc_seg.y + 2.0,
+                    seg_w,
+                    24.0,
+                );
                 let active = config.right_click_action == action;
                 if active {
-                    dl.rounded_rect(r, 5.0, theme.pill_active_bg, theme.control_active_border, 1.0, None);
+                    dl.rounded_rect(
+                        r,
+                        5.0,
+                        theme.pill_active_bg,
+                        theme.control_active_border,
+                        1.0,
+                        None,
+                    );
                 }
                 dl.text_centered_in(
                     atlas,
                     r,
                     label,
                     FontFace::UiSmall,
-                    if active { theme.text_primary } else { theme.text_secondary },
+                    if active {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    },
                     Some(r),
                 );
                 hits.push(HitRegion {
@@ -705,12 +816,33 @@ pub(super) fn draw_settings_modal(
             y += 36.0;
 
             let row_cy = y + 13.0;
-            draw_settings_row_label(dl, atlas, theme, body_clip, left_x, row_cy, NF_BOLT, "Notify On");
+            draw_settings_row_label(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                row_cy,
+                NF_BOLT,
+                "Notify On",
+            );
             let mut px = right_edge - 252.0;
             for (label, enabled, target) in [
-                ("Done", config.notify_on_complete, HitTarget::SettingsToggleComplete),
-                ("Approval", config.notify_on_blocked, HitTarget::SettingsToggleBlocked),
-                ("Error/Limit", config.notify_on_failed, HitTarget::SettingsToggleFailed),
+                (
+                    "Done",
+                    config.notify_on_complete,
+                    HitTarget::SettingsToggleComplete,
+                ),
+                (
+                    "Approval",
+                    config.notify_on_blocked,
+                    HitTarget::SettingsToggleBlocked,
+                ),
+                (
+                    "Error/Limit",
+                    config.notify_on_failed,
+                    HitTarget::SettingsToggleFailed,
+                ),
             ] {
                 let pw = 80.0;
                 let pr = Rect::new(px, y, pw, 26.0);
@@ -1002,7 +1134,9 @@ pub(super) fn draw_settings_modal(
                 if row_r.y + row_r.h >= list_clip.y && row_r.y <= list_clip.y + list_clip.h {
                     let is_capturing = capturing_shortcut == Some(action);
                     let row_cy = row_r.y + row_r.h * 0.5;
-                    draw_settings_row_label(dl, atlas, theme, list_clip, left_x, row_cy, icon_ch, desc);
+                    draw_settings_row_label(
+                        dl, atlas, theme, list_clip, left_x, row_cy, icon_ch, desc,
+                    );
 
                     let current_display = if is_capturing {
                         "Press keys… (Esc)".to_string()
@@ -1270,7 +1404,14 @@ fn draw_stepper_row(
             1.0,
             None,
         );
-        dl.glyph_centered_in(atlas, r, sym, FontFace::UiMedium, theme.text_primary, Some(r));
+        dl.glyph_centered_in(
+            atlas,
+            r,
+            sym,
+            FontFace::UiMedium,
+            theme.text_primary,
+            Some(r),
+        );
         hits.push(HitRegion { rect: r, target });
     }
     dl.text_centered_in(
@@ -1323,13 +1464,7 @@ fn draw_toggle_row(
     } else {
         pill.x + 11.0
     };
-    dl.circle(
-        knob_x,
-        row_cy,
-        8.0,
-        theme.toggle_knob,
-        None,
-    );
+    dl.circle(knob_x, row_cy, 8.0, theme.toggle_knob, None);
     hits.push(HitRegion { rect: pill, target });
 }
 

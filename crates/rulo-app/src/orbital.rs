@@ -6,8 +6,8 @@
 use crate::glyphs::{FontFace, GlyphAtlas};
 use crate::icons::IconAtlas;
 use crate::renderer::DrawList;
-use rulo_agents::quota::{slot_for_label, QuotaWindow, WindowSlot};
 use rulo_agents::AgentKind;
+use rulo_agents::quota::{QuotaWindow, WindowSlot, slot_for_label};
 use rulo_core::{QuotaView, Rect, Rgba, Theme};
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
@@ -135,8 +135,12 @@ impl OrbitalModel {
             }
         }
         let stale = q.age_secs.is_some_and(|a| a > STALE_AFTER_SECS);
-        let f = five.as_ref().map(|w| remaining_percent(w.used_percent, Basis::Used));
-        let w = week.as_ref().map(|w| remaining_percent(w.used_percent, Basis::Used));
+        let f = five
+            .as_ref()
+            .map(|w| remaining_percent(w.used_percent, Basis::Used));
+        let w = week
+            .as_ref()
+            .map(|w| remaining_percent(w.used_percent, Basis::Used));
         Self {
             five_hour: f,
             weekly: w,
@@ -203,7 +207,10 @@ pub fn value_center(side: Side, scale: f32) -> (f32, f32) {
 /// two digits always and three when the value is 100.
 pub fn bubble_size(scale: f32, digit_w: f32, cap_h: f32, cells: usize) -> (f32, f32) {
     let text_w = digit_w * cells as f32;
-    ((20.0 * scale).max(text_w + 2.0), (14.0 * scale).max(cap_h + 4.0))
+    (
+        (20.0 * scale).max(text_w + 2.0),
+        (14.0 * scale).max(cap_h + 4.0),
+    )
 }
 
 /// Extra space allowed between two neighbouring indicators beyond their number bubbles.
@@ -257,12 +264,21 @@ fn largest_fitting_r(avail_w: f32, digit_w: f32, numbers: bool) -> Option<f32> {
 pub fn footer_layout(avail_w: f32, digit_w: f32) -> FooterLayout {
     let (r, numbers) = match largest_fitting_r(avail_w, digit_w, true) {
         Some(r) => (r, true),
-        None => (largest_fitting_r(avail_w, digit_w, false).unwrap_or(FOOTER_MIN_R), false),
+        None => (
+            largest_fitting_r(avail_w, digit_w, false).unwrap_or(FOOTER_MIN_R),
+            false,
+        ),
     };
     let edge = indicator_half_width(r, digit_w, numbers);
-    let stride = ((avail_w - 2.0 * edge) / 3.0)
-        .clamp(2.0 * edge + 2.0, 2.0 * edge + FOOTER_MAX_SPACING);
-    FooterLayout { ring_r: r, logo: (r * 1.04).clamp(12.0, 24.0), edge, stride, numbers }
+    let stride =
+        ((avail_w - 2.0 * edge) / 3.0).clamp(2.0 * edge + 2.0, 2.0 * edge + FOOTER_MAX_SPACING);
+    FooterLayout {
+        ring_r: r,
+        logo: (r * 1.04).clamp(12.0, 24.0),
+        edge,
+        stride,
+        numbers,
+    }
 }
 
 /// Number of digit cells reserved for a label: 2 minimum (`—`, 0..99), 3 for 100.
@@ -455,11 +471,29 @@ pub fn draw_orbital(
 
     for (i, side) in sides.into_iter().enumerate() {
         let (t_start, t_sweep) = arc_interval(side, 1.0);
-        dl.arc(cx, cy, arc_r, stroke, t_start, t_sweep, theme.quota_track, None);
+        dl.arc(
+            cx,
+            cy,
+            arc_r,
+            stroke,
+            t_start,
+            t_sweep,
+            theme.quota_track,
+            None,
+        );
         if let Some(v) = displayed[i] {
             let (start, sweep) = arc_interval(side, v / 100.0);
             let a = arc_alpha(side, model.state(side));
-            dl.arc(cx, cy, arc_r, stroke, start, sweep, identity.with_alpha(a), None);
+            dl.arc(
+                cx,
+                cy,
+                arc_r,
+                stroke,
+                start,
+                sweep,
+                identity.with_alpha(a),
+                None,
+            );
         }
     }
 
@@ -479,7 +513,14 @@ pub fn draw_orbital(
         let (bw, bh) = bubble_size(scale, digit_w, cap_h, cells);
         let (ox, oy) = value_center(side, scale);
         let rect = Rect::new(cx + ox - bw * 0.5, cy + oy - bh * 0.5, bw, bh);
-        dl.rounded_rect(rect, (3.0 * scale).max(2.0), bg, Rgba::new(0.0, 0.0, 0.0, 0.0), 0.0, None);
+        dl.rounded_rect(
+            rect,
+            (3.0 * scale).max(2.0),
+            bg,
+            Rgba::new(0.0, 0.0, 0.0, 0.0),
+            0.0,
+            None,
+        );
         let color = number_color(model.state(side), theme);
         let n = label.chars().count();
         let text_w = digit_w * n as f32;
@@ -498,15 +539,24 @@ pub fn draw_orbital(
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PopoverRow {
-    Header { name: String, plan: Option<String> },
+    Header {
+        name: String,
+        plan: Option<String>,
+    },
     Window {
         label: String,
         remaining: u8,
         resets_in: Option<String>,
         resets_at: Option<String>,
     },
-    Line { label: String, value: String },
-    Footer { updated: Option<String>, status: String },
+    Line {
+        label: String,
+        value: String,
+    },
+    Footer {
+        updated: Option<String>,
+        status: String,
+    },
 }
 
 /// "2d 3h" / "1h 47m" / "12m" from seconds.
@@ -643,7 +693,10 @@ pub fn popover_rows(
             resets_in: q.resets_in.clone(),
             resets_at: None,
         };
-        let label = q.window_label.clone().unwrap_or_else(|| "Quota".to_string());
+        let label = q
+            .window_label
+            .clone()
+            .unwrap_or_else(|| "Quota".to_string());
         rows.push(window_row(&label, &w, now_epoch, local));
     }
     if let Some(c) = &q.cost {
@@ -682,7 +735,13 @@ fn row_height(r: &PopoverRow) -> f32 {
             resets_at,
             ..
         } => {
-            16.0 + 8.0 + if resets_in.is_some() || resets_at.is_some() { 14.0 } else { 0.0 } + 4.0
+            16.0 + 8.0
+                + if resets_in.is_some() || resets_at.is_some() {
+                    14.0
+                } else {
+                    0.0
+                }
+                + 4.0
         }
         PopoverRow::Line { .. } => 18.0,
         PopoverRow::Footer { .. } => 20.0,
@@ -728,7 +787,15 @@ pub fn draw_quota_popover(
             PopoverRow::Header { name, plan } => {
                 let cy = y + h * 0.5 + 2.0;
                 dl.agent_icon(icons, x0 + 7.0, cy, 14.0, agent, 1.0, clip);
-                dl.text_vcentered(atlas, x0 + 22.0, cy, name, FontFace::UiSmall, theme.text_primary, clip);
+                dl.text_vcentered(
+                    atlas,
+                    x0 + 22.0,
+                    cy,
+                    name,
+                    FontFace::UiSmall,
+                    theme.text_primary,
+                    clip,
+                );
                 if let Some(p) = plan {
                     let pw = atlas.measure_text(FontFace::UiTiny, p);
                     dl.text_vcentered(
@@ -749,7 +816,15 @@ pub fn draw_quota_popover(
                 resets_at,
             } => {
                 let ly = y + 8.0;
-                dl.text_vcentered(atlas, x0, ly, label, FontFace::UiTiny, theme.text_secondary, clip);
+                dl.text_vcentered(
+                    atlas,
+                    x0,
+                    ly,
+                    label,
+                    FontFace::UiTiny,
+                    theme.text_secondary,
+                    clip,
+                );
                 let pct = format!("{remaining}% available");
                 let pw = atlas.measure_text(FontFace::UiTiny, &pct);
                 let state = classify(Some(*remaining), false, false, false);
@@ -764,7 +839,14 @@ pub fn draw_quota_popover(
                 );
                 let by = y + 16.0 + 1.0;
                 let bar = Rect::new(x0, by, inner_w, 4.0);
-                dl.rounded_rect(bar, 2.0, theme.quota_track, Rgba::new(0.0, 0.0, 0.0, 0.0), 0.0, clip);
+                dl.rounded_rect(
+                    bar,
+                    2.0,
+                    theme.quota_track,
+                    Rgba::new(0.0, 0.0, 0.0, 0.0),
+                    0.0,
+                    clip,
+                );
                 if *remaining > 0 {
                     let fw = (inner_w * f32::from(*remaining) / 100.0).max(4.0);
                     dl.rounded_rect(
@@ -801,7 +883,15 @@ pub fn draw_quota_popover(
             }
             PopoverRow::Line { label, value } => {
                 let cy = y + h * 0.5;
-                dl.text_vcentered(atlas, x0, cy, label, FontFace::UiTiny, theme.text_secondary, clip);
+                dl.text_vcentered(
+                    atlas,
+                    x0,
+                    cy,
+                    label,
+                    FontFace::UiTiny,
+                    theme.text_secondary,
+                    clip,
+                );
                 let vw = atlas.measure_text(FontFace::UiTiny, value);
                 dl.text_vcentered(
                     atlas,
@@ -820,7 +910,15 @@ pub fn draw_quota_popover(
                     Some(u) => format!("Updated {u}"),
                     None => String::new(),
                 };
-                dl.text_vcentered(atlas, x0, cy, &left, FontFace::UiTiny, theme.text_muted, clip);
+                dl.text_vcentered(
+                    atlas,
+                    x0,
+                    cy,
+                    &left,
+                    FontFace::UiTiny,
+                    theme.text_muted,
+                    clip,
+                );
                 let sw = atlas.measure_text(FontFace::UiTiny, status);
                 dl.text_vcentered(
                     atlas,
@@ -859,9 +957,15 @@ mod tests {
             let l = footer_layout(avail, 6.3);
             // Worst case: "100" on both neighbours.
             assert!(l.stride >= 2.0 * l.edge + 2.0, "avail {avail}: {l:?}");
-            assert!(2.0 * l.edge + 3.0 * l.stride <= avail + 0.01, "avail {avail}: {l:?}");
+            assert!(
+                2.0 * l.edge + 3.0 * l.stride <= avail + 0.01,
+                "avail {avail}: {l:?}"
+            );
             // Never wider than the rest of the footer needs.
-            assert!(l.stride <= 2.0 * l.edge + FOOTER_MAX_SPACING + 0.01, "avail {avail}: {l:?}");
+            assert!(
+                l.stride <= 2.0 * l.edge + FOOTER_MAX_SPACING + 0.01,
+                "avail {avail}: {l:?}"
+            );
         }
         // Too narrow for numbers: arcs only, still no overlap.
         let narrow = footer_layout(130.0, 6.3);
@@ -911,7 +1015,10 @@ mod tests {
         assert_eq!(value_label(Some(0)), "0");
         let mut a = ArcAnimator::new(|| false);
         assert_eq!(a.displayed(AgentKind::Claude, Side::Left, None, 0.0), None);
-        assert_eq!(a.displayed(AgentKind::Claude, Side::Left, Some(0), 0.0), Some(0.0));
+        assert_eq!(
+            a.displayed(AgentKind::Claude, Side::Left, Some(0), 0.0),
+            Some(0.0)
+        );
         let m = OrbitalModel::from_quota(&QuotaView::default());
         assert_eq!(m.five_hour, None);
         assert_eq!(m.five_hour_state, OrbitalState::NoData);
@@ -926,17 +1033,41 @@ mod tests {
 
     #[test]
     fn state_thresholds() {
-        assert_eq!(classify(Some(80), false, false, false), OrbitalState::Available);
-        assert_eq!(classify(Some(26), false, false, false), OrbitalState::Available);
-        assert_eq!(classify(Some(25), false, false, false), OrbitalState::Reduced);
-        assert_eq!(classify(Some(11), false, false, false), OrbitalState::Reduced);
-        assert_eq!(classify(Some(10), false, false, false), OrbitalState::Critical);
-        assert_eq!(classify(Some(1), false, false, false), OrbitalState::Critical);
-        assert_eq!(classify(Some(0), false, false, false), OrbitalState::Exhausted);
+        assert_eq!(
+            classify(Some(80), false, false, false),
+            OrbitalState::Available
+        );
+        assert_eq!(
+            classify(Some(26), false, false, false),
+            OrbitalState::Available
+        );
+        assert_eq!(
+            classify(Some(25), false, false, false),
+            OrbitalState::Reduced
+        );
+        assert_eq!(
+            classify(Some(11), false, false, false),
+            OrbitalState::Reduced
+        );
+        assert_eq!(
+            classify(Some(10), false, false, false),
+            OrbitalState::Critical
+        );
+        assert_eq!(
+            classify(Some(1), false, false, false),
+            OrbitalState::Critical
+        );
+        assert_eq!(
+            classify(Some(0), false, false, false),
+            OrbitalState::Exhausted
+        );
         assert_eq!(classify(None, false, false, false), OrbitalState::NoData);
         assert_eq!(classify(None, false, true, false), OrbitalState::Syncing);
         assert_eq!(classify(Some(0), true, false, false), OrbitalState::Stale);
-        assert_eq!(classify(Some(50), false, false, true), OrbitalState::Disconnected);
+        assert_eq!(
+            classify(Some(50), false, false, true),
+            OrbitalState::Disconnected
+        );
     }
 
     #[test]
@@ -946,14 +1077,26 @@ mod tests {
         let (s, sw) = arc_interval(Side::Right, 1.0);
         let (x0, y0) = point_at(r, s);
         let (x1, y1) = point_at(r, s + sw);
-        assert!((x0 - 3.0).abs() < 0.01 && (y0 + 25.0).abs() < 0.01, "{x0},{y0}");
-        assert!((x1 - 3.0).abs() < 0.01 && (y1 - 25.0).abs() < 0.01, "{x1},{y1}");
+        assert!(
+            (x0 - 3.0).abs() < 0.01 && (y0 + 25.0).abs() < 0.01,
+            "{x0},{y0}"
+        );
+        assert!(
+            (x1 - 3.0).abs() < 0.01 && (y1 - 25.0).abs() < 0.01,
+            "{x1},{y1}"
+        );
         // Left arc mirrored: top (-3, -25), bottom (-3, 25); fills from the top.
         let (s, sw) = arc_interval(Side::Left, 1.0);
         let (bx, by) = point_at(r, s);
         let (tx, ty) = point_at(r, s + sw);
-        assert!((tx + 3.0).abs() < 0.01 && (ty + 25.0).abs() < 0.01, "{tx},{ty}");
-        assert!((bx + 3.0).abs() < 0.01 && (by - 25.0).abs() < 0.01, "{bx},{by}");
+        assert!(
+            (tx + 3.0).abs() < 0.01 && (ty + 25.0).abs() < 0.01,
+            "{tx},{ty}"
+        );
+        assert!(
+            (bx + 3.0).abs() < 0.01 && (by - 25.0).abs() < 0.01,
+            "{bx},{by}"
+        );
         // A half-filled left arc still starts at the top.
         let (s, sw) = arc_interval(Side::Left, 0.5);
         let (tx, ty) = point_at(r, s + sw);
@@ -993,7 +1136,9 @@ mod tests {
     fn reduce_motion_skips_animation() {
         let mut a = ArcAnimator::new(|| true);
         a.displayed(AgentKind::Claude, Side::Left, Some(80), 0.0);
-        let v = a.displayed(AgentKind::Claude, Side::Left, Some(20), 1.0).unwrap();
+        let v = a
+            .displayed(AgentKind::Claude, Side::Left, Some(20), 1.0)
+            .unwrap();
         assert_eq!(v, 20.0);
         assert!(!a.is_animating(1.0));
     }
@@ -1045,7 +1190,10 @@ mod tests {
             age_secs: Some(STALE_AFTER_SECS + 1),
             ..Default::default()
         };
-        assert_eq!(OrbitalModel::from_quota(&q).five_hour_state, OrbitalState::Stale);
+        assert_eq!(
+            OrbitalModel::from_quota(&q).five_hour_state,
+            OrbitalState::Stale
+        );
     }
 
     fn no_local(_: u64) -> String {
@@ -1056,7 +1204,9 @@ mod tests {
     fn popover_shows_only_present_fields() {
         let empty = popover_rows("Claude Code", &QuotaView::default(), 1000, &no_local);
         assert_eq!(empty.len(), 2, "header + footer only: {empty:?}");
-        assert!(matches!(&empty[1], PopoverRow::Footer { updated: None, status } if status == "No live quota yet"));
+        assert!(
+            matches!(&empty[1], PopoverRow::Footer { updated: None, status } if status == "No live quota yet")
+        );
 
         let q = QuotaView {
             five_hour: Some(QuotaWindow {
@@ -1090,11 +1240,24 @@ mod tests {
             }
         );
         // No weekly row, no credits row.
-        assert!(!rows.iter().any(|r| matches!(r, PopoverRow::Window { label, .. } if label == "Weekly")));
-        assert!(!rows.iter().any(|r| matches!(r, PopoverRow::Line { label, .. } if label == "Credits")));
+        assert!(
+            !rows
+                .iter()
+                .any(|r| matches!(r, PopoverRow::Window { label, .. } if label == "Weekly"))
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| matches!(r, PopoverRow::Line { label, .. } if label == "Credits"))
+        );
         assert!(rows.iter().any(|r| matches!(r, PopoverRow::Window { label, remaining: 90, .. } if label == "Gemini weekly")));
-        assert!(rows.iter().any(|r| matches!(r, PopoverRow::Line { value, .. } if value == "8 / 40 USD")));
-        assert!(matches!(rows.last().unwrap(), PopoverRow::Footer { updated: Some(u), status } if u == "just now" && status == "Connected"));
+        assert!(
+            rows.iter()
+                .any(|r| matches!(r, PopoverRow::Line { value, .. } if value == "8 / 40 USD"))
+        );
+        assert!(
+            matches!(rows.last().unwrap(), PopoverRow::Footer { updated: Some(u), status } if u == "just now" && status == "Connected")
+        );
     }
 
     #[test]
@@ -1109,7 +1272,10 @@ mod tests {
     fn identity_colours_match_the_design_reference() {
         assert_eq!(arc_color(AgentKind::Claude), Rgba::from_hex(0xDB9276));
         assert_eq!(arc_color(AgentKind::Agy), Rgba::from_hex(0x82A9EA));
-        assert!(arc_alpha(Side::Right, OrbitalState::Available) < arc_alpha(Side::Left, OrbitalState::Available));
+        assert!(
+            arc_alpha(Side::Right, OrbitalState::Available)
+                < arc_alpha(Side::Left, OrbitalState::Available)
+        );
         assert!((0.58..=0.65).contains(&WEEKLY_ALPHA));
     }
 }

@@ -263,7 +263,8 @@ pub(super) fn draw_warp_command_dock(
                 if sel_e > line.byte_start && sel_s < line.byte_end {
                     let cs = sel_s.max(line.byte_start);
                     let ce = sel_e.min(line.byte_end);
-                    let col_start = crate::warp_prompt::str_cells(&prompt.text[line.byte_start..cs]);
+                    let col_start =
+                        crate::warp_prompt::str_cells(&prompt.text[line.byte_start..cs]);
                     let col_end = crate::warp_prompt::str_cells(&prompt.text[line.byte_start..ce]);
                     if col_end > col_start {
                         dl.rounded_rect(
@@ -353,7 +354,15 @@ pub(super) fn draw_warp_command_dock(
         // IME preedit: underlined composition text at the caret; committed text is untouched.
         if let Some(pre) = ime_preedit {
             draw_preedit_cells(
-                dl, atlas, theme, pre, caret_x, caret_row_y, cell_w, cell_h, editor_clip,
+                dl,
+                atlas,
+                theme,
+                pre,
+                caret_x,
+                caret_row_y,
+                cell_w,
+                cell_h,
+                editor_clip,
             );
         }
     }

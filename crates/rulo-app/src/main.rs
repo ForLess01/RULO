@@ -9,8 +9,8 @@ mod command;
 mod context_menu;
 mod glyphs;
 mod icons;
-mod interaction;
 mod input;
+mod interaction;
 mod menu;
 mod orbital;
 mod path_preview;
@@ -20,29 +20,29 @@ mod shaders;
 mod ui;
 mod warp_prompt;
 
-use crate::app::config::{theme_from_config, CONFIG_SAVE_DEBOUNCE};
 #[cfg(target_os = "macos")]
 use crate::app::config::winit_option_as_alt;
+use crate::app::config::{CONFIG_SAVE_DEBOUNCE, theme_from_config};
 use crate::command::Command;
 use crate::input::{
-    encode_key_for_pty, format_trigger_for_config, option_acts_as_alt, shortcut_allows_repeat,
-    ImeState, KeybindTable,
+    ImeState, KeybindTable, encode_key_for_pty, format_trigger_for_config, option_acts_as_alt,
+    shortcut_allows_repeat,
 };
 use crate::interaction::{DividerDrag, InteractionState, SessionDrag, TabDrag};
 use crate::menu::{MenuAction, NativeMenuBar};
 use crate::path_preview::{
-    copy_to_clipboard, detect_url_at, extract_selection_from_snapshot, open_path, open_target,
-    read_file_for_copy, reveal_in_finder, select_line_bounds_in_snapshot,
-    select_word_bounds_in_snapshot, DetectedPath, FilePreviewData, PathPreviewCache,
+    DetectedPath, FilePreviewData, PathPreviewCache, copy_to_clipboard, detect_url_at,
+    extract_selection_from_snapshot, open_path, open_target, read_file_for_copy, reveal_in_finder,
+    select_line_bounds_in_snapshot, select_word_bounds_in_snapshot,
 };
 use crate::platform::{
-    activate_app, begin_window_drag, configure_macos_window, format_paths_for_paste,
-    is_app_frontmost, materialize_clipboard_media, read_clipboard_payload, ClipboardPayload,
+    ClipboardPayload, activate_app, begin_window_drag, configure_macos_window,
+    format_paths_for_paste, is_app_frontmost, materialize_clipboard_media, read_clipboard_payload,
 };
 use crate::renderer::{DrawList, Renderer};
 use crate::ui::{
-    build_ui_frame, AppResourceMetrics, UiFrameInput, HitRegion, HitTarget, HoverPreviewView, SettingsTab,
-    UiChromeState, WarpDockLayout,
+    AppResourceMetrics, HitRegion, HitTarget, HoverPreviewView, SettingsTab, UiChromeState,
+    UiFrameInput, WarpDockLayout, build_ui_frame,
 };
 use crate::warp_prompt::{WarpKeyAction, WarpPromptStore};
 use rulo_agents::{
@@ -50,13 +50,13 @@ use rulo_agents::{
     NotificationTransition, PromptPlan, PromptPlanKind,
 };
 use rulo_core::{
-    parse_hex_color, AppConfig, ClientRequest, DaemonClient, DaemonMessage, Rect,
-    Rgba, SessionFilter, SplitDirection, TermModifiers, TermMouseAction, TermMouseButton,
-    TerminalInputMode, Theme, WorkspaceView, IPC_PROTOCOL_VERSION,
+    AppConfig, ClientRequest, DaemonClient, DaemonMessage, IPC_PROTOCOL_VERSION, Rect, Rgba,
+    SessionFilter, SplitDirection, TermModifiers, TermMouseAction, TermMouseButton,
+    TerminalInputMode, Theme, WorkspaceView, parse_hex_color,
 };
 use rulo_notify::{
-    open_macos_notification_settings, play_sound_configured, NotifyCallbackEvent, RuloNotifier,
-    AVAILABLE_SOUND_PRESETS,
+    AVAILABLE_SOUND_PRESETS, NotifyCallbackEvent, RuloNotifier, open_macos_notification_settings,
+    play_sound_configured,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -78,7 +78,10 @@ enum AppEvent {
     /// A command chosen from the native context menu.
     Context(Command),
     /// Second half of a notification quick reply, delivered after the TUI had time to react.
-    DelayedSubmit { pane_id: String, text: String },
+    DelayedSubmit {
+        pane_id: String,
+        text: String,
+    },
     /// A clipboard image finished encoding/saving on a worker thread.
     ClipboardMedia {
         pane_id: String,
@@ -294,7 +297,6 @@ impl RuloApp {
         self.toast = Some((msg.into(), Instant::now() + Duration::from_millis(1450)));
         self.request_redraw();
     }
-
 }
 
 impl ApplicationHandler<AppEvent> for RuloApp {
@@ -351,7 +353,8 @@ impl ApplicationHandler<AppEvent> for RuloApp {
             AppEvent::Menu(act) => self.dispatch(Command::from(act)),
             AppEvent::Context(cmd) => self.dispatch(cmd),
             AppEvent::DelayedSubmit { pane_id, text } => {
-                self.client.send(ClientRequest::SubmitText { pane_id, text });
+                self.client
+                    .send(ClientRequest::SubmitText { pane_id, text });
             }
             AppEvent::ClipboardMedia {
                 pane_id,
@@ -447,7 +450,10 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 button: MouseButton::Left,
                 ..
             } => {
-                if matches!(self.interaction.mouse_down_in_tui, Some((_, TermMouseButton::Left))) {
+                if matches!(
+                    self.interaction.mouse_down_in_tui,
+                    Some((_, TermMouseButton::Left))
+                ) {
                     if let Some((pid, _)) = self.interaction.mouse_down_in_tui.take() {
                         self.interaction.last_tui_motion_cell = None;
                         let (mx, my) = self.mouse_pos;
@@ -463,7 +469,9 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     }
                 }
 
-                if self.interaction.dragging_tab.is_some() || self.interaction.dragging_session.is_some() {
+                if self.interaction.dragging_tab.is_some()
+                    || self.interaction.dragging_session.is_some()
+                {
                     self.interaction.dragging_tab = None;
                     self.interaction.dragging_session = None;
                     self.request_redraw();
@@ -561,20 +569,19 @@ fn main() {
 
     // Persistent background daemon mode (keeps all PTYs, tabs, splits & agents alive when GUI closes)
     if std::env::args().any(|a| a == "--daemon") {
-        let detached_notify: Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync> =
-            Arc::new(|ev| {
-                let cfg = AppConfig::load();
-                if cfg.notifications_enabled && cfg.sound_enabled {
-                    let custom = cfg.sound_for_agent(ev.agent.id()).to_string();
-                    play_sound_configured(
-                        ev.agent,
-                        ev.transition,
-                        cfg.sound_volume,
-                        cfg.sound_repeat,
-                        Some(&custom),
-                    );
-                }
-            });
+        let detached_notify: Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync> = Arc::new(|ev| {
+            let cfg = AppConfig::load();
+            if cfg.notifications_enabled && cfg.sound_enabled {
+                let custom = cfg.sound_for_agent(ev.agent.id()).to_string();
+                play_sound_configured(
+                    ev.agent,
+                    ev.transition,
+                    cfg.sound_volume,
+                    cfg.sound_repeat,
+                    Some(&custom),
+                );
+            }
+        });
         if let Err(err) = rulo_core::daemon::run_default_daemon(Some(detached_notify)) {
             tracing::error!("RULO daemon exited with error: {}", err);
             std::process::exit(1);
@@ -591,4 +598,3 @@ fn main() {
     let mut app = RuloApp::new(proxy);
     event_loop.run_app(&mut app).expect("event loop error");
 }
-

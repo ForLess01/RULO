@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -69,11 +69,8 @@ impl GitStatsCache {
                         }
                     } else {
                         let now = Instant::now();
-                        let next_deadline = pending_deadlines
-                            .values()
-                            .copied()
-                            .min()
-                            .unwrap_or(now);
+                        let next_deadline =
+                            pending_deadlines.values().copied().min().unwrap_or(now);
                         let wait = next_deadline.saturating_duration_since(now);
                         match rx.recv_timeout(wait) {
                             Ok(m) => Some(m),
@@ -267,12 +264,15 @@ impl GitStatsCache {
             .values()
             .filter_map(|opt| opt.clone())
             .collect();
-        self.watched_roots.retain(|root| active_roots.contains(root));
+        self.watched_roots
+            .retain(|root| active_roots.contains(root));
         #[cfg(target_os = "macos")]
         {
             self.watchers.retain(|root, _| active_roots.contains(root));
         }
-        self.entries.lock().retain(|root, _| active_roots.contains(root));
+        self.entries
+            .lock()
+            .retain(|root, _| active_roots.contains(root));
     }
 
     fn ensure_watched(&mut self, repo_root: &Path, git_dir: &Path) -> bool {
@@ -310,8 +310,8 @@ impl GitStatsCache {
 
 #[cfg(target_os = "macos")]
 mod macos_fsevents {
-    use super::{is_relevant_git_dir_path, is_relevant_repo_path, WorkerMsg};
-    use std::ffi::{c_char, c_void, CStr};
+    use super::{WorkerMsg, is_relevant_git_dir_path, is_relevant_repo_path};
+    use std::ffi::{CStr, c_char, c_void};
     use std::path::PathBuf;
     use std::ptr;
     use std::sync::mpsc::Sender;
@@ -566,7 +566,9 @@ fn is_relevant_git_dir_path(git_dir: &Path, path: &Path) -> bool {
     };
     matches!(
         first_os.to_str(),
-        Some("HEAD" | "index" | "ORIG_HEAD" | "MERGE_HEAD" | "REBASE_HEAD" | "packed-refs" | "refs")
+        Some(
+            "HEAD" | "index" | "ORIG_HEAD" | "MERGE_HEAD" | "REBASE_HEAD" | "packed-refs" | "refs"
+        )
     )
 }
 
@@ -596,7 +598,15 @@ fn is_relevant_repo_path(repo_root: &Path, path: &Path) -> bool {
         };
         return matches!(
             second_os.to_str(),
-            Some("HEAD" | "index" | "ORIG_HEAD" | "MERGE_HEAD" | "REBASE_HEAD" | "packed-refs" | "refs")
+            Some(
+                "HEAD"
+                    | "index"
+                    | "ORIG_HEAD"
+                    | "MERGE_HEAD"
+                    | "REBASE_HEAD"
+                    | "packed-refs"
+                    | "refs"
+            )
         );
     }
 
@@ -705,15 +715,19 @@ fn compute_git_stats(repo_root: &Path) -> GitRepoStats {
 
     // Diff against HEAD covers both staged and unstaged changes to tracked files (excludes untracked).
     let diff_out = git_cmd()
-        .args(["-C", &repo_root.to_string_lossy(), "diff", "--numstat", "HEAD"])
+        .args([
+            "-C",
+            &repo_root.to_string_lossy(),
+            "diff",
+            "--numstat",
+            "HEAD",
+        ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output();
 
     let (added, deleted) = match diff_out {
-        Ok(out) if out.status.success() => {
-            parse_numstat(&String::from_utf8_lossy(&out.stdout))
-        }
+        Ok(out) if out.status.success() => parse_numstat(&String::from_utf8_lossy(&out.stdout)),
         _ => {
             // Unborn HEAD fallback (brand-new repo with no commits yet)
             let staged = git_cmd()
@@ -787,7 +801,10 @@ mod tests {
     fn reads_current_repo_branch_fast_without_spawning_git() {
         let cwd = std::env::current_dir().unwrap();
         let branch = read_git_branch_fast(&cwd);
-        assert!(branch.is_some(), "expected fast git branch detection in repo");
+        assert!(
+            branch.is_some(),
+            "expected fast git branch detection in repo"
+        );
     }
 
     #[test]
@@ -822,10 +839,8 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn updates_git_stats_in_real_time_on_file_edit_and_triggers_wake() {
-        let tmp = std::env::temp_dir().join(format!(
-            "rulo-git-realtime-test-{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("rulo-git-realtime-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 

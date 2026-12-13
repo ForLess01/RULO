@@ -1,7 +1,7 @@
 #[cfg(target_os = "macos")]
-use objc2::rc::Retained;
-#[cfg(target_os = "macos")]
 use objc2::MainThreadMarker;
+#[cfg(target_os = "macos")]
+use objc2::rc::Retained;
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication,
@@ -283,7 +283,9 @@ pub fn read_clipboard_payload() -> Option<ClipboardPayload> {
                         p.exists().then_some(p)
                     })
                     .collect();
-                if !uri_paths.is_empty() && uri_paths.len() == text.lines().filter(|l| !l.trim().is_empty()).count() {
+                if !uri_paths.is_empty()
+                    && uri_paths.len() == text.lines().filter(|l| !l.trim().is_empty()).count()
+                {
                     return Some(ClipboardPayload::Files(uri_paths));
                 }
                 return Some(ClipboardPayload::Text(text));
@@ -396,7 +398,10 @@ pub fn format_paths_for_paste(paths: &[PathBuf]) -> String {
 
 #[cfg(windows)]
 fn escape_windows_path(raw: &str) -> String {
-    if raw.chars().any(|c| c.is_whitespace() || matches!(c, '&' | '(' | ')' | ';' | '\'')) {
+    if raw
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '&' | '(' | ')' | ';' | '\''))
+    {
         format!("\"{}\"", raw.replace('"', "\\\""))
     } else {
         raw.to_string()

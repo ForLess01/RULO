@@ -303,7 +303,13 @@ impl Theme {
             let r = v / 36;
             let g = (v % 36) / 6;
             let b = v % 6;
-            let to_f = |c: u8| if c == 0 { 0.0 } else { (55.0 + 40.0 * c as f32) / 255.0 };
+            let to_f = |c: u8| {
+                if c == 0 {
+                    0.0
+                } else {
+                    (55.0 + 40.0 * c as f32) / 255.0
+                }
+            };
             return Rgba::new(to_f(r), to_f(g), to_f(b), 1.0);
         }
         let gray = (8.0 + 10.0 * (idx - 232) as f32) / 255.0;

@@ -195,36 +195,33 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
             0.0
         };
 
-        let all4_w = seg_cpu_w + item_gap + seg_ram_w + item_gap + seg_gpu_w + item_gap + seg_temp_w;
+        let all4_w =
+            seg_cpu_w + item_gap + seg_ram_w + item_gap + seg_gpu_w + item_gap + seg_temp_w;
         let all4_tight_w =
             seg_cpu_w + tight_gap + seg_ram_w + tight_gap + seg_gpu_w + tight_gap + seg_temp_w;
         let all3_w = seg_cpu_w + item_gap + seg_ram_w + item_gap + seg_gpu_w;
         let all3_tight_w = seg_cpu_w + tight_gap + seg_ram_w + tight_gap + seg_gpu_w;
         let two_w = seg_cpu_w + item_gap + seg_ram_w;
 
-        let (show_gpu, show_temp, gap, content_w) = if temp_opt.is_some() && all4_w + 12.0 <= metrics_avail_w {
-            (true, true, item_gap, all4_w)
-        } else if temp_opt.is_some() && all4_tight_w + 10.0 <= metrics_avail_w {
-            (true, true, tight_gap, all4_tight_w)
-        } else if all3_w + 12.0 <= metrics_avail_w {
-            (true, false, item_gap, all3_w)
-        } else if all3_tight_w + 10.0 <= metrics_avail_w {
-            (true, false, tight_gap, all3_tight_w)
-        } else {
-            (false, false, item_gap, two_w)
-        };
+        let (show_gpu, show_temp, gap, content_w) =
+            if temp_opt.is_some() && all4_w + 12.0 <= metrics_avail_w {
+                (true, true, item_gap, all4_w)
+            } else if temp_opt.is_some() && all4_tight_w + 10.0 <= metrics_avail_w {
+                (true, true, tight_gap, all4_tight_w)
+            } else if all3_w + 12.0 <= metrics_avail_w {
+                (true, false, item_gap, all3_w)
+            } else if all3_tight_w + 10.0 <= metrics_avail_w {
+                (true, false, tight_gap, all3_tight_w)
+            } else {
+                (false, false, item_gap, two_w)
+            };
 
         let pad_x = 6.0f32;
         let pill_w = (content_w + pad_x * 2.0).min(metrics_avail_w);
         if !chrome.sidebar_expanded {
             right_controls_w = base_right_controls_w + pill_w + 12.0;
         }
-        let metrics_rect = Rect::new(
-            metrics_avail_right - pill_w,
-            topbar_cy - 10.5,
-            pill_w,
-            21.0,
-        );
+        let metrics_rect = Rect::new(metrics_avail_right - pill_w, topbar_cy - 10.5, pill_w, 21.0);
         let metrics_hover = !settings_open && metrics_rect.contains(mx, my);
         if metrics_hover {
             dl.rounded_rect(
@@ -273,7 +270,14 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
             (NF_CPU, cpu_gw, &cpu_val, cpu_vw, cpu_icon_col, true),
             (NF_RAM, ram_gw, &ram_val, ram_vw, ram_icon_col, true),
             (NF_GPU, gpu_gw, &gpu_val, gpu_vw, gpu_icon_col, show_gpu),
-            (NF_TEMP, temp_gw, &temp_val, temp_vw, temp_icon_col, show_temp),
+            (
+                NF_TEMP,
+                temp_gw,
+                &temp_val,
+                temp_vw,
+                temp_icon_col,
+                show_temp,
+            ),
         ];
         for (icon_ch, gw, val_s, vw, icol, visible) in items {
             if !visible {
@@ -399,24 +403,25 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         cur_tab_x += w + 4.0;
     }
 
-    let tab_accent_for = |agent: AgentKind, status: AgentStatus, is_active: bool, is_hover: bool| -> Rgba {
-        let base = match status {
-            AgentStatus::Failed | AgentStatus::RateLimited => theme.status_failed,
-            AgentStatus::Blocked => theme.status_waiting,
-            _ if agent.is_ai_agent() => {
-                let [r, g, b] = agent.brand_rgb();
-                Rgba::new(r, g, b, 1.0)
+    let tab_accent_for =
+        |agent: AgentKind, status: AgentStatus, is_active: bool, is_hover: bool| -> Rgba {
+            let base = match status {
+                AgentStatus::Failed | AgentStatus::RateLimited => theme.status_failed,
+                AgentStatus::Blocked => theme.status_waiting,
+                _ if agent.is_ai_agent() => {
+                    let [r, g, b] = agent.brand_rgb();
+                    Rgba::new(r, g, b, 1.0)
+                }
+                _ => theme.tab_shell_accent,
+            };
+            if is_active {
+                base.with_alpha(0.92)
+            } else if is_hover {
+                base.with_alpha(0.72)
+            } else {
+                base.with_alpha(0.42)
             }
-            _ => theme.tab_shell_accent,
         };
-        if is_active {
-            base.with_alpha(0.92)
-        } else if is_hover {
-            base.with_alpha(0.72)
-        } else {
-            base.with_alpha(0.42)
-        }
-    };
 
     // Pass 3a: Draw INACTIVE folder tabs tucked behind the rounded terminal container border
     let dragged_idx = dragging_tab.map(|(i, _)| i);
@@ -499,7 +504,10 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         .get(view.active_tab)
         .map(|tab| {
             let (agent, _, status, _, _, _, _) = view.tab_display_info(tab);
-            if matches!(status, AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Blocked) {
+            if matches!(
+                status,
+                AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Blocked
+            ) {
                 tab_accent_for(agent, status, true, false).with_alpha(0.45)
             } else {
                 theme.tab_neutral_border
@@ -641,25 +649,32 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     let bell_rect = Rect::new(width - 34.0, topbar_cy - 12.0, 26.0, 24.0);
 
     for (rect, icon_id, target, alpha) in [
-        (split_v_rect, IconId::SplitVert, HitTarget::SplitVertBtn, 0.85f32),
-        (split_h_rect, IconId::SplitHoriz, HitTarget::SplitHorizBtn, 0.85f32),
+        (
+            split_v_rect,
+            IconId::SplitVert,
+            HitTarget::SplitVertBtn,
+            0.85f32,
+        ),
+        (
+            split_h_rect,
+            IconId::SplitHoriz,
+            HitTarget::SplitHorizBtn,
+            0.85f32,
+        ),
         (
             bell_rect,
             IconId::Bell,
             HitTarget::NotifyTestBtn,
-            if config.notifications_enabled { 1.0 } else { 0.4 },
+            if config.notifications_enabled {
+                1.0
+            } else {
+                0.4
+            },
         ),
     ] {
         let hover = !settings_open && rect.contains(mx, my);
         if hover {
-            dl.rounded_rect(
-                rect,
-                6.0,
-                theme.pill_hover_bg,
-                Rgba::TRANSPARENT,
-                0.0,
-                None,
-            );
+            dl.rounded_rect(rect, 6.0, theme.pill_hover_bg, Rgba::TRANSPARENT, 0.0, None);
         }
         dl.icon_centered(
             icons,

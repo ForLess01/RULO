@@ -196,14 +196,7 @@ fn draw_file_preview_popover(
         0.0,
         None,
     );
-    dl.rounded_rect(
-        card,
-        10.0,
-        theme.card_bg,
-        theme.card_border,
-        1.0,
-        None,
-    );
+    dl.rounded_rect(card, 10.0, theme.card_bg, theme.card_border, 1.0, None);
     hits.push(HitRegion {
         rect: card,
         target: HitTarget::PreviewCard,
@@ -222,7 +215,14 @@ fn draw_file_preview_popover(
     } else {
         (theme.badge_file_bg, theme.accent_orange)
     };
-    dl.rounded_rect(badge_rect, 4.5, badge_bg, badge_fg.with_alpha(0.35), 1.0, Some(card));
+    dl.rounded_rect(
+        badge_rect,
+        4.5,
+        badge_bg,
+        badge_fg.with_alpha(0.35),
+        1.0,
+        Some(card),
+    );
     dl.text_centered_in(
         atlas,
         badge_rect,
@@ -276,7 +276,12 @@ fn draw_file_preview_popover(
         Some(card),
     );
     dl.rect(
-        Rect::new(card.x + 1.0, code_rect.y + code_rect.h - 1.0, card.w - 2.0, 1.0),
+        Rect::new(
+            card.x + 1.0,
+            code_rect.y + code_rect.h - 1.0,
+            card.w - 2.0,
+            1.0,
+        ),
         theme.code_divider,
         Some(card),
     );
@@ -285,7 +290,12 @@ fn draw_file_preview_popover(
     let gutter_w = if has_line_nums { 38.0 } else { 12.0 };
     if has_line_nums {
         dl.rect(
-            Rect::new(code_rect.x + gutter_w - 4.0, code_rect.y + 1.0, 1.0, code_rect.h - 2.0),
+            Rect::new(
+                code_rect.x + gutter_w - 4.0,
+                code_rect.y + 1.0,
+                1.0,
+                code_rect.h - 2.0,
+            ),
             theme.code_gutter_divider,
             Some(code_rect),
         );

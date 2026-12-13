@@ -217,7 +217,11 @@ impl PathPreviewCache {
         None
     }
 
-    fn resolve_candidate(&mut self, raw: &str, cwd: &Path) -> Option<(PathBuf, Option<usize>, bool)> {
+    fn resolve_candidate(
+        &mut self,
+        raw: &str,
+        cwd: &Path,
+    ) -> Option<(PathBuf, Option<usize>, bool)> {
         let cleaned = strip_surrounding_punct(raw);
         if cleaned.len() < 2 {
             return None;
@@ -502,10 +506,10 @@ pub enum PathOpenAction {
 const DOCUMENT_EXTENSIONS: &[&str] = &[
     "txt", "md", "markdown", "rst", "pdf", "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp",
     "tiff", "ico", "heic", "mp4", "mov", "mp3", "wav", "json", "jsonl", "toml", "yaml", "yml",
-    "csv", "tsv", "log", "html", "htm", "css", "scss", "less", "xml", "ini", "cfg", "conf",
-    "lock", "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "tar", "gz", "diff",
-    "patch", "sql", "rs", "ts", "tsx", "jsx", "go", "c", "h", "cc", "cpp", "hpp", "java", "kt",
-    "swift", "cs", "dart", "scala", "ex", "exs", "hs", "lua", "vue", "svelte", "proto",
+    "csv", "tsv", "log", "html", "htm", "css", "scss", "less", "xml", "ini", "cfg", "conf", "lock",
+    "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "tar", "gz", "diff", "patch", "sql",
+    "rs", "ts", "tsx", "jsx", "go", "c", "h", "cc", "cpp", "hpp", "java", "kt", "swift", "cs",
+    "dart", "scala", "ex", "exs", "hs", "lua", "vue", "svelte", "proto",
 ];
 
 /// Source files that Windows may associate with an interpreter (WSH, py launcher, ...);
@@ -571,7 +575,10 @@ pub fn open_path(path: &Path) -> bool {
 pub fn windows_open_command(target: &str) -> (&'static str, Vec<String>) {
     (
         "rundll32.exe",
-        vec!["url.dll,FileProtocolHandler".to_string(), target.to_string()],
+        vec![
+            "url.dll,FileProtocolHandler".to_string(),
+            target.to_string(),
+        ],
     )
 }
 
@@ -724,9 +731,15 @@ fn extract_url_candidate(raw: &str) -> Option<(String, usize, usize)> {
         };
         let should_strip = match last {
             '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | '`' | '>' => true,
-            ')' => s.chars().filter(|&c| c == ')').count() > s.chars().filter(|&c| c == '(').count(),
-            ']' => s.chars().filter(|&c| c == ']').count() > s.chars().filter(|&c| c == '[').count(),
-            '}' => s.chars().filter(|&c| c == '}').count() > s.chars().filter(|&c| c == '{').count(),
+            ')' => {
+                s.chars().filter(|&c| c == ')').count() > s.chars().filter(|&c| c == '(').count()
+            }
+            ']' => {
+                s.chars().filter(|&c| c == ']').count() > s.chars().filter(|&c| c == '[').count()
+            }
+            '}' => {
+                s.chars().filter(|&c| c == '}').count() > s.chars().filter(|&c| c == '{').count()
+            }
             _ => false,
         };
         if should_strip {
@@ -758,7 +771,12 @@ fn extract_url_candidate(raw: &str) -> Option<(String, usize, usize)> {
         .strip_prefix("localhost:")
         .or_else(|| s.strip_prefix("127.0.0.1:"))
     {
-        if rest.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+        if rest
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_digit())
+            .unwrap_or(false)
+        {
             return Some((format!("http://{s}"), prefix_chars, trail_chars));
         }
     }
@@ -873,7 +891,11 @@ fn build_file_preview(path: &Path, line_number: Option<usize>) -> FilePreviewDat
         return FilePreviewData {
             file_name,
             short_path,
-            badge: if badge == "FILE" { "BIN".to_string() } else { badge },
+            badge: if badge == "FILE" {
+                "BIN".to_string()
+            } else {
+                badge
+            },
             meta_summary: format!("Binary · {}", format_bytes(size_bytes)),
             is_dir: false,
             is_binary: true,
@@ -1006,14 +1028,42 @@ fn is_hard_delimiter(ch: char) -> bool {
     ch.is_whitespace()
         || matches!(
             ch,
-            '│' | '┃' | '║' | '─' | '━' | '═' | '╭' | '╮' | '╰' | '╯' | '├' | '┤' | '┌' | '┐' | '└' | '┘'
+            '│' | '┃'
+                | '║'
+                | '─'
+                | '━'
+                | '═'
+                | '╭'
+                | '╮'
+                | '╰'
+                | '╯'
+                | '├'
+                | '┤'
+                | '┌'
+                | '┐'
+                | '└'
+                | '┘'
         )
 }
 
 fn is_word_break(ch: char) -> bool {
     matches!(
         ch,
-        '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '"' | '\'' | '`' | ',' | ';' | '│' | '┃' | '─'
+        '(' | ')'
+            | '['
+            | ']'
+            | '{'
+            | '}'
+            | '<'
+            | '>'
+            | '"'
+            | '\''
+            | '`'
+            | ','
+            | ';'
+            | '│'
+            | '┃'
+            | '─'
     )
 }
 
@@ -1164,7 +1214,10 @@ mod tests {
 
     #[test]
     fn extracts_selection_and_word_bounds_from_snapshot() {
-        let snap = make_snap(&["hello crates/rulo-app/src/ui.rs:42 world", "second line"], 48);
+        let snap = make_snap(
+            &["hello crates/rulo-app/src/ui.rs:42 world", "second line"],
+            48,
+        );
         let sel = extract_selection_from_snapshot(&snap, (0, 6), (0, 34));
         assert_eq!(sel, "crates/rulo-app/src/ui.rs:42");
 
@@ -1208,27 +1261,72 @@ mod tests {
     #[test]
     fn executables_and_bundles_are_revealed_not_launched() {
         use PathOpenAction::*;
-        assert_eq!(path_open_action(Path::new("/Applications/X.app"), true, true), Reveal);
-        assert_eq!(path_open_action(Path::new("/tmp/run.command"), false, true), Reveal);
-        assert_eq!(path_open_action(Path::new("/tmp/t.tool"), false, false), Reveal);
-        assert_eq!(path_open_action(Path::new("/tmp/install.SH"), false, false), Reveal);
-        assert_eq!(path_open_action(Path::new("/tmp/a.out"), false, true), Reveal);
-        assert_eq!(path_open_action(Path::new("/tmp/mybin"), false, true), Reveal);
+        assert_eq!(
+            path_open_action(Path::new("/Applications/X.app"), true, true),
+            Reveal
+        );
+        assert_eq!(
+            path_open_action(Path::new("/tmp/run.command"), false, true),
+            Reveal
+        );
+        assert_eq!(
+            path_open_action(Path::new("/tmp/t.tool"), false, false),
+            Reveal
+        );
+        assert_eq!(
+            path_open_action(Path::new("/tmp/install.SH"), false, false),
+            Reveal
+        );
+        assert_eq!(
+            path_open_action(Path::new("/tmp/a.out"), false, true),
+            Reveal
+        );
+        assert_eq!(
+            path_open_action(Path::new("/tmp/mybin"), false, true),
+            Reveal
+        );
         // Existing behaviour: documents, plain files and directories still open.
-        assert_eq!(path_open_action(Path::new("/tmp/notes.md"), false, false), Open);
-        assert_eq!(path_open_action(Path::new("/tmp/notes.md"), false, true), Open);
+        assert_eq!(
+            path_open_action(Path::new("/tmp/notes.md"), false, false),
+            Open
+        );
+        assert_eq!(
+            path_open_action(Path::new("/tmp/notes.md"), false, true),
+            Open
+        );
         assert_eq!(path_open_action(Path::new("/tmp/data"), false, false), Open);
-        assert_eq!(path_open_action(Path::new("/tmp/project"), true, true), Open);
+        assert_eq!(
+            path_open_action(Path::new("/tmp/project"), true, true),
+            Open
+        );
         // Allowlist: anything not known to be a passive document is revealed, not opened.
         for risky in [
-            "/tmp/i.dmg", "/tmp/link.webloc", "/tmp/x.inetloc", "/tmp/a.hta", "/tmp/a.wsf",
-            "/tmp/a.reg", "/tmp/a.cpl", "/tmp/a.url", "/tmp/a.jse", "/tmp/a.mpkg",
+            "/tmp/i.dmg",
+            "/tmp/link.webloc",
+            "/tmp/x.inetloc",
+            "/tmp/a.hta",
+            "/tmp/a.wsf",
+            "/tmp/a.reg",
+            "/tmp/a.cpl",
+            "/tmp/a.url",
+            "/tmp/a.jse",
+            "/tmp/a.mpkg",
         ] {
-            assert_eq!(path_open_action(Path::new(risky), false, false), Reveal, "{risky}");
+            assert_eq!(
+                path_open_action(Path::new(risky), false, false),
+                Reveal,
+                "{risky}"
+            );
         }
         // Bundle-like directories (.app, .prefPane, .saver, ...) are revealed.
-        assert_eq!(path_open_action(Path::new("/tmp/X.prefPane"), true, false), Reveal);
-        assert_eq!(path_open_action(Path::new("/tmp/Y.saver"), true, false), Reveal);
+        assert_eq!(
+            path_open_action(Path::new("/tmp/X.prefPane"), true, false),
+            Reveal
+        );
+        assert_eq!(
+            path_open_action(Path::new("/tmp/Y.saver"), true, false),
+            Reveal
+        );
         // Source files still open on macOS/Linux; on Windows scripts may be associated with
         // an interpreter, so they are revealed there.
         let script_action = path_open_action(Path::new("/tmp/main.py"), false, false);
@@ -1244,7 +1342,10 @@ mod tests {
         let url = "https://x.test/?a=1&b=2|calc%PATH%";
         let (program, args) = windows_open_command(url);
         assert_eq!(program, "rundll32.exe");
-        assert_eq!(args, vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()]);
+        assert_eq!(
+            args,
+            vec!["url.dll,FileProtocolHandler".to_string(), url.to_string()]
+        );
     }
 
     #[test]

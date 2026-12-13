@@ -9,7 +9,9 @@ impl RuloApp {
                 && !self.chrome.search_focused
                 && term_mode.contains(alacritty_terminal::term::TermMode::REPORT_EVENT_TYPES)
             {
-                if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, term_mode, self.alt_as_meta()) {
+                if let Some(bytes) =
+                    encode_key_for_pty(&event, self.modifiers, term_mode, self.alt_as_meta())
+                {
                     if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
                         self.client.send(ClientRequest::WriteBytes {
                             pane_id: pid,
@@ -96,9 +98,7 @@ impl RuloApp {
                 {
                     if let Key::Character(ref s) = event.logical_key {
                         if s.eq_ignore_ascii_case("x") {
-                            if let Some(cut) =
-                                self.warp_prompts.get_mut(&pid).cut_selection()
-                            {
+                            if let Some(cut) = self.warp_prompts.get_mut(&pid).cut_selection() {
                                 if copy_to_clipboard(&cut) {
                                     self.show_toast("Cut");
                                 }
@@ -114,12 +114,9 @@ impl RuloApp {
                     .session(&pid)
                     .map(|s| s.cwd.clone())
                     .unwrap_or_else(initial_working_dir);
-                let action = self.warp_prompts.handle_key(
-                    &pid,
-                    &event,
-                    self.modifiers,
-                    &cwd,
-                );
+                let action = self
+                    .warp_prompts
+                    .handle_key(&pid, &event, self.modifiers, &cwd);
                 match action {
                     WarpKeyAction::Handled => {
                         self.interaction.selection = None;
@@ -161,7 +158,9 @@ impl RuloApp {
             }
         }
 
-        if let Some(bytes) = encode_key_for_pty(&event, self.modifiers, term_mode, self.alt_as_meta()) {
+        if let Some(bytes) =
+            encode_key_for_pty(&event, self.modifiers, term_mode, self.alt_as_meta())
+        {
             self.interaction.selection = None;
             self.active_preview = None;
             if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {

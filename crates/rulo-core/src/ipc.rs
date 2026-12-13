@@ -1,7 +1,9 @@
-use alacritty_terminal::term::TermMode;
 use crate::terminal::{CellFlags, RenderCell, TerminalRenderSnapshot};
 use crate::theme::Rgba;
-use crate::workspace::{NavDirection, Rect, SessionFilter, SessionGroup, SplitDirection, SplitNode};
+use crate::workspace::{
+    NavDirection, Rect, SessionFilter, SessionGroup, SplitDirection, SplitNode,
+};
+use alacritty_terminal::term::TermMode;
 use rulo_agents::{AgentKind, AgentNotificationEvent, AgentQuota, AgentStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -524,17 +526,19 @@ impl WorkspaceView {
             if !by_space.contains_key(&key) {
                 order.push(key.clone());
             }
-            let entry = by_space.entry(key.clone()).or_insert_with(|| ProjectSummary {
-                id: key,
-                name: sess.project.clone(),
-                cwd: sess.cwd.clone(),
-                tab_indices: Vec::new(),
-                ai_chat_count: 0,
-                has_waiting: false,
-                has_working: false,
-                rss_bytes: 0,
-                cpu_percent: 0.0,
-            });
+            let entry = by_space
+                .entry(key.clone())
+                .or_insert_with(|| ProjectSummary {
+                    id: key,
+                    name: sess.project.clone(),
+                    cwd: sess.cwd.clone(),
+                    tab_indices: Vec::new(),
+                    ai_chat_count: 0,
+                    has_waiting: false,
+                    has_working: false,
+                    rss_bytes: 0,
+                    cpu_percent: 0.0,
+                });
             // Keep the Space's displayed name/cwd synced to its active tab when user `cd`s
             if idx == self.active_tab {
                 entry.name = sess.project.clone();
@@ -663,7 +667,11 @@ impl WorkspaceView {
             }
             let gi = match tab_to_group.get(s.tab_id.as_str()) {
                 Some(&gi) => gi,
-                None => match out.iter().skip(space_count).position(|g| g.project == s.project) {
+                None => match out
+                    .iter()
+                    .skip(space_count)
+                    .position(|g| g.project == s.project)
+                {
                     Some(i) => space_count + i,
                     None => {
                         out.push(ProjectChatGroup {
@@ -743,7 +751,15 @@ impl WorkspaceView {
     pub fn tab_display_info(
         &self,
         tab: &TabView,
-    ) -> (AgentKind, String, AgentStatus, bool, Option<String>, u32, u32) {
+    ) -> (
+        AgentKind,
+        String,
+        AgentStatus,
+        bool,
+        Option<String>,
+        u32,
+        u32,
+    ) {
         if let Some(s) = self.session(&tab.focused_pane) {
             return (
                 s.agent,
@@ -990,7 +1006,13 @@ mod tests {
         assert!(q.five_hour.is_none() && q.weekly.is_none() && q.extra.is_empty());
     }
 
-    fn make_session(pane_id: &str, tab_id: &str, project: &str, agent: AgentKind, status: AgentStatus) -> SessionView {
+    fn make_session(
+        pane_id: &str,
+        tab_id: &str,
+        project: &str,
+        agent: AgentKind,
+        status: AgentStatus,
+    ) -> SessionView {
         SessionView {
             pane_id: pane_id.to_string(),
             tab_id: tab_id.to_string(),
@@ -1062,7 +1084,10 @@ mod tests {
         let again: CompactPaneSnapshot =
             serde_json::from_slice(&serde_json::to_vec(&snap).unwrap()).unwrap();
         assert_eq!(again.cursor_shape, crate::terminal::CursorShapeKind::Beam);
-        assert_eq!(again.to_snapshot().cursor_shape, crate::terminal::CursorShapeKind::Beam);
+        assert_eq!(
+            again.to_snapshot().cursor_shape,
+            crate::terminal::CursorShapeKind::Beam
+        );
     }
 
     #[test]
@@ -1096,14 +1121,44 @@ mod tests {
             sessions: vec![
                 make_session("p1", "t1", "RULO", AgentKind::Shell, AgentStatus::Idle),
                 make_session("p2", "t2", "RULO", AgentKind::Agy, AgentStatus::Working),
-                make_session("p3", "t3", "websistemas", AgentKind::Claude, AgentStatus::Blocked),
+                make_session(
+                    "p3",
+                    "t3",
+                    "websistemas",
+                    AgentKind::Claude,
+                    AgentStatus::Blocked,
+                ),
                 make_session("p4", "t4", "websistemas", AgentKind::Agy, AgentStatus::Idle),
             ],
             tabs: vec![
-                TabView { id: "t1".into(), space_id: "space-1".into(), root: SplitNode::Leaf("p1".into()), focused_pane: "p1".into(), zoomed: false },
-                TabView { id: "t2".into(), space_id: "space-1".into(), root: SplitNode::Leaf("p2".into()), focused_pane: "p2".into(), zoomed: false },
-                TabView { id: "t3".into(), space_id: "space-2".into(), root: SplitNode::Leaf("p3".into()), focused_pane: "p3".into(), zoomed: false },
-                TabView { id: "t4".into(), space_id: "space-2".into(), root: SplitNode::Leaf("p4".into()), focused_pane: "p4".into(), zoomed: false },
+                TabView {
+                    id: "t1".into(),
+                    space_id: "space-1".into(),
+                    root: SplitNode::Leaf("p1".into()),
+                    focused_pane: "p1".into(),
+                    zoomed: false,
+                },
+                TabView {
+                    id: "t2".into(),
+                    space_id: "space-1".into(),
+                    root: SplitNode::Leaf("p2".into()),
+                    focused_pane: "p2".into(),
+                    zoomed: false,
+                },
+                TabView {
+                    id: "t3".into(),
+                    space_id: "space-2".into(),
+                    root: SplitNode::Leaf("p3".into()),
+                    focused_pane: "p3".into(),
+                    zoomed: false,
+                },
+                TabView {
+                    id: "t4".into(),
+                    space_id: "space-2".into(),
+                    root: SplitNode::Leaf("p4".into()),
+                    focused_pane: "p4".into(),
+                    zoomed: false,
+                },
             ],
             active_tab: 0,
             visible_panes: HashMap::new(),
@@ -1146,9 +1201,27 @@ mod tests {
                 make_session("p3", "t3", "RULO", AgentKind::Shell, AgentStatus::Idle),
             ],
             tabs: vec![
-                TabView { id: "t1".into(), space_id: "space-1".into(), root: SplitNode::Leaf("p1".into()), focused_pane: "p1".into(), zoomed: false },
-                TabView { id: "t2".into(), space_id: "space-1".into(), root: SplitNode::Leaf("p2".into()), focused_pane: "p2".into(), zoomed: false },
-                TabView { id: "t3".into(), space_id: "space-2".into(), root: SplitNode::Leaf("p3".into()), focused_pane: "p3".into(), zoomed: false },
+                TabView {
+                    id: "t1".into(),
+                    space_id: "space-1".into(),
+                    root: SplitNode::Leaf("p1".into()),
+                    focused_pane: "p1".into(),
+                    zoomed: false,
+                },
+                TabView {
+                    id: "t2".into(),
+                    space_id: "space-1".into(),
+                    root: SplitNode::Leaf("p2".into()),
+                    focused_pane: "p2".into(),
+                    zoomed: false,
+                },
+                TabView {
+                    id: "t3".into(),
+                    space_id: "space-2".into(),
+                    root: SplitNode::Leaf("p3".into()),
+                    focused_pane: "p3".into(),
+                    zoomed: false,
+                },
             ],
             active_tab: 2,
             visible_panes: HashMap::new(),
@@ -1171,10 +1244,22 @@ mod tests {
     #[test]
     fn displayed_titles_drop_agent_status_glyphs_from_older_daemons() {
         let mut view = grouping_view();
-        let s = view.sessions.iter_mut().find(|s| s.pane_id == "p2").unwrap();
+        let s = view
+            .sessions
+            .iter_mut()
+            .find(|s| s.pane_id == "p2")
+            .unwrap();
         s.title = "✳ Proyecto completo".into();
-        assert_eq!(view.session("p2").unwrap().display_title(), "Proyecto completo");
-        let tab = view.tabs.iter().find(|t| t.focused_pane == "p2").unwrap().clone();
+        assert_eq!(
+            view.session("p2").unwrap().display_title(),
+            "Proyecto completo"
+        );
+        let tab = view
+            .tabs
+            .iter()
+            .find(|t| t.focused_pane == "p2")
+            .unwrap()
+            .clone();
         assert_eq!(view.tab_display_info(&tab).1, "Proyecto completo");
         // Plain titles are unchanged.
         assert_eq!(view.session("p3").unwrap().display_title(), "Fix login");
@@ -1184,8 +1269,20 @@ mod tests {
         let mut sessions = vec![
             make_session("p1", "t1", "RULO", AgentKind::Shell, AgentStatus::Idle),
             make_session("p2", "t2", "RULO", AgentKind::Claude, AgentStatus::Working),
-            make_session("p3", "t3", "websistemas", AgentKind::Codex, AgentStatus::Blocked),
-            make_session("p4", "t3", "websistemas", AgentKind::Shell, AgentStatus::Idle),
+            make_session(
+                "p3",
+                "t3",
+                "websistemas",
+                AgentKind::Codex,
+                AgentStatus::Blocked,
+            ),
+            make_session(
+                "p4",
+                "t3",
+                "websistemas",
+                AgentKind::Shell,
+                AgentStatus::Idle,
+            ),
             // Orphan (no tab): grouped by its own project name, after the spaces.
             make_session("p5", "gone", "scratch", AgentKind::Shell, AgentStatus::Idle),
         ];
@@ -1200,7 +1297,11 @@ mod tests {
         WorkspaceView {
             protocol_version: IPC_PROTOCOL_VERSION,
             sessions,
-            tabs: vec![tab("t1", "space-1", "p1"), tab("t2", "space-1", "p2"), tab("t3", "space-2", "p3")],
+            tabs: vec![
+                tab("t1", "space-1", "p1"),
+                tab("t2", "space-1", "p2"),
+                tab("t3", "space-2", "p3"),
+            ],
             ..WorkspaceView::default()
         }
     }
@@ -1217,8 +1318,16 @@ mod tests {
         assert_eq!(
             group_ids(&g),
             vec![
-                ("RULO".to_string(), Some("space-1".to_string()), vec!["p1".to_string(), "p2".to_string()]),
-                ("websistemas".to_string(), Some("space-2".to_string()), vec!["p3".to_string(), "p4".to_string()]),
+                (
+                    "RULO".to_string(),
+                    Some("space-1".to_string()),
+                    vec!["p1".to_string(), "p2".to_string()]
+                ),
+                (
+                    "websistemas".to_string(),
+                    Some("space-2".to_string()),
+                    vec!["p3".to_string(), "p4".to_string()]
+                ),
                 ("scratch".to_string(), None, vec!["p5".to_string()]),
             ]
         );
@@ -1228,7 +1337,14 @@ mod tests {
     fn grouped_by_project_applies_status_filters_and_drops_empty_groups() {
         let v = grouping_view();
         let waiting = v.grouped_by_project(SessionFilter::Waiting, "", false);
-        assert_eq!(group_ids(&waiting), vec![("websistemas".to_string(), Some("space-2".to_string()), vec!["p3".to_string()])]);
+        assert_eq!(
+            group_ids(&waiting),
+            vec![(
+                "websistemas".to_string(),
+                Some("space-2".to_string()),
+                vec!["p3".to_string()]
+            )]
+        );
         let working = v.grouped_by_project(SessionFilter::Working, "", false);
         assert_eq!(working.len(), 1);
         assert_eq!(working[0].pane_ids, vec!["p2"]);
@@ -1244,7 +1360,10 @@ mod tests {
         assert_eq!(by_project[0].pane_ids, vec!["p5"]);
         let by_agent = v.grouped_by_project(SessionFilter::All, "claude", false);
         assert_eq!(by_agent[0].pane_ids, vec!["p2"]);
-        assert!(v.grouped_by_project(SessionFilter::All, "nope", false).is_empty());
+        assert!(
+            v.grouped_by_project(SessionFilter::All, "nope", false)
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1255,7 +1374,11 @@ mod tests {
         assert_eq!(arch.len(), 1);
         assert_eq!(arch[0].pane_ids, vec!["p2"]);
         let active = v.grouped_by_project(SessionFilter::All, "", false);
-        assert!(active.iter().all(|g| !g.pane_ids.contains(&"p2".to_string())));
+        assert!(
+            active
+                .iter()
+                .all(|g| !g.pane_ids.contains(&"p2".to_string()))
+        );
     }
 
     #[test]

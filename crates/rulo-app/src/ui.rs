@@ -4,12 +4,12 @@ use crate::orbital::{self, ArcAnimator, OrbitalModel, Side};
 use crate::path_preview::{DetectedPath, FilePreviewData};
 use crate::renderer::DrawList;
 use crate::warp_prompt::{CommandHistory, WarpPromptState, WarpPromptStore};
-use rulo_agents::{format_duration, AgentKind, AgentStatus};
-use std::collections::HashSet;
+use rulo_agents::{AgentKind, AgentStatus, format_duration};
 use rulo_core::{
-    AppConfig, CompactPaneSnapshot, Rect, Rgba, SessionFilter,
-    SessionView, SplitDirection, TerminalInputMode, Theme, WorkspaceView, RightClickAction,
+    AppConfig, CompactPaneSnapshot, Rect, Rgba, RightClickAction, SessionFilter, SessionView,
+    SplitDirection, TerminalInputMode, Theme, WorkspaceView,
 };
+use std::collections::HashSet;
 
 pub const TOPBAR_H: f32 = 38.0;
 /// Minimized/compact left sidebar rail width (~18% of 260px — adapts all controls cleanly).
@@ -87,7 +87,8 @@ impl UiChromeState {
 
     pub fn effective_sidebar_width(&self, window_w: f32) -> f32 {
         if self.sidebar_expanded {
-            self.sidebar_width.clamp(190.0, (window_w * 0.45).max(200.0))
+            self.sidebar_width
+                .clamp(190.0, (window_w * 0.45).max(200.0))
         } else {
             SIDEBAR_COMPACT_W
         }
@@ -224,11 +225,7 @@ fn push_hit_clipped(hits: &mut Vec<HitRegion>, rect: Rect, clip: Rect, target: H
 
 /// Width in cells of the terminal cursor: double when the cell under it is a wide glyph.
 fn cursor_cell_span(flags: u8) -> usize {
-    if flags & FLAG_WIDE != 0 {
-        2
-    } else {
-        1
-    }
+    if flags & FLAG_WIDE != 0 { 2 } else { 1 }
 }
 
 /// Terminal font face for a cell's style flags (bold-italic has its own face).
@@ -257,11 +254,23 @@ fn cursor_draw(
     use rulo_core::terminal::CursorShapeKind as K;
     let block = Rect::new(x, y + 1.0, w.max(2.0), cell_h - 2.0);
     if !focused {
-        return CursorDraw { rect: block, filled: false, radius: 1.5 };
+        return CursorDraw {
+            rect: block,
+            filled: false,
+            radius: 1.5,
+        };
     }
     match shape {
-        K::Block => CursorDraw { rect: block, filled: true, radius: 1.5 },
-        K::HollowBlock => CursorDraw { rect: block, filled: false, radius: 1.5 },
+        K::Block => CursorDraw {
+            rect: block,
+            filled: true,
+            radius: 1.5,
+        },
+        K::HollowBlock => CursorDraw {
+            rect: block,
+            filled: false,
+            radius: 1.5,
+        },
         K::Underline => CursorDraw {
             rect: Rect::new(x, y + cell_h - 3.0, w.max(2.0), 2.0),
             filled: true,
@@ -416,8 +425,8 @@ mod sidebar;
 mod titlebar;
 mod warp_dock;
 
-use settings::{draw_folder_tab_content, draw_settings_modal};
 pub(crate) use settings::appearance_max_scroll;
+use settings::{draw_folder_tab_content, draw_settings_modal};
 use warp_dock::draw_warp_command_dock;
 
 /// Everything `build_ui_frame` needs from the app for one frame.
@@ -672,15 +681,35 @@ mod hit_tests {
     fn hit_regions_are_clipped_to_the_list() {
         let list = Rect::new(0.0, 100.0, 200.0, 300.0);
         let mut hits = Vec::new();
-        push_hit_clipped(&mut hits, Rect::new(0.0, 80.0, 200.0, 40.0), list, HitTarget::SessionRow("a".into()));
+        push_hit_clipped(
+            &mut hits,
+            Rect::new(0.0, 80.0, 200.0, 40.0),
+            list,
+            HitTarget::SessionRow("a".into()),
+        );
         assert_eq!((hits[0].rect.y, hits[0].rect.h), (100.0, 20.0));
         // Fully inside: unchanged. Fully outside: skipped.
-        push_hit_clipped(&mut hits, Rect::new(0.0, 150.0, 200.0, 40.0), list, HitTarget::SessionRow("b".into()));
+        push_hit_clipped(
+            &mut hits,
+            Rect::new(0.0, 150.0, 200.0, 40.0),
+            list,
+            HitTarget::SessionRow("b".into()),
+        );
         assert_eq!((hits[1].rect.y, hits[1].rect.h), (150.0, 40.0));
-        push_hit_clipped(&mut hits, Rect::new(0.0, 20.0, 200.0, 40.0), list, HitTarget::SessionRow("c".into()));
+        push_hit_clipped(
+            &mut hits,
+            Rect::new(0.0, 20.0, 200.0, 40.0),
+            list,
+            HitTarget::SessionRow("c".into()),
+        );
         assert_eq!(hits.len(), 2);
         // Zero-size list rect clips everything.
-        push_hit_clipped(&mut hits, Rect::new(0.0, 150.0, 200.0, 40.0), Rect::new(0.0, 100.0, 0.0, 0.0), HitTarget::SessionRow("d".into()));
+        push_hit_clipped(
+            &mut hits,
+            Rect::new(0.0, 150.0, 200.0, 40.0),
+            Rect::new(0.0, 100.0, 0.0, 0.0),
+            HitTarget::SessionRow("d".into()),
+        );
         assert_eq!(hits.len(), 2);
     }
 
@@ -696,19 +725,34 @@ mod hit_tests {
     #[test]
     fn filter_pill_keeps_the_animated_icon_and_drops_the_word_first() {
         // Wide enough: icon + "Waiting 2".
-        assert_eq!(filter_pill_content(100.0, 52.0, 8.0), (true, PillText::LabelAndCount));
+        assert_eq!(
+            filter_pill_content(100.0, 52.0, 8.0),
+            (true, PillText::LabelAndCount)
+        );
         // Narrow (default 260 px sidebar): the icon stays, only the word goes.
-        assert_eq!(filter_pill_content(75.0, 52.0, 8.0), (true, PillText::CountOnly));
+        assert_eq!(
+            filter_pill_content(75.0, 52.0, 8.0),
+            (true, PillText::CountOnly)
+        );
         // Extremely narrow: the icon still wins over text.
-        assert_eq!(filter_pill_content(20.0, 52.0, 8.0), (true, PillText::CountOnly));
+        assert_eq!(
+            filter_pill_content(20.0, 52.0, 8.0),
+            (true, PillText::CountOnly)
+        );
     }
 
     #[test]
     fn dock_caret_xy_accounts_for_scroll_and_cell_size() {
         // line 5 with 3 lines scrolled off sits on visual row 2; col 4 -> 4 cells right.
-        assert_eq!(dock_caret_xy(10.0, 100.0, 3, 5, 4, 8.0, 16.0), (42.0, 132.0));
+        assert_eq!(
+            dock_caret_xy(10.0, 100.0, 3, 5, 4, 8.0, 16.0),
+            (42.0, 132.0)
+        );
         // caret above the scroll window saturates to the first visible row
-        assert_eq!(dock_caret_xy(10.0, 100.0, 3, 1, 0, 8.0, 16.0), (10.0, 100.0));
+        assert_eq!(
+            dock_caret_xy(10.0, 100.0, 3, 1, 0, 8.0, 16.0),
+            (10.0, 100.0)
+        );
     }
 
     #[test]
@@ -727,10 +771,16 @@ mod hit_tests {
         use rulo_core::terminal::CursorShapeKind as K;
         // Block (focused) keeps the exact pre-existing rect and is filled.
         let b = cursor_draw(K::Block, true, 10.0, 20.0, 8.0, 18.0);
-        assert_eq!((b.rect.x, b.rect.y, b.rect.w, b.rect.h), (10.0, 21.0, 8.0, 16.0));
+        assert_eq!(
+            (b.rect.x, b.rect.y, b.rect.w, b.rect.h),
+            (10.0, 21.0, 8.0, 16.0)
+        );
         assert!(b.filled);
         // Wide cell: the caller passes a double width, the block follows it.
-        assert_eq!(cursor_draw(K::Block, true, 10.0, 20.0, 16.0, 18.0).rect.w, 16.0);
+        assert_eq!(
+            cursor_draw(K::Block, true, 10.0, 20.0, 16.0, 18.0).rect.w,
+            16.0
+        );
         // Underline: thin bar on the cell bottom spanning the full width.
         let u = cursor_draw(K::Underline, true, 10.0, 20.0, 16.0, 18.0);
         assert_eq!((u.rect.x, u.rect.w, u.rect.h), (10.0, 16.0, 2.0));
@@ -738,16 +788,25 @@ mod hit_tests {
         assert!(u.filled);
         // Beam: thin vertical bar on the left edge, same height as the block.
         let m = cursor_draw(K::Beam, true, 10.0, 20.0, 16.0, 18.0);
-        assert_eq!((m.rect.x, m.rect.y, m.rect.w, m.rect.h), (10.0, 21.0, 2.0, 16.0));
+        assert_eq!(
+            (m.rect.x, m.rect.y, m.rect.w, m.rect.h),
+            (10.0, 21.0, 2.0, 16.0)
+        );
         assert!(m.filled);
         // Hollow block = block rect, outline only.
         let h = cursor_draw(K::HollowBlock, true, 10.0, 20.0, 8.0, 18.0);
-        assert_eq!((h.rect.x, h.rect.y, h.rect.w, h.rect.h), (10.0, 21.0, 8.0, 16.0));
+        assert_eq!(
+            (h.rect.x, h.rect.y, h.rect.w, h.rect.h),
+            (10.0, 21.0, 8.0, 16.0)
+        );
         assert!(!h.filled);
         // Unfocused: every shape degrades to the hollow block.
         for k in [K::Block, K::Underline, K::Beam, K::HollowBlock] {
             let d = cursor_draw(k, false, 10.0, 20.0, 8.0, 18.0);
-            assert_eq!((d.rect.x, d.rect.y, d.rect.w, d.rect.h), (10.0, 21.0, 8.0, 16.0));
+            assert_eq!(
+                (d.rect.x, d.rect.y, d.rect.w, d.rect.h),
+                (10.0, 21.0, 8.0, 16.0)
+            );
             assert!(!d.filled);
         }
     }
@@ -757,7 +816,10 @@ mod hit_tests {
         assert_eq!(terminal_face(0), FontFace::TermRegular);
         assert_eq!(terminal_face(FLAG_BOLD), FontFace::TermBold);
         assert_eq!(terminal_face(FLAG_ITALIC), FontFace::TermItalic);
-        assert_eq!(terminal_face(FLAG_BOLD | FLAG_ITALIC), FontFace::TermBoldItalic);
+        assert_eq!(
+            terminal_face(FLAG_BOLD | FLAG_ITALIC),
+            FontFace::TermBoldItalic
+        );
     }
 
     #[test]

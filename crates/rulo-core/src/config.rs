@@ -459,7 +459,9 @@ impl AppConfig {
                         .to_string();
                 }
                 "app-icon" => {
-                    cfg.app_icon = canonical_app_icon(val).unwrap_or(DEFAULT_APP_ICON).to_string();
+                    cfg.app_icon = canonical_app_icon(val)
+                        .unwrap_or(DEFAULT_APP_ICON)
+                        .to_string();
                 }
                 "terminal-bg-tint" => {
                     if let Ok(v) = val.parse::<f32>() {
@@ -580,7 +582,10 @@ impl AppConfig {
             // font_size_increase (Cmd++ on layouts where + needs Shift). Migrate that
             // exact saved default to the new one; any other user binding is kept.
             for kb in custom_keybinds.iter_mut() {
-                if kb.trim().eq_ignore_ascii_case("super+shift+equal=equalize_splits") {
+                if kb
+                    .trim()
+                    .eq_ignore_ascii_case("super+shift+equal=equalize_splits")
+                {
                     *kb = "super+ctrl+equal=equalize_splits".to_string();
                 }
             }
@@ -592,12 +597,20 @@ impl AppConfig {
 
     pub fn to_ghostty_config(&self) -> String {
         let mut out = String::with_capacity(2800);
-        out.push_str("# ============================================================================\n");
-        out.push_str("# RULO Configuration — Ghostty-style editable config (~/.config/rulo/config)\n");
-        out.push_str("# ============================================================================\n");
+        out.push_str(
+            "# ============================================================================\n",
+        );
+        out.push_str(
+            "# RULO Configuration — Ghostty-style editable config (~/.config/rulo/config)\n",
+        );
+        out.push_str(
+            "# ============================================================================\n",
+        );
         out.push_str("# Reload after editing: Cmd+Shift+, (super+shift+comma)\n\n");
 
-        out.push_str("# --- Font & Colors ----------------------------------------------------------\n");
+        out.push_str(
+            "# --- Font & Colors ----------------------------------------------------------\n",
+        );
         out.push_str(&format!("font-family = \"{}\"\n", self.font_family));
         out.push_str(&format!("font-size = {:.1}\n", self.font_size));
         out.push_str(&format!("sidebar-width = {:.0}\n", self.sidebar_width));
@@ -606,14 +619,21 @@ impl AppConfig {
         out.push_str(&format!("cursor-text = \"{}\"\n", self.cursor_text));
         out.push_str("# Empty accent-color = use the theme's accent.\n");
         out.push_str(&format!("accent-color = \"{}\"\n", self.accent_color));
-        out.push_str("# theme: rulo-dark, midnight, arctic, solar-dark, ember, vampire, neon-city,\n");
+        out.push_str(
+            "# theme: rulo-dark, midnight, arctic, solar-dark, ember, vampire, neon-city,\n",
+        );
         out.push_str("#   mocha, graphite, rosewood, daylight, paper\n");
         out.push_str(&format!("theme = {}\n", self.theme));
-        out.push_str(&format!("terminal-bg-tint = {:.2}\n", self.terminal_bg_tint));
+        out.push_str(&format!(
+            "terminal-bg-tint = {:.2}\n",
+            self.terminal_bg_tint
+        ));
         out.push_str("# app-icon (Dock icon): classic, ocean, sunset, forest, rose, flat, line, paper, neon\n");
         out.push_str(&format!("app-icon = {}\n\n", self.app_icon));
 
-        out.push_str("# --- Panes & Interaction ----------------------------------------------------\n");
+        out.push_str(
+            "# --- Panes & Interaction ----------------------------------------------------\n",
+        );
         out.push_str(&format!("pane-padding = {:.0}\n", self.pane_padding));
         out.push_str(&format!(
             "unfocused-split-dim = {:.2}\n",
@@ -629,7 +649,9 @@ impl AppConfig {
             self.active_pane_border
         ));
 
-        out.push_str("# --- Notifications & Quota Rings --------------------------------------------\n");
+        out.push_str(
+            "# --- Notifications & Quota Rings --------------------------------------------\n",
+        );
         out.push_str(&format!(
             "notifications-enabled = {}\n",
             self.notifications_enabled
@@ -665,9 +687,16 @@ impl AppConfig {
             }
         ));
         out.push_str("# Right-click in a pane: menu | paste | select (select word + copy).\n");
-        out.push_str("# Apps that capture the mouse still get right-clicks unless Shift is held.\n");
-        out.push_str(&format!("right-click-action = {}\n", self.right_click_action.as_str()));
-        out.push_str("# Which Option key acts as Alt/Meta on macOS: false | left | right | true.\n");
+        out.push_str(
+            "# Apps that capture the mouse still get right-clicks unless Shift is held.\n",
+        );
+        out.push_str(&format!(
+            "right-click-action = {}\n",
+            self.right_click_action.as_str()
+        ));
+        out.push_str(
+            "# Which Option key acts as Alt/Meta on macOS: false | left | right | true.\n",
+        );
         out.push_str("# Keep false on layouts that type @ [ { # with Option.\n");
         out.push_str(&format!(
             "macos-option-as-alt = {}\n\n",
@@ -679,14 +708,26 @@ impl AppConfig {
             }
         ));
 
-        out.push_str("# --- Keybindings (Ghostty format: keybind = trigger=action) -----------------\n");
-        out.push_str("# Actions: new_tab, close_pane, close_tab, prev_tab, next_tab, select_tab:1..9,\n");
-        out.push_str("#   split_vertical, split_horizontal, focus_left/down/up/right, toggle_zoom,\n");
-        out.push_str("#   cycle_pane_prev/next, resize_split_left/right/up/down, equalize_splits,\n");
-        out.push_str("#   toggle_sidebar, new_project, prev_project, next_project, focus_search,\n");
+        out.push_str(
+            "# --- Keybindings (Ghostty format: keybind = trigger=action) -----------------\n",
+        );
+        out.push_str(
+            "# Actions: new_tab, close_pane, close_tab, prev_tab, next_tab, select_tab:1..9,\n",
+        );
+        out.push_str(
+            "#   split_vertical, split_horizontal, focus_left/down/up/right, toggle_zoom,\n",
+        );
+        out.push_str(
+            "#   cycle_pane_prev/next, resize_split_left/right/up/down, equalize_splits,\n",
+        );
+        out.push_str(
+            "#   toggle_sidebar, new_project, prev_project, next_project, focus_search,\n",
+        );
         out.push_str("#   next_agent, jump_waiting_agent, select_agent:1..9, copy, paste,\n");
         out.push_str("#   clear_terminal, toggle_fullscreen, open_settings, reload_config,\n");
-        out.push_str("#   test_notification, font_size_increase/decrease/reset, text:..., unbind\n");
+        out.push_str(
+            "#   test_notification, font_size_increase/decrease/reset, text:..., unbind\n",
+        );
         for kb in &self.keybinds {
             out.push_str(&format!("keybind = {kb}\n"));
         }
@@ -826,8 +867,14 @@ mod tests {
     #[test]
     fn trigger_for_action_returns_the_first_binding() {
         let cfg = cfg_with(&["super+t=new_tab", "ctrl+t=new_tab", "super+w=close_pane"]);
-        assert_eq!(cfg.trigger_for_action("new_tab").as_deref(), Some("super+t"));
-        assert_eq!(cfg.trigger_for_action("close_pane").as_deref(), Some("super+w"));
+        assert_eq!(
+            cfg.trigger_for_action("new_tab").as_deref(),
+            Some("super+t")
+        );
+        assert_eq!(
+            cfg.trigger_for_action("close_pane").as_deref(),
+            Some("super+w")
+        );
         assert_eq!(cfg.trigger_for_action("missing"), None);
     }
 
@@ -861,10 +908,16 @@ mod tests {
         assert_eq!(cfg.font_size, AppConfig::default().font_size);
         let cfg = AppConfig::parse_ghostty_config("font-size = inf\n");
         assert_eq!(cfg.font_size, AppConfig::default().font_size);
-        let mut cfg = AppConfig { font_size: f32::NAN, ..AppConfig::default() };
+        let mut cfg = AppConfig {
+            font_size: f32::NAN,
+            ..AppConfig::default()
+        };
         cfg.clamp();
         assert_eq!(cfg.font_size, AppConfig::default().font_size);
-        let mut cfg = AppConfig { font_size: 99.0, ..AppConfig::default() };
+        let mut cfg = AppConfig {
+            font_size: 99.0,
+            ..AppConfig::default()
+        };
         cfg.clamp();
         assert_eq!(cfg.font_size, 22.0);
     }
@@ -939,7 +992,9 @@ keybind = super+alt+digit_2=select_agent:2
 
     #[test]
     fn existing_color_keys_still_parse_after_theme_support() {
-        let cfg = AppConfig::parse_ghostty_config("background = \"#102030\"\naccent-color = \"#112233\"\nterminal-bg-tint = 9\n");
+        let cfg = AppConfig::parse_ghostty_config(
+            "background = \"#102030\"\naccent-color = \"#112233\"\nterminal-bg-tint = 9\n",
+        );
         assert_eq!(cfg.background, "#102030");
         assert_eq!(cfg.accent_color, "#112233");
         assert_eq!(cfg.terminal_bg_tint, 0.2);
@@ -960,8 +1015,15 @@ keybind = super+alt+digit_2=select_agent:2
 
     #[test]
     fn right_click_action_defaults_to_menu_and_round_trips() {
-        assert_eq!(AppConfig::default().right_click_action, RightClickAction::Menu);
-        for a in [RightClickAction::Menu, RightClickAction::Paste, RightClickAction::Select] {
+        assert_eq!(
+            AppConfig::default().right_click_action,
+            RightClickAction::Menu
+        );
+        for a in [
+            RightClickAction::Menu,
+            RightClickAction::Paste,
+            RightClickAction::Select,
+        ] {
             let mut cfg = AppConfig::default();
             cfg.right_click_action = a;
             let back = AppConfig::parse_ghostty_config(&cfg.to_ghostty_config());
@@ -1035,7 +1097,10 @@ keybind = super+alt+digit_2=select_agent:2
         );
         // A user binding of super+shift+equal to another action is left alone.
         let custom = AppConfig::parse_ghostty_config("keybind = super+shift+equal=new_tab\n");
-        assert_eq!(custom.keybinds, vec!["super+shift+equal=new_tab".to_string()]);
+        assert_eq!(
+            custom.keybinds,
+            vec!["super+shift+equal=new_tab".to_string()]
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
-#[cfg(target_os = "macos")]
-pub mod macos;
 #[cfg(not(target_os = "macos"))]
 pub mod desktop;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod sound;
 
 use rulo_agents::NotificationAction;
@@ -24,14 +24,14 @@ pub enum NotifyCallbackEvent {
     },
 }
 
-#[cfg(target_os = "macos")]
-pub use macos::{open_macos_notification_settings, RuloNotifier};
 #[cfg(not(target_os = "macos"))]
-pub use desktop::{open_macos_notification_settings, RuloNotifier};
+pub use desktop::{RuloNotifier, open_macos_notification_settings};
+#[cfg(target_os = "macos")]
+pub use macos::{RuloNotifier, open_macos_notification_settings};
 
 pub use sound::{
-    play_sound_async, play_sound_configured, resolve_sound_path, resolve_sound_path_with_override,
-    AVAILABLE_SOUND_PRESETS,
+    AVAILABLE_SOUND_PRESETS, play_sound_async, play_sound_configured, resolve_sound_path,
+    resolve_sound_path_with_override,
 };
 
 /// `title · subtitle`, without a dangling separator when either side is blank.
@@ -72,7 +72,13 @@ impl<P: Clone> PlanStore<P> {
         }
     }
 
-    pub fn insert(&mut self, request_id: &str, pane_id: &str, category_id: Option<String>, plan: P) {
+    pub fn insert(
+        &mut self,
+        request_id: &str,
+        pane_id: &str,
+        category_id: Option<String>,
+        plan: P,
+    ) {
         self.remove(request_id);
         self.order.push_back(request_id.to_string());
         self.map.insert(
@@ -107,13 +113,19 @@ impl<P: Clone> PlanStore<P> {
     }
 
     pub fn category_ids(&self) -> std::collections::HashSet<String> {
-        self.map.values().filter_map(|e| e.category_id.clone()).collect()
+        self.map
+            .values()
+            .filter_map(|e| e.category_id.clone())
+            .collect()
     }
 }
 
 /// Stable category id for an action signature (action ids + labels + reply placeholder).
 #[allow(dead_code)]
-pub(crate) fn category_signature(actions: &[(&str, &str)], reply_placeholder: Option<&str>) -> String {
+pub(crate) fn category_signature(
+    actions: &[(&str, &str)],
+    reply_placeholder: Option<&str>,
+) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     actions.hash(&mut h);
@@ -185,7 +197,10 @@ mod tests {
         let b = [("opt_1", "Yes"), ("opt_3", "No")];
         assert_eq!(category_signature(&a, None), category_signature(&a, None));
         assert_ne!(category_signature(&a, None), category_signature(&b, None));
-        assert_ne!(category_signature(&a, None), category_signature(&a, Some("Reply")));
+        assert_ne!(
+            category_signature(&a, None),
+            category_signature(&a, Some("Reply"))
+        );
     }
 
     #[test]

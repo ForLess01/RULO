@@ -198,8 +198,9 @@ impl IconAtlas {
                         for row in 0..ICON_CELL_PX as usize {
                             let src_off = row * (ICON_CELL_PX as usize) * 4;
                             let dst_off = ((dst_y + row) * ICON_ATLAS_SIZE + dst_x) * 4;
-                            pixels[dst_off..dst_off + (ICON_CELL_PX as usize) * 4]
-                                .copy_from_slice(&src[src_off..src_off + (ICON_CELL_PX as usize) * 4]);
+                            pixels[dst_off..dst_off + (ICON_CELL_PX as usize) * 4].copy_from_slice(
+                                &src[src_off..src_off + (ICON_CELL_PX as usize) * 4],
+                            );
                         }
                     }
                 }

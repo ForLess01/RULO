@@ -111,7 +111,11 @@ fn draw_sidebar_actions(f: &mut Frame<'_>, st: &mut ExpandedState) {
     );
     if new_t > 0.22 && new_btn.w > 90.0 {
         let text_alpha = ((new_t - 0.22) / 0.78).clamp(0.0, 1.0);
-        let new_tab_kbd = if cfg!(target_os = "macos") { "⌘T" } else { "^⇧T" };
+        let new_tab_kbd = if cfg!(target_os = "macos") {
+            "⌘T"
+        } else {
+            "^⇧T"
+        };
         let kbd_w = atlas.measure_text(FontFace::UiTiny, new_tab_kbd);
         let show_kbd = new_btn.w >= 132.0;
         let text_budget = if show_kbd {
@@ -336,7 +340,12 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
 
     let rect_all = Rect::new(track_rect.x + seg_pad, seg_y, seg_w, seg_h);
     let rect_wait = Rect::new(track_rect.x + seg_pad + seg_w + 2.0, seg_y, seg_w, seg_h);
-    let rect_work = Rect::new(track_rect.x + seg_pad + seg_w * 2.0 + 4.0, seg_y, seg_w_last, seg_h);
+    let rect_work = Rect::new(
+        track_rect.x + seg_pad + seg_w * 2.0 + 4.0,
+        seg_y,
+        seg_w_last,
+        seg_h,
+    );
 
     let wait_anim = waiting_n > 0 || (!settings_open && rect_wait.contains(mx, my));
     let work_anim = working_n > 0 || (!settings_open && rect_work.contains(mx, my));
@@ -345,10 +354,16 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     } else if wait_anim {
         filter_anim_interval_ms = Some(625);
     }
-    let hourglass_icon =
-        IconId::hourglass_frame(if wait_anim { (anim_time_secs * 1.6) as usize } else { 0 });
-    let walk_icon =
-        IconId::walk_frame(if work_anim { (anim_time_secs * 6.5) as usize } else { 0 });
+    let hourglass_icon = IconId::hourglass_frame(if wait_anim {
+        (anim_time_secs * 1.6) as usize
+    } else {
+        0
+    });
+    let walk_icon = IconId::walk_frame(if work_anim {
+        (anim_time_secs * 6.5) as usize
+    } else {
+        0
+    });
 
     let pills = [
         (
@@ -432,9 +447,17 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
             PillText::CountOnly => count_label,
         };
         let label_w = atlas.measure_text(FontFace::UiSmall, &label);
-        let content_w = if show_icon { icon_sz + gap + label_w } else { label_w };
+        let content_w = if show_icon {
+            icon_sz + gap + label_w
+        } else {
+            label_w
+        };
         let start_x = rect.x + ((rect.w - content_w) * 0.5).max(4.0);
-        let icon_alpha = if active || count > 0 || hover { 0.96 } else { 0.52 };
+        let icon_alpha = if active || count > 0 || hover {
+            0.96
+        } else {
+            0.52
+        };
         let mut text_x = start_x;
         if show_icon {
             dl.icon_centered(
@@ -615,40 +638,51 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
         // (the rows below are the repository-grouped session list)
     }
 
-
     if project_groups.is_empty() && sy + 36.0 > list_rect.y && sy < list_rect.y + list_rect.h {
-            let (empty_title, empty_sub) = if chrome.archived_expanded {
-                ("No archived sessions".to_string(), "Option-click a row to archive")
-            } else if !chrome.search_query.trim().is_empty() {
-                (
-                    format!("No sessions match \u{201c}{}\u{201d}", chrome.search_query.trim()),
-                    "Clear the search to see every session",
-                )
-            } else if view.sessions.iter().all(|s| s.archived) {
-                ("No sessions \u{2014} press \u{2318}T".to_string(), "Or launch a CLI below")
-            } else {
-                ("No sessions in this filter".to_string(), "Pick All to see every session")
-            };
-            dl.text_vcentered_truncated(
-                atlas,
-                pad + 2.0,
-                sy + 10.0,
-                inner_w - 4.0,
-                &empty_title,
-                FontFace::UiSmall,
-                theme.text_muted,
-                Some(list_rect),
-            );
-            dl.text_vcentered_truncated(
-                atlas,
-                pad + 2.0,
-                sy + 26.0,
-                inner_w - 4.0,
-                empty_sub,
-                FontFace::UiTiny,
-                theme.text_dim,
-                Some(list_rect),
-            );
+        let (empty_title, empty_sub) = if chrome.archived_expanded {
+            (
+                "No archived sessions".to_string(),
+                "Option-click a row to archive",
+            )
+        } else if !chrome.search_query.trim().is_empty() {
+            (
+                format!(
+                    "No sessions match \u{201c}{}\u{201d}",
+                    chrome.search_query.trim()
+                ),
+                "Clear the search to see every session",
+            )
+        } else if view.sessions.iter().all(|s| s.archived) {
+            (
+                "No sessions \u{2014} press \u{2318}T".to_string(),
+                "Or launch a CLI below",
+            )
+        } else {
+            (
+                "No sessions in this filter".to_string(),
+                "Pick All to see every session",
+            )
+        };
+        dl.text_vcentered_truncated(
+            atlas,
+            pad + 2.0,
+            sy + 10.0,
+            inner_w - 4.0,
+            &empty_title,
+            FontFace::UiSmall,
+            theme.text_muted,
+            Some(list_rect),
+        );
+        dl.text_vcentered_truncated(
+            atlas,
+            pad + 2.0,
+            sy + 26.0,
+            inner_w - 4.0,
+            empty_sub,
+            FontFace::UiTiny,
+            theme.text_dim,
+            Some(list_rect),
+        );
     }
 
     let work_pulse = 0.52 + 0.43 * ((anim_time_secs * 3.2).sin() * 0.5 + 0.5);
@@ -702,9 +736,8 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 badge_w,
                 16.0,
             );
-            let badge_hover = !settings_open
-                && badge_rect.contains(mx, my)
-                && list_rect.contains(mx, my);
+            let badge_hover =
+                !settings_open && badge_rect.contains(mx, my) && list_rect.contains(mx, my);
 
             if is_selected_proj {
                 dl.rounded_rect(
@@ -823,7 +856,11 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         group.pane_ids.len()
                     )
                 } else {
-                    format!("{}  \u{b7}  {} sessions", group.project, group.pane_ids.len())
+                    format!(
+                        "{}  \u{b7}  {} sessions",
+                        group.project,
+                        group.pane_ids.len()
+                    )
                 };
                 let l2 = format!(
                     "{NF_CPU} {}   {NF_RAM} {}",
@@ -900,8 +937,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             // Rows reorder within their project group (the key is the group name).
             session_row_rects.push((s.pane_id.clone(), group.project.clone(), base_row));
 
-            if row_rect.y + row_rect.h >= list_rect.y && row_rect.y <= list_rect.y + list_rect.h
-            {
+            if row_rect.y + row_rect.h >= list_rect.y && row_rect.y <= list_rect.y + list_rect.h {
                 let is_selected = s.pane_id == focused_pane;
                 let [br, bg_c, bb] = s.agent.brand_rgb();
                 let brand_col = Rgba::new(br, bg_c, bb, 1.0);
@@ -947,14 +983,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     } else {
                         (Rgba::TRANSPARENT, 0.0)
                     };
-                    dl.rounded_rect(
-                        row_rect,
-                        6.5,
-                        row_bg,
-                        border_col,
-                        border_w,
-                        Some(list_rect),
-                    );
+                    dl.rounded_rect(row_rect, 6.5, row_bg, border_col, border_w, Some(list_rect));
                 }
 
                 let top_line_cy = row_rect.y + 12.5;
@@ -995,7 +1024,8 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         } else {
                             ("Archive session", "Hide from active list (reversible)")
                         };
-                        let tw = (atlas.measure_text(FontFace::UiSmall, l1)
+                        let tw = (atlas
+                            .measure_text(FontFace::UiSmall, l1)
                             .max(atlas.measure_text(FontFace::UiTiny, l2))
                             + 22.0)
                             .clamp(165.0, 235.0);
@@ -1028,8 +1058,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         let th = 42.0;
                         let ty = (row_rect.y + row_rect.h * 0.5 - th * 0.5)
                             .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
-                        deferred_tooltip =
-                            Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
+                        deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
                     }
                     dl.icon_centered(
                         icons,
@@ -1126,9 +1155,9 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         let frame = (anim_time_secs * 11.5) as usize % TUI_SPINNER.len();
                         TUI_SPINNER[frame]
                     }
-                    AgentStatus::Blocked => '\u{f071}',     // Nerd Font warning/approval
-                    AgentStatus::Done => '\u{f00c}',        // Nerd Font check
-                    AgentStatus::Failed => '\u{f00d}',      // Nerd Font cross
+                    AgentStatus::Blocked => '\u{f071}', // Nerd Font warning/approval
+                    AgentStatus::Done => '\u{f00c}',    // Nerd Font check
+                    AgentStatus::Failed => '\u{f00d}',  // Nerd Font cross
                     AgentStatus::RateLimited => '\u{f017}', // Nerd Font clock/limit
                     AgentStatus::Idle => '◦',
                 };
@@ -1145,7 +1174,8 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     Some(list_rect),
                 );
                 let status_text_x = text_left + glyph_w + 4.5;
-                let status_max_w = (row_rect.x + row_rect.w - bot_right_reserved - status_text_x).max(20.0);
+                let status_max_w =
+                    (row_rect.x + row_rect.w - bot_right_reserved - status_text_x).max(20.0);
                 dl.text_vcentered_truncated(
                     atlas,
                     status_text_x,
@@ -1209,7 +1239,11 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
     // Bottom Official-SVG Quick-Launch Agent Quota Rings (vertically centered in toolbar!)
     let tb_y = footer_top;
     let tb_cy = tb_y + toolbar_h * 0.5;
-    dl.rect(Rect::new(0.0, tb_y, sidebar_w - 1.0, 1.0), theme.border, None);
+    dl.rect(
+        Rect::new(0.0, tb_y, sidebar_w - 1.0, 1.0),
+        theme.border,
+        None,
+    );
     let quick_agents = [
         AgentKind::Claude,
         AgentKind::Codex,

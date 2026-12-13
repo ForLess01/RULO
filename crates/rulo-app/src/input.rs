@@ -1,5 +1,5 @@
-use alacritty_terminal::term::TermMode;
 use crate::command::Command;
+use alacritty_terminal::term::TermMode;
 use rulo_core::NavDirection;
 use std::collections::HashMap;
 use winit::event::{ElementState, KeyEvent};
@@ -87,7 +87,10 @@ impl KeybindTable {
                 ..trigger
             };
             if self.map.get(&base) == Some(&Command::FontSizeIncrease) {
-                let shifted = KeyTrigger { shift: true, ..base };
+                let shifted = KeyTrigger {
+                    shift: true,
+                    ..base
+                };
                 let explicit_other =
                     matches!(self.map.get(&shifted), Some(a) if *a != Command::EqualizeSplits);
                 if !explicit_other {
@@ -129,8 +132,13 @@ impl KeybindTable {
             })
             .collect();
         out.sort_by(|a, b| {
-            (&a.key, a.super_key, a.ctrl, a.alt, a.shift)
-                .cmp(&(&b.key, b.super_key, b.ctrl, b.alt, b.shift))
+            (&a.key, a.super_key, a.ctrl, a.alt, a.shift).cmp(&(
+                &b.key,
+                b.super_key,
+                b.ctrl,
+                b.alt,
+                b.shift,
+            ))
         });
         out
     }
@@ -234,7 +242,10 @@ fn event_to_trigger_key(event: &KeyEvent) -> Option<TriggerKey> {
         Key::Named(NamedKey::Tab) => Some(TriggerKey::Tab),
         Key::Named(NamedKey::Escape) => Some(TriggerKey::Escape),
         Key::Named(NamedKey::Backspace) => Some(TriggerKey::Backspace),
-        Key::Character(s) => s.chars().next().map(|c| TriggerKey::Char(c.to_ascii_lowercase())),
+        Key::Character(s) => s
+            .chars()
+            .next()
+            .map(|c| TriggerKey::Char(c.to_ascii_lowercase())),
         _ => None,
     }
 }
@@ -570,7 +581,11 @@ impl ImeState {
 
     /// True when a key press must not reach the PTY/dock/search box: the IME owns it
     /// while composing, or it merely repeats the text just committed (one-shot).
-    pub fn should_suppress_key(&mut self, event_text: Option<&str>, now: std::time::Instant) -> bool {
+    pub fn should_suppress_key(
+        &mut self,
+        event_text: Option<&str>,
+        now: std::time::Instant,
+    ) -> bool {
         if self.has_preedit() {
             return true;
         }
@@ -653,9 +668,8 @@ pub fn encode_key_for_pty(
     let mod_param: u8 = 1 + (shift as u8) + ((alt as u8) << 1) + ((ctrl as u8) << 2);
     let has_mod = mod_param > 1;
     let app_cursor = mode.contains(TermMode::APP_CURSOR);
-    let kitty_disambig = mode.intersects(
-        TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC,
-    );
+    let kitty_disambig =
+        mode.intersects(TermMode::DISAMBIGUATE_ESC_CODES | TermMode::REPORT_ALL_KEYS_AS_ESC);
     let kitty_all = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
 
     match &event.logical_key {
@@ -676,7 +690,11 @@ pub fn encode_key_for_pty(
                 if kitty_disambig && (has_mod || kitty_all || event_type.is_some()) {
                     Some(format_csi_u(127, mod_param, event_type))
                 } else if event.state == ElementState::Pressed {
-                    Some(if alt { b"\x1b\x7f".to_vec() } else { b"\x7f".to_vec() })
+                    Some(if alt {
+                        b"\x1b\x7f".to_vec()
+                    } else {
+                        b"\x7f".to_vec()
+                    })
                 } else {
                     None
                 }
@@ -705,7 +723,11 @@ pub fn encode_key_for_pty(
                 if kitty_disambig && (has_mod || kitty_all || event_type.is_some()) {
                     Some(format_csi_u(32, mod_param, event_type))
                 } else if event.state == ElementState::Pressed {
-                    Some(if ctrl { b"\x00".to_vec() } else { b" ".to_vec() })
+                    Some(if ctrl {
+                        b"\x00".to_vec()
+                    } else {
+                        b" ".to_vec()
+                    })
                 } else {
                     None
                 }
@@ -854,7 +876,12 @@ fn format_csi_u(codepoint: u32, mod_param: u8, event_type: Option<u8>) -> Vec<u8
     }
 }
 
-fn encode_csi_final(final_ch: char, app_cursor: bool, mod_param: u8, event_type: Option<u8>) -> Vec<u8> {
+fn encode_csi_final(
+    final_ch: char,
+    app_cursor: bool,
+    mod_param: u8,
+    event_type: Option<u8>,
+) -> Vec<u8> {
     if let Some(et) = event_type {
         format!("\x1b[1;{mod_param}:{et}{final_ch}").into_bytes()
     } else if mod_param > 1 {

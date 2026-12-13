@@ -308,14 +308,18 @@ mod tests {
             ..Default::default()
         };
         write_frame(&mut conn, &DaemonMessage::State(view)).unwrap();
-        rx.recv_timeout(Duration::from_secs(3)).expect("state delivered");
+        rx.recv_timeout(Duration::from_secs(3))
+            .expect("state delivered");
         assert!(client.protocol_error().is_some());
 
         // The client must not try to re-attach after the connection ends.
         conn.shutdown(std::net::Shutdown::Both).unwrap();
         listener.set_nonblocking(true).unwrap();
         thread::sleep(Duration::from_millis(1500));
-        assert!(listener.accept().is_err(), "client reconnected despite mismatch");
+        assert!(
+            listener.accept().is_err(),
+            "client reconnected despite mismatch"
+        );
 
         drop(client);
         let _ = fs::remove_file(&sock);

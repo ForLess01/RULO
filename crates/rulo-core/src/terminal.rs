@@ -1,7 +1,7 @@
 use crate::ipc::{TermModifiers, TermMouseAction, TermMouseButton};
 use crate::process::{
-    inspect_and_sample_pty, inspect_pty_process, sample_pty_tree_usage, LiveProcessInfo,
-    ResourceUsage,
+    LiveProcessInfo, ResourceUsage, inspect_and_sample_pty, inspect_pty_process,
+    sample_pty_tree_usage,
 };
 use crate::theme::{Rgba, Theme};
 use alacritty_terminal::event::{Event, EventListener};
@@ -11,12 +11,12 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
 use alacritty_terminal::vte::ansi;
 use parking_lot::Mutex;
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -424,9 +424,7 @@ impl TerminalPane {
             .map_err(|e| format!("failed to clone PTY reader: {e}"))?;
 
         let title = Arc::new(Mutex::new(
-            initial_command
-                .map(str::to_string)
-                .unwrap_or(shell_title),
+            initial_command.map(str::to_string).unwrap_or(shell_title),
         ));
         let exited = Arc::new(AtomicBool::new(false));
         let dirty_gen = Arc::new(AtomicU64::new(1));
@@ -830,7 +828,11 @@ impl TerminalPane {
         let mut lines = Vec::new();
         for row in r0..=r1 {
             let c_start = if row == r0 { start.1.min(cols - 1) } else { 0 };
-            let c_end = if row == r1 { end.1.min(cols - 1) } else { cols - 1 };
+            let c_end = if row == r1 {
+                end.1.min(cols - 1)
+            } else {
+                cols - 1
+            };
             let grid_line = Line(row as i32 - offset);
             let mut line_s = String::new();
             for col in c_start..=c_end {
@@ -1205,10 +1207,7 @@ pub fn encode_scroll_report(
 /// and leading `KEY=VAL` env vars, while skipping non-interactive flags like `--version`/`--help`.
 pub fn is_ai_cli_launch_command(line: &str) -> bool {
     let trimmed = line.trim();
-    if trimmed.is_empty()
-        || trimmed.contains("bck-i-search")
-        || trimmed.contains("fwd-i-search")
-    {
+    if trimmed.is_empty() || trimmed.contains("bck-i-search") || trimmed.contains("fwd-i-search") {
         return false;
     }
 
@@ -1268,7 +1267,10 @@ pub fn is_ai_cli_launch_command(line: &str) -> bool {
 
     // Skip quick-exit info commands (`agy --version`, `claude -h`)
     for arg in tokens {
-        if matches!(arg, "-h" | "--help" | "-v" | "-V" | "--version" | "version" | "help") {
+        if matches!(
+            arg,
+            "-h" | "--help" | "-v" | "-V" | "--version" | "version" | "help"
+        ) {
             return false;
         }
     }
@@ -1347,11 +1349,7 @@ fn extract_exit_resume_lines(term: &Term<TermEventProxy>) -> Vec<String> {
         return tail[pos..]
             .iter()
             .take(3)
-            .filter(|l| {
-                !l.contains("╰─")
-                    && !l.contains("╭─")
-                    && !l.trim_start().starts_with('❯')
-            })
+            .filter(|l| !l.contains("╰─") && !l.contains("╭─") && !l.trim_start().starts_with('❯'))
             .cloned()
             .collect();
     }
@@ -1420,7 +1418,8 @@ impl Drop for TerminalPane {
         }
         #[cfg(unix)]
         {
-            if let (Some(fg), Some(shell)) = (foreground_pgid(&**self.master.lock()), self.child_pid)
+            if let (Some(fg), Some(shell)) =
+                (foreground_pgid(&**self.master.lock()), self.child_pid)
                 && fg > 0
                 && fg as u32 != shell
             {
@@ -1441,14 +1440,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn dropping_pane_terminates_its_shell() {
-        let pane = TerminalPane::spawn(
-            std::env::temp_dir(),
-            None,
-            80,
-            24,
-            Arc::new(|| {}),
-        )
-        .expect("spawn pane");
+        let pane = TerminalPane::spawn(std::env::temp_dir(), None, 80, 24, Arc::new(|| {}))
+            .expect("spawn pane");
         let pid = pane.child_pid.expect("shell pid") as libc::pid_t;
         assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "shell should be running");
 
@@ -1485,20 +1478,41 @@ mod tests {
     #[test]
     fn cursor_shape_maps_every_alacritty_shape() {
         use ansi::CursorShape as A;
-        assert_eq!(CursorShapeKind::from_alacritty(A::Block), CursorShapeKind::Block);
-        assert_eq!(CursorShapeKind::from_alacritty(A::Underline), CursorShapeKind::Underline);
-        assert_eq!(CursorShapeKind::from_alacritty(A::Beam), CursorShapeKind::Beam);
-        assert_eq!(CursorShapeKind::from_alacritty(A::HollowBlock), CursorShapeKind::HollowBlock);
+        assert_eq!(
+            CursorShapeKind::from_alacritty(A::Block),
+            CursorShapeKind::Block
+        );
+        assert_eq!(
+            CursorShapeKind::from_alacritty(A::Underline),
+            CursorShapeKind::Underline
+        );
+        assert_eq!(
+            CursorShapeKind::from_alacritty(A::Beam),
+            CursorShapeKind::Beam
+        );
+        assert_eq!(
+            CursorShapeKind::from_alacritty(A::HollowBlock),
+            CursorShapeKind::HollowBlock
+        );
         // Hidden is carried by `cursor_visible`; the shape falls back to the default block.
-        assert_eq!(CursorShapeKind::from_alacritty(A::Hidden), CursorShapeKind::Block);
+        assert_eq!(
+            CursorShapeKind::from_alacritty(A::Hidden),
+            CursorShapeKind::Block
+        );
         assert_eq!(CursorShapeKind::default(), CursorShapeKind::Block);
     }
 
     #[test]
     fn ai_overlay_requires_known_foreground_shell() {
         assert!(overlay_entry_allowed(Some(100), Some(100)));
-        assert!(!overlay_entry_allowed(Some(200), Some(100)), "child in foreground");
-        assert!(!overlay_entry_allowed(None, Some(100)), "unknown foreground (Windows)");
+        assert!(
+            !overlay_entry_allowed(Some(200), Some(100)),
+            "child in foreground"
+        );
+        assert!(
+            !overlay_entry_allowed(None, Some(100)),
+            "unknown foreground (Windows)"
+        );
         assert!(!overlay_entry_allowed(Some(100), None), "unknown shell pid");
         assert!(!overlay_entry_allowed(Some(0), Some(0)));
     }
@@ -1534,16 +1548,18 @@ mod tests {
         assert_eq!(down, b"\x1b[B\x1b[B");
 
         // Primary screen returns None -> uses local scrollback
-        assert!(encode_scroll_report(
-            TermMode::ALTERNATE_SCROLL,
-            3,
-            0,
-            0,
-            80,
-            24,
-            TermModifiers::default()
-        )
-        .is_none());
+        assert!(
+            encode_scroll_report(
+                TermMode::ALTERNATE_SCROLL,
+                3,
+                0,
+                0,
+                80,
+                24,
+                TermModifiers::default()
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -1592,17 +1608,19 @@ mod tests {
             b"\x1b[<0;6;10m"
         );
         // Hover without button pressed is ignored in MOUSE_DRAG (requires MOUSE_MOTION)
-        assert!(encode_mouse_report(
-            sgr,
-            TermMouseButton::None,
-            TermMouseAction::Move,
-            5,
-            9,
-            80,
-            24,
-            TermModifiers::default()
-        )
-        .is_none());
+        assert!(
+            encode_mouse_report(
+                sgr,
+                TermMouseButton::None,
+                TermMouseAction::Move,
+                5,
+                9,
+                80,
+                24,
+                TermModifiers::default()
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -1754,7 +1772,10 @@ mod tests {
         let ran = Arc::clone(&ran_at);
         input.then(move || *ran.lock() = Some(Instant::now()));
         input.send(b"\r");
-        assert!(wait_for(|| sink.0.lock().len() == 2), "both writes should land");
+        assert!(
+            wait_for(|| sink.0.lock().len() == 2),
+            "both writes should land"
+        );
 
         let writes = sink.0.lock().clone();
         assert_eq!(writes[0].0, b"claude");
@@ -1764,7 +1785,10 @@ mod tests {
             ran_at.duration_since(writes[0].1) >= Duration::from_millis(40),
             "pause must start after the text was written"
         );
-        assert!(ran_at <= writes[1].1, "action must run before the later input");
+        assert!(
+            ran_at <= writes[1].1,
+            "action must run before the later input"
+        );
     }
 
     /// Blocks its first write until released, then records every write call separately.

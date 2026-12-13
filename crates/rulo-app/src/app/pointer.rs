@@ -723,7 +723,8 @@ impl RuloApp {
                             row,
                             mods: self.term_mods(),
                         });
-                        self.interaction.mouse_down_in_tui = Some((pane_id.clone(), TermMouseButton::Left));
+                        self.interaction.mouse_down_in_tui =
+                            Some((pane_id.clone(), TermMouseButton::Left));
                         self.interaction.last_tui_motion_cell = Some((pane_id, row, col));
                     }
                     self.request_redraw();
@@ -744,14 +745,14 @@ impl RuloApp {
                         }
                         _ => 1,
                     };
-                    self.interaction.last_pane_click = Some((now, pane_id.clone(), cell, click_count));
+                    self.interaction.last_pane_click =
+                        Some((now, pane_id.clone(), cell, click_count));
 
                     if click_count == 2 {
-                        let bounds = self
-                            .view
-                            .visible_panes
-                            .get(&pane_id)
-                            .and_then(|snap| select_word_bounds_in_snapshot(snap, cell.0, cell.1));
+                        let bounds =
+                            self.view.visible_panes.get(&pane_id).and_then(|snap| {
+                                select_word_bounds_in_snapshot(snap, cell.0, cell.1)
+                            });
                         if let Some((a, b)) = bounds {
                             self.interaction.selection = Some((pane_id, a, b));
                             self.interaction.selecting_pane = false;
@@ -807,11 +808,13 @@ impl RuloApp {
                     let cell_h = renderer.atlas.term_metrics.cell_h;
                     let vis_line = ((my - layout.text_origin_y) / cell_h).floor().max(0.0) as usize;
                     let col = ((mx - layout.text_origin_x) / cell_w).round().max(0.0) as usize;
-                    self.warp_prompts.get_mut(&pane_id).set_cursor_from_visual_pos(
-                        layout.max_cols,
-                        layout.scroll_line + vis_line,
-                        col,
-                    );
+                    self.warp_prompts
+                        .get_mut(&pane_id)
+                        .set_cursor_from_visual_pos(
+                            layout.max_cols,
+                            layout.scroll_line + vis_line,
+                            col,
+                        );
                 }
             }
         }
@@ -894,11 +897,8 @@ impl RuloApp {
                     .find(|(_, (id, _, _))| *id == sdrag.pane_id)
                     .map(|(i, (_, _, r))| (i, r.y));
                 if let Some((cur_order, old_y)) = cur_pos {
-                    let target = self
-                        .session_row_rects
-                        .iter()
-                        .enumerate()
-                        .find_map(|(other_order, (other_id, other_group, other_rect))| {
+                    let target = self.session_row_rects.iter().enumerate().find_map(
+                        |(other_order, (other_id, other_group, other_rect))| {
                             if *other_id == sdrag.pane_id || *other_group != sdrag.group {
                                 return None;
                             }
@@ -910,7 +910,8 @@ impl RuloApp {
                             } else {
                                 None
                             }
-                        });
+                        },
+                    );
                     if let Some((target_id, target_y)) = target {
                         self.client.send(ClientRequest::MoveSession {
                             pane_id: sdrag.pane_id.clone(),
@@ -1000,7 +1001,11 @@ impl RuloApp {
         }
 
         if self.interaction.selecting_pane {
-            if let Some(pid_clone) = self.interaction.selection.as_ref().map(|(pid, _, _)| pid.clone())
+            if let Some(pid_clone) = self
+                .interaction
+                .selection
+                .as_ref()
+                .map(|(pid, _, _)| pid.clone())
             {
                 if let Some(cell) = self.cell_at_point(&pid_clone, mx, my) {
                     if let Some((_, _, ref mut end)) = self.interaction.selection {
@@ -1020,21 +1025,14 @@ impl RuloApp {
                 .map(|r| r.contains(mx, my))
                 .unwrap_or(false);
             if !over_popover {
-                if let Some((pid, _)) = self
-                    .pane_rects
-                    .iter()
-                    .find(|(_, r)| r.contains(mx, my))
-                {
+                if let Some((pid, _)) = self.pane_rects.iter().find(|(_, r)| r.contains(mx, my)) {
                     let pid_owned = pid.clone();
                     self.focus_pane_optimistic(&pid_owned);
                 }
             }
         }
 
-        if !self.interaction.selecting_pane
-            && !self.settings_open
-            && !self.modifiers.shift_key()
-        {
+        if !self.interaction.selecting_pane && !self.settings_open && !self.modifiers.shift_key() {
             if let Some((pid, _)) = self
                 .pane_rects
                 .iter()
@@ -1088,7 +1086,10 @@ impl RuloApp {
 
     pub(crate) fn on_mouse_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
         if self.settings_open {
-            if matches!(self.settings_tab, SettingsTab::Shortcuts | SettingsTab::Appearance) {
+            if matches!(
+                self.settings_tab,
+                SettingsTab::Shortcuts | SettingsTab::Appearance
+            ) {
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
                     MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32),

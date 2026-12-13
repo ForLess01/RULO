@@ -23,7 +23,10 @@ impl RuloApp {
             return Some((x, y, cell_w, cell_h));
         }
         let compact = self.view.visible_panes.get(pid)?;
-        let (_, out_rect, oy) = self.pane_output_layouts.iter().find(|(id, _, _)| id == pid)?;
+        let (_, out_rect, oy) = self
+            .pane_output_layouts
+            .iter()
+            .find(|(id, _, _)| id == pid)?;
         Some((
             out_rect.x + self.config.pane_padding + compact.cursor_col as f32 * cell_w,
             *oy + compact.cursor_row as f32 * cell_h,

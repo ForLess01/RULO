@@ -153,6 +153,10 @@ mod tests {
             return;
         };
         std::fs::write(format!("{dir}/quad.metal"), wgsl_to_msl(QUAD_WGSL).unwrap()).unwrap();
-        std::fs::write(format!("{dir}/glyph.metal"), wgsl_to_msl(GLYPH_WGSL).unwrap()).unwrap();
+        std::fs::write(
+            format!("{dir}/glyph.metal"),
+            wgsl_to_msl(GLYPH_WGSL).unwrap(),
+        )
+        .unwrap();
     }
 }

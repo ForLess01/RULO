@@ -3,17 +3,17 @@
 //! `--features swash-glyphs` for local cross-backend testing.
 
 use super::{
-    is_nerd_symbol, CachedGlyph, CellMetrics, FontFace, GlyphKey, PendingGlyphUpload, ShelfPacker,
-    ATLAS_SIZE, COLOR_ATLAS_SIZE, FONT_FACE_COUNT,
+    ATLAS_SIZE, COLOR_ATLAS_SIZE, CachedGlyph, CellMetrics, FONT_FACE_COUNT, FontFace, GlyphKey,
+    PendingGlyphUpload, ShelfPacker, is_nerd_symbol,
 };
-use fontdb::{Database, Family, Query, Style, Weight, ID};
+use fontdb::{Database, Family, ID, Query, Style, Weight};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use swash::FontRef;
 use swash::scale::image::Content;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::Format;
-use swash::FontRef;
 
 #[derive(Clone)]
 struct LoadedFont {
@@ -75,8 +75,13 @@ impl GlyphAtlas {
             "Menlo",
             "Courier New",
         ];
-        let (term_reg_id, resolved_mono_family) =
-            find_font_id(&db, &mono_candidates, Weight::NORMAL, Style::Normal, Family::Monospace);
+        let (term_reg_id, resolved_mono_family) = find_font_id(
+            &db,
+            &mono_candidates,
+            Weight::NORMAL,
+            Style::Normal,
+            Family::Monospace,
+        );
 
         let term_bold_id = resolved_mono_family
             .as_deref()
@@ -131,8 +136,13 @@ impl GlyphAtlas {
             "Helvetica Neue",
             "Arial",
         ];
-        let (ui_reg_id, resolved_ui_family) =
-            find_font_id(&db, &ui_candidates, Weight::NORMAL, Style::Normal, Family::SansSerif);
+        let (ui_reg_id, resolved_ui_family) = find_font_id(
+            &db,
+            &ui_candidates,
+            Weight::NORMAL,
+            Style::Normal,
+            Family::SansSerif,
+        );
 
         let ui_med_id = resolved_ui_family
             .as_deref()
@@ -159,9 +169,8 @@ impl GlyphAtlas {
                     id: ID,
                     size_px: f32|
          -> LoadedFont {
-            let (data, index) = load_face_bytes(db, cache, id).unwrap_or_else(|| {
-                (Arc::new(Vec::new()), 0)
-            });
+            let (data, index) =
+                load_face_bytes(db, cache, id).unwrap_or_else(|| (Arc::new(Vec::new()), 0));
             LoadedFont {
                 data,
                 index,
@@ -178,9 +187,8 @@ impl GlyphAtlas {
         let ui_small = load(&db, &mut face_cache, ui_reg_id, 11.2 * scale);
         let ui_tiny = load(&db, &mut face_cache, ui_reg_id, 10.5 * scale);
 
-        let nerd_face: Option<(Arc<Vec<u8>>, u32)> = bundled_nf_bytes
-            .map(|b| (Arc::new(b), 0u32))
-            .or_else(|| {
+        let nerd_face: Option<(Arc<Vec<u8>>, u32)> =
+            bundled_nf_bytes.map(|b| (Arc::new(b), 0u32)).or_else(|| {
                 let nf_names = [
                     "Symbols Nerd Font Mono",
                     "Symbols Nerd Font",
@@ -480,7 +488,10 @@ impl GlyphAtlas {
             return CachedGlyph::blank(self.term_metrics.cell_w);
         };
 
-        let advance_pt = fr.glyph_metrics(&[]).scale(font.size_px).advance_width(glyph_id)
+        let advance_pt = fr
+            .glyph_metrics(&[])
+            .scale(font.size_px)
+            .advance_width(glyph_id)
             / self.scale;
 
         if ch == ' ' {
@@ -546,7 +557,11 @@ impl GlyphAtlas {
             vec![0u8; bmp_w * bmp_h]
         };
 
-        let atlas_size = if is_color { COLOR_ATLAS_SIZE } else { ATLAS_SIZE };
+        let atlas_size = if is_color {
+            COLOR_ATLAS_SIZE
+        } else {
+            ATLAS_SIZE
+        };
         let packer = if is_color {
             &mut self.color_packer
         } else {
@@ -644,7 +659,11 @@ fn load_bundled_nerd_font_bytes() -> Option<Vec<u8>> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
-            candidates.push(exe_dir.join("fonts").join("SymbolsNerdFontMono-Regular.ttf"));
+            candidates.push(
+                exe_dir
+                    .join("fonts")
+                    .join("SymbolsNerdFontMono-Regular.ttf"),
+            );
             candidates.push(
                 exe_dir
                     .join("assets")

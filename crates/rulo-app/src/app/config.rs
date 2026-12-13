@@ -183,7 +183,10 @@ mod tests {
         assert_eq!(t.terminal_bg, arctic.terminal_bg);
         assert_eq!(t.accent_orange, arctic.accent_orange);
         cfg.accent_color = "#112233".into();
-        assert_eq!(theme_from_config(&cfg).accent_orange, Rgba::from_hex(0x112233));
+        assert_eq!(
+            theme_from_config(&cfg).accent_orange,
+            Rgba::from_hex(0x112233)
+        );
     }
 
     #[test]
@@ -209,4 +212,3 @@ mod tests {
         );
     }
 }
-

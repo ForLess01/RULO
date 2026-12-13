@@ -2,8 +2,8 @@ use crate::git::GitStatsCache;
 use crate::process::compute_cpu_percent;
 use crate::terminal::TerminalPane;
 use rulo_agents::{
-    detect_agent_kind, extract_live_status_line, infer_agent_status, AgentKind, AgentStatus,
-    PaneAgentSnapshot,
+    AgentKind, AgentStatus, PaneAgentSnapshot, detect_agent_kind, extract_live_status_line,
+    infer_agent_status,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -72,7 +72,11 @@ pub enum SplitNode {
 }
 
 impl SplitNode {
-    pub fn layout(&self, bounds: Rect, divider_px: f32) -> (Vec<(String, Rect)>, Vec<SplitDivider>) {
+    pub fn layout(
+        &self,
+        bounds: Rect,
+        divider_px: f32,
+    ) -> (Vec<(String, Rect)>, Vec<SplitDivider>) {
         let mut panes = Vec::new();
         let mut dividers = Vec::new();
         let mut path = Vec::new();
@@ -202,12 +206,7 @@ impl SplitNode {
         }
     }
 
-    pub fn adjust_ratio_for_pane(
-        &mut self,
-        pane_id: &str,
-        dir: NavDirection,
-        step: f32,
-    ) -> bool {
+    pub fn adjust_ratio_for_pane(&mut self, pane_id: &str, dir: NavDirection, step: f32) -> bool {
         let want_dir = match dir {
             NavDirection::Left | NavDirection::Right => SplitDirection::Vertical,
             NavDirection::Up | NavDirection::Down => SplitDirection::Horizontal,
@@ -243,7 +242,12 @@ impl SplitNode {
         }
     }
 
-    pub fn split_leaf(&mut self, target: &str, new_pane: String, direction: SplitDirection) -> bool {
+    pub fn split_leaf(
+        &mut self,
+        target: &str,
+        new_pane: String,
+        direction: SplitDirection,
+    ) -> bool {
         match self {
             SplitNode::Leaf(id) if id == target => {
                 let existing = SplitNode::Leaf(id.clone());
@@ -584,7 +588,8 @@ impl Workspace {
 
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             tab.zoomed = false;
-            tab.root.split_leaf(&target_pane, pane_id.clone(), direction);
+            tab.root
+                .split_leaf(&target_pane, pane_id.clone(), direction);
             tab.focused_pane = pane_id.clone();
         }
         Ok(pane_id)
@@ -861,7 +866,11 @@ impl Workspace {
         let Some(from) = self.sessions.iter().position(|s| s.pane_id == pane_id) else {
             return;
         };
-        let Some(to) = self.sessions.iter().position(|s| s.pane_id == target_pane_id) else {
+        let Some(to) = self
+            .sessions
+            .iter()
+            .position(|s| s.pane_id == target_pane_id)
+        else {
             return;
         };
         let item = self.sessions.remove(from);
@@ -1288,8 +1297,14 @@ mod tests {
 
     #[test]
     fn agent_status_glyphs_are_stripped_from_osc_titles() {
-        assert_eq!(strip_title_status_prefix("✳ Proyecto completo"), "Proyecto completo");
-        assert_eq!(strip_title_status_prefix("◐ Propuestas de mejora"), "Propuestas de mejora");
+        assert_eq!(
+            strip_title_status_prefix("✳ Proyecto completo"),
+            "Proyecto completo"
+        );
+        assert_eq!(
+            strip_title_status_prefix("◐ Propuestas de mejora"),
+            "Propuestas de mejora"
+        );
         assert_eq!(strip_title_status_prefix("⠋ Fix login"), "Fix login");
         assert_eq!(strip_title_status_prefix("✶✻ * · Refactor"), "Refactor");
         // Titles without a status prefix are untouched.
@@ -1320,7 +1335,10 @@ mod tests {
         let (eq, _) = tree.layout(Rect::new(0.0, 0.0, 1001.0, 600.0), 1.0);
         assert!((eq[0].1.w - 500.0).abs() < 1.5);
 
-        assert!(matches!(tree.remove_leaf("p1"), RemoveResult::RemovedDescendant));
+        assert!(matches!(
+            tree.remove_leaf("p1"),
+            RemoveResult::RemovedDescendant
+        ));
         assert_eq!(tree.pane_ids(), vec!["p2"]);
     }
 }

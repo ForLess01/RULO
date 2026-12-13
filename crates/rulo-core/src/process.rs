@@ -344,10 +344,7 @@ mod macos_proc {
         for &pid in &candidate_pids {
             if let Some(path) = pid_path(pid) {
                 if primary_name.is_empty() {
-                    if let Some(base) = PathBuf::from(&path)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                    {
+                    if let Some(base) = PathBuf::from(&path).file_name().and_then(|n| n.to_str()) {
                         primary_name = base.to_string();
                     }
                 }
@@ -623,14 +620,14 @@ mod windows_proc {
     use std::mem;
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
 
     fn filetime_to_ns(ft: FILETIME) -> u64 {
@@ -649,26 +646,29 @@ mod windows_proc {
             }
             let mut mem_counters: PROCESS_MEMORY_COUNTERS = mem::zeroed();
             mem_counters.cb = mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-            let rss_bytes = if K32GetProcessMemoryInfo(handle, &mut mem_counters, mem_counters.cb)
-                != 0
-            {
-                mem_counters.WorkingSetSize as u64
-            } else {
-                0
-            };
+            let rss_bytes =
+                if K32GetProcessMemoryInfo(handle, &mut mem_counters, mem_counters.cb) != 0 {
+                    mem_counters.WorkingSetSize as u64
+                } else {
+                    0
+                };
 
             let mut create_t: FILETIME = mem::zeroed();
             let mut exit_t: FILETIME = mem::zeroed();
             let mut kernel_t: FILETIME = mem::zeroed();
             let mut user_t: FILETIME = mem::zeroed();
-            let cpu_time_ns =
-                if GetProcessTimes(handle, &mut create_t, &mut exit_t, &mut kernel_t, &mut user_t)
-                    != 0
-                {
-                    filetime_to_ns(kernel_t).saturating_add(filetime_to_ns(user_t))
-                } else {
-                    0
-                };
+            let cpu_time_ns = if GetProcessTimes(
+                handle,
+                &mut create_t,
+                &mut exit_t,
+                &mut kernel_t,
+                &mut user_t,
+            ) != 0
+            {
+                filetime_to_ns(kernel_t).saturating_add(filetime_to_ns(user_t))
+            } else {
+                0
+            };
 
             CloseHandle(handle);
             ResourceUsage {
@@ -848,7 +848,12 @@ pub fn inspect_and_sample_pty(
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        let _ = (fg_pgid, shell_pid, sample_resources, CStr::from_bytes_with_nul);
+        let _ = (
+            fg_pgid,
+            shell_pid,
+            sample_resources,
+            CStr::from_bytes_with_nul,
+        );
         (
             LiveProcessInfo::default(),
             if sample_resources {
@@ -1051,12 +1056,7 @@ mod macos_thermal {
                     if svc.is_null() {
                         continue;
                     }
-                    let ev = IOHIDServiceClientCopyEvent(
-                        svc,
-                        K_IOHID_EVENT_TYPE_TEMPERATURE,
-                        0,
-                        0,
-                    );
+                    let ev = IOHIDServiceClientCopyEvent(svc, K_IOHID_EVENT_TYPE_TEMPERATURE, 0, 0);
                     if !ev.is_null() {
                         let temp =
                             IOHIDEventGetFloatValue(ev, K_IOHID_EVENT_FIELD_TEMPERATURE_LEVEL);

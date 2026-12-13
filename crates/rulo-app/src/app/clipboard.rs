@@ -32,10 +32,8 @@ impl RuloApp {
                     self.warp_prompts.get_mut(&pid).insert_str(&text);
                     self.request_redraw();
                 } else {
-                    self.client.send(ClientRequest::PasteText {
-                        pane_id: pid,
-                        text,
-                    });
+                    self.client
+                        .send(ClientRequest::PasteText { pane_id: pid, text });
                 }
             }
             ClipboardPayload::Files(paths) => {

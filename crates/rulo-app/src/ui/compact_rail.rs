@@ -64,12 +64,24 @@ fn draw_rail_actions(f: &mut Frame<'_>, st: &mut RailState) {
     dl.rounded_rect(
         new_btn,
         7.0,
-        if new_hover { theme.pill_hover_bg } else { theme.pill_bg },
+        if new_hover {
+            theme.pill_hover_bg
+        } else {
+            theme.pill_bg
+        },
         theme.border,
         1.0,
         None,
     );
-    dl.icon_centered(icons, rail_cx, new_btn.y + 16.0, 14.5, IconId::NewSession, 0.95, Some(new_btn));
+    dl.icon_centered(
+        icons,
+        rail_cx,
+        new_btn.y + 16.0,
+        14.5,
+        IconId::NewSession,
+        0.95,
+        Some(new_btn),
+    );
     hits.push(HitRegion {
         rect: new_btn,
         target: HitTarget::NewSessionBtn,
@@ -82,12 +94,24 @@ fn draw_rail_actions(f: &mut Frame<'_>, st: &mut RailState) {
     dl.rounded_rect(
         search_rect,
         7.0,
-        if search_hover { theme.pill_hover_bg } else { theme.input_bg },
+        if search_hover {
+            theme.pill_hover_bg
+        } else {
+            theme.input_bg
+        },
         theme.border,
         1.0,
         None,
     );
-    dl.icon_centered(icons, rail_cx, search_rect.y + 15.0, 13.5, IconId::Search, 0.88, Some(search_rect));
+    dl.icon_centered(
+        icons,
+        rail_cx,
+        search_rect.y + 15.0,
+        13.5,
+        IconId::Search,
+        0.88,
+        Some(search_rect),
+    );
     hits.push(HitRegion {
         rect: search_rect,
         target: HitTarget::SearchBox,
@@ -110,7 +134,11 @@ fn draw_rail_actions(f: &mut Frame<'_>, st: &mut RailState) {
             if anim {
                 filter_anim_interval_ms = Some(625);
             }
-            let frame = if anim { (anim_time_secs * 1.6) as usize } else { 0 };
+            let frame = if anim {
+                (anim_time_secs * 1.6) as usize
+            } else {
+                0
+            };
             (
                 IconId::hourglass_frame(frame),
                 waiting_n,
@@ -123,7 +151,11 @@ fn draw_rail_actions(f: &mut Frame<'_>, st: &mut RailState) {
             if anim {
                 filter_anim_interval_ms = Some(155);
             }
-            let frame = if anim { (anim_time_secs * 6.5) as usize } else { 0 };
+            let frame = if anim {
+                (anim_time_secs * 6.5) as usize
+            } else {
+                0
+            };
             (
                 IconId::walk_frame(frame),
                 working_n,
@@ -135,7 +167,11 @@ fn draw_rail_actions(f: &mut Frame<'_>, st: &mut RailState) {
     dl.rounded_rect(
         filter_pill,
         6.5,
-        if filter_hover { theme.pill_active_bg } else { theme.pill_bg },
+        if filter_hover {
+            theme.pill_active_bg
+        } else {
+            theme.pill_bg
+        },
         theme.border,
         1.0,
         None,
@@ -146,13 +182,25 @@ fn draw_rail_actions(f: &mut Frame<'_>, st: &mut RailState) {
     let total_w = 11.0 + 3.0 + cw;
     let sx = filter_pill.x + (filter_pill.w - total_w) * 0.5;
     dl.icon_centered(icons, sx + 5.5, f_cy, 11.0, f_icon, 0.95, Some(filter_pill));
-    dl.text_vcentered(atlas, sx + 14.0, f_cy, &count_s, FontFace::UiTiny, f_color, Some(filter_pill));
+    dl.text_vcentered(
+        atlas,
+        sx + 14.0,
+        f_cy,
+        &count_s,
+        FontFace::UiTiny,
+        f_color,
+        Some(filter_pill),
+    );
     if filter_hover {
         let l2 = "Click to cycle filter".to_string();
         let w1 = atlas.measure_text(FontFace::UiSmall, &f_tip_l1);
         let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
         let tw = (w1.max(w2) + 22.0).clamp(150.0, 230.0);
-        deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, filter_pill.y - 6.0, tw, 42.0), f_tip_l1, l2));
+        deferred_tooltip = Some((
+            Rect::new(sidebar_w + 8.0, filter_pill.y - 6.0, tw, 42.0),
+            f_tip_l1,
+            l2,
+        ));
     }
     hits.push(HitRegion {
         rect: filter_pill,
@@ -220,8 +268,7 @@ fn draw_rail_list(f: &mut Frame<'_>, st: &mut RailState) {
         let tile = Rect::new(rail_cx - 16.0, sy, 32.0, 32.0);
         if tile.y + tile.h >= list_rect.y && tile.y <= list_rect.y + list_rect.h {
             let is_active_proj = active_space_id == Some(proj.id.as_str());
-            let is_hover =
-                !settings_open && tile.contains(mx, my) && list_rect.contains(mx, my);
+            let is_hover = !settings_open && tile.contains(mx, my) && list_rect.contains(mx, my);
             dl.squircle(
                 tile,
                 if is_active_proj {
@@ -253,7 +300,11 @@ fn draw_rail_list(f: &mut Frame<'_>, st: &mut RailState) {
                 Some(tile),
             );
             if is_hover {
-                let tab_word = if proj.tab_indices.len() == 1 { "tab" } else { "tabs" };
+                let tab_word = if proj.tab_indices.len() == 1 {
+                    "tab"
+                } else {
+                    "tabs"
+                };
                 let l1 = if proj.ai_chat_count > 0 {
                     format!(
                         "{}  ·  {} {tab_word}  ·  {} AI",
@@ -360,8 +411,7 @@ fn draw_rail_list(f: &mut Frame<'_>, st: &mut RailState) {
                     // Drive smooth ~30fps GPU comet sweep while minimized AI chat is actively working
                     filter_anim_interval_ms =
                         Some(filter_anim_interval_ms.map_or(33, |cur| cur.min(33)));
-                    let staggered_phase =
-                        (load_phase + tile_seq as f32 * 0.27).rem_euclid(1.0);
+                    let staggered_phase = (load_phase + tile_seq as f32 * 0.27).rem_euclid(1.0);
                     dl.squircle_loading(
                         tile,
                         base_fill,
@@ -411,9 +461,7 @@ fn draw_rail_list(f: &mut Frame<'_>, st: &mut RailState) {
                 let dot_color = match s.status {
                     AgentStatus::Blocked => Some(theme.status_waiting),
                     AgentStatus::Done => Some(theme.status_done),
-                    AgentStatus::Failed | AgentStatus::RateLimited => {
-                        Some(theme.status_failed)
-                    }
+                    AgentStatus::Failed | AgentStatus::RateLimited => Some(theme.status_failed),
                     _ => None,
                 };
                 if let Some(dc) = dot_color {
@@ -488,8 +536,7 @@ fn draw_rail_list(f: &mut Frame<'_>, st: &mut RailState) {
                     let th = 42.0;
                     let ty = (tile.y + tile.h * 0.5 - th * 0.5)
                         .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
-                    deferred_tooltip =
-                        Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
+                    deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
                 }
 
                 hits.push(HitRegion {
@@ -579,14 +626,25 @@ fn draw_rail_footer(f: &mut Frame<'_>, st: &mut RailState) {
     let sound_rect = Rect::new(rail_cx - 14.0, sound_top + 3.0, 28.0, 28.0);
     let sound_hover = !settings_open && sound_rect.contains(mx, my);
     if sound_hover {
-        dl.rounded_rect(sound_rect, 7.0, theme.pill_hover_bg, Rgba::TRANSPARENT, 0.0, None);
+        dl.rounded_rect(
+            sound_rect,
+            7.0,
+            theme.pill_hover_bg,
+            Rgba::TRANSPARENT,
+            0.0,
+            None,
+        );
     }
     dl.icon_centered(
         icons,
         rail_cx,
         sound_rect.y + 14.0,
         15.0,
-        if config.sound_enabled { IconId::SoundOn } else { IconId::SoundOff },
+        if config.sound_enabled {
+            IconId::SoundOn
+        } else {
+            IconId::SoundOff
+        },
         if sound_hover { 1.0 } else { 0.85 },
         None,
     );
@@ -614,8 +672,22 @@ fn draw_rail_footer(f: &mut Frame<'_>, st: &mut RailState) {
     );
     if archived_n > 0 {
         let badge = Rect::new(rail_cx + 6.0, arch_cy - 10.0, 14.0, 12.0);
-        dl.rounded_rect(badge, 6.0, theme.pill_active_bg, theme.border, 1.0, Some(arch_rect));
-        dl.text_centered_in(atlas, badge, &archived_n.to_string(), FontFace::UiTiny, theme.text_primary, Some(badge));
+        dl.rounded_rect(
+            badge,
+            6.0,
+            theme.pill_active_bg,
+            theme.border,
+            1.0,
+            Some(arch_rect),
+        );
+        dl.text_centered_in(
+            atlas,
+            badge,
+            &archived_n.to_string(),
+            FontFace::UiTiny,
+            theme.text_primary,
+            Some(badge),
+        );
     }
     hits.push(HitRegion {
         rect: arch_rect,

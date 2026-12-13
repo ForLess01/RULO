@@ -270,7 +270,11 @@ fn build(p: &Palette) -> Theme {
         control_active_border: s(0.22),
         text_on_accent: bg,
         toggle_off_bg: s(0.12),
-        toggle_knob: if light { Rgba::from_hex(0xFFFFFF) } else { Rgba::from_hex(0xF4F4F6) },
+        toggle_knob: if light {
+            Rgba::from_hex(0xFFFFFF)
+        } else {
+            Rgba::from_hex(0xF4F4F6)
+        },
         branch_chip_bg: s(0.08),
         branch_chip_border: s(0.15),
         branch_chip_text: bg.mix(fg, 0.62),

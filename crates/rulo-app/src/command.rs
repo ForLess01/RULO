@@ -49,14 +49,22 @@ pub enum Command {
     FontSizeReset,
     // Launch / split primitives shared by the menu, the hit targets and the keybinds
     LaunchAgent(AgentKind),
-    SpawnTab { agent: Option<AgentKind> },
-    SplitPane { direction: SplitDirection, agent: Option<AgentKind> },
+    SpawnTab {
+        agent: Option<AgentKind>,
+    },
+    SplitPane {
+        direction: SplitDirection,
+        agent: Option<AgentKind>,
+    },
     NewSpace,
     // Context menu actions
     SelectAll,
     OpenTarget(String),
     OpenPath(std::path::PathBuf),
-    CopyText { text: String, toast: &'static str },
+    CopyText {
+        text: String,
+        toast: &'static str,
+    },
     FocusSession(String),
     ArchiveSession(String),
     CloseSession(String),
@@ -242,9 +250,7 @@ impl RuloApp {
                 self.client.send(ClientRequest::FocusNextWaitingAgent);
             }
             Command::SelectAgent(idx) => {
-                let flat = self
-                    .view
-                    .sidebar_pane_order(SessionFilter::All, "", false);
+                let flat = self.view.sidebar_pane_order(SessionFilter::All, "", false);
                 if let Some(pid) = flat.get(idx).cloned() {
                     self.notifier.dismiss_pane(&pid);
                     self.client.send(ClientRequest::FocusPane { pane_id: pid });
@@ -263,7 +269,8 @@ impl RuloApp {
                     .view
                     .visible_tab_indices(self.active_tab_space_filter());
                 if let Some(&real_idx) = visible.get(idx) {
-                    self.client.send(ClientRequest::SelectTab { index: real_idx });
+                    self.client
+                        .send(ClientRequest::SelectTab { index: real_idx });
                 }
             }
             Command::CopySelection => {

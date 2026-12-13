@@ -2,8 +2,8 @@ use parking_lot::Mutex;
 use rulo_agents::{AgentKind, NotificationTransition};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -134,7 +134,11 @@ fn user_sounds_dir() -> Option<PathBuf> {
             .ok()
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".local").join("share")))?;
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .map(|h| PathBuf::from(h).join(".local").join("share"))
+            })?;
         let dir = base.join("rulo").join("sounds");
         return dir.is_dir().then_some(dir);
     }
@@ -238,10 +242,7 @@ pub fn resolve_sound_path_with_override(
 
     let stems: Vec<String> = match transition {
         NotificationTransition::RateLimited => {
-            vec![
-                "RULO-Limit".to_string(),
-                "Herdr-Limit".to_string(),
-            ]
+            vec!["RULO-Limit".to_string(), "Herdr-Limit".to_string()]
         }
         NotificationTransition::Failed => Vec::new(),
         _ => match agent.sound_stem() {
@@ -522,12 +523,18 @@ mod tests {
 
     #[test]
     fn severity_ranks_urgent_above_complete_above_test() {
-        assert!(severity_for(NotificationTransition::Blocked) > severity_for(NotificationTransition::Complete));
+        assert!(
+            severity_for(NotificationTransition::Blocked)
+                > severity_for(NotificationTransition::Complete)
+        );
         assert_eq!(
             severity_for(NotificationTransition::RateLimited),
             severity_for(NotificationTransition::Failed)
         );
-        assert!(severity_for(NotificationTransition::Complete) > severity_for(NotificationTransition::Test));
+        assert!(
+            severity_for(NotificationTransition::Complete)
+                > severity_for(NotificationTransition::Test)
+        );
     }
 
     #[test]

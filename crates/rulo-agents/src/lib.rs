@@ -9,7 +9,7 @@ pub use detector::{
     format_subtitle, format_title, infer_agent_status,
 };
 pub use monitor::{AgentMonitor, MonitorEffect};
-pub use quota::{parse_terminal_quota_bar, AgentQuota, QuotaTracker};
+pub use quota::{AgentQuota, QuotaTracker, parse_terminal_quota_bar};
 pub use types::{
     ActionMode, AgentKind, AgentNotificationEvent, AgentStatus, NotificationAction,
     NotificationTransition, PaneAgentSnapshot, PromptPlan, PromptPlanKind,

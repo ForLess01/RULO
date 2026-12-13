@@ -106,10 +106,22 @@ pub fn pane_menu_entries(link: Option<&ContextLink>, has_selection: bool) -> Vec
 /// archive button / Alt-click, and closing the session's pane).
 pub fn session_menu_entries(pane_id: &str) -> Vec<ContextEntry> {
     vec![
-        item("Focus Session", Command::FocusSession(pane_id.to_string()), true),
-        item("Archive Session", Command::ArchiveSession(pane_id.to_string()), true),
+        item(
+            "Focus Session",
+            Command::FocusSession(pane_id.to_string()),
+            true,
+        ),
+        item(
+            "Archive Session",
+            Command::ArchiveSession(pane_id.to_string()),
+            true,
+        ),
         ContextEntry::Separator,
-        item("Close Session", Command::CloseSession(pane_id.to_string()), true),
+        item(
+            "Close Session",
+            Command::CloseSession(pane_id.to_string()),
+            true,
+        ),
     ]
 }
 
@@ -130,7 +142,7 @@ mod macos {
     use super::*;
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
-    use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
+    use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{NSEvent, NSMenu, NSMenuItem};
     use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
     use parking_lot::Mutex;
@@ -175,7 +187,11 @@ mod macos {
 
     unsafe extern "C" {
         static _dispatch_main_q: c_void;
-        fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
+        fn dispatch_async_f(
+            queue: *const c_void,
+            context: *mut c_void,
+            work: extern "C" fn(*mut c_void),
+        );
     }
 
     extern "C" fn run_boxed(ctx: *mut c_void) {
@@ -256,8 +272,15 @@ mod tests {
 
     #[test]
     fn tui_with_mouse_reporting_keeps_receiving_right_clicks_for_every_setting() {
-        for a in [RightClickAction::Menu, RightClickAction::Paste, RightClickAction::Select] {
-            assert_eq!(right_click_behavior(a, true, false), RightClickBehavior::ForwardToTui);
+        for a in [
+            RightClickAction::Menu,
+            RightClickAction::Paste,
+            RightClickAction::Select,
+        ] {
+            assert_eq!(
+                right_click_behavior(a, true, false),
+                RightClickBehavior::ForwardToTui
+            );
         }
     }
 
@@ -294,7 +317,15 @@ mod tests {
         let e = pane_menu_entries(None, true);
         assert_eq!(
             labels(&e),
-            ["Copy", "Paste", "Select All", "Clear", "Split Right", "Split Down", "Close Pane"]
+            [
+                "Copy",
+                "Paste",
+                "Select All",
+                "Clear",
+                "Split Right",
+                "Split Down",
+                "Close Pane"
+            ]
         );
     }
 
@@ -312,7 +343,9 @@ mod tests {
         let link = ContextLink::Url("https://example.com".into());
         let e = pane_menu_entries(Some(&link), false);
         assert_eq!(&labels(&e)[..3], ["Open Link", "Copy Link", "Copy"]);
-        assert!(matches!(&e[0], ContextEntry::Item { command: Command::OpenTarget(u), .. } if u == "https://example.com"));
+        assert!(
+            matches!(&e[0], ContextEntry::Item { command: Command::OpenTarget(u), .. } if u == "https://example.com")
+        );
     }
 
     #[test]
@@ -329,7 +362,12 @@ mod tests {
     #[test]
     fn session_menu_targets_the_clicked_row() {
         let e = session_menu_entries("p7");
-        assert_eq!(labels(&e), ["Focus Session", "Archive Session", "Close Session"]);
-        assert!(matches!(&e[0], ContextEntry::Item { command: Command::FocusSession(id), .. } if id == "p7"));
+        assert_eq!(
+            labels(&e),
+            ["Focus Session", "Archive Session", "Close Session"]
+        );
+        assert!(
+            matches!(&e[0], ContextEntry::Item { command: Command::FocusSession(id), .. } if id == "p7")
+        );
     }
 }

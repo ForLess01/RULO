@@ -1,9 +1,9 @@
 use crate::sound::play_sound_configured;
-use crate::{category_signature, prune_categories, NotifyCallbackEvent, PlanStore};
+use crate::{NotifyCallbackEvent, PlanStore, category_signature, prune_categories};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject};
-use objc2::{define_class, msg_send, AnyThread, MainThreadMarker};
+use objc2::{AnyThread, MainThreadMarker, define_class, msg_send};
 use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
 use objc2_foundation::{
     NSArray, NSBundle, NSData, NSDictionary, NSError, NSObject, NSObjectProtocol, NSSet, NSString,
@@ -23,8 +23,8 @@ use std::collections::HashMap;
 use std::ffi::CStr;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::ptr::{null, null_mut, NonNull};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::ptr::{NonNull, null, null_mut};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 #[link(name = "Intents", kind = "framework")]
@@ -85,8 +85,8 @@ define_class!(
         ) {
             // Always show banner + notification center entry even when RULO is frontmost
             // (focus-aware suppression already filters out the currently-viewed pane before delivery).
-            let opts = UNNotificationPresentationOptions::Banner
-                | UNNotificationPresentationOptions::List;
+            let opts =
+                UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List;
             completion_handler.call((opts,));
         }
 
@@ -114,8 +114,7 @@ fn extract_pane_id_from_response(response: &UNNotificationResponse) -> String {
     let request = response.notification().request();
     let user_info = request.content().userInfo();
     let key = NSString::from_str("pane_id");
-    let val: Option<Retained<AnyObject>> =
-        unsafe { msg_send![&*user_info, objectForKey: &*key] };
+    let val: Option<Retained<AnyObject>> = unsafe { msg_send![&*user_info, objectForKey: &*key] };
     if let Some(obj) = val {
         if let Ok(ns_str) = obj.downcast::<NSString>() {
             let s = ns_str.to_string();
@@ -330,7 +329,9 @@ impl RuloNotifier {
             return;
         }
 
-        let seq = shared_state().notification_seq.fetch_add(1, Ordering::Relaxed);
+        let seq = shared_state()
+            .notification_seq
+            .fetch_add(1, Ordering::Relaxed);
         let req_id_str = format!("rulo:{}:{seq}", event.pane_id);
 
         let center = UNUserNotificationCenter::currentNotificationCenter();
@@ -442,12 +443,13 @@ impl RuloNotifier {
         let actions_array = NSArray::from_slice(&action_refs);
         let empty_intents: Retained<NSArray<NSString>> = NSArray::new();
 
-        let category = UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
-            &NSString::from_str(&cat_id),
-            &actions_array,
-            &empty_intents,
-            UNNotificationCategoryOptions::CustomDismissAction,
-        );
+        let category =
+            UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+                &NSString::from_str(&cat_id),
+                &actions_array,
+                &empty_intents,
+                UNNotificationCategoryOptions::CustomDismissAction,
+            );
 
         let in_use = shared_state().plans_by_request.lock().category_ids();
         let mut cats = self.categories.lock();
@@ -515,11 +517,7 @@ fn agent_icon_png_path(agent: AgentKind) -> Option<PathBuf> {
         .join("Resources")
         .join("AgentIcons")
         .join(format!("{}.png", agent.id()));
-    if path.is_file() {
-        Some(path)
-    } else {
-        None
-    }
+    if path.is_file() { Some(path) } else { None }
 }
 
 fn apply_agent_communication_intent(
@@ -594,7 +592,8 @@ fn apply_agent_communication_intent(
         if let Some(interaction) = Retained::from_raw(inter_ptr) {
             // INInteractionDirectionIncoming = 2
             let _: () = msg_send![&*interaction, setDirection: 2isize];
-            let _: () = msg_send![&*interaction, donateInteractionWithCompletion: null::<AnyObject>()];
+            let _: () =
+                msg_send![&*interaction, donateInteractionWithCompletion: null::<AnyObject>()];
         }
 
         let mut err: *mut NSError = null_mut();

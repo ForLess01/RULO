@@ -68,7 +68,11 @@ pub fn rasterize(svg: &str, size: u32) -> Option<Pixmap> {
     }
     let mut pixmap = Pixmap::new(size, size)?;
     let scale = (size as f32 / sz.width()).min(size as f32 / sz.height());
-    resvg::render(&tree, Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+    resvg::render(
+        &tree,
+        Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
     Some(pixmap)
 }
 
@@ -90,7 +94,11 @@ pub enum BundleIconAction {
 /// Decides how to bring the bundle icon to `desired`. `applied` is the variant last written to
 /// this bundle; it is only trusted while the bundle still has a custom icon (reinstalling the
 /// app replaces the bundle and drops it).
-pub fn bundle_icon_action(desired: &str, has_custom_icon: bool, applied: Option<&str>) -> BundleIconAction {
+pub fn bundle_icon_action(
+    desired: &str,
+    has_custom_icon: bool,
+    applied: Option<&str>,
+) -> BundleIconAction {
     let desired = variant_by_name(desired).name;
     if desired == rulo_core::DEFAULT_APP_ICON {
         return if has_custom_icon {
@@ -128,14 +136,20 @@ pub fn apply_app_icon(name: &str) {
 
 #[cfg(target_os = "macos")]
 fn running_app_bundle() -> Option<std::path::PathBuf> {
-    let path = objc2_foundation::NSBundle::mainBundle().bundlePath().to_string();
+    let path = objc2_foundation::NSBundle::mainBundle()
+        .bundlePath()
+        .to_string();
     path.ends_with(".app").then(|| path.into())
 }
 
 /// Brings the bundle's Finder icon to `name`, writing only when it differs. Returns the action
 /// taken (`Keep` also when writing failed).
 #[cfg(target_os = "macos")]
-pub fn sync_bundle_icon(bundle: &std::path::Path, name: &str, marker: &std::path::Path) -> BundleIconAction {
+pub fn sync_bundle_icon(
+    bundle: &std::path::Path,
+    name: &str,
+    marker: &std::path::Path,
+) -> BundleIconAction {
     use objc2::AnyThread;
     use objc2_app_kit::{NSImage, NSWorkspace, NSWorkspaceIconCreationOptions};
     use objc2_foundation::{NSData, NSString};
@@ -257,7 +271,12 @@ mod tests {
         };
         let base = path_of(VARIANTS[0].svg);
         for v in &VARIANTS[1..] {
-            assert_eq!(path_of(v.svg), base, "{} changed the character shape", v.name);
+            assert_eq!(
+                path_of(v.svg),
+                base,
+                "{} changed the character shape",
+                v.name
+            );
         }
     }
 
@@ -286,16 +305,31 @@ mod tests {
         let marker = dir.join("state").join(APPLIED_MARKER_FILE);
         let custom = bundle.join(CUSTOM_ICON_FILE);
 
-        assert_eq!(sync_bundle_icon(&bundle, "ocean", &marker), BundleIconAction::Set);
+        assert_eq!(
+            sync_bundle_icon(&bundle, "ocean", &marker),
+            BundleIconAction::Set
+        );
         assert!(custom.exists(), "custom icon file should be written");
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "ocean");
-        assert_eq!(sync_bundle_icon(&bundle, "ocean", &marker), BundleIconAction::Keep);
-        assert_eq!(sync_bundle_icon(&bundle, "neon", &marker), BundleIconAction::Set);
+        assert_eq!(
+            sync_bundle_icon(&bundle, "ocean", &marker),
+            BundleIconAction::Keep
+        );
+        assert_eq!(
+            sync_bundle_icon(&bundle, "neon", &marker),
+            BundleIconAction::Set
+        );
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), "neon");
 
-        assert_eq!(sync_bundle_icon(&bundle, "classic", &marker), BundleIconAction::Clear);
+        assert_eq!(
+            sync_bundle_icon(&bundle, "classic", &marker),
+            BundleIconAction::Clear
+        );
         assert!(!custom.exists(), "classic should remove the custom icon");
-        assert_eq!(sync_bundle_icon(&bundle, "classic", &marker), BundleIconAction::Keep);
+        assert_eq!(
+            sync_bundle_icon(&bundle, "classic", &marker),
+            BundleIconAction::Keep
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

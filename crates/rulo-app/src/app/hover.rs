@@ -209,8 +209,18 @@ impl RuloApp {
             w.set_cursor(CursorIcon::Default);
             return;
         }
-        if self.interaction.dragging_tab.as_ref().map(|d| d.active).unwrap_or(false)
-            || self.interaction.dragging_session.as_ref().map(|d| d.active).unwrap_or(false)
+        if self
+            .interaction
+            .dragging_tab
+            .as_ref()
+            .map(|d| d.active)
+            .unwrap_or(false)
+            || self
+                .interaction
+                .dragging_session
+                .as_ref()
+                .map(|d| d.active)
+                .unwrap_or(false)
         {
             w.set_cursor(CursorIcon::Grabbing);
             return;
@@ -227,7 +237,12 @@ impl RuloApp {
             return;
         }
         let (mx, my) = self.mouse_pos;
-        if let Some(hr) = self.hit_regions.iter().rev().find(|h| h.rect.contains(mx, my)) {
+        if let Some(hr) = self
+            .hit_regions
+            .iter()
+            .rev()
+            .find(|h| h.rect.contains(mx, my))
+        {
             let icon = match hr.target {
                 HitTarget::SidebarResize => CursorIcon::ColResize,
                 HitTarget::Divider { direction, .. } => match direction {
@@ -267,8 +282,18 @@ impl RuloApp {
     }
 }
 
-pub(crate) fn point_keeps_preview_open(mx: f32, my: f32, anchor: Rect, popover: Option<Rect>) -> bool {
-    let anchor_pad = Rect::new(anchor.x - 4.0, anchor.y - 4.0, anchor.w + 8.0, anchor.h + 8.0);
+pub(crate) fn point_keeps_preview_open(
+    mx: f32,
+    my: f32,
+    anchor: Rect,
+    popover: Option<Rect>,
+) -> bool {
+    let anchor_pad = Rect::new(
+        anchor.x - 4.0,
+        anchor.y - 4.0,
+        anchor.w + 8.0,
+        anchor.h + 8.0,
+    );
     if anchor_pad.contains(mx, my) {
         return true;
     }

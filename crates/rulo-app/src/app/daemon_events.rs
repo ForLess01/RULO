@@ -1,7 +1,11 @@
 use crate::*;
 
 impl RuloApp {
-    pub(crate) fn handle_daemon_message(&mut self, msg: DaemonMessage, event_loop: &ActiveEventLoop) {
+    pub(crate) fn handle_daemon_message(
+        &mut self,
+        msg: DaemonMessage,
+        event_loop: &ActiveEventLoop,
+    ) {
         match msg {
             DaemonMessage::State(mut view) => {
                 if !self.protocol_warned && view.protocol_version != IPC_PROTOCOL_VERSION {
@@ -163,11 +167,7 @@ impl RuloApp {
             open_macos_notification_settings();
             self.show_toast("Enable RULO in System Settings → Notifications");
         }
-        let pane_id = self
-            .view
-            .focused_pane_id()
-            .unwrap_or("pane-1")
-            .to_string();
+        let pane_id = self.view.focused_pane_id().unwrap_or("pane-1").to_string();
         let (agent, project) = self
             .view
             .focused_session()

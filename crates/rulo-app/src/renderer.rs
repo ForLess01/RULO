@@ -1,16 +1,16 @@
-use crate::glyphs::{FontFace, GlyphAtlas};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use crate::glyphs::{ATLAS_SIZE, COLOR_ATLAS_SIZE};
-use crate::icons::{IconAtlas, IconId};
+use crate::glyphs::{FontFace, GlyphAtlas};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use crate::icons::ICON_ATLAS_SIZE;
+use crate::icons::{IconAtlas, IconId};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use crate::platform::attach_metal_layer;
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use crate::shaders;
 use bytemuck::{Pod, Zeroable};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
-use objc2::rc::{autoreleasepool, Retained};
+use objc2::rc::{Retained, autoreleasepool};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use objc2::runtime::ProtocolObject;
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
@@ -210,9 +210,7 @@ impl DrawList {
         border_width: f32,
         clip: Option<Rect>,
     ) {
-        let clip_arr = clip
-            .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or(NO_CLIP);
+        let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
         self.push_quad(QuadInstance {
             rect: [r.x, r.y, r.w, r.h],
             color: fill.to_array(),
@@ -234,9 +232,7 @@ impl DrawList {
         open_bottom: bool,
         clip: Option<Rect>,
     ) {
-        let clip_arr = clip
-            .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or(NO_CLIP);
+        let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
         self.push_quad(QuadInstance {
             rect: [r.x, r.y, r.w, r.h],
             color: fill.to_array(),
@@ -256,9 +252,7 @@ impl DrawList {
         border_width: f32,
         clip: Option<Rect>,
     ) {
-        let clip_arr = clip
-            .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or(NO_CLIP);
+        let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
         self.push_quad(QuadInstance {
             rect: [r.x, r.y, r.w, r.h],
             color: fill.to_array(),
@@ -279,9 +273,7 @@ impl DrawList {
         phase: f32,
         clip: Option<Rect>,
     ) {
-        let clip_arr = clip
-            .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or(NO_CLIP);
+        let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
         self.push_quad(QuadInstance {
             rect: [r.x, r.y, r.w, r.h],
             color: fill.to_array(),
@@ -305,9 +297,7 @@ impl DrawList {
         arc_color: Rgba,
         clip: Option<Rect>,
     ) {
-        let clip_arr = clip
-            .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or(NO_CLIP);
+        let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
         self.push_quad(QuadInstance {
             rect: [cx - radius, cy - radius, radius * 2.0, radius * 2.0],
             color: track_color.to_array(),
@@ -368,9 +358,7 @@ impl DrawList {
         clip: Option<Rect>,
     ) {
         let uv = icons.uv(id);
-        let clip_arr = clip
-            .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or(NO_CLIP);
+        let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
         let x = (cx - size * 0.5).round();
         let y = (cy - size * 0.5).round();
         self.push_icon(GlyphInstance {
@@ -405,9 +393,7 @@ impl DrawList {
         clip: Option<Rect>,
     ) {
         let scale = atlas.scale;
-        let clip_arr = clip
-            .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or(NO_CLIP);
+        let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
         let mut pen_x = x;
 
         for ch in text.chars() {
@@ -415,12 +401,15 @@ impl DrawList {
             if g.width > 0.0 && g.height > 0.0 {
                 let gx = ((pen_x + g.bearing_x) * scale).round() / scale;
                 let gy = ((baseline - g.bearing_y) * scale).round() / scale;
-                self.push_text_glyph(g.is_color, GlyphInstance {
-                    rect: [gx, gy, g.width, g.height],
-                    uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
-                    color: color.to_array(),
-                    clip_rect: clip_arr,
-                });
+                self.push_text_glyph(
+                    g.is_color,
+                    GlyphInstance {
+                        rect: [gx, gy, g.width, g.height],
+                        uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
+                        color: color.to_array(),
+                        clip_rect: clip_arr,
+                    },
+                );
             }
             pen_x += g.advance;
         }
@@ -473,17 +462,18 @@ impl DrawList {
             return;
         }
         let scale = atlas.scale;
-        let clip_arr = clip
-            .map(|c| [c.x, c.y, c.w, c.h])
-            .unwrap_or(NO_CLIP);
+        let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
         let gx = ((rect.x + (rect.w - g.width) * 0.5) * scale).round() / scale;
         let gy = ((rect.y + (rect.h - g.height) * 0.5) * scale).round() / scale;
-        self.push_text_glyph(g.is_color, GlyphInstance {
-            rect: [gx, gy, g.width, g.height],
-            uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
-            color: color.to_array(),
-            clip_rect: clip_arr,
-        });
+        self.push_text_glyph(
+            g.is_color,
+            GlyphInstance {
+                rect: [gx, gy, g.width, g.height],
+                uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
+                color: color.to_array(),
+                clip_rect: clip_arr,
+            },
+        );
     }
 
     /// Draws optically vertically-centered text with ellipsis truncation to fit `max_width`.
@@ -544,12 +534,15 @@ impl DrawList {
         let baseline = cell_y + atlas.term_metrics.ascent + 1.0;
         let gx = ((cell_x + g.bearing_x) * scale).round() / scale;
         let gy = ((baseline - g.bearing_y) * scale).round() / scale;
-        self.push_text_glyph(g.is_color, GlyphInstance {
-            rect: [gx, gy, g.width, g.height],
-            uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
-            color: color.to_array(),
-            clip_rect: [clip.x, clip.y, clip.w, clip.h],
-        });
+        self.push_text_glyph(
+            g.is_color,
+            GlyphInstance {
+                rect: [gx, gy, g.width, g.height],
+                uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
+                color: color.to_array(),
+                clip_rect: [clip.x, clip.y, clip.w, clip.h],
+            },
+        );
     }
 }
 
@@ -613,12 +606,27 @@ impl MetalRenderer {
         let quad_library = compile_msl_library(&device, shaders::QUAD_WGSL, "quad")?;
         let glyph_library = compile_msl_library(&device, shaders::GLYPH_WGSL, "glyph")?;
 
-        let quad_pipeline =
-            build_pipeline(&device, &quad_library, "quad_vertex", "quad_fragment", false)?;
-        let glyph_pipeline =
-            build_pipeline(&device, &glyph_library, "glyph_vertex", "glyph_fragment", false)?;
-        let icon_pipeline =
-            build_pipeline(&device, &glyph_library, "glyph_vertex", "icon_fragment", true)?;
+        let quad_pipeline = build_pipeline(
+            &device,
+            &quad_library,
+            "quad_vertex",
+            "quad_fragment",
+            false,
+        )?;
+        let glyph_pipeline = build_pipeline(
+            &device,
+            &glyph_library,
+            "glyph_vertex",
+            "glyph_fragment",
+            false,
+        )?;
+        let icon_pipeline = build_pipeline(
+            &device,
+            &glyph_library,
+            "glyph_vertex",
+            "icon_fragment",
+            true,
+        )?;
         let color_glyph_pipeline = build_pipeline(
             &device,
             &glyph_library,
@@ -736,8 +744,7 @@ impl MetalRenderer {
         let h = phys_h.max(1);
         self.logical_size = (w as f32 / self.scale, h as f32 / self.scale);
         self.layer.setContentsScale(self.scale as f64);
-        self.layer
-            .setDrawableSize(NSSize::new(w as f64, h as f64));
+        self.layer.setDrawableSize(NSSize::new(w as f64, h as f64));
     }
 
     pub fn logical_size(&self) -> (f32, f32) {
@@ -1006,20 +1013,28 @@ impl MetalRenderer {
                         DrawBatchKind::Glyphs => {
                             encoder.setRenderPipelineState(&self.glyph_pipeline);
                             unsafe {
-                                encoder.setFragmentTexture_atIndex(Some(&self.atlas_texture), shaders::MSL_ATLAS_TEXTURE as usize);
+                                encoder.setFragmentTexture_atIndex(
+                                    Some(&self.atlas_texture),
+                                    shaders::MSL_ATLAS_TEXTURE as usize,
+                                );
                             }
                         }
                         DrawBatchKind::ColorGlyphs => {
                             encoder.setRenderPipelineState(&self.color_glyph_pipeline);
                             unsafe {
-                                encoder
-                                    .setFragmentTexture_atIndex(Some(&self.color_atlas_texture), shaders::MSL_ATLAS_TEXTURE as usize);
+                                encoder.setFragmentTexture_atIndex(
+                                    Some(&self.color_atlas_texture),
+                                    shaders::MSL_ATLAS_TEXTURE as usize,
+                                );
                             }
                         }
                         DrawBatchKind::Icons => {
                             encoder.setRenderPipelineState(&self.icon_pipeline);
                             unsafe {
-                                encoder.setFragmentTexture_atIndex(Some(&self.icon_texture), shaders::MSL_ATLAS_TEXTURE as usize);
+                                encoder.setFragmentTexture_atIndex(
+                                    Some(&self.icon_texture),
+                                    shaders::MSL_ATLAS_TEXTURE as usize,
+                                );
                             }
                         }
                     }
@@ -1136,7 +1151,13 @@ mod metal_shader_tests {
         build_pipeline(&device, &quad, "quad_vertex", "quad_fragment", false).expect("quad");
         build_pipeline(&device, &glyph, "glyph_vertex", "glyph_fragment", false).expect("glyph");
         build_pipeline(&device, &glyph, "glyph_vertex", "icon_fragment", true).expect("icon");
-        build_pipeline(&device, &glyph, "glyph_vertex", "color_glyph_fragment", true)
-            .expect("color glyph");
+        build_pipeline(
+            &device,
+            &glyph,
+            "glyph_vertex",
+            "color_glyph_fragment",
+            true,
+        )
+        .expect("color glyph");
     }
 }

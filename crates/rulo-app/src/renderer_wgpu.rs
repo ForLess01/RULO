@@ -4,8 +4,8 @@
 //! Renders the exact same platform-agnostic `DrawList` (all 6 SDF quad modes, R8Unorm glyph atlas,
 //! and premultiplied RGBA8 SVG icon atlas) with pixel-accurate parity against `MetalRenderer`.
 
-use crate::glyphs::{GlyphAtlas, ATLAS_SIZE, COLOR_ATLAS_SIZE};
-use crate::icons::{IconAtlas, ICON_ATLAS_SIZE};
+use crate::glyphs::{ATLAS_SIZE, COLOR_ATLAS_SIZE, GlyphAtlas};
+use crate::icons::{ICON_ATLAS_SIZE, IconAtlas};
 use crate::renderer::{DrawBatchKind, DrawList, GlyphInstance, QuadInstance, ViewportUniform};
 use rulo_core::Rgba;
 use std::sync::Arc;
@@ -91,12 +91,19 @@ impl WgpuRenderer {
             .formats
             .iter()
             .copied()
-            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+            .find(|f| {
+                matches!(
+                    f,
+                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+                )
+            })
             .or_else(|| {
-                caps.formats
-                    .iter()
-                    .copied()
-                    .find(|f| !matches!(f, wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb))
+                caps.formats.iter().copied().find(|f| {
+                    !matches!(
+                        f,
+                        wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
+                    )
+                })
             })
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| "surface reported no supported formats".to_string())?;
@@ -839,16 +846,20 @@ mod tests {
         assert_eq!(std::mem::size_of::<GlyphInstance>(), 64);
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        if let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            apply_limit_buckets: false,
-        })) {
-            if let Ok((device, _queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("wgsl-test-device"),
-                ..Default::default()
-            })) {
+        if let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::LowPower,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+                apply_limit_buckets: false,
+            }))
+        {
+            if let Ok((device, _queue)) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    label: Some("wgsl-test-device"),
+                    ..Default::default()
+                }))
+            {
                 let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
                 let quad_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("rulo-wgsl-quad-test"),

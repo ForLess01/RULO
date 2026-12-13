@@ -58,7 +58,11 @@ impl AgentMonitor {
             self.previous_status.remove(pane_id);
             self.working_started.remove(pane_id);
             self.pending_completions.remove(pane_id);
-            if self.active_notifications.remove(pane_id) && !effects.iter().any(|e| matches!(e, MonitorEffect::Dismiss(_))) {
+            if self.active_notifications.remove(pane_id)
+                && !effects
+                    .iter()
+                    .any(|e| matches!(e, MonitorEffect::Dismiss(_)))
+            {
                 effects.push(MonitorEffect::Dismiss(pane_id.clone()));
             }
             return effects;
@@ -141,7 +145,9 @@ impl AgentMonitor {
                     || snap.status == AgentStatus::Failed;
                 if ready {
                     let pending = self.pending_completions.remove(pane_id).unwrap();
-                    let duration_secs = now.saturating_duration_since(pending.started_at).as_secs_f64();
+                    let duration_secs = now
+                        .saturating_duration_since(pending.started_at)
+                        .as_secs_f64();
                     let duration = Some(duration_secs);
                     let transition = if detect_terminal_rate_limit(&snap.screen_text) {
                         NotificationTransition::RateLimited
@@ -210,9 +216,13 @@ impl AgentMonitor {
         let title = format_title(transition, snap.agent, Some(&snap.project), duration);
         let subtitle = format_subtitle(transition, question.as_deref(), Some(&plan));
         let body = preview.unwrap_or_else(|| match transition {
-            NotificationTransition::Blocked => "The agent is waiting for input or approval.".to_string(),
+            NotificationTransition::Blocked => {
+                "The agent is waiting for input or approval.".to_string()
+            }
             NotificationTransition::RateLimited => "API rate limit or quota exceeded.".to_string(),
-            NotificationTransition::Failed => "The task or command failed with an error.".to_string(),
+            NotificationTransition::Failed => {
+                "The task or command failed with an error.".to_string()
+            }
             NotificationTransition::Complete => "The response is ready to review.".to_string(),
             NotificationTransition::Test => "Native RULO notification test.".to_string(),
         });
@@ -256,9 +266,11 @@ mod tests {
             ..working.clone()
         };
         // Immediately after transition: still settling
-        assert!(monitor
-            .evaluate_pane(&done, false, t0 + Duration::from_secs(3))
-            .is_empty());
+        assert!(
+            monitor
+                .evaluate_pane(&done, false, t0 + Duration::from_secs(3))
+                .is_empty()
+        );
 
         // After 750ms settle delay: notification emitted
         let effects = monitor.evaluate_pane(&done, false, t0 + Duration::from_millis(3800));
@@ -325,10 +337,20 @@ mod tests {
         let t0 = Instant::now();
         m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), false, t0);
         let answer = "Rust prints \"error: expected one of `;`\" for that.\n❯ ";
-        m.evaluate_pane(&snap(AgentStatus::Done, answer), false, t0 + Duration::from_secs(3));
-        let fx = m.evaluate_pane(&snap(AgentStatus::Done, answer), false, t0 + Duration::from_secs(4));
+        m.evaluate_pane(
+            &snap(AgentStatus::Done, answer),
+            false,
+            t0 + Duration::from_secs(3),
+        );
+        let fx = m.evaluate_pane(
+            &snap(AgentStatus::Done, answer),
+            false,
+            t0 + Duration::from_secs(4),
+        );
         match &fx[0] {
-            MonitorEffect::Notify(ev) => assert_eq!(ev.transition, NotificationTransition::Complete),
+            MonitorEffect::Notify(ev) => {
+                assert_eq!(ev.transition, NotificationTransition::Complete)
+            }
             _ => panic!("expected Notify"),
         }
     }
@@ -338,15 +360,27 @@ mod tests {
         let mut m = AgentMonitor::new();
         let t0 = Instant::now();
         m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), false, t0);
-        m.evaluate_pane(&snap(AgentStatus::Done, "ok\n❯ "), false, t0 + Duration::from_secs(1));
+        m.evaluate_pane(
+            &snap(AgentStatus::Done, "ok\n❯ "),
+            false,
+            t0 + Duration::from_secs(1),
+        );
         // agent exits back to the shell before the settle delay elapses
         let mut shell = snap(AgentStatus::Idle, "$ ");
         shell.agent = AgentKind::Shell;
         m.evaluate_pane(&shell, false, t0 + Duration::from_millis(1200));
         // relaunch: no stale Complete may fire
-        let fx = m.evaluate_pane(&snap(AgentStatus::Idle, "❯ "), false, t0 + Duration::from_secs(5));
+        let fx = m.evaluate_pane(
+            &snap(AgentStatus::Idle, "❯ "),
+            false,
+            t0 + Duration::from_secs(5),
+        );
         assert!(fx.is_empty());
-        let fx = m.evaluate_pane(&snap(AgentStatus::Idle, "❯ "), false, t0 + Duration::from_secs(8));
+        let fx = m.evaluate_pane(
+            &snap(AgentStatus::Idle, "❯ "),
+            false,
+            t0 + Duration::from_secs(8),
+        );
         assert!(fx.is_empty());
     }
 
@@ -355,10 +389,26 @@ mod tests {
         let mut m = AgentMonitor::new();
         let t0 = Instant::now();
         m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), true, t0);
-        m.evaluate_pane(&snap(AgentStatus::Done, "ok\n❯ "), true, t0 + Duration::from_secs(2));
-        m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), true, t0 + Duration::from_millis(2300));
-        m.evaluate_pane(&snap(AgentStatus::Done, "ok\n❯ "), true, t0 + Duration::from_secs(10));
-        let fx = m.evaluate_pane(&snap(AgentStatus::Done, "ok\n❯ "), true, t0 + Duration::from_secs(11));
+        m.evaluate_pane(
+            &snap(AgentStatus::Done, "ok\n❯ "),
+            true,
+            t0 + Duration::from_secs(2),
+        );
+        m.evaluate_pane(
+            &snap(AgentStatus::Working, "esc to cancel"),
+            true,
+            t0 + Duration::from_millis(2300),
+        );
+        m.evaluate_pane(
+            &snap(AgentStatus::Done, "ok\n❯ "),
+            true,
+            t0 + Duration::from_secs(10),
+        );
+        let fx = m.evaluate_pane(
+            &snap(AgentStatus::Done, "ok\n❯ "),
+            true,
+            t0 + Duration::from_secs(11),
+        );
         match &fx[0] {
             MonitorEffect::Notify(ev) => {
                 let d = ev.duration_secs.unwrap();

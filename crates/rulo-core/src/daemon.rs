@@ -1,7 +1,7 @@
 use crate::ipc::{
-    default_socket_path, default_state_dir, read_frame, write_frame, ClientRequest,
-    CompactPaneSnapshot, DaemonMessage, QuotaView, SessionView, TabView, WorkspaceView,
-    IPC_PROTOCOL_VERSION,
+    ClientRequest, CompactPaneSnapshot, DaemonMessage, IPC_PROTOCOL_VERSION, QuotaView,
+    SessionView, TabView, WorkspaceView, default_socket_path, default_state_dir, read_frame,
+    write_frame,
 };
 use crate::process::{compute_cpu_percent, sample_pid_usage};
 use crate::terminal::{PtyInput, TerminalPane};
@@ -10,13 +10,13 @@ use crate::transport::{IpcListener, IpcStream};
 use crate::workspace::Workspace;
 use parking_lot::{Condvar, Mutex};
 use rulo_agents::{AgentKind, AgentMonitor, AgentNotificationEvent, MonitorEffect, QuotaTracker};
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -301,9 +301,7 @@ impl DaemonState {
 
     /// Builds per-client delta `DaemonMessage::State` frames under the lock so all socket
     /// writes can execute completely outside the `DaemonState` mutex.
-    fn prepare_state_broadcast(
-        &mut self,
-    ) -> Vec<StateDelivery> {
+    fn prepare_state_broadcast(&mut self) -> Vec<StateDelivery> {
         if self.clients.is_empty() {
             return Vec::new();
         }
@@ -316,9 +314,10 @@ impl DaemonState {
         // Snapshot only visible panes that at least one client does not yet have at the current gen!
         let mut fresh_snaps: HashMap<String, CompactPaneSnapshot> = HashMap::new();
         for (pid, &pane_gen) in &base_view.pane_gens {
-            let needed = self.clients.iter().any(|c| {
-                c.last_sent_gens.lock().get(pid).copied() != Some(pane_gen)
-            });
+            let needed = self
+                .clients
+                .iter()
+                .any(|c| c.last_sent_gens.lock().get(pid).copied() != Some(pane_gen));
             if needed {
                 if let Some(s) = self.workspace.session(pid) {
                     fresh_snaps.insert(pid.clone(), s.pane.snapshot_compact(&self.theme));
@@ -443,10 +442,7 @@ fn write_state_frame(d: &StateDelivery) -> std::io::Result<()> {
 
 /// Writes prepared `DaemonMessage::State` frames to client sockets completely outside the
 /// `DaemonState` mutex so slow or stalled clients never block PTY input or other daemon threads.
-fn deliver_state_broadcast(
-    state: &Arc<Mutex<DaemonState>>,
-    deliveries: Vec<StateDelivery>,
-) {
+fn deliver_state_broadcast(state: &Arc<Mutex<DaemonState>>, deliveries: Vec<StateDelivery>) {
     if deliveries.is_empty() {
         return;
     }
@@ -589,7 +585,11 @@ pub fn run_daemon_at(
                                 .saturating_duration_since(st.daemon_last_res_sample)
                                 .as_secs_f64();
                             st.daemon_cpu_percent = if st.daemon_last_cpu_ns > 0 {
-                                compute_cpu_percent(st.daemon_last_cpu_ns, usage.cpu_time_ns, elapsed)
+                                compute_cpu_percent(
+                                    st.daemon_last_cpu_ns,
+                                    usage.cpu_time_ns,
+                                    elapsed,
+                                )
                             } else {
                                 0.0
                             };
@@ -713,11 +713,7 @@ fn protocol_mismatch(client_version: u32) -> bool {
     client_version != 0 && client_version != IPC_PROTOCOL_VERSION
 }
 
-fn handle_client_connection(
-    client_id: u64,
-    mut reader: IpcStream,
-    state: Arc<Mutex<DaemonState>>,
-) {
+fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mutex<DaemonState>>) {
     loop {
         let req: ClientRequest = match read_frame(&mut reader) {
             Ok(r) => r,
@@ -728,17 +724,9 @@ fn handle_client_connection(
         let mut need_broadcast = true;
         let mut stop_after = false;
         let mut direct_reply: Option<DaemonMessage> = None;
-        let mut deferred_pty_write: Option<(PtyInput, Vec<u8>)> =
-            None;
-        let mut deferred_submit: Option<(
-            Arc<TerminalPane>,
-            PtyInput,
-            Vec<u8>,
-        )> = None;
-        let mut deferred_named_keys: Option<(
-            PtyInput,
-            Vec<String>,
-        )> = None;
+        let mut deferred_pty_write: Option<(PtyInput, Vec<u8>)> = None;
+        let mut deferred_submit: Option<(Arc<TerminalPane>, PtyInput, Vec<u8>)> = None;
+        let mut deferred_named_keys: Option<(PtyInput, Vec<String>)> = None;
 
         match req {
             ClientRequest::Attach {
@@ -1245,7 +1233,8 @@ mod tests {
 
     #[test]
     fn daemon_refuses_client_with_mismatched_protocol_version() {
-        let sock = std::env::temp_dir().join(format!("rulo-proto-test-{}.sock", std::process::id()));
+        let sock =
+            std::env::temp_dir().join(format!("rulo-proto-test-{}.sock", std::process::id()));
         let _ = fs::remove_file(&sock);
         let sock_srv = sock.clone();
         thread::spawn(move || {
@@ -1271,7 +1260,10 @@ mod tests {
         match reply {
             DaemonMessage::State(v) => {
                 assert_eq!(v.protocol_version, IPC_PROTOCOL_VERSION);
-                assert!(v.tabs.is_empty(), "a refused client must not get a workspace");
+                assert!(
+                    v.tabs.is_empty(),
+                    "a refused client must not get a workspace"
+                );
             }
             _ => panic!("expected a State frame naming the daemon's protocol version"),
         }
@@ -1290,11 +1282,20 @@ mod tests {
         let tmp = std::env::temp_dir();
         st.workspace.spawn_tab(tmp.clone(), None, 80, 24).unwrap();
         st.workspace.spawn_tab(tmp, None, 80, 24).unwrap();
-        let ids: Vec<String> = st.workspace.sessions.iter().map(|s| s.pane_id.clone()).collect();
+        let ids: Vec<String> = st
+            .workspace
+            .sessions
+            .iter()
+            .map(|s| s.pane_id.clone())
+            .collect();
         let writer = st.workspace.session(&ids[0]).unwrap().pane.input();
 
         st.reap_exited_panes();
-        assert_eq!(st.workspace.sessions.len(), 2, "live panes are never reaped");
+        assert_eq!(
+            st.workspace.sessions.len(),
+            2,
+            "live panes are never reaped"
+        );
 
         writer.send(b"exit\r");
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1305,7 +1306,10 @@ mod tests {
         }
         assert_eq!(st.workspace.sessions.len(), 1);
         assert_eq!(st.workspace.sessions[0].pane_id, ids[1]);
-        assert!(!st.shutdown.load(Ordering::Acquire), "a pane remains, daemon stays up");
+        assert!(
+            !st.shutdown.load(Ordering::Acquire),
+            "a pane remains, daemon stays up"
+        );
     }
 
     #[test]
@@ -1313,20 +1317,26 @@ mod tests {
         let mut st = test_state();
         let (client, _gui) = client_pair(1);
         st.clients.push(client);
-        st.workspace.spawn_tab(std::env::temp_dir(), None, 80, 24).unwrap();
+        st.workspace
+            .spawn_tab(std::env::temp_dir(), None, 80, 24)
+            .unwrap();
         let id = st.workspace.sessions[0].pane_id.clone();
         let writer = st.workspace.session(&id).unwrap().pane.input();
         writer.send(b"exit\r");
         let deadline = Instant::now() + Duration::from_secs(10);
         while !st.shutdown.load(Ordering::Acquire) {
-            assert!(Instant::now() < deadline, "last exited pane was never reaped");
+            assert!(
+                Instant::now() < deadline,
+                "last exited pane was never reaped"
+            );
             thread::sleep(Duration::from_millis(50));
             st.reap_exited_panes();
         }
         assert!(st.workspace.sessions.is_empty());
-        assert!(st
-            .take_pending()
-            .iter()
-            .any(|p| matches!(p.msg, DaemonMessage::ShutdownEmpty)));
+        assert!(
+            st.take_pending()
+                .iter()
+                .any(|p| matches!(p.msg, DaemonMessage::ShutdownEmpty))
+        );
     }
 }
