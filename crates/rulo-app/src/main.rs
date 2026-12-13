@@ -141,6 +141,8 @@ struct RuloApp {
     /// Transient pointer, drag, hover and selection state (see `interaction.rs`).
     interaction: InteractionState,
     last_pane_sizes: HashMap<String, (usize, usize)>,
+    /// Daemon connection the sizes in `last_pane_sizes` were sent on.
+    pane_sizes_generation: u64,
     ime: ImeState,
     pending_dropped_files: Vec<PathBuf>,
     protocol_warned: bool,
@@ -218,6 +220,7 @@ impl RuloApp {
             interaction: InteractionState::default(),
             warp_prompts: WarpPromptStore::new(),
             last_pane_sizes: HashMap::new(),
+            pane_sizes_generation: 0,
             ime: ImeState::default(),
             pending_dropped_files: Vec::new(),
             protocol_warned: false,
