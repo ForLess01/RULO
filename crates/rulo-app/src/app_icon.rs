@@ -23,6 +23,8 @@ pub enum IconKind {
 pub struct AppIconVariant {
     pub name: &'static str,
     pub label: &'static str,
+    /// Only inspected by tests today; kept for variant grouping.
+    #[allow(dead_code)]
     pub kind: IconKind,
     pub svg: &'static str,
 }
