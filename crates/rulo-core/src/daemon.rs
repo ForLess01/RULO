@@ -1487,6 +1487,29 @@ mod tests {
     }
 
     #[test]
+    fn applying_pane_sizes_wakes_clients_even_without_pane_output() {
+        let mut st = test_state();
+        // Pane output must not be what wakes the clients here.
+        st.workspace = Workspace::new(Arc::new(|| {}));
+        st.workspace
+            .spawn_tab(std::env::temp_dir(), None, 80, 24)
+            .unwrap();
+        let id = st.workspace.sessions[0].pane_id.clone();
+        st.wake_signal.clear();
+
+        assert!(st.apply_pane_sizes(vec![(id, (60, 20))]));
+        assert!(*st.wake_signal.flag.lock());
+    }
+
+    #[test]
+    fn sizes_for_panes_that_are_gone_do_not_wake_clients() {
+        let mut st = test_state();
+        st.wake_signal.clear();
+        assert!(!st.apply_pane_sizes(vec![("gone".to_string(), (60, 20))]));
+        assert!(!*st.wake_signal.flag.lock());
+    }
+
+    #[test]
     fn reaping_the_last_pane_announces_shutdown_empty() {
         let mut st = test_state();
         let (client, _gui) = client_pair(1);
