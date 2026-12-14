@@ -1045,7 +1045,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                 need_broadcast = false;
             }
             ClientRequest::WriteBytes { pane_id, bytes } => {
-                if let Some(s) = st.workspace.session(&pane_id) {
+                if let Some(s) = st.workspace.session_mut(&pane_id) {
                     if s.pane.display_offset() > 0 {
                         s.pane.scroll_to_bottom();
                     }
@@ -1054,18 +1054,29 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                     if bytes == b"\r" {
                         s.pane.enter_ai_overlay_if_launching();
                     }
+                    if bytes.contains(&b'\r') || bytes.contains(&b'\n') {
+                        s.last_user_typing = None;
+                    } else if !bytes.is_empty() {
+                        s.last_user_typing = Some(Instant::now());
+                    }
                     deferred_pty_write = Some((s.pane.input(), bytes));
                 }
                 need_broadcast = false;
             }
             ClientRequest::SendText { pane_id, text } => {
-                if let Some(s) = st.workspace.session(&pane_id) {
+                if let Some(s) = st.workspace.session_mut(&pane_id) {
+                    if text.contains('\r') || text.contains('\n') {
+                        s.last_user_typing = None;
+                    } else if !text.is_empty() {
+                        s.last_user_typing = Some(Instant::now());
+                    }
                     deferred_pty_write = Some((s.pane.input(), text.into_bytes()));
                 }
                 need_broadcast = false;
             }
             ClientRequest::PasteText { pane_id, text } => {
-                if let Some(s) = st.workspace.session(&pane_id) {
+                if let Some(s) = st.workspace.session_mut(&pane_id) {
+                    s.last_user_typing = Some(Instant::now());
                     let bytes = s.pane.prepare_paste_bytes(&text);
                     deferred_pty_write = Some((s.pane.input(), bytes));
                 }

@@ -359,6 +359,8 @@ pub struct SessionMeta {
     pub last_activity: Instant,
     pub last_screen_hash: u64,
     pub last_screen_change: Instant,
+    /// Last interactive non-submit keystroke/paste so user typing never triggers `Working`.
+    pub last_user_typing: Option<Instant>,
     pub last_inspected_gen: u64,
     pub last_osc7_gen: u64,
     pub last_proc_check: Instant,
@@ -494,6 +496,7 @@ impl Workspace {
             last_activity: now,
             last_screen_hash: 0,
             last_screen_change: initial_change,
+            last_user_typing: None,
             last_inspected_gen: 0,
             last_osc7_gen: 0,
             last_proc_check: now - Duration::from_secs(10),
@@ -574,6 +577,7 @@ impl Workspace {
             last_activity: now,
             last_screen_hash: 0,
             last_screen_change: initial_change,
+            last_user_typing: None,
             last_inspected_gen: 0,
             last_osc7_gen: 0,
             last_proc_check: now - Duration::from_secs(10),
@@ -792,6 +796,10 @@ impl Workspace {
 
     pub fn session(&self, pane_id: &str) -> Option<&SessionMeta> {
         self.sessions.iter().find(|s| s.pane_id == pane_id)
+    }
+
+    pub fn session_mut(&mut self, pane_id: &str) -> Option<&mut SessionMeta> {
+        self.sessions.iter_mut().find(|s| s.pane_id == pane_id)
     }
 
     pub fn focus_pane(&mut self, pane_id: &str) -> bool {
@@ -1251,7 +1259,14 @@ impl Workspace {
             }
 
             let recently_active = if s.agent.is_ai_agent() {
-                now.saturating_duration_since(s.last_screen_change) <= active_window
+                let user_just_typed = s.last_user_typing.is_some_and(|t| {
+                    now.saturating_duration_since(t) <= Duration::from_millis(2200)
+                });
+                if user_just_typed && s.status != AgentStatus::Working {
+                    false
+                } else {
+                    now.saturating_duration_since(s.last_screen_change) <= active_window
+                }
             } else {
                 let pty_active = s.pane.is_recently_active(active_window);
                 if pty_active {
