@@ -22,6 +22,7 @@ pub enum IconId {
     Bell,
     SoundOn,
     SoundOff,
+    Phone,
     Archive,
     Copy,
     Folder,
@@ -108,6 +109,7 @@ impl IconId {
                 IconId::SoundOff,
                 include_bytes!("../assets/icons/sound-off.svg"),
             ),
+            (IconId::Phone, include_bytes!("../assets/icons/phone.svg")),
             (
                 IconId::Archive,
                 include_bytes!("../assets/icons/archive.svg"),

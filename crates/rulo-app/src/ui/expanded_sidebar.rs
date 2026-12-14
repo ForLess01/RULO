@@ -542,6 +542,8 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let mut filter_anim_interval_ms = f.filter_anim_interval_ms;
     let mut hits = std::mem::take(&mut f.hits);
     let mut deferred_tooltip = std::mem::take(&mut f.deferred_tooltip);
+    let mut deferred_remote_popover = None;
+    let remote_prev = f.inp.remote_ui.popover.clone();
     let mut session_row_rects = std::mem::take(&mut f.session_row_rects);
     let list_rect = st.list_rect;
     let pad = st.pad;
@@ -739,6 +741,23 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             let badge_hover =
                 !settings_open && badge_rect.contains(mx, my) && list_rect.contains(mx, my);
 
+            // Remote Control toggle: resolved once per header per frame (one filesystem walk).
+            let remote = proj.map(|p| {
+                let (root, rc) = remote_control::lookup(&view.remote_controls, &p.cwd);
+                let icon = Rect::new(badge_rect.x - 24.0, hdr_cy - 10.0, 20.0, 20.0);
+                (root, rc, icon)
+            });
+            let remote_hover = remote.as_ref().is_some_and(|(_, _, icon)| {
+                !settings_open && icon.contains(mx, my) && list_rect.contains(mx, my)
+            });
+            let remote_active = !settings_open
+                && remote.as_ref().is_some_and(|(root, _, icon)| {
+                    remote_hover
+                        || remote_prev.as_ref().is_some_and(|(r, pop)| {
+                            r == root && remote_control::keeps_open((mx, my), *icon, *pop)
+                        })
+                });
+
             if is_selected_proj {
                 dl.rounded_rect(
                     hdr_rect,
@@ -798,6 +817,48 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 Some(badge_rect),
             );
             let mut right_edge = badge_rect.x - 6.0;
+            if let Some((root, rc, icon)) = &remote {
+                right_edge = icon.x - 4.0;
+                let tone = remote_control::tone_of(rc.map(|v| &v.state));
+                let cx = icon.x + icon.w * 0.5;
+                if remote_hover {
+                    dl.rounded_rect(
+                        *icon,
+                        5.0,
+                        theme.pill_hover_bg,
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        Some(list_rect),
+                    );
+                }
+                dl.icon_centered(
+                    icons,
+                    cx,
+                    hdr_cy,
+                    14.0,
+                    IconId::Phone,
+                    if tone != remote_control::Tone::Off {
+                        1.0
+                    } else if remote_active {
+                        0.85
+                    } else {
+                        0.4
+                    },
+                    Some(list_rect),
+                );
+                if tone != remote_control::Tone::Off {
+                    dl.circle(
+                        cx + 5.5,
+                        hdr_cy + 5.0,
+                        2.8,
+                        remote_control::tone_color(theme, tone),
+                        Some(list_rect),
+                    );
+                }
+                if remote_active {
+                    deferred_remote_popover = Some((root.clone(), group.project.clone(), *icon));
+                }
+            }
             if collapsed_dot {
                 let dc = if group_has_waiting {
                     theme.status_waiting
@@ -845,7 +906,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 let ty = (hdr_cy - th * 0.5)
                     .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
                 deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
-            } else if hdr_hover {
+            } else if hdr_hover && !remote_active {
                 let tabs = proj.map_or(0, |p| p.tab_indices.len());
                 let tab_word = if tabs == 1 { "tab" } else { "tabs" };
                 let l1 = if tabs > 0 {
@@ -894,6 +955,14 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 list_rect,
                 HitTarget::ToggleProjectGroup(group_key.clone()),
             );
+            if let Some((root, _, icon)) = &remote {
+                push_hit_clipped(
+                    &mut hits,
+                    *icon,
+                    list_rect,
+                    HitTarget::RemoteToggle(root.clone()),
+                );
+            }
         }
 
         sy += 28.0;
@@ -1210,6 +1279,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
     f.filter_anim_interval_ms = filter_anim_interval_ms;
     f.hits = hits;
     f.deferred_tooltip = deferred_tooltip;
+    f.deferred_remote_popover = deferred_remote_popover;
     f.session_row_rects = session_row_rects;
     st.row_h = row_h;
 }
@@ -1255,7 +1325,9 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
     // Ring size follows the space and the real digit width, so the inset numbers keep the
     // reference proportions and never touch a neighbour (see `orbital::footer_layout`).
     let rings_x0 = 4.0;
-    let avail_rings_w = (sound_rect.x - 6.0 - rings_x0).max(112.0);
+    // Remote Control indicator sits left of the sound button; the rings give up its width.
+    let remote_rect = Rect::new(sound_rect.x - 4.0 - 38.0, tb_cy - 14.0, 38.0, 28.0);
+    let avail_rings_w = (remote_rect.x - 6.0 - rings_x0).max(112.0);
     let digit_w = atlas.measure_text(FontFace::UiTiny, "0").max(4.0);
     let layout = orbital::footer_layout(avail_rings_w, digit_w);
     let ring_r = layout.ring_r;
@@ -1295,6 +1367,56 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
             target: HitTarget::QuickAgent(agent),
         });
     }
+
+    let remote_n = remote_control::active_count(&view.remote_controls);
+    let remote_open = f.inp.remote_ui.global_open;
+    let remote_hover = !settings_open && remote_rect.contains(mx, my);
+    if remote_hover || remote_open {
+        dl.rounded_rect(
+            remote_rect,
+            7.0,
+            theme.pill_hover_bg,
+            Rgba::TRANSPARENT,
+            0.0,
+            None,
+        );
+    }
+    let remote_icon_x = if remote_n > 0 {
+        remote_rect.x + 13.0
+    } else {
+        remote_rect.x + remote_rect.w * 0.5
+    };
+    dl.icon_centered(
+        icons,
+        remote_icon_x,
+        tb_cy,
+        15.0,
+        IconId::Phone,
+        if remote_n > 0 {
+            1.0
+        } else if remote_hover || remote_open {
+            0.85
+        } else {
+            0.4
+        },
+        None,
+    );
+    if remote_n > 0 {
+        dl.text_vcentered(
+            atlas,
+            remote_rect.x + 23.0,
+            tb_cy,
+            &remote_n.to_string(),
+            FontFace::UiSmall,
+            theme.status_done,
+            None,
+        );
+    }
+    hits.push(HitRegion {
+        rect: remote_rect,
+        target: HitTarget::RemoteGlobal,
+    });
+    f.remote_global_anchor = Some(remote_rect);
 
     let sound_hover = !settings_open && sound_rect.contains(mx, my);
     if sound_hover {

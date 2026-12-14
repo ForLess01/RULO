@@ -65,6 +65,7 @@ impl RuloApp {
             toast: toast_ref,
             anim_time_secs: anim_time,
             arc_anim: &mut self.arc_anim,
+            remote_ui: &mut self.remote_ui,
             dragging_tab: dragging_tab_param,
             dragging_session: dragging_session_param,
             app_metrics: self.app_metrics,
