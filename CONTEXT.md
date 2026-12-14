@@ -126,6 +126,7 @@ RULO/
 - `terminal-bg-tint = 0.00..0.20` blends the terminal background toward the accent colour (default `0`).
 - `app-icon = classic | ocean | sunset | forest | rose | flat | line | paper | neon` (default `classic`, the original artwork). On macOS it changes the running Dock icon and is also written as the app bundle's custom icon, so Finder, Spotlight and the Dock keep it while RULO is closed; `classic` removes the custom icon. The bundle is only rewritten when it does not already match (also re-applied after a reinstall). Adding a custom icon puts an `Icon\r` file in the bundle root, so `codesign --verify` reports unsealed contents; launching is unaffected.
 - `right-click-action = menu | paste | select` (default `menu`): native context menu, paste the clipboard, or select the word under the cursor and copy it. Panes whose app has mouse reporting enabled still receive right-clicks unless Shift is held.
+- `shell-integration = true | false` (also accepts `detect`, `zsh`, `none`; default `true`): automatic `zsh` integration via a `ZDOTDIR` bootstrap (preserving user dotfiles) that emits OSC 7 CWD updates and OSC 133 prompt/command lifecycle markers.
 - `keybind = trigger=action`; menu accelerators are generated from the keybind table. Defaults include `super+equal` / `super+shift+equal` font size increase and `super+ctrl+equal` equalize splits (older saved defaults are migrated).
 
 ### Key Dependencies & Principles
@@ -143,4 +144,4 @@ RULO/
 - [x] **Phase 2**: Native macOS Metal GPU renderer + CoreText Retina glyph atlas + full reference UI (unified titlebar, collapsible repo-grouped sidebar, filter pills, search, tabs, splits, `Jump to bottom` pill).
 - [x] **Phase 3**: Native `UNUserNotificationCenter` interactive notifications (actions, quick-reply, click-to-focus, focus suppression, auto-dismiss, bundled `.aiff` sounds) + `scripts/bundle-macos.sh` producing a signed `dist/RULO.app`.
 - [x] **Phase 4a**: Session persistence via the background daemon (sessions survive GUI restarts).
-- [ ] **Phase 4b**: Archived sessions restore, mouse drag text selection, custom shell integration (`zsh` prompt/CWD OSC 7 tracking), performance tuning & 120Hz frame pacing.
+- [x] **Phase 4b**: Archived sessions restore, mouse drag text selection, custom shell integration (`zsh` prompt/CWD OSC 7 & OSC 133 tracking), performance tuning & display-paced 120Hz ProMotion frame pacing.

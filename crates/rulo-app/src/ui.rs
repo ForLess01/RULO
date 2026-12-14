@@ -413,6 +413,8 @@ pub struct UiFrameOutput {
     pub tab_rects: Vec<(usize, Rect)>,
     pub session_row_rects: Vec<(String, String, Rect)>,
     pub filter_anim_interval_ms: Option<u64>,
+    /// True when a smooth display-rate animation (e.g. orbital arc tween) needs native vsync cadence.
+    pub smooth_anim: bool,
     pub main_rect: Rect,
     pub pane_rects: Vec<(String, Rect)>,
     /// Per-pane `(pane_id, output_rect, origin_y)` for pixel-accurate hit-testing in Classic & Warp modes.
@@ -545,10 +547,8 @@ pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
     panes::draw_panes(&mut f);
     overlays::draw_overlays(&mut f);
 
-    // Keep frames coming only while an arc is actually easing toward a new value.
-    if f.inp.arc_anim.is_animating(f.inp.anim_time_secs) {
-        f.filter_anim_interval_ms = Some(f.filter_anim_interval_ms.map_or(16, |cur| cur.min(16)));
-    }
+    // Keep frames coming at the display's native refresh rate while an arc eases toward a new value.
+    let smooth_anim = f.inp.arc_anim.is_animating(f.inp.anim_time_secs);
     UiFrameOutput {
         hit_regions: f.hits,
         sidebar_list_rect: f.sidebar_list_rect,
@@ -556,6 +556,7 @@ pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
         tab_rects: f.tab_slots,
         session_row_rects: f.session_row_rects,
         filter_anim_interval_ms: f.filter_anim_interval_ms,
+        smooth_anim,
         main_rect: f.main_rect,
         pane_rects: f.pane_rects,
         pane_output_layouts: f.pane_output_layouts,

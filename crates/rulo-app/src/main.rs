@@ -7,6 +7,7 @@ mod app;
 mod app_icon;
 mod command;
 mod context_menu;
+mod frame_pacing;
 mod glyphs;
 mod icons;
 mod input;
@@ -25,6 +26,7 @@ use crate::app::config::winit_option_as_alt;
 use crate::app::config::{CONFIG_SAVE_DEBOUNCE, theme_from_config};
 use crate::app::pane_size_sync::PaneSizeSync;
 use crate::command::Command;
+use crate::frame_pacing::FramePacer;
 use crate::input::{
     ImeState, KeybindTable, encode_key_for_pty, format_trigger_for_config, option_acts_as_alt,
     shortcut_allows_repeat,
@@ -133,6 +135,7 @@ struct RuloApp {
     tab_rects: Vec<(usize, Rect)>,
     session_row_rects: Vec<(String, String, Rect)>,
     filter_anim_interval_ms: Option<u64>,
+    smooth_anim: bool,
     main_rect: Rect,
     pane_rects: Vec<(String, Rect)>,
     pane_output_layouts: Vec<(String, Rect, f32)>,
@@ -152,7 +155,7 @@ struct RuloApp {
     anim_epoch: Instant,
     arc_anim: orbital::ArcAnimator,
     remote_ui: ui::RemoteUiState,
-    last_anim_frame: Instant,
+    frame_pacer: FramePacer,
     last_waiting_badge: usize,
     app_metrics: AppResourceMetrics,
     last_gui_cpu_ns: u64,
@@ -213,6 +216,7 @@ impl RuloApp {
             tab_rects: Vec::new(),
             session_row_rects: Vec::new(),
             filter_anim_interval_ms: None,
+            smooth_anim: false,
             main_rect: Rect::new(260.0, 38.0, 1100.0, 800.0),
             pane_rects: Vec::new(),
             pane_output_layouts: Vec::new(),
@@ -230,7 +234,7 @@ impl RuloApp {
             anim_epoch: Instant::now(),
             arc_anim: orbital::ArcAnimator::default(),
             remote_ui: ui::RemoteUiState::default(),
-            last_anim_frame: Instant::now(),
+            frame_pacer: FramePacer::new(Instant::now(), None),
             last_waiting_badge: 0,
             app_metrics: AppResourceMetrics {
                 gui_rss_bytes: initial_usage.rss_bytes,
@@ -301,6 +305,19 @@ impl RuloApp {
         self.toast = Some((msg.into(), Instant::now() + Duration::from_millis(1450)));
         self.request_redraw();
     }
+
+    fn sync_monitor_refresh(&mut self) {
+        let refresh_mhz = self
+            .window
+            .as_ref()
+            .and_then(|w| w.current_monitor())
+            .and_then(|m| m.refresh_rate_millihertz());
+        if self.frame_pacer.update_refresh_mhz(refresh_mhz)
+            && let Some(r) = &mut self.renderer
+        {
+            r.set_high_refresh(self.frame_pacer.is_high_refresh());
+        }
+    }
 }
 
 impl ApplicationHandler<AppEvent> for RuloApp {
@@ -347,6 +364,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
         window.set_ime_allowed(true);
         self.window = Some(window);
         self.renderer = Some(renderer);
+        self.sync_monitor_refresh();
         self.request_redraw();
     }
 
@@ -416,10 +434,14 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 }
                 self.request_redraw();
             }
+            WindowEvent::Moved(_) => {
+                self.sync_monitor_refresh();
+            }
             WindowEvent::Resized(size) => {
                 if let (Some(w), Some(r)) = (&self.window, &mut self.renderer) {
                     r.resize(size.width, size.height, w.scale_factor() as f32);
                 }
+                self.sync_monitor_refresh();
                 self.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -427,6 +449,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     let size = w.inner_size();
                     r.resize(size.width, size.height, scale_factor as f32);
                 }
+                self.sync_monitor_refresh();
                 self.request_redraw();
             }
             WindowEvent::ModifiersChanged(mods) => {

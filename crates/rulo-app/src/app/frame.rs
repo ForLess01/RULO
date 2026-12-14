@@ -25,7 +25,7 @@ impl RuloApp {
             .as_ref()
             .and_then(|(msg, exp)| if now < *exp { Some(msg.as_str()) } else { None });
         let anim_time = self.anim_epoch.elapsed().as_secs_f32();
-        self.last_anim_frame = now;
+        self.frame_pacer.mark_rendered(now);
         let dragging_tab_param = self
             .interaction
             .dragging_tab
@@ -78,6 +78,7 @@ impl RuloApp {
         self.tab_rects = frame.tab_rects;
         self.session_row_rects = frame.session_row_rects;
         self.filter_anim_interval_ms = frame.filter_anim_interval_ms;
+        self.smooth_anim = frame.smooth_anim;
         self.main_rect = frame.main_rect;
         self.pane_rects = frame.pane_rects;
         self.pane_output_layouts = frame.pane_output_layouts;
@@ -190,10 +191,7 @@ impl RuloApp {
                 0.0
             };
 
-            let dt = now
-                .saturating_duration_since(self.last_anim_frame)
-                .as_secs_f32()
-                .clamp(0.004, 0.05);
+            let dt = self.frame_pacer.dt_secs(now);
             let k = (dt * 18.0).min(1.0);
             let diff = target_split - self.chrome.action_split;
             if diff.abs() <= 0.008 {
@@ -208,7 +206,8 @@ impl RuloApp {
             }
         }
 
-        // Drive smooth 60fps animation when compact rail has Working AI chat OR action row is easing
+        // Drive smooth display-rate animation (up to 120Hz ProMotion) when compact rail has
+        // a Working AI chat, the action row is easing, or orbital arcs are tweening.
         let animate_compact_loader =
             !self.window_occluded
                 && self.window_focused
@@ -217,28 +216,25 @@ impl RuloApp {
                 && self.view.sessions.iter().any(|s| {
                     !s.archived && s.agent.is_ai_agent() && s.status == AgentStatus::Working
                 });
-        if animate_compact_loader || animate_action_row {
-            let next_frame = self.last_anim_frame + Duration::from_millis(16);
-            let wake_at = if now >= next_frame {
+        let smooth_ui_anim =
+            !self.window_occluded && self.window_focused && !self.settings_open && self.smooth_anim;
+        if animate_compact_loader || animate_action_row || smooth_ui_anim {
+            let (due, wake_at) = self.frame_pacer.pace(now, None);
+            if due {
                 self.request_redraw();
-                now + Duration::from_millis(16)
-            } else {
-                next_frame
-            };
+            }
             next_wakeup = Some(match next_wakeup {
                 Some(cur) => cur.min(wake_at),
                 None => wake_at,
             });
         } else if !self.window_occluded && self.window_focused && !self.settings_open {
             if let Some(interval_ms) = self.filter_anim_interval_ms {
-                let step = Duration::from_millis(interval_ms);
-                let next_frame = self.last_anim_frame + step;
-                let wake_at = if now >= next_frame {
+                let (due, wake_at) = self
+                    .frame_pacer
+                    .pace(now, Some(Duration::from_millis(interval_ms)));
+                if due {
                     self.request_redraw();
-                    now + step
-                } else {
-                    next_frame
-                };
+                }
                 next_wakeup = Some(match next_wakeup {
                     Some(cur) => cur.min(wake_at),
                     None => wake_at,

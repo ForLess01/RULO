@@ -546,6 +546,10 @@ impl DrawList {
     }
 }
 
+/// Three tiny vertex ring slots prevent CPU stalls waiting on GPU completion during 120Hz frames.
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+const FRAME_SLOTS: usize = 3;
+
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 pub struct MetalRenderer {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
@@ -559,11 +563,12 @@ pub struct MetalRenderer {
     color_atlas_texture: Retained<ProtocolObject<dyn MTLTexture>>,
     icon_texture: Retained<ProtocolObject<dyn MTLTexture>>,
     /// Reusable per-frame-in-flight GPU vertex ring buffers (eliminates per-frame MTLBuffer churn!)
-    ring_buffers: [Option<Retained<ProtocolObject<dyn MTLBuffer>>>; 2],
-    ring_caps: [usize; 2],
+    ring_buffers: [Option<Retained<ProtocolObject<dyn MTLBuffer>>>; FRAME_SLOTS],
+    ring_caps: [usize; FRAME_SLOTS],
     /// Tracks the last committed command buffer for each ring slot so CPU writes never race with GPU reads.
-    slot_cmd_bufs: [Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>; 2],
+    slot_cmd_bufs: [Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>; FRAME_SLOTS],
     frame_slot: usize,
+    high_refresh: bool,
     gpu_active_secs: f64,
     pub atlas: GlyphAtlas,
     pub icons: IconAtlas,
@@ -596,8 +601,14 @@ impl MetalRenderer {
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
         layer.setFramebufferOnly(true);
         layer.setOpaque(true);
-        // Double-buffer instead of default triple-buffer: saves ~18 MB of Retina IOSurface RAM!
-        layer.setMaximumDrawableCount(2);
+        layer.setDisplaySyncEnabled(true);
+        let refresh_mhz = window
+            .current_monitor()
+            .and_then(|m| m.refresh_rate_millihertz());
+        let high_refresh = crate::frame_pacing::is_high_refresh_mhz(refresh_mhz);
+        // Triple-buffer on >65Hz ProMotion/high-refresh screens to avoid 8.33ms cadence stalls;
+        // keep double-buffer on 60Hz displays to save ~18 MB of Retina IOSurface RAM.
+        layer.setMaximumDrawableCount(if high_refresh { 3 } else { 2 });
         layer.setContentsScale(scale as f64);
         layer.setDrawableSize(NSSize::new(inner.width as f64, inner.height as f64));
         attach_metal_layer(window, &layer)?;
@@ -710,10 +721,11 @@ impl MetalRenderer {
             atlas_texture,
             color_atlas_texture,
             icon_texture,
-            ring_buffers: [None, None],
-            ring_caps: [0, 0],
-            slot_cmd_bufs: [None, None],
+            ring_buffers: [None, None, None],
+            ring_caps: [0, 0, 0],
+            slot_cmd_bufs: [None, None, None],
             frame_slot: 0,
+            high_refresh,
             gpu_active_secs: 0.0,
             atlas,
             icons,
@@ -745,6 +757,15 @@ impl MetalRenderer {
         self.logical_size = (w as f32 / self.scale, h as f32 / self.scale);
         self.layer.setContentsScale(self.scale as f64);
         self.layer.setDrawableSize(NSSize::new(w as f64, h as f64));
+    }
+
+    pub fn set_high_refresh(&mut self, high_refresh: bool) {
+        if self.high_refresh == high_refresh {
+            return;
+        }
+        self.high_refresh = high_refresh;
+        self.layer
+            .setMaximumDrawableCount(if high_refresh { 3 } else { 2 });
     }
 
     pub fn logical_size(&self) -> (f32, f32) {
@@ -921,7 +942,7 @@ impl MetalRenderer {
         let icons_off = color_glyphs_off + align16(color_glyphs_bytes);
         let ring_needed = icons_off + align16(icons_bytes);
 
-        let slot = self.frame_slot & 1;
+        let slot = self.frame_slot % FRAME_SLOTS;
         self.frame_slot = self.frame_slot.wrapping_add(1);
         // Ensure the GPU finished reading this ring slot before the CPU overwrites it.
         if let Some(prev_cmd) = self.slot_cmd_bufs[slot].take() {

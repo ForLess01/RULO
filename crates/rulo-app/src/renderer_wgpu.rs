@@ -416,6 +416,14 @@ impl WgpuRenderer {
         self.surface.configure(&self.device, &self.surface_config);
     }
 
+    pub fn set_high_refresh(&mut self, high_refresh: bool) {
+        let latency = if high_refresh { 3 } else { 2 };
+        if self.surface_config.desired_maximum_frame_latency != latency {
+            self.surface_config.desired_maximum_frame_latency = latency;
+            self.surface.configure(&self.device, &self.surface_config);
+        }
+    }
+
     pub fn logical_size(&self) -> (f32, f32) {
         self.logical_size
     }
