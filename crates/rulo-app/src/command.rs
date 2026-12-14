@@ -68,6 +68,9 @@ pub enum Command {
     FocusSession(String),
     ArchiveSession(String),
     CloseSession(String),
+    NewTabInProject(String),
+    KillProjectProcesses(String),
+    CloseProject(String),
 }
 
 impl From<MenuAction> for Command {
@@ -372,6 +375,42 @@ impl RuloApp {
             }
             Command::CloseSession(pane_id) => {
                 self.client.send(ClientRequest::ClosePane { pane_id });
+            }
+            Command::NewTabInProject(space_id) => {
+                self.chrome.show_all_tabs = false;
+                self.client.send(ClientRequest::SpawnTabInSpace {
+                    space_id,
+                    agent: None,
+                    cols: 100,
+                    rows: 32,
+                });
+            }
+            Command::KillProjectProcesses(space_id) => {
+                let project_name = self
+                    .view
+                    .projects()
+                    .into_iter()
+                    .find(|p| p.id == space_id)
+                    .map(|p| p.name);
+                self.client
+                    .send(ClientRequest::KillProjectProcesses { space_id });
+                if let Some(name) = project_name {
+                    self.show_toast(format!("Killed all processes in {name}"));
+                } else {
+                    self.show_toast("Killed all project processes");
+                }
+            }
+            Command::CloseProject(space_id) => {
+                for pane_id in self
+                    .view
+                    .tabs
+                    .iter()
+                    .filter(|t| t.space_id == space_id)
+                    .flat_map(|t| t.root.pane_ids())
+                {
+                    self.notifier.dismiss_pane(&pane_id);
+                }
+                self.client.send(ClientRequest::CloseProject { space_id });
             }
         }
         self.request_redraw();

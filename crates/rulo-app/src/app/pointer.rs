@@ -147,6 +147,22 @@ impl RuloApp {
             self.show_context_menu(crate::context_menu::session_menu_entries(&pane_id));
             return;
         }
+        // Right-clicking anywhere on a project header (including its count badge or Remote
+        // Control icon, and project tiles in the compact rail) opens the project menu.
+        let project_space = self
+            .hit_regions
+            .iter()
+            .rev()
+            .filter(|hr| hr.rect.contains(mx, my))
+            .find_map(|hr| match &hr.target {
+                HitTarget::SelectProject(Some(space_id)) => Some(space_id.clone()),
+                _ => None,
+            });
+        if let Some(space_id) = project_space {
+            self.active_preview = None;
+            self.show_context_menu(crate::context_menu::project_menu_entries(&space_id));
+            return;
+        }
         let Some((pane_id, _)) = self
             .pane_rects
             .iter()

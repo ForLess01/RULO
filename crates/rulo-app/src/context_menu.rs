@@ -125,6 +125,31 @@ pub fn session_menu_entries(pane_id: &str) -> Vec<ContextEntry> {
     ]
 }
 
+/// Menu for a sidebar project header: spawn a tab in the project, terminate all running
+/// child processes across every tab/chat in the project (`killall`), or close the project
+/// (every tab and process tree belonging to it).
+pub fn project_menu_entries(space_id: &str) -> Vec<ContextEntry> {
+    vec![
+        item(
+            "New Tab",
+            Command::NewTabInProject(space_id.to_string()),
+            true,
+        ),
+        ContextEntry::Separator,
+        item(
+            "Kill All Processes",
+            Command::KillProjectProcesses(space_id.to_string()),
+            true,
+        ),
+        ContextEntry::Separator,
+        item(
+            "Close Project",
+            Command::CloseProject(space_id.to_string()),
+            true,
+        ),
+    ]
+}
+
 /// Shows the menu at the mouse position and reports the chosen command through `on_select`.
 /// The popup is scheduled on the main queue so AppKit's nested tracking loop never runs inside
 /// winit's event callback (winit panics on re-entrant event handling). No-op off macOS.
@@ -369,5 +394,26 @@ mod tests {
         assert!(
             matches!(&e[0], ContextEntry::Item { command: Command::FocusSession(id), .. } if id == "p7")
         );
+    }
+
+    #[test]
+    fn project_menu_targets_the_clicked_project() {
+        let e = project_menu_entries("space-2");
+        assert_eq!(
+            labels(&e),
+            ["New Tab", "Kill All Processes", "Close Project"]
+        );
+        assert!(matches!(
+            &e[0],
+            ContextEntry::Item { command: Command::NewTabInProject(id), .. } if id == "space-2"
+        ));
+        assert!(matches!(
+            &e[2],
+            ContextEntry::Item { command: Command::KillProjectProcesses(id), .. } if id == "space-2"
+        ));
+        assert!(matches!(
+            &e[4],
+            ContextEntry::Item { command: Command::CloseProject(id), .. } if id == "space-2"
+        ));
     }
 }
