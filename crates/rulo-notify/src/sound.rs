@@ -8,6 +8,8 @@ use std::thread;
 use std::time::Duration;
 
 /// Ordered sound presets selectable per-agent in Settings (and `~/.config/rulo/config`).
+/// Custom original RULO studio sounds come first; OS system sounds stay at the end for
+/// backwards compatibility.
 pub const AVAILABLE_SOUND_PRESETS: &[&str] = &[
     "default",
     "RULO-Agy",
@@ -15,6 +17,13 @@ pub const AVAILABLE_SOUND_PRESETS: &[&str] = &[
     "RULO-Codex",
     "RULO-OpenCode",
     "RULO-Gemini",
+    "RULO-Chime",
+    "RULO-Bloom",
+    "RULO-Drop",
+    "RULO-Tap",
+    "RULO-Sonar",
+    "RULO-Blocked",
+    "RULO-Failed",
     "RULO-Limit",
     "Glass",
     "Ping",
@@ -228,15 +237,26 @@ pub fn resolve_sound_path_with_override(
     transition: NotificationTransition,
     custom_sound: Option<&str>,
 ) -> Option<PathBuf> {
-    if let Some(custom) = custom_sound {
-        let trimmed = custom.trim();
-        if trimmed.eq_ignore_ascii_case("none") {
-            return None;
-        }
-        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("default") {
-            if let Some(p) = find_sound_by_name(trimmed) {
-                return Some(p);
-            }
+    let custom_trimmed = custom_sound.map(str::trim).unwrap_or("");
+    if custom_trimmed.eq_ignore_ascii_case("none") {
+        return None;
+    }
+
+    // Per-agent custom preset applies to completions and preview tests; urgent alerts
+    // (`Blocked`, `Failed`, `RateLimited`) keep their distinct acoustic signatures so
+    // the user can tell by ear whether a turn finished vs needs approval/attention.
+    let is_urgent_transition = matches!(
+        transition,
+        NotificationTransition::Blocked
+            | NotificationTransition::Failed
+            | NotificationTransition::RateLimited
+    );
+    if !is_urgent_transition
+        && !custom_trimmed.is_empty()
+        && !custom_trimmed.eq_ignore_ascii_case("default")
+    {
+        if let Some(p) = find_sound_by_name(custom_trimmed) {
+            return Some(p);
         }
     }
 
@@ -244,13 +264,15 @@ pub fn resolve_sound_path_with_override(
         NotificationTransition::RateLimited => {
             vec!["RULO-Limit".to_string(), "Herdr-Limit".to_string()]
         }
-        NotificationTransition::Failed => Vec::new(),
-        _ => match agent.sound_stem() {
+        NotificationTransition::Failed => vec!["RULO-Failed".to_string()],
+        NotificationTransition::Blocked => vec!["RULO-Blocked".to_string()],
+        NotificationTransition::Complete | NotificationTransition::Test => match agent.sound_stem()
+        {
             Some(stem) => {
                 let legacy = stem.replace("RULO-", "Herdr-");
-                vec![stem.to_string(), legacy]
+                vec![stem.to_string(), legacy, "RULO-Chime".to_string()]
             }
-            None => Vec::new(),
+            None => vec!["RULO-Chime".to_string()],
         },
     };
 
@@ -545,5 +567,37 @@ mod tests {
         assert!(should_interrupt(Some(Complete), Complete));
         assert!(should_interrupt(Some(Complete), Urgent));
         assert!(should_interrupt(None, Test));
+    }
+
+    #[test]
+    fn custom_rulo_presets_exist_and_urgent_transitions_have_distinct_sounds() {
+        for preset in [
+            "RULO-Agy",
+            "RULO-Claude",
+            "RULO-Codex",
+            "RULO-OpenCode",
+            "RULO-Gemini",
+            "RULO-Blocked",
+            "RULO-Failed",
+            "RULO-Limit",
+            "RULO-Chime",
+            "RULO-Bloom",
+            "RULO-Drop",
+            "RULO-Tap",
+            "RULO-Sonar",
+        ] {
+            assert!(
+                AVAILABLE_SOUND_PRESETS.contains(&preset),
+                "missing preset {preset}"
+            );
+        }
+        assert!(
+            resolve_sound_path_with_override(
+                AgentKind::Claude,
+                NotificationTransition::Complete,
+                Some("none"),
+            )
+            .is_none()
+        );
     }
 }

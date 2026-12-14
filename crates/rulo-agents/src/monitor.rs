@@ -1,15 +1,30 @@
 use crate::detector::{
     agent_is_accepting_input, build_prompt_plan, detect_terminal_failure,
-    detect_terminal_rate_limit, extract_smart_preview, format_subtitle, format_title,
+    detect_terminal_rate_limit, extract_smart_preview, format_subtitle, format_title, last_n_lines,
+    strip_prompt_footer_chrome,
 };
 use crate::types::{
     AgentKind, AgentNotificationEvent, AgentStatus, NotificationTransition, PaneAgentSnapshot,
 };
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
-const AGENT_READY_DELAY: Duration = Duration::from_millis(750);
+/// How long an agent must stay settled at its idle prompt before a turn is declared
+/// complete. Long enough to absorb brief pauses between tool calls or LLM chunks.
+const AGENT_READY_DELAY: Duration = Duration::from_millis(2200);
 const AGENT_READY_RECHECK: Duration = Duration::from_millis(1000);
+/// Short settle debounce for Blocked / RateLimited so a single-tick TUI redraw glitch
+/// never fires a phantom urgent alert.
+const ALERT_SETTLE_DELAY: Duration = Duration::from_millis(600);
+/// Minimum actual working time before a `Complete` notification can fire (excludes
+/// the settle window so brief typing/resize blips never pass as finished turns).
+const MIN_COMPLETE_WORK_SECS: f64 = 1.5;
+/// Cooldown after a `Complete` notification during which short follow-up blips (< 2.5s)
+/// are treated as trailing echo instead of a brand-new finished task.
+const COMPLETE_ECHO_COOLDOWN: Duration = Duration::from_secs(6);
+const COMPLETE_ECHO_MIN_WORK_SECS: f64 = 2.5;
 
 #[derive(Debug, Clone)]
 pub enum MonitorEffect {
@@ -21,8 +36,39 @@ pub enum MonitorEffect {
 struct PendingCompletion {
     next_check: Instant,
     started_at: Instant,
+    /// Actual working duration before the pane entered the settle phase.
+    worked_secs: f64,
     project: String,
     agent: AgentKind,
+}
+
+#[derive(Debug, Clone)]
+struct PendingAlert {
+    ready_at: Instant,
+    status: AgentStatus,
+    started_at: Option<Instant>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LastNotified {
+    transition: NotificationTransition,
+    screen_hash: u64,
+    at: Instant,
+}
+
+/// Content-based fingerprint of the meaningful tail of the pane (ignoring box chrome,
+/// footers, and prompt lines) so identical screen states never re-notify on TUI redraws.
+fn screen_tail_hash(screen_text: &str) -> u64 {
+    let tail = last_n_lines(screen_text, 12).join("\n");
+    let lines = strip_prompt_footer_chrome(&tail);
+    let mut h = DefaultHasher::new();
+    for line in lines {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            trimmed.hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 #[derive(Debug, Default)]
@@ -30,6 +76,8 @@ pub struct AgentMonitor {
     previous_status: HashMap<String, AgentStatus>,
     working_started: HashMap<String, Instant>,
     pending_completions: HashMap<String, PendingCompletion>,
+    pending_alerts: HashMap<String, PendingAlert>,
+    last_notified: HashMap<String, LastNotified>,
     active_notifications: HashSet<String>,
 }
 
@@ -58,6 +106,8 @@ impl AgentMonitor {
             self.previous_status.remove(pane_id);
             self.working_started.remove(pane_id);
             self.pending_completions.remove(pane_id);
+            self.pending_alerts.remove(pane_id);
+            self.last_notified.remove(pane_id);
             if self.active_notifications.remove(pane_id)
                 && !effects
                     .iter()
@@ -78,14 +128,19 @@ impl AgentMonitor {
             return effects;
         };
 
-        // Transition into Working -> start duration timer & clear stale notifications
+        // Transition into Working -> start duration timer & cancel any unsettled timers
         if snap.status == AgentStatus::Working && old_status != AgentStatus::Working {
-            // Re-entering Working while a completion is still settling (Working -> Done ->
-            // Working flicker) keeps the original start so the duration stays correct.
+            // Re-entering Working while a completion or alert is still settling (mid-task
+            // pause or TUI flicker) keeps the original start so duration stays accurate.
             let started_at = self
                 .pending_completions
                 .remove(pane_id)
                 .map(|p| p.started_at)
+                .or_else(|| {
+                    self.pending_alerts
+                        .remove(pane_id)
+                        .and_then(|a| a.started_at)
+                })
                 .unwrap_or(now);
             self.working_started.insert(pane_id.clone(), started_at);
             if self.active_notifications.remove(pane_id) {
@@ -93,33 +148,72 @@ impl AgentMonitor {
             }
         }
 
-        // Transition into Blocked or RateLimited -> full notify when unfocused, sound-only when viewed
+        // Clear any pending alert if the pane left Blocked / RateLimited before it settled.
+        if !matches!(snap.status, AgentStatus::Blocked | AgentStatus::RateLimited) {
+            self.pending_alerts.remove(pane_id);
+        }
+
+        // Transition into Blocked or RateLimited -> debounce briefly before firing so
+        // 1-tick TUI redraw flickers never ring.
         if matches!(snap.status, AgentStatus::Blocked | AgentStatus::RateLimited)
             && old_status != snap.status
         {
-            self.pending_completions.remove(pane_id);
-            let duration = self
-                .working_started
+            let started_at = self
+                .pending_completions
                 .remove(pane_id)
-                .map(|start| now.saturating_duration_since(start).as_secs_f64());
-
-            let transition = if snap.status == AgentStatus::RateLimited
-                || detect_terminal_rate_limit(&snap.screen_text)
-            {
-                NotificationTransition::RateLimited
-            } else {
-                NotificationTransition::Blocked
-            };
-            let mut event = self.build_event(snap, transition, duration);
-            event.sound_only = is_actively_viewed;
-            effects.push(MonitorEffect::Notify(event));
-            if !is_actively_viewed {
-                self.active_notifications.insert(pane_id.clone());
-            }
-            return effects;
+                .map(|p| p.started_at)
+                .or_else(|| self.working_started.remove(pane_id));
+            self.pending_alerts.insert(
+                pane_id.clone(),
+                PendingAlert {
+                    ready_at: now + ALERT_SETTLE_DELAY,
+                    status: snap.status,
+                    started_at,
+                },
+            );
         }
 
-        // Transition from Working -> Done / Idle / Failed: settle for 750ms before confirming
+        // Emit settled Blocked / RateLimited alert (deduplicated by screen tail fingerprint).
+        if let Some(pending_alert) = self.pending_alerts.get(pane_id) {
+            if now >= pending_alert.ready_at && snap.status == pending_alert.status {
+                let pending_alert = self.pending_alerts.remove(pane_id).unwrap();
+                let duration = pending_alert
+                    .started_at
+                    .map(|start| now.saturating_duration_since(start).as_secs_f64());
+                let transition = if snap.status == AgentStatus::RateLimited
+                    || detect_terminal_rate_limit(&snap.screen_text)
+                {
+                    NotificationTransition::RateLimited
+                } else {
+                    NotificationTransition::Blocked
+                };
+                let hash = screen_tail_hash(&snap.screen_text);
+                let is_duplicate = self
+                    .last_notified
+                    .get(pane_id)
+                    .is_some_and(|prev| prev.transition == transition && prev.screen_hash == hash);
+                if !is_duplicate {
+                    self.last_notified.insert(
+                        pane_id.clone(),
+                        LastNotified {
+                            transition,
+                            screen_hash: hash,
+                            at: now,
+                        },
+                    );
+                    let mut event = self.build_event(snap, transition, duration);
+                    event.sound_only = is_actively_viewed;
+                    effects.push(MonitorEffect::Notify(event));
+                    if !is_actively_viewed {
+                        self.active_notifications.insert(pane_id.clone());
+                    }
+                }
+                return effects;
+            }
+        }
+
+        // Transition from Working -> Done / Idle / Failed: settle for 2.2s before confirming
+        // so brief pauses between tool calls or LLM chunks do not fire mid-task.
         if old_status == AgentStatus::Working
             && matches!(
                 snap.status,
@@ -127,11 +221,13 @@ impl AgentMonitor {
             )
         {
             let started_at = self.working_started.remove(pane_id).unwrap_or(now);
+            let worked_secs = now.saturating_duration_since(started_at).as_secs_f64();
             self.pending_completions.insert(
                 pane_id.clone(),
                 PendingCompletion {
                     next_check: now + AGENT_READY_DELAY,
                     started_at,
+                    worked_secs,
                     project: snap.project.clone(),
                     agent: snap.agent,
                 },
@@ -158,12 +254,30 @@ impl AgentMonitor {
                     } else {
                         NotificationTransition::Complete
                     };
-                    // When unfocused: full banner + sound. When actively viewed: play sound cue
-                    // for failures/rate limits or any real turn lasting >= 1.5s.
-                    let should_emit = !is_actively_viewed
-                        || transition != NotificationTransition::Complete
-                        || duration_secs >= 1.5;
+                    let hash = screen_tail_hash(&snap.screen_text);
+                    let prev = self.last_notified.get(pane_id).copied();
+                    let same_content =
+                        prev.is_some_and(|p| p.transition == transition && p.screen_hash == hash);
+                    let rapid_complete_echo = transition == NotificationTransition::Complete
+                        && prev.is_some_and(|p| {
+                            p.transition == NotificationTransition::Complete
+                                && now.saturating_duration_since(p.at) < COMPLETE_ECHO_COOLDOWN
+                                && pending.worked_secs < COMPLETE_ECHO_MIN_WORK_SECS
+                        });
+                    // Suppress sub-1.5s working blips for `Complete` (never a real finished turn),
+                    // identical screen redraws, and rapid trailing echoes after a completion.
+                    let enough_work = transition != NotificationTransition::Complete
+                        || pending.worked_secs >= MIN_COMPLETE_WORK_SECS;
+                    let should_emit = enough_work && !same_content && !rapid_complete_echo;
                     if should_emit {
+                        self.last_notified.insert(
+                            pane_id.clone(),
+                            LastNotified {
+                                transition,
+                                screen_hash: hash,
+                                at: now,
+                            },
+                        );
                         let mut event = self.build_event(snap, transition, duration);
                         if event.title.is_empty() {
                             event.title = format_title(
@@ -192,6 +306,8 @@ impl AgentMonitor {
         self.previous_status.remove(pane_id);
         self.working_started.remove(pane_id);
         self.pending_completions.remove(pane_id);
+        self.pending_alerts.remove(pane_id);
+        self.last_notified.remove(pane_id);
         if self.active_notifications.remove(pane_id) {
             Some(MonitorEffect::Dismiss(pane_id.to_string()))
         } else {
@@ -271,9 +387,15 @@ mod tests {
                 .evaluate_pane(&done, false, t0 + Duration::from_secs(3))
                 .is_empty()
         );
+        // Still settling at +1.5s (absorbs brief pauses between tool calls)
+        assert!(
+            monitor
+                .evaluate_pane(&done, false, t0 + Duration::from_millis(4500))
+                .is_empty()
+        );
 
-        // After 750ms settle delay: notification emitted
-        let effects = monitor.evaluate_pane(&done, false, t0 + Duration::from_millis(3800));
+        // After 2.2s settle delay: notification emitted
+        let effects = monitor.evaluate_pane(&done, false, t0 + Duration::from_millis(5300));
         assert_eq!(effects.len(), 1);
         match &effects[0] {
             MonitorEffect::Notify(ev) => {
@@ -285,7 +407,7 @@ mod tests {
         }
 
         // User clicks the pane -> auto-dismiss
-        let dismiss = monitor.evaluate_pane(&done, true, t0 + Duration::from_secs(5));
+        let dismiss = monitor.evaluate_pane(&done, true, t0 + Duration::from_secs(6));
         assert_eq!(dismiss.len(), 1);
         assert!(matches!(dismiss[0], MonitorEffect::Dismiss(ref id) if id == "pane-1"));
     }
@@ -309,7 +431,13 @@ mod tests {
             screen_text: "Do you want to proceed?\n❯ 1. Yes\n  2. No".to_string(),
             ..working
         };
-        let effects = monitor.evaluate_pane(&blocked, true, t0 + Duration::from_secs(2));
+        // First tick debounces for 600ms so single-tick redraw glitches never ring
+        assert!(
+            monitor
+                .evaluate_pane(&blocked, true, t0 + Duration::from_secs(2))
+                .is_empty()
+        );
+        let effects = monitor.evaluate_pane(&blocked, true, t0 + Duration::from_millis(2700));
         assert_eq!(effects.len(), 1);
         match &effects[0] {
             MonitorEffect::Notify(ev) => {
@@ -345,7 +473,7 @@ mod tests {
         let fx = m.evaluate_pane(
             &snap(AgentStatus::Done, answer),
             false,
-            t0 + Duration::from_secs(4),
+            t0 + Duration::from_millis(5300),
         );
         match &fx[0] {
             MonitorEffect::Notify(ev) => {
@@ -363,23 +491,23 @@ mod tests {
         m.evaluate_pane(
             &snap(AgentStatus::Done, "ok\n❯ "),
             false,
-            t0 + Duration::from_secs(1),
+            t0 + Duration::from_secs(2),
         );
         // agent exits back to the shell before the settle delay elapses
         let mut shell = snap(AgentStatus::Idle, "$ ");
         shell.agent = AgentKind::Shell;
-        m.evaluate_pane(&shell, false, t0 + Duration::from_millis(1200));
+        m.evaluate_pane(&shell, false, t0 + Duration::from_millis(2500));
         // relaunch: no stale Complete may fire
         let fx = m.evaluate_pane(
             &snap(AgentStatus::Idle, "❯ "),
             false,
-            t0 + Duration::from_secs(5),
+            t0 + Duration::from_secs(6),
         );
         assert!(fx.is_empty());
         let fx = m.evaluate_pane(
             &snap(AgentStatus::Idle, "❯ "),
             false,
-            t0 + Duration::from_secs(8),
+            t0 + Duration::from_secs(9),
         );
         assert!(fx.is_empty());
     }
@@ -389,32 +517,161 @@ mod tests {
         let mut m = AgentMonitor::new();
         let t0 = Instant::now();
         m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), true, t0);
+        // Mid-task 1.6s pause between tool calls: must NOT notify
         m.evaluate_pane(
-            &snap(AgentStatus::Done, "ok\n❯ "),
+            &snap(AgentStatus::Done, "Step 1 complete.\n❯ "),
             true,
-            t0 + Duration::from_secs(2),
+            t0 + Duration::from_secs(3),
         );
-        m.evaluate_pane(
-            &snap(AgentStatus::Working, "esc to cancel"),
-            true,
-            t0 + Duration::from_millis(2300),
+        assert!(
+            m.evaluate_pane(
+                &snap(AgentStatus::Done, "Step 1 complete.\n❯ "),
+                true,
+                t0 + Duration::from_millis(4600),
+            )
+            .is_empty()
         );
+        // Agent resumes working before 2.2s settle elapses
+        assert!(
+            m.evaluate_pane(
+                &snap(AgentStatus::Working, "esc to cancel"),
+                true,
+                t0 + Duration::from_millis(4800),
+            )
+            .is_empty()
+        );
+        // Now the task truly finishes
         m.evaluate_pane(
-            &snap(AgentStatus::Done, "ok\n❯ "),
+            &snap(AgentStatus::Done, "All done.\n❯ "),
             true,
             t0 + Duration::from_secs(10),
         );
         let fx = m.evaluate_pane(
-            &snap(AgentStatus::Done, "ok\n❯ "),
+            &snap(AgentStatus::Done, "All done.\n❯ "),
             true,
-            t0 + Duration::from_secs(11),
+            t0 + Duration::from_millis(12300),
         );
+        assert_eq!(fx.len(), 1);
         match &fx[0] {
             MonitorEffect::Notify(ev) => {
                 let d = ev.duration_secs.unwrap();
-                assert!(d >= 10.5, "duration {d}");
+                assert!(d >= 12.0, "duration {d}");
             }
             _ => panic!("expected Notify"),
         }
+    }
+
+    #[test]
+    fn duplicate_screen_and_short_blips_never_renotify() {
+        let mut m = AgentMonitor::new();
+        let t0 = Instant::now();
+        let answer = "Finished refactoring.\n❯ ";
+        m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), false, t0);
+        m.evaluate_pane(
+            &snap(AgentStatus::Done, answer),
+            false,
+            t0 + Duration::from_secs(3),
+        );
+        let first = m.evaluate_pane(
+            &snap(AgentStatus::Done, answer),
+            false,
+            t0 + Duration::from_millis(5300),
+        );
+        assert_eq!(first.len(), 1);
+
+        // Screen flickers back to Working and settles on the EXACT same answer -> suppressed
+        m.evaluate_pane(
+            &snap(AgentStatus::Working, "esc to cancel"),
+            false,
+            t0 + Duration::from_secs(8),
+        );
+        m.evaluate_pane(
+            &snap(AgentStatus::Done, answer),
+            false,
+            t0 + Duration::from_secs(11),
+        );
+        let dup = m.evaluate_pane(
+            &snap(AgentStatus::Done, answer),
+            false,
+            t0 + Duration::from_millis(13500),
+        );
+        assert!(
+            dup.is_empty(),
+            "identical finished answer must not re-notify"
+        );
+
+        // Sub-1.5s working blip on a different screen -> suppressed even unfocused
+        m.evaluate_pane(
+            &snap(AgentStatus::Working, "esc to cancel"),
+            false,
+            t0 + Duration::from_secs(20),
+        );
+        m.evaluate_pane(
+            &snap(AgentStatus::Done, "New brief blip.\n❯ "),
+            false,
+            t0 + Duration::from_millis(20800),
+        );
+        let blip = m.evaluate_pane(
+            &snap(AgentStatus::Done, "New brief blip.\n❯ "),
+            false,
+            t0 + Duration::from_millis(23500),
+        );
+        assert!(blip.is_empty(), "sub-1.5s working blip must not notify");
+    }
+
+    #[test]
+    fn transient_blocked_flicker_and_same_prompt_redraw_do_not_spam() {
+        let mut m = AgentMonitor::new();
+        let t0 = Instant::now();
+        let prompt = "Do you want to run `cargo test`?\n❯ 1. Yes\n  2. No";
+        m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), false, t0);
+        // Single-tick Blocked flicker followed immediately by Working -> no alert
+        assert!(
+            m.evaluate_pane(
+                &snap(AgentStatus::Blocked, prompt),
+                false,
+                t0 + Duration::from_secs(2)
+            )
+            .is_empty()
+        );
+        assert!(
+            m.evaluate_pane(
+                &snap(AgentStatus::Working, "esc to cancel"),
+                false,
+                t0 + Duration::from_millis(2300),
+            )
+            .is_empty()
+        );
+
+        // Real persistent Blocked prompt settles after 600ms -> emits once
+        m.evaluate_pane(
+            &snap(AgentStatus::Blocked, prompt),
+            false,
+            t0 + Duration::from_secs(4),
+        );
+        let real = m.evaluate_pane(
+            &snap(AgentStatus::Blocked, prompt),
+            false,
+            t0 + Duration::from_millis(4700),
+        );
+        assert_eq!(real.len(), 1);
+
+        // Redraw flicker (Working -> Blocked) on the exact same prompt -> suppressed
+        m.evaluate_pane(
+            &snap(AgentStatus::Working, "esc to cancel"),
+            false,
+            t0 + Duration::from_secs(6),
+        );
+        m.evaluate_pane(
+            &snap(AgentStatus::Blocked, prompt),
+            false,
+            t0 + Duration::from_secs(7),
+        );
+        let repeat = m.evaluate_pane(
+            &snap(AgentStatus::Blocked, prompt),
+            false,
+            t0 + Duration::from_millis(7700),
+        );
+        assert!(repeat.is_empty(), "same blocked prompt must not ring twice");
     }
 }

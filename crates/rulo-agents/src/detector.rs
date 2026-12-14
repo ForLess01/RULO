@@ -46,7 +46,7 @@ fn working_hint_re() -> &'static Regex {
             // Generic activity words ("thinking", "generating", ...) only count on a
             // status line: at line start (after an optional glyph) and followed by an
             // ellipsis. Anywhere else they are ordinary prose in the agent's answer.
-            r"(?im)(?:esc to (?:cancel|interrupt)|ctrl\+c to interrupt|esc interrupt|running \d+ shell|^\s*(?:\S\s+)?(?:cogitating|thinking|reasoning|generating|evaluating|streaming|working)\s*(?:…|\.\.\.)|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+\S+)",
+            r"(?im)(?:(?:esc|ctrl\+c)\s+(?:to\s+)?(?:cancel|interrupt)|esc interrupt|running \d+ shell|^\s*(?:\S\s+)?(?:cogitating|thinking|reasoning|generating|evaluating|streaming|working|running|searching|reading|editing|writing|analyzing|planning|building|testing|compiling|exploring|checking|fetching|updating|verifying|executing|synthesizing|processing|loading|connecting|calling|invoking|churning|brewing|simmering|pondering)\s*(?:…|\.\.\.)|^\s*[✻✶✽✢✳⏺]\s+\S.*(?:…|\.\.\.)|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+\S+)",
         )
         .expect("valid regex")
     })
@@ -457,7 +457,7 @@ pub fn agent_is_accepting_input(agent: AgentKind, text: &str) -> bool {
             })
         }
         AgentKind::Claude => {
-            if claude_interrupt_re().is_match(&tail) {
+            if claude_interrupt_re().is_match(&tail) || working_hint_re().is_match(&tail) {
                 return false;
             }
             tail_lines
@@ -465,7 +465,7 @@ pub fn agent_is_accepting_input(agent: AgentKind, text: &str) -> bool {
                 .any(|l| l.trim_start().starts_with('❯') || l.trim_start().starts_with('>'))
         }
         AgentKind::Gemini => {
-            if gemini_interrupt_re().is_match(&tail) {
+            if gemini_interrupt_re().is_match(&tail) || working_hint_re().is_match(&tail) {
                 return false;
             }
             tail_lines
@@ -473,7 +473,10 @@ pub fn agent_is_accepting_input(agent: AgentKind, text: &str) -> bool {
                 .any(|l| l.trim_start().starts_with('>') || l.trim_start().starts_with('❯'))
         }
         AgentKind::OpenCode => {
-            if opencode_interrupt_re().is_match(&tail) {
+            if opencode_interrupt_re().is_match(&tail)
+                || working_hint_re().is_match(&tail)
+                || (tail.contains("■■") && tail.contains('□'))
+            {
                 return false;
             }
             // The idle home screen centers the prompt box, so in a tall pane its
@@ -486,7 +489,7 @@ pub fn agent_is_accepting_input(agent: AgentKind, text: &str) -> bool {
                 || text.contains("tab agents")
         }
         AgentKind::Codex => {
-            if codex_interrupt_re().is_match(&tail) {
+            if codex_interrupt_re().is_match(&tail) || working_hint_re().is_match(&tail) {
                 return false;
             }
             tail.contains('›')
@@ -517,7 +520,8 @@ pub fn infer_agent_status(
         return AgentStatus::RateLimited;
     }
 
-    let working_hint = working_hint_re().is_match(&tail);
+    let working_hint = working_hint_re().is_match(&tail)
+        || (agent == AgentKind::OpenCode && tail.contains("■■") && tail.contains('□'));
 
     let approval_surface = strip_prompt_footer_chrome(&tail).join("\n");
     if !working_hint
@@ -527,11 +531,19 @@ pub fn infer_agent_status(
         return AgentStatus::Blocked;
     }
 
-    if working_hint || recently_output_active {
+    let accepting_input = agent_is_accepting_input(agent, screen_text);
+
+    // Do not treat transient screen edits (typing in the prompt, scrolling, resizing, or
+    // TUI footer/clock refreshes) as a new Working turn when the prompt is already idle
+    // and no working hint is visible. Once Working has started, keep it Working while
+    // output continues streaming.
+    if working_hint
+        || (recently_output_active && (!accepting_input || previous == AgentStatus::Working))
+    {
         return AgentStatus::Working;
     }
 
-    if agent_is_accepting_input(agent, screen_text) {
+    if accepting_input {
         if matches!(previous, AgentStatus::Working | AgentStatus::Blocked) {
             if detect_terminal_failure(&tail) {
                 return AgentStatus::Failed;
@@ -1536,5 +1548,48 @@ Done, the fix is in place.
     fn opencode_interrupt_hint_still_means_working_in_tall_pane() {
         let screen = format!("{}\n  ■■■□□□  esc interrupt", opencode_tall_home_screen());
         assert!(!agent_is_accepting_input(AgentKind::OpenCode, &screen));
+    }
+
+    #[test]
+    fn typing_or_redraw_at_idle_prompt_does_not_enter_working() {
+        let idle_claude = "Finished earlier.\n❯ fix the layout";
+        assert_eq!(
+            infer_agent_status(AgentKind::Claude, idle_claude, true, AgentStatus::Done),
+            AgentStatus::Done
+        );
+        assert_eq!(
+            infer_agent_status(AgentKind::Claude, idle_claude, true, AgentStatus::Idle),
+            AgentStatus::Idle
+        );
+        // Once genuinely Working, streaming output keeps it Working even if prompt is visible.
+        assert_eq!(
+            infer_agent_status(AgentKind::Claude, idle_claude, true, AgentStatus::Working),
+            AgentStatus::Working
+        );
+    }
+
+    #[test]
+    fn narrow_pane_spinner_blocks_accepting_input_even_without_esc_hint() {
+        let claude_working = "✻ Churning…\n❯ ";
+        assert!(!agent_is_accepting_input(AgentKind::Claude, claude_working));
+        assert_eq!(
+            infer_agent_status(AgentKind::Claude, claude_working, false, AgentStatus::Idle),
+            AgentStatus::Working
+        );
+
+        let opencode_progress = format!("{}\n  ■■■□□□", opencode_tall_home_screen());
+        assert!(!agent_is_accepting_input(
+            AgentKind::OpenCode,
+            &opencode_progress
+        ));
+        assert_eq!(
+            infer_agent_status(
+                AgentKind::OpenCode,
+                &opencode_progress,
+                false,
+                AgentStatus::Idle
+            ),
+            AgentStatus::Working
+        );
     }
 }
