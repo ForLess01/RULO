@@ -741,9 +741,13 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             let badge_hover =
                 !settings_open && badge_rect.contains(mx, my) && list_rect.contains(mx, my);
 
-            // Remote Control toggle: resolved once per header per frame (one filesystem walk).
+            // Remote Control toggle: the header root is cached per cwd across frames.
             let remote = proj.map(|p| {
-                let (root, rc) = remote_control::lookup(&view.remote_controls, &p.cwd);
+                let (root, rc) = remote_control::lookup(
+                    &view.remote_controls,
+                    &mut f.inp.remote_ui.roots,
+                    &p.cwd,
+                );
                 let icon = Rect::new(badge_rect.x - 24.0, hdr_cy - 10.0, 20.0, 20.0);
                 (root, rc, icon)
             });

@@ -259,10 +259,8 @@ impl RuloApp {
             .map(|hr| hr.target.clone());
 
         // The footer list closes on any click outside of it (and its indicator).
-        if !matches!(
-            target,
-            Some(HitTarget::RemoteGlobal | HitTarget::RemoteCard | HitTarget::RemoteToggle(_))
-        ) && std::mem::take(&mut self.remote_ui.global_open)
+        if !crate::ui::keeps_global_list_open(target.as_ref())
+            && std::mem::take(&mut self.remote_ui.global_open)
         {
             self.request_redraw();
         }
