@@ -348,6 +348,30 @@ impl TerminalPane {
         rows: usize,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
+        Self::spawn_with_tail(cwd, initial_command, true, cols, rows, wake)
+    }
+
+    /// Runs `command` through the login shell like `spawn`, but without the trailing
+    /// interactive shell: the PTY exits when the command exits. For daemon-owned services
+    /// that must be noticed (and restarted) when they die, instead of dropping to a prompt.
+    pub fn spawn_service(
+        cwd: PathBuf,
+        command: &str,
+        cols: usize,
+        rows: usize,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Self, String> {
+        Self::spawn_with_tail(cwd, Some(command), false, cols, rows, wake)
+    }
+
+    fn spawn_with_tail(
+        cwd: PathBuf,
+        initial_command: Option<&str>,
+        shell_after_command: bool,
+        cols: usize,
+        rows: usize,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Self, String> {
         let (cols, rows) = clamp_pty_dims(cols, rows);
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -367,7 +391,11 @@ impl TerminalPane {
                 cmd.arg("-l");
                 cmd.arg("-i");
                 cmd.arg("-c");
-                cmd.arg(format!("{agent_cmd}; exec {shell} -l"));
+                if shell_after_command {
+                    cmd.arg(format!("{agent_cmd}; exec {shell} -l"));
+                } else {
+                    cmd.arg(agent_cmd);
+                }
             } else {
                 cmd.arg("-l");
             }
@@ -379,11 +407,13 @@ impl TerminalPane {
             if let Some(agent_cmd) = initial_command {
                 if is_pwsh {
                     cmd.arg("-NoLogo");
-                    cmd.arg("-NoExit");
+                    if shell_after_command {
+                        cmd.arg("-NoExit");
+                    }
                     cmd.arg("-Command");
                     cmd.arg(agent_cmd);
                 } else {
-                    cmd.arg("/K");
+                    cmd.arg(if shell_after_command { "/K" } else { "/C" });
                     cmd.arg(agent_cmd);
                 }
             } else if is_pwsh {
@@ -536,6 +566,50 @@ impl TerminalPane {
             size,
             killer,
         })
+    }
+
+    /// Escalates to SIGKILL when the process (or its foreground group) is still alive after
+    /// `grace`. `Drop` only sends SIGHUP, which a process that is still starting up, or one
+    /// that ignores it, can survive. Call before dropping a pane whose process must die.
+    #[cfg(unix)]
+    pub fn kill_if_alive_after(&self, grace: Duration) {
+        let Some(pid) = self.child_pid.map(|p| p as libc::pid_t) else {
+            return;
+        };
+        let group = foreground_pgid(&**self.master.lock()).filter(|g| *g > 0);
+        let exited = Arc::clone(&self.exited);
+        let spawned = thread::Builder::new()
+            .name("rulo-pty-reaper".to_string())
+            .spawn(move || {
+                let deadline = Instant::now() + grace;
+                // The PTY reader reaps the child and then sets `exited`. Once the child is
+                // reaped its pid (and group id) may be reused by an unrelated process, so
+                // `exited` is checked before every signal and a probe alone is never trusted.
+                let gone = || exited.load(Ordering::Acquire);
+                // SAFETY: signal 0 only probes for existence.
+                while Instant::now() < deadline && !gone() && unsafe { libc::kill(pid, 0) } == 0 {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                if gone() {
+                    return;
+                }
+                // SAFETY: plain signal delivery to the child this pane still owns: `exited`
+                // is unset, so the reader has not reaped it and its pid is not reusable yet.
+                unsafe {
+                    if libc::kill(pid, 0) == 0 {
+                        libc::kill(pid, libc::SIGKILL);
+                    }
+                    if let Some(g) = group
+                        && !gone()
+                        && libc::kill(-g, 0) == 0
+                    {
+                        libc::kill(-g, libc::SIGKILL);
+                    }
+                }
+            });
+        if let Err(err) = spawned {
+            tracing::warn!("could not start the PTY reaper thread: {err}");
+        }
     }
 
     pub fn input(&self) -> PtyInput {
@@ -1455,6 +1529,42 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn service_pane_exits_when_its_command_exits() {
+        let pane = TerminalPane::spawn_service(
+            std::env::temp_dir(),
+            "printf service-done",
+            80,
+            24,
+            Arc::new(|| {}),
+        )
+        .expect("spawn service pane");
+        assert!(
+            wait_for(|| !pane.is_alive()),
+            "service pane must exit with its command"
+        );
+        assert!(pane.extract_screen_text().contains("service-done"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn regular_pane_keeps_a_shell_after_its_command_exits() {
+        let pane = TerminalPane::spawn(
+            std::env::temp_dir(),
+            Some("printf regular-done"),
+            80,
+            24,
+            Arc::new(|| {}),
+        )
+        .expect("spawn pane");
+        assert!(wait_for(|| pane
+            .extract_screen_text()
+            .contains("regular-done")));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(pane.is_alive(), "the exec tail must keep the shell running");
     }
 
     #[test]
