@@ -1,8 +1,8 @@
 [package]
-name = "rulo-attach"
+name = "rulo-mirror"
 version.workspace = true
 edition.workspace = true
-description = "Terminal client that attaches to the running RULO daemon (for SSH and mobile clients)"
+description = "Interactive terminal mirror of the running RULO daemon (for SSH and mobile clients)"
 
 [dependencies]
 rulo-core = { path = "../rulo-core" }

@@ -92,7 +92,7 @@ struct DaemonState {
     state_seq: u64,
     next_client_id: u64,
     gui_frontmost: bool,
-    /// Clients that attached as terminal clients (`rulo attach`) instead of the GUI.
+    /// Clients that attached as terminal clients (`rulo mirror`) instead of the GUI.
     remote_clients: HashSet<u64>,
     /// Which client owns the PTY sizes: the one that attached or interacted last.
     pane_sizes: PaneSizePolicy,
@@ -290,7 +290,7 @@ impl DaemonState {
         });
     }
 
-    /// Whether a desktop GUI (not only `rulo attach` terminals) is attached.
+    /// Whether a desktop GUI (not only `rulo mirror` terminals) is attached.
     /// Turns the Remote Control service of `root` on or off. Only absolute roots count; an
     /// existing directory is keyed by its canonical path, so a symlink and its target are
     /// one service, and an enabled root whose directory is gone can still be turned off.
@@ -583,7 +583,8 @@ pub fn run_daemon_at(
     }));
     state.lock().remote_control.restore(Instant::now());
 
-    // 1. Event-driven PTY wake broadcaster: ZERO idle wakeups (Condvar), ~8ms burst coalescing (~120fps)
+    // 1. Event-driven PTY wake broadcaster: ZERO idle wakeups (Condvar), instant first frame after
+    //    idle (0ms interactive typing latency), and ~6ms burst coalescing during heavy output.
     {
         let state = Arc::clone(&state);
         let wake_signal = Arc::clone(&wake_signal);
@@ -591,14 +592,17 @@ pub fn run_daemon_at(
         thread::Builder::new()
             .name("rulo-daemon-broadcaster".to_string())
             .spawn(move || {
+                let mut last_broadcast = Instant::now() - Duration::from_secs(1);
                 while wake_signal.wait(&shutdown) {
-                    // Brief coalesce window to batch rapid PTY chunks into a single frame
-                    thread::sleep(Duration::from_millis(8));
+                    if last_broadcast.elapsed() < Duration::from_millis(16) {
+                        thread::sleep(Duration::from_millis(6));
+                    }
                     wake_signal.clear();
                     let deliveries = {
                         let mut st = state.lock();
                         st.prepare_state_broadcast()
                     };
+                    last_broadcast = Instant::now();
                     deliver_state_broadcast(&state, deliveries);
                 }
             })

@@ -148,10 +148,11 @@ tables are in [`crates/rulo-core/src/config.rs`](crates/rulo-core/src/config.rs)
 
 ### From your phone
 
-`rulo attach` connects any terminal to the running RULO, so an SSH client on your phone
-(Moshi, Blink, Termius...) gets the same tabs, chats and agents as the desktop app. The pane
-size follows whichever device you typed on last. Setup and keys are in
-[`docs/remote-access.md`](docs/remote-access.md).
+`rulo mirror` connects any terminal to the running RULO, so an SSH client on your phone
+(Moshi, Blink, Termius...) gets the same tabs, splits, chats and agents as the desktop app,
+with a tappable bottom bar, a searchable session/project picker, a quick agent launcher, and
+optional Split View. The pane size follows whichever device you typed on last (`rulo attach`
+remains as an alias). Setup and keys are in [`docs/remote-access.md`](docs/remote-access.md).
 
 ## Configuration
 
@@ -183,7 +184,7 @@ RULO is a Cargo workspace with five crates:
 | [`rulo-core`](crates/rulo-core) | Terminal emulation ([`alacritty_terminal`](https://github.com/alacritty/alacritty)), PTYs ([`portable-pty`](https://github.com/wez/wezterm/tree/main/pty)), workspace and split tree, themes, config, and the session daemon with its IPC protocol |
 | [`rulo-agents`](crates/rulo-agents) | Agent detection, the agent state machine, prompt extraction for notification actions, and failure and rate-limit classifiers |
 | [`rulo-notify`](crates/rulo-notify) | Native notifications (`UNUserNotificationCenter` on macOS, `notify-rust` elsewhere), action routing and sounds |
-| [`rulo-attach`](crates/rulo-attach) | `rulo attach`: a terminal client of the daemon for SSH and phone sessions (raw mode, ANSI renderer, `Ctrl+B` commands) |
+| [`rulo-mirror`](crates/rulo-mirror) | `rulo mirror`: interactive terminal mirror of the daemon for SSH and phone sessions (tappable bar, session picker, agent launcher, split view) |
 | [`rulo-app`](crates/rulo-app) | The application: winit + AppKit chrome, Metal/wgpu renderers, glyph atlas and UI |
 
 The GUI is a thin client. A detached `rulo --daemon` owns every PTY and streams per-pane state

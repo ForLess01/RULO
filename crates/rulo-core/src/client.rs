@@ -91,7 +91,7 @@ impl DaemonClient {
         Self::connect_or_spawn_at(&sock, initial_cwd, true, false, on_message)
     }
 
-    /// Connects as a terminal client (`rulo attach`), spawning the daemon if none runs.
+    /// Connects as a terminal client (`rulo mirror`), spawning the daemon if none runs.
     pub fn connect_or_spawn_remote(
         initial_cwd: PathBuf,
         on_message: Arc<dyn Fn(DaemonMessage) + Send + Sync>,
@@ -318,7 +318,7 @@ fn spawn_detached_daemon() -> Result<(), String> {
     Ok(())
 }
 
-/// Environment changes for a daemon spawned from inside an SSH session (`rulo attach` from a
+/// Environment changes for a daemon spawned from inside an SSH session (`rulo mirror` from a
 /// phone). The daemon outlives that session and every shell it spawns later, including tabs
 /// opened from the Mac, inherits its environment: drop the session's variables and point
 /// `SSH_AUTH_SOCK` at the local agent instead of a forwarded socket that dies with SSH.

@@ -1,25 +1,31 @@
-# Using RULO from your phone
+# Using RULO from your phone (`rulo mirror`)
 
-`rulo attach` connects any terminal to the RULO daemon running on your computer. Over SSH
-from a phone (Moshi, Blink, Termius or any other SSH or Mosh client) you get the same tabs,
-chats and agents as the desktop app: they are the same sessions, not copies.
+`rulo mirror` connects any terminal to the RULO daemon running on your computer (`rulo attach`
+is also kept as a backwards-compatible alias). Over SSH from a phone (Moshi, Blink, Termius or
+any other SSH or Mosh client) you get the same tabs, splits, chats and agents as the desktop
+app: they are the same sessions, not copies.
 
 RULO opens no network port of its own. The phone reaches your computer through SSH, which
-already handles keys and encryption, and `rulo attach` talks to the daemon over its local
+already handles keys and encryption, and `rulo mirror` talks to the daemon over its local
 socket.
 
 ## How it behaves
 
-- The focused pane fills the phone screen. The bottom line shows the tab (`2/5`), the
-  agent and its state, and how many agents are waiting for you.
-- The desktop app and the phone mirror each other: switching tabs on one switches them on
-  the other.
-- A terminal has one size at a time, so **the device you used last sets it**. When you
-  attach or type on the phone, the panes resize to the phone. When you type on the Mac
-  again, they go back to the Mac's layout. Disconnecting the phone also gives the Mac its
-  layout back.
-- Detaching (`Ctrl+B` then `d`) or losing the connection never stops anything. The agents
-  keep running in the daemon.
+- **Tappable bottom bar**: tap `☰` on the left to open the interactive **Session Picker**
+  (grouped by project with live search, `1–9` jump, close & detach), tap `◀` / `▶` to switch
+  tabs, tap `!N` to jump to the next waiting agent, tap `+` to launch a new Shell, AI agent
+  (`Claude`, `Agy`, `Codex`, `Gemini`, `OpenCode`) or split, tap `⊞` / `▢` to toggle
+  **Split View**, or tap `?` for shortcuts.
+- **Split View**: on wide terminals (or whenever toggled with `⊞` / `Ctrl+B z`), split panes
+  render side-by-side or stacked with crisp Unicode dividers. Tap any pane to focus it, or
+  scroll directly inside it. On narrow portrait phone screens it defaults to the focused pane
+  full screen so text stays readable.
+- **Mirroring & automatic sizing**: switching tabs or typing on one device updates the other.
+  Because a PTY has one size at a time, **the device you used last sets it**: when you mirror
+  or type on the phone, panes resize to the phone; when you type on the Mac again (or detach),
+  the Mac gets its layout back.
+- **Persistent sessions**: detaching (`Ctrl+B` then `d`, or tapping `⏻ Detach`) or losing the
+  network never stops anything. All agents keep running in the daemon.
 
 ## Keys
 
@@ -27,18 +33,26 @@ Press `Ctrl+B`, then:
 
 | Key | Action |
 | --- | --- |
-| `d` | Detach (sessions keep running) |
+| `s` / `Space` | Open interactive session & project picker (filter, `1–9` jump, `Ctrl+W` close) |
+| `+` / `l` | Open quick launcher (Shell, Claude, Agy, Codex, Gemini, OpenCode, Split) |
+| `w` | Jump to next agent waiting for input |
 | `n` / `p` | Next / previous tab |
+| `1`..`9` | Jump directly to tab 1..9 |
 | `o` | Next pane in the tab |
 | `a` | Next agent |
-| `w` | Next agent waiting for input |
-| `c` | New tab in the focused session's folder |
+| `z` | Toggle Split View vs focused single pane |
+| `%` / `"` | Split right / split down |
+| `c` | New shell tab in the focused session's folder |
+| `x` | Close focused pane (asks confirmation) |
 | `[` / `]` | Scroll back / forward |
-| `?` | Show these keys in the status line |
+| `?` | Open shortcut & quick-action sheet |
+| `d` | Detach (sessions keep running) |
 | `Ctrl+B` | Send a literal `Ctrl+B` |
 
 Every other key goes straight to the focused pane. Swiping or using the mouse wheel scrolls
-the pane, including inside agents such as Claude Code.
+the pane under your finger/cursor, including inside agents such as Claude Code and Agy.
+
+Run `rulo mirror --list` (or `-l`) to open directly into the Session Picker.
 
 ## Setup (macOS)
 
@@ -56,27 +70,42 @@ the pane, including inside agents such as Claude Code.
 
    Make sure `~/.local/bin` is in `PATH` in `~/.zprofile` (login shells) or `~/.zshenv`
    (all shells). You can also always call the full path
-   `/Applications/RULO.app/Contents/MacOS/rulo attach`.
+   `/Applications/RULO.app/Contents/MacOS/rulo mirror`.
 4. **Use a key, not a password.** Create an SSH key in your phone app (Moshi keeps it in the
    iOS Keychain behind Face ID) and append its public key to `~/.ssh/authorized_keys` on the
    Mac.
-5. **Connect and attach.** Add a host in the phone app with your Mac's name and user, open
+5. **Connect and mirror.** Add a host in the phone app with your Mac's name and user, open
    it, and run:
 
    ```sh
-   rulo attach
+   rulo mirror
    ```
 
-   From another computer, use `ssh -t you@your-mac rulo attach`. The `-t` is required:
-   `rulo attach` needs an interactive terminal.
+   From another computer, use `ssh -t you@your-mac rulo mirror`. The `-t` is required:
+   `rulo mirror` needs an interactive terminal.
+
+### Auto-open on connect (recommended for phones)
+
+- **Blink / Termius**: set the host's **Startup Command** / **Remote Command** to
+  `~/.local/bin/rulo mirror` (or `~/.local/bin/rulo mirror --list` to open straight into the
+  Session Picker, or `~/.local/bin/rulo mirror; exec $SHELL -l` to drop into a shell on detach).
+- **Moshi**: Moshi does not use a per-host startup command box. Either:
+  1. Prefix Moshi's dedicated public key in `~/.ssh/authorized_keys` on your Mac with
+     `command="~/.local/bin/rulo mirror"` (works immediately with zero shell-file changes), or
+  2. Enable `MOSHI_CLIENT` in Moshi **Settings › Advanced** and guard `~/.zshrc` with:
+     ```sh
+     if [[ -n "$SSH_CONNECTION" && -n "$MOSHI_CLIENT" && -t 0 && -t 1 && -z "$RULO_MIRROR" ]]; then
+       RULO_MIRROR=1 ~/.local/bin/rulo mirror
+     fi
+     ```
 
 Optional: for connections that survive network changes and sleep, install Mosh on the Mac
-(`brew install mosh`) and choose Mosh in the phone app. `rulo attach` works the same way.
+(`brew install mosh`) and choose Mosh in the phone app. `rulo mirror` works the same way.
 
-If the desktop app is not running, `rulo attach` starts the daemon itself, so you can begin
+If the desktop app is not running, `rulo mirror` starts the daemon itself, so you can begin
 a session from the phone and find it on the Mac later.
 
 ## Linux
 
 The same steps apply: enable `sshd`, make the machine reachable (Tailscale works the same
-way) and run `rulo attach` from the SSH session. `rulo attach` is not available on Windows.
+way) and run `rulo mirror` from the SSH session. `rulo mirror` is not available on Windows.

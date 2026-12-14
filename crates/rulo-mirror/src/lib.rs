@@ -1,0 +1,735 @@
+//! `rulo mirror`: interactive terminal mirror of the running RULO daemon.
+//!
+//! Run it inside any terminal, typically an SSH/Mosh session from a phone (Moshi, Blink,
+//! Termius...) or another computer. It mirrors the same tabs, splits, chats and agents as the
+//! desktop app, with a tappable bottom bar, a searchable session/project picker, a quick agent
+//! launcher, and optional side-by-side split viewing.
+
+pub mod inbox;
+pub mod input;
+pub mod layout;
+pub mod overlay;
+pub mod render;
+#[cfg(test)]
+mod test_support;
+#[cfg(unix)]
+mod tty;
+
+use input::Action;
+use layout::ScreenLayout;
+use rulo_core::ipc::{ClientRequest, TermModifiers, WorkspaceView};
+use rulo_core::workspace::SplitDirection;
+use std::collections::HashMap;
+
+pub const USAGE: &str = "\
+Usage: rulo mirror [--list]
+
+Mirror the running RULO daemon in this terminal (starting it if needed) and drive the same
+tabs, splits, chats and agents as the desktop app. Built for SSH/Mosh from a phone:
+  ssh -t you@your-mac rulo mirror
+
+Options:
+  -l, --list   Open straight into the interactive session/project picker
+  -h, --help   Show this help
+
+Touch & Mouse:
+  Tap the bottom bar to open the session picker (☰), switch tabs (◀ ▶), jump to a
+  waiting agent (!N), spawn a new agent/split (+), toggle Split View (⊞), or open help (?).
+  Tap any split pane to focus it; swipe/scroll to browse history.
+
+Keys (press Ctrl+B, then):
+  s / Space   open session & project picker (filter, 1-9 jump, close)
+  + / l       open quick launcher (Shell, Claude, Agy, Codex, Gemini, OpenCode, Split)
+  w           jump to next agent waiting for input
+  n / p       next / previous tab
+  1..9        jump directly to tab 1..9
+  o           next pane in the tab
+  a           next agent
+  z           toggle Split View vs focused single pane
+  % / \"       split right / split down
+  c           new shell tab in the focused session's folder
+  x           close focused pane (with confirmation)
+  [ / ]       scroll back / forward
+  ?           open shortcut & quick-action sheet
+  d           detach (sessions keep running)
+  Ctrl+B      send a literal Ctrl+B
+";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Options {
+    pub open_picker: bool,
+}
+
+pub fn parse_args(args: &[String]) -> Result<Option<Options>, String> {
+    let mut opts = Options::default();
+    for arg in args {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "-l" | "--list" => opts.open_picker = true,
+            other => return Err(format!("unknown argument {other:?}\n\n{USAGE}")),
+        }
+    }
+    Ok(Some(opts))
+}
+
+/// Entry point for `rulo mirror [args]` (also invoked by the legacy `rulo attach` alias).
+pub fn run(args: &[String]) -> Result<(), String> {
+    let Some(opts) = parse_args(args)? else {
+        print!("{USAGE}");
+        return Ok(());
+    };
+    platform::run(opts)
+}
+
+/// Maps a direct (non-overlay) action to daemon requests.
+pub fn requests_for(
+    action: &Action,
+    view: Option<&WorkspaceView>,
+    layout: &ScreenLayout,
+    screen: (usize, usize),
+) -> Vec<ClientRequest> {
+    let focused = view.and_then(|v| v.focused_pane_id()).map(str::to_string);
+    let req = match action {
+        Action::Forward(bytes) => focused.map(|pane_id| ClientRequest::WriteBytes {
+            pane_id,
+            bytes: bytes.clone(),
+        }),
+        Action::Scroll { delta, col, row } => {
+            if let Some(pane) = layout.pane_at(*col, *row) {
+                Some(ClientRequest::ScrollLines {
+                    pane_id: pane.pane_id.clone(),
+                    delta: *delta,
+                    col: col.saturating_sub(pane.rect.x),
+                    row: row.saturating_sub(pane.rect.y),
+                    mods: TermModifiers::default(),
+                })
+            } else {
+                focused.map(|pane_id| ClientRequest::ScrollLines {
+                    pane_id,
+                    delta: *delta,
+                    col: *col,
+                    row: *row,
+                    mods: TermModifiers::default(),
+                })
+            }
+        }
+        Action::SelectTab(delta) => Some(ClientRequest::SelectTabRelative { delta: *delta }),
+        Action::SelectTabIndex(idx) => {
+            let count = view.map(|v| v.tabs.len()).unwrap_or(0);
+            (*idx < count).then_some(ClientRequest::SelectTab { index: *idx })
+        }
+        Action::CyclePane => Some(ClientRequest::CycleFocusInTab { delta: 1 }),
+        Action::NextAgent => Some(ClientRequest::FocusNextAgent { delta: 1 }),
+        Action::NextWaitingAgent => Some(ClientRequest::FocusNextWaitingAgent),
+        Action::NewTab => {
+            let (cols, rows) = render::pane_size(screen.0, screen.1);
+            Some(ClientRequest::SpawnTab {
+                cwd: view
+                    .and_then(|v| v.focused_session())
+                    .map(|s| s.cwd.clone()),
+                agent: None,
+                cols,
+                rows,
+            })
+        }
+        Action::SplitVertical => {
+            let (cols, rows) = render::pane_size(screen.0, screen.1);
+            Some(ClientRequest::SplitFocused {
+                direction: SplitDirection::Vertical,
+                agent: None,
+                cols: (cols / 2).max(10),
+                rows,
+            })
+        }
+        Action::SplitHorizontal => {
+            let (cols, rows) = render::pane_size(screen.0, screen.1);
+            Some(ClientRequest::SplitFocused {
+                direction: SplitDirection::Horizontal,
+                agent: None,
+                cols,
+                rows: (rows / 2).max(4),
+            })
+        }
+        Action::Detach
+        | Action::ToggleHelp
+        | Action::OpenPicker
+        | Action::OpenLauncher
+        | Action::ToggleSplits
+        | Action::ClosePane
+        | Action::Click { .. } => None,
+    };
+    req.into_iter().collect()
+}
+
+/// Decides when each visible pane's size must be sent to the daemon: on first display, whenever
+/// the visible layout or screen dimensions change, and after a transparent re-attach.
+#[derive(Debug, Default)]
+pub struct SizeRequests {
+    sent: HashMap<String, (usize, usize)>,
+    generation: u64,
+}
+
+impl SizeRequests {
+    pub fn next(&mut self, generation: u64, layout: &ScreenLayout) -> Vec<ClientRequest> {
+        if generation != self.generation {
+            self.generation = generation;
+            self.sent.clear();
+        }
+        let mut reqs = Vec::new();
+        self.sent
+            .retain(|id, _| layout.panes.iter().any(|p| p.pane_id == *id));
+        for pane in &layout.panes {
+            let size = (pane.rect.w.max(1), pane.rect.h.max(1));
+            if self.sent.get(&pane.pane_id).copied() != Some(size) {
+                self.sent.insert(pane.pane_id.clone(), size);
+                reqs.push(ClientRequest::ResizePane {
+                    pane_id: pane.pane_id.clone(),
+                    cols: size.0,
+                    rows: size.1,
+                });
+            }
+        }
+        reqs
+    }
+}
+
+#[cfg(not(unix))]
+mod platform {
+    use crate::Options;
+
+    pub fn run(_opts: Options) -> Result<(), String> {
+        Err("rulo mirror is only available on macOS and Linux".into())
+    }
+}
+
+#[cfg(unix)]
+mod platform {
+    use crate::inbox::{Event, InboxReader, inbox_with_wake};
+    use crate::input::{Action, InputParser, OverlayInput};
+    use crate::layout::{ScreenLayout, SplitViewMode};
+    use crate::overlay::{
+        ActiveOverlay, OverlayEffect, QuickLauncher, SessionPicker, handle_click, handle_key,
+    };
+    use crate::render::{
+        ENTER_SEQUENCE, FrameLayout, LEAVE_SEQUENCE, Renderer, StatusBarAction, pane_size,
+    };
+    use crate::{Options, SizeRequests, requests_for, tty};
+    use rulo_core::client::DaemonClient;
+    use rulo_core::ipc::{
+        ClientRequest, TermModifiers, TermMouseAction, TermMouseButton, WorkspaceView,
+    };
+    use rulo_core::workspace::SplitDirection;
+    use std::io::{self, Write};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// Burst coalesce cap (~80 fps during continuous streaming); interactive typing & taps
+    /// after any >=12ms pause render immediately with 0ms added delay.
+    const BURST_FRAME_INTERVAL: Duration = Duration::from_millis(12);
+
+    enum Exit {
+        Detached,
+        NoSessionsLeft,
+    }
+
+    pub fn run(opts: Options) -> Result<(), String> {
+        if !tty::is_terminal() {
+            return Err("needs an interactive terminal (over SSH: ssh -t host rulo mirror)".into());
+        }
+        let wake =
+            tty::WakePipe::new().map_err(|e| format!("cannot create mirror wakeup pipe: {e}"))?;
+        let _sigwinch = wake.install_sigwinch();
+        let wake_for_inbox = Arc::clone(&wake);
+        let (writer, reader) = inbox_with_wake(Some(Arc::new(move || wake_for_inbox.notify())));
+        let cwd = std::env::current_dir().unwrap_or_else(|_| rulo_core::home_dir());
+        let client =
+            DaemonClient::connect_or_spawn_remote(cwd, Arc::new(move |msg| writer.push(msg)))?;
+        let raw = tty::RawMode::enable()
+            .map_err(|e| format!("cannot switch the terminal to raw mode: {e}"))?;
+        let mut out = io::stdout().lock();
+        let _ = out.write_all(ENTER_SEQUENCE.as_bytes());
+        let _ = out.flush();
+
+        let result = event_loop(&client, &reader, &wake, &mut out, opts);
+
+        let _ = out.write_all(LEAVE_SEQUENCE.as_bytes());
+        let _ = out.flush();
+        drop(raw);
+        drop(out);
+        drop(client);
+        match result? {
+            Exit::Detached => println!("[detached from RULO; sessions keep running]"),
+            Exit::NoSessionsLeft => println!("[RULO has no sessions left]"),
+        }
+        Ok(())
+    }
+
+    fn screen_size() -> (usize, usize) {
+        tty::size().unwrap_or((80, 24))
+    }
+
+    fn event_loop(
+        client: &DaemonClient,
+        inbox: &InboxReader,
+        wake: &tty::WakePipe,
+        out: &mut impl Write,
+        opts: Options,
+    ) -> Result<Exit, String> {
+        let mut parser = InputParser::default();
+        let mut renderer = Renderer::default();
+        let mut view: Option<WorkspaceView> = None;
+        let mut sizes = SizeRequests::default();
+        let mut split_mode = SplitViewMode::Auto;
+        let mut active_overlay: Option<ActiveOverlay> = None;
+        let mut open_picker_on_first_view = opts.open_picker;
+        let mut frame_layout = FrameLayout::default();
+        let mut screen = screen_size();
+        let mut dirty = true;
+        let mut last_frame = Instant::now() - BURST_FRAME_INTERVAL;
+        let mut buf = [0u8; 8192];
+
+        loop {
+            let (pane_cols, pane_rows) = pane_size(screen.0, screen.1);
+            let mut layout = ScreenLayout::compute(view.as_ref(), pane_cols, pane_rows, split_mode);
+
+            let timeout_ms = if dirty {
+                let elapsed = last_frame.elapsed();
+                if elapsed >= BURST_FRAME_INTERVAL {
+                    0
+                } else {
+                    (BURST_FRAME_INTERVAL - elapsed).as_millis().clamp(1, 12) as i32
+                }
+            } else {
+                250
+            };
+
+            let stdin_ready = tty::poll_events(wake, timeout_ms)
+                .map_err(|e| format!("terminal poll failed: {e}"))?;
+
+            if stdin_ready {
+                let n =
+                    tty::read_stdin(&mut buf).map_err(|e| format!("terminal read failed: {e}"))?;
+                if n == 0 {
+                    return Ok(Exit::Detached);
+                }
+
+                if active_overlay.is_some() {
+                    for ev in parser.feed_overlay(&buf[..n]) {
+                        let effect = match ev {
+                            OverlayInput::Key(key) => {
+                                handle_key(&mut active_overlay, key, view.as_ref())
+                            }
+                            OverlayInput::Click { col, row } => {
+                                if row == screen.1.saturating_sub(1) {
+                                    apply_status_bar_click(
+                                        col,
+                                        &frame_layout,
+                                        &layout,
+                                        view.as_ref(),
+                                        client,
+                                        &mut split_mode,
+                                        &mut active_overlay,
+                                    );
+                                    OverlayEffect::Redraw
+                                } else {
+                                    handle_click(
+                                        &mut active_overlay,
+                                        &frame_layout.overlay_hits,
+                                        frame_layout.overlay_card,
+                                        col,
+                                        row,
+                                        view.as_ref(),
+                                    )
+                                }
+                            }
+                            OverlayInput::Scroll { delta, .. } => {
+                                if let Some(ActiveOverlay::Picker(picker)) = active_overlay.as_mut()
+                                {
+                                    let entries =
+                                        SessionPicker::entries(view.as_ref(), &picker.filter);
+                                    let rows = SessionPicker::rows(&entries);
+                                    let body_rows = pane_rows.saturating_sub(5).clamp(1, 18);
+                                    picker.scroll_by(delta, rows.len(), body_rows);
+                                }
+                                OverlayEffect::Redraw
+                            }
+                        };
+                        if apply_overlay_effect(effect, view.as_ref(), screen, client) {
+                            return Ok(Exit::Detached);
+                        }
+                    }
+                    dirty = true;
+                } else {
+                    let prefix_before = parser.prefix_pending();
+                    for action in parser.feed(&buf[..n]) {
+                        match action {
+                            Action::Detach => return Ok(Exit::Detached),
+                            Action::OpenPicker => {
+                                active_overlay = Some(ActiveOverlay::Picker(
+                                    SessionPicker::open_for(view.as_ref()),
+                                ));
+                                dirty = true;
+                            }
+                            Action::OpenLauncher => {
+                                active_overlay =
+                                    Some(ActiveOverlay::Launcher(QuickLauncher::default()));
+                                dirty = true;
+                            }
+                            Action::ToggleHelp => {
+                                active_overlay = Some(ActiveOverlay::Help);
+                                dirty = true;
+                            }
+                            Action::ToggleSplits => {
+                                split_mode = split_mode.toggle(layout.is_split_active);
+                                layout = ScreenLayout::compute(
+                                    view.as_ref(),
+                                    pane_cols,
+                                    pane_rows,
+                                    split_mode,
+                                );
+                                dirty = true;
+                            }
+                            Action::ClosePane => {
+                                if let Some(s) = view.as_ref().and_then(|v| v.focused_session()) {
+                                    active_overlay = Some(ActiveOverlay::ConfirmClose {
+                                        pane_id: s.pane_id.clone(),
+                                        label: format!(
+                                            "{} · {}",
+                                            s.agent.display_name(),
+                                            s.project
+                                        ),
+                                    });
+                                    dirty = true;
+                                }
+                            }
+                            Action::Click { col, row } => {
+                                if row == screen.1.saturating_sub(1) {
+                                    apply_status_bar_click(
+                                        col,
+                                        &frame_layout,
+                                        &layout,
+                                        view.as_ref(),
+                                        client,
+                                        &mut split_mode,
+                                        &mut active_overlay,
+                                    );
+                                    layout = ScreenLayout::compute(
+                                        view.as_ref(),
+                                        pane_cols,
+                                        pane_rows,
+                                        split_mode,
+                                    );
+                                    dirty = true;
+                                } else if let Some(pane) = layout.pane_at(col, row) {
+                                    if !pane.focused {
+                                        client.send(ClientRequest::FocusPane {
+                                            pane_id: pane.pane_id.clone(),
+                                        });
+                                    } else if let Some(snap) = view
+                                        .as_ref()
+                                        .and_then(|v| v.visible_panes.get(&pane.pane_id))
+                                        && snap.mouse_reporting()
+                                    {
+                                        let local_col = col.saturating_sub(pane.rect.x);
+                                        let local_row = row.saturating_sub(pane.rect.y);
+                                        client.send(ClientRequest::MouseEvent {
+                                            pane_id: pane.pane_id.clone(),
+                                            button: TermMouseButton::Left,
+                                            action: TermMouseAction::Press,
+                                            col: local_col,
+                                            row: local_row,
+                                            mods: TermModifiers::default(),
+                                        });
+                                        client.send(ClientRequest::MouseEvent {
+                                            pane_id: pane.pane_id.clone(),
+                                            button: TermMouseButton::Left,
+                                            action: TermMouseAction::Release,
+                                            col: local_col,
+                                            row: local_row,
+                                            mods: TermModifiers::default(),
+                                        });
+                                    }
+                                }
+                            }
+                            other => {
+                                // Pure remote commands (Forward, Scroll, SelectTab, etc.) do not
+                                // mutate local state; wait for the daemon's real echo frame so we
+                                // never burn our frame budget on a stale redraw.
+                                for req in requests_for(&other, view.as_ref(), &layout, screen) {
+                                    client.send(req);
+                                }
+                            }
+                        }
+                    }
+                    if parser.prefix_pending() != prefix_before {
+                        dirty = true;
+                    }
+                }
+            }
+
+            match inbox.take() {
+                Some(Event::State(mut next)) => {
+                    let mut cache = view.take().map(|v| v.visible_panes).unwrap_or_default();
+                    next.apply_delta_cache(&mut cache);
+                    view = Some(*next);
+                    if open_picker_on_first_view {
+                        open_picker_on_first_view = false;
+                        active_overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(
+                            view.as_ref(),
+                        )));
+                    }
+                    dirty = true;
+                }
+                Some(Event::Shutdown) => return Ok(Exit::NoSessionsLeft),
+                Some(Event::Disconnected) => {
+                    return Err("lost the connection to the RULO daemon".into());
+                }
+                None => {}
+            }
+
+            if let Some(err) = client.protocol_error() {
+                return Err(err);
+            }
+
+            let now_screen = screen_size();
+            if now_screen != screen {
+                screen = now_screen;
+                dirty = true;
+            }
+
+            let (pane_cols, pane_rows) = pane_size(screen.0, screen.1);
+            layout = ScreenLayout::compute(view.as_ref(), pane_cols, pane_rows, split_mode);
+
+            for req in sizes.next(client.connection_generation(), &layout) {
+                client.send(req);
+            }
+
+            if dirty && last_frame.elapsed() >= BURST_FRAME_INTERVAL {
+                let (frame, next_layout) = renderer.render(
+                    view.as_ref(),
+                    &layout,
+                    screen.0,
+                    screen.1,
+                    parser.prefix_pending(),
+                    &mut active_overlay,
+                );
+                frame_layout = next_layout;
+                if !frame.is_empty() {
+                    out.write_all(frame.as_bytes())
+                        .and_then(|_| out.flush())
+                        .map_err(|e| format!("terminal write failed: {e}"))?;
+                    last_frame = Instant::now();
+                }
+                dirty = false;
+            }
+        }
+    }
+
+    fn apply_status_bar_click(
+        col: usize,
+        frame_layout: &FrameLayout,
+        layout: &ScreenLayout,
+        view: Option<&WorkspaceView>,
+        client: &DaemonClient,
+        split_mode: &mut SplitViewMode,
+        active_overlay: &mut Option<ActiveOverlay>,
+    ) {
+        let Some(hit) = frame_layout.status_hits.iter().find(|h| h.contains(col)) else {
+            return;
+        };
+        match hit.action {
+            StatusBarAction::OpenPicker => {
+                if matches!(active_overlay, Some(ActiveOverlay::Picker(_))) {
+                    *active_overlay = None;
+                } else {
+                    *active_overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(view)));
+                }
+            }
+            StatusBarAction::PrevTab => {
+                *active_overlay = None;
+                client.send(ClientRequest::SelectTabRelative { delta: -1 });
+            }
+            StatusBarAction::NextTab => {
+                *active_overlay = None;
+                client.send(ClientRequest::SelectTabRelative { delta: 1 });
+            }
+            StatusBarAction::NextWaitingAgent => {
+                *active_overlay = None;
+                client.send(ClientRequest::FocusNextWaitingAgent);
+            }
+            StatusBarAction::OpenLauncher => {
+                if matches!(active_overlay, Some(ActiveOverlay::Launcher(_))) {
+                    *active_overlay = None;
+                } else {
+                    *active_overlay = Some(ActiveOverlay::Launcher(QuickLauncher::default()));
+                }
+            }
+            StatusBarAction::ToggleSplits => {
+                *active_overlay = None;
+                *split_mode = split_mode.toggle(layout.is_split_active);
+            }
+            StatusBarAction::ScrollToBottom => {
+                *active_overlay = None;
+                if let Some(pane_id) = view.and_then(|v| v.focused_pane_id()) {
+                    client.send(ClientRequest::ScrollToBottom {
+                        pane_id: pane_id.to_string(),
+                    });
+                }
+            }
+            StatusBarAction::ToggleHelp => {
+                if matches!(active_overlay, Some(ActiveOverlay::Help)) {
+                    *active_overlay = None;
+                } else {
+                    *active_overlay = Some(ActiveOverlay::Help);
+                }
+            }
+        }
+    }
+
+    /// Sends any daemon requests for an overlay effect; returns `true` when the user chose Detach.
+    fn apply_overlay_effect(
+        effect: OverlayEffect,
+        view: Option<&WorkspaceView>,
+        screen: (usize, usize),
+        client: &DaemonClient,
+    ) -> bool {
+        match effect {
+            OverlayEffect::None | OverlayEffect::Redraw | OverlayEffect::CloseOverlay => false,
+            OverlayEffect::FocusPane(pane_id) => {
+                client.send(ClientRequest::FocusPane { pane_id });
+                false
+            }
+            OverlayEffect::SpawnTab { agent } => {
+                let (cols, rows) = pane_size(screen.0, screen.1);
+                client.send(ClientRequest::SpawnTab {
+                    cwd: view
+                        .and_then(|v| v.focused_session())
+                        .map(|s| s.cwd.clone()),
+                    agent,
+                    cols,
+                    rows,
+                });
+                false
+            }
+            OverlayEffect::SplitFocused { direction } => {
+                let (cols, rows) = pane_size(screen.0, screen.1);
+                let (c, r) = match direction {
+                    SplitDirection::Vertical => ((cols / 2).max(10), rows),
+                    SplitDirection::Horizontal => (cols, (rows / 2).max(4)),
+                };
+                client.send(ClientRequest::SplitFocused {
+                    direction,
+                    agent: None,
+                    cols: c,
+                    rows: r,
+                });
+                false
+            }
+            OverlayEffect::ClosePane(pane_id) => {
+                client.send(ClientRequest::ClosePane { pane_id });
+                false
+            }
+            OverlayEffect::Detach => true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::SplitViewMode;
+    use crate::test_support::{snapshot, view_with};
+    use rulo_core::workspace::SplitNode;
+
+    fn debug(reqs: Vec<ClientRequest>) -> Vec<String> {
+        reqs.into_iter().map(|r| format!("{r:?}")).collect()
+    }
+
+    #[test]
+    fn cli_args_support_list_and_help() {
+        assert_eq!(parse_args(&[]), Ok(Some(Options { open_picker: false })));
+        assert_eq!(
+            parse_args(&["--list".into()]),
+            Ok(Some(Options { open_picker: true }))
+        );
+        assert_eq!(
+            parse_args(&["-l".into()]),
+            Ok(Some(Options { open_picker: true }))
+        );
+        assert_eq!(parse_args(&["--help".into()]), Ok(None));
+        let err = parse_args(&["--nope".into()]).unwrap_err();
+        assert!(err.contains("Usage: rulo mirror"));
+    }
+
+    #[test]
+    fn typing_and_navigation_requests_route_cleanly() {
+        let view = view_with(snapshot(&["x"], 4));
+        let layout = ScreenLayout::compute(Some(&view), 40, 19, SplitViewMode::Auto);
+        assert_eq!(
+            debug(requests_for(
+                &Action::Forward(b"hi".to_vec()),
+                Some(&view),
+                &layout,
+                (40, 20)
+            )),
+            vec![r#"WriteBytes { pane_id: "p1", bytes: [104, 105] }"#]
+        );
+        assert_eq!(
+            debug(requests_for(
+                &Action::SelectTabIndex(1),
+                Some(&view),
+                &layout,
+                (40, 20)
+            )),
+            vec!["SelectTab { index: 1 }"]
+        );
+        assert!(
+            requests_for(&Action::SelectTabIndex(9), Some(&view), &layout, (40, 20)).is_empty()
+        );
+    }
+
+    #[test]
+    fn scroll_targets_the_split_pane_under_the_pointer() {
+        let mut view = view_with(snapshot(&["x"], 40));
+        view.tabs[0].root = SplitNode::Split {
+            direction: SplitDirection::Vertical,
+            ratio: 0.5,
+            first: Box::new(SplitNode::Leaf("p1".into())),
+            second: Box::new(SplitNode::Leaf("p2".into())),
+        };
+        let layout = ScreenLayout::compute(Some(&view), 81, 20, SplitViewMode::Auto);
+        let reqs = debug(requests_for(
+            &Action::Scroll {
+                delta: 3,
+                col: 50,
+                row: 5,
+            },
+            Some(&view),
+            &layout,
+            (81, 21),
+        ));
+        assert_eq!(reqs.len(), 1);
+        assert!(
+            reqs[0].starts_with(r#"ScrollLines { pane_id: "p2", delta: 3, col: 9, row: 5"#),
+            "{reqs:?}"
+        );
+    }
+
+    #[test]
+    fn size_requests_tracks_every_visible_split_pane_and_resends_on_reattach() {
+        let mut view = view_with(snapshot(&["x"], 40));
+        view.tabs[0].root = SplitNode::Split {
+            direction: SplitDirection::Vertical,
+            ratio: 0.5,
+            first: Box::new(SplitNode::Leaf("p1".into())),
+            second: Box::new(SplitNode::Leaf("p2".into())),
+        };
+        let layout = ScreenLayout::compute(Some(&view), 81, 20, SplitViewMode::Auto);
+        let mut sizes = SizeRequests::default();
+        let first = sizes.next(0, &layout);
+        assert_eq!(first.len(), 2);
+        assert!(sizes.next(0, &layout).is_empty());
+        let after_reattach = sizes.next(1, &layout);
+        assert_eq!(after_reattach.len(), 2);
+    }
+}

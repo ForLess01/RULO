@@ -1,0 +1,711 @@
+//! Interactive terminal overlays for `rulo mirror`:
+//! - `SessionPicker`: project-grouped live session list with filter, 1-9 jump, close & touch support.
+//! - `QuickLauncher`: spawn Shell or any AI agent directly, or split the focused pane.
+//! - `ConfirmClose`: safe `[y/N]` guard before closing a pane.
+//! - `HelpSheet`: scannable shortcut reference with tappable quick actions.
+
+use rulo_agents::{AgentKind, AgentStatus};
+use rulo_core::ipc::{SessionView, WorkspaceView};
+use rulo_core::workspace::SplitDirection;
+
+/// Key event decoded specifically while an overlay is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverlayKey {
+    Char(char),
+    Up,
+    Down,
+    Enter,
+    Esc,
+    Backspace,
+    Tab,
+    CtrlW,
+    CtrlC,
+    CtrlD,
+}
+
+/// High-level action an overlay asks the mirror event loop to perform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverlayEffect {
+    None,
+    Redraw,
+    CloseOverlay,
+    FocusPane(String),
+    SpawnTab { agent: Option<AgentKind> },
+    SplitFocused { direction: SplitDirection },
+    ClosePane(String),
+    Detach,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActiveOverlay {
+    Picker(SessionPicker),
+    Launcher(QuickLauncher),
+    ConfirmClose { pane_id: String, label: String },
+    Help,
+}
+
+#[derive(Debug, Clone)]
+pub struct PickerEntry {
+    pub pane_id: String,
+    pub project: String,
+    pub agent: AgentKind,
+    pub status: AgentStatus,
+    pub title: String,
+    pub detail: String,
+    pub is_focused: bool,
+}
+
+/// One visual row inside the session picker body (either a project header or a selectable session).
+#[derive(Debug, Clone)]
+pub enum PickerRow {
+    ProjectHeader { project: String, count: usize },
+    Session { entry_idx: usize, number: usize },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SessionPicker {
+    pub filter: String,
+    pub selected: usize,
+    pub scroll: usize,
+}
+
+impl SessionPicker {
+    pub fn entries(view: Option<&WorkspaceView>, filter: &str) -> Vec<PickerEntry> {
+        let Some(view) = view else {
+            return Vec::new();
+        };
+        let focused = view.focused_pane_id().unwrap_or("");
+        let needle = filter.trim().to_ascii_lowercase();
+
+        // Collect non-archived sessions grouped by project in project-appearance order.
+        let mut project_order: Vec<String> = Vec::new();
+        for s in &view.sessions {
+            if s.archived {
+                continue;
+            }
+            if !project_order.iter().any(|p| p == &s.project) {
+                project_order.push(s.project.clone());
+            }
+        }
+
+        let mut out = Vec::new();
+        for project in project_order {
+            for s in view
+                .sessions
+                .iter()
+                .filter(|s| !s.archived && s.project == project)
+            {
+                if !needle.is_empty() && !matches_filter(s, &needle) {
+                    continue;
+                }
+                out.push(PickerEntry {
+                    pane_id: s.pane_id.clone(),
+                    project: s.project.clone(),
+                    agent: s.agent,
+                    status: s.status,
+                    title: s.display_title().to_string(),
+                    detail: s.status_detail.clone(),
+                    is_focused: s.pane_id == focused,
+                });
+            }
+        }
+        out
+    }
+
+    pub fn rows(entries: &[PickerEntry]) -> Vec<PickerRow> {
+        let mut rows = Vec::new();
+        let mut i = 0;
+        let mut num = 1usize;
+        while i < entries.len() {
+            let proj = &entries[i].project;
+            let mut count = 0usize;
+            while i + count < entries.len() && entries[i + count].project == *proj {
+                count += 1;
+            }
+            rows.push(PickerRow::ProjectHeader {
+                project: proj.clone(),
+                count,
+            });
+            for offset in 0..count {
+                rows.push(PickerRow::Session {
+                    entry_idx: i + offset,
+                    number: num,
+                });
+                num += 1;
+            }
+            i += count;
+        }
+        rows
+    }
+
+    /// Initializes selection on the currently focused pane when the picker opens.
+    pub fn open_for(view: Option<&WorkspaceView>) -> Self {
+        let entries = Self::entries(view, "");
+        let selected = entries.iter().position(|e| e.is_focused).unwrap_or(0);
+        Self {
+            filter: String::new(),
+            selected,
+            scroll: 0,
+        }
+    }
+
+    pub fn clamp_selection(&mut self, entry_count: usize, body_rows: usize, rows: &[PickerRow]) {
+        if entry_count == 0 {
+            self.selected = 0;
+            self.scroll = 0;
+            return;
+        }
+        if self.selected >= entry_count {
+            self.selected = entry_count - 1;
+        }
+        let sel_row = rows
+            .iter()
+            .position(|r| matches!(r, PickerRow::Session { entry_idx, .. } if *entry_idx == self.selected))
+            .unwrap_or(0);
+        let vis = body_rows.max(1);
+        if sel_row < self.scroll {
+            // Keep the project header directly above visible when jumping upward.
+            self.scroll =
+                if sel_row > 0 && matches!(rows[sel_row - 1], PickerRow::ProjectHeader { .. }) {
+                    sel_row - 1
+                } else {
+                    sel_row
+                };
+        } else if sel_row >= self.scroll + vis {
+            self.scroll = sel_row + 1 - vis;
+        }
+        let max_scroll = rows.len().saturating_sub(vis);
+        if self.scroll > max_scroll {
+            self.scroll = max_scroll;
+        }
+    }
+
+    pub fn scroll_by(&mut self, delta: i32, total_rows: usize, body_rows: usize) {
+        let max_scroll = total_rows.saturating_sub(body_rows.max(1));
+        if delta > 0 {
+            self.scroll = self.scroll.saturating_sub(delta as usize);
+        } else {
+            self.scroll = (self.scroll + delta.unsigned_abs() as usize).min(max_scroll);
+        }
+    }
+}
+
+fn matches_filter(s: &SessionView, needle: &str) -> bool {
+    s.project.to_ascii_lowercase().contains(needle)
+        || s.agent.display_name().to_ascii_lowercase().contains(needle)
+        || s.display_title().to_ascii_lowercase().contains(needle)
+        || s.status.label().to_ascii_lowercase().contains(needle)
+        || s.status_detail.to_ascii_lowercase().contains(needle)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LauncherItem {
+    SpawnShell,
+    SpawnAgent(AgentKind),
+    SplitVertical,
+    SplitHorizontal,
+}
+
+impl LauncherItem {
+    pub const ALL: [Self; 8] = [
+        Self::SpawnShell,
+        Self::SpawnAgent(AgentKind::Claude),
+        Self::SpawnAgent(AgentKind::Agy),
+        Self::SpawnAgent(AgentKind::Codex),
+        Self::SpawnAgent(AgentKind::Gemini),
+        Self::SpawnAgent(AgentKind::OpenCode),
+        Self::SplitVertical,
+        Self::SplitHorizontal,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SpawnShell => "Shell",
+            Self::SpawnAgent(a) => a.display_name(),
+            Self::SplitVertical => "Split Right",
+            Self::SplitHorizontal => "Split Down",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::SpawnShell => "New terminal tab",
+            Self::SpawnAgent(AgentKind::Claude) => "Claude Code",
+            Self::SpawnAgent(AgentKind::Agy) => "Antigravity CLI",
+            Self::SpawnAgent(AgentKind::Codex) => "OpenAI Codex",
+            Self::SpawnAgent(AgentKind::Gemini) => "Gemini CLI",
+            Self::SpawnAgent(AgentKind::OpenCode) => "OpenCode",
+            Self::SpawnAgent(AgentKind::Shell) => "New terminal tab",
+            Self::SplitVertical => "Side-by-side pane",
+            Self::SplitHorizontal => "Top/bottom pane",
+        }
+    }
+
+    pub fn to_effect(self) -> OverlayEffect {
+        match self {
+            Self::SpawnShell => OverlayEffect::SpawnTab { agent: None },
+            Self::SpawnAgent(a) => OverlayEffect::SpawnTab { agent: Some(a) },
+            Self::SplitVertical => OverlayEffect::SplitFocused {
+                direction: SplitDirection::Vertical,
+            },
+            Self::SplitHorizontal => OverlayEffect::SplitFocused {
+                direction: SplitDirection::Horizontal,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct QuickLauncher {
+    pub selected: usize,
+}
+
+/// Interactive hit target inside an active overlay, recorded by the renderer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverlayHit {
+    pub row: usize,
+    pub col_start: usize,
+    pub col_end: usize,
+    pub action: OverlayHitAction,
+}
+
+impl OverlayHit {
+    pub fn contains(&self, col: usize, row: usize) -> bool {
+        row == self.row && col >= self.col_start && col < self.col_end
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverlayHitAction {
+    SelectSession(String),
+    Launch(LauncherItem),
+    OpenLauncher,
+    OpenPicker,
+    AskCloseSelected,
+    ConfirmClose(String),
+    Detach,
+    Dismiss,
+}
+
+/// Processes a key press while an overlay is open. Mutates `overlay` (which may switch to another
+/// overlay or become `None`) and returns the side effect to run.
+pub fn handle_key(
+    overlay: &mut Option<ActiveOverlay>,
+    key: OverlayKey,
+    view: Option<&WorkspaceView>,
+) -> OverlayEffect {
+    let Some(active) = overlay.as_mut() else {
+        return OverlayEffect::None;
+    };
+
+    match active {
+        ActiveOverlay::Picker(picker) => {
+            let entries = SessionPicker::entries(view, &picker.filter);
+            let count = entries.len();
+            match key {
+                OverlayKey::Esc | OverlayKey::CtrlC => {
+                    *overlay = None;
+                    OverlayEffect::CloseOverlay
+                }
+                OverlayKey::Up => {
+                    if count > 0 {
+                        picker.selected = if picker.selected == 0 {
+                            count - 1
+                        } else {
+                            picker.selected - 1
+                        };
+                    }
+                    OverlayEffect::Redraw
+                }
+                OverlayKey::Down | OverlayKey::Tab => {
+                    if count > 0 {
+                        picker.selected = (picker.selected + 1) % count;
+                    }
+                    OverlayEffect::Redraw
+                }
+                OverlayKey::Enter => {
+                    if let Some(entry) = entries.get(picker.selected) {
+                        let id = entry.pane_id.clone();
+                        *overlay = None;
+                        OverlayEffect::FocusPane(id)
+                    } else {
+                        *overlay = None;
+                        OverlayEffect::CloseOverlay
+                    }
+                }
+                OverlayKey::Backspace => {
+                    picker.filter.pop();
+                    picker.selected = 0;
+                    OverlayEffect::Redraw
+                }
+                OverlayKey::CtrlW => {
+                    if let Some(entry) = entries.get(picker.selected) {
+                        let pane_id = entry.pane_id.clone();
+                        let label = format!("{} · {}", entry.agent.display_name(), entry.project);
+                        *overlay = Some(ActiveOverlay::ConfirmClose { pane_id, label });
+                    }
+                    OverlayEffect::Redraw
+                }
+                OverlayKey::CtrlD => {
+                    *overlay = None;
+                    OverlayEffect::Detach
+                }
+                OverlayKey::Char(ch) => {
+                    // Instant 1-key shortcuts when the filter box is empty.
+                    if picker.filter.is_empty() {
+                        if let Some(d) = ch.to_digit(10).filter(|&d| d >= 1 && d <= 9) {
+                            let idx = (d - 1) as usize;
+                            if let Some(entry) = entries.get(idx) {
+                                let id = entry.pane_id.clone();
+                                *overlay = None;
+                                return OverlayEffect::FocusPane(id);
+                            }
+                            return OverlayEffect::Redraw;
+                        }
+                        if ch == '+' {
+                            *overlay = Some(ActiveOverlay::Launcher(QuickLauncher::default()));
+                            return OverlayEffect::Redraw;
+                        }
+                    }
+                    if !ch.is_control() {
+                        picker.filter.push(ch);
+                        picker.selected = 0;
+                    }
+                    OverlayEffect::Redraw
+                }
+            }
+        }
+        ActiveOverlay::Launcher(launcher) => {
+            let count = LauncherItem::ALL.len();
+            match key {
+                OverlayKey::Esc | OverlayKey::CtrlC => {
+                    *overlay = None;
+                    OverlayEffect::CloseOverlay
+                }
+                OverlayKey::Up => {
+                    launcher.selected = if launcher.selected == 0 {
+                        count - 1
+                    } else {
+                        launcher.selected - 1
+                    };
+                    OverlayEffect::Redraw
+                }
+                OverlayKey::Down | OverlayKey::Tab => {
+                    launcher.selected = (launcher.selected + 1) % count;
+                    OverlayEffect::Redraw
+                }
+                OverlayKey::Enter => {
+                    let item = LauncherItem::ALL[launcher.selected.min(count - 1)];
+                    *overlay = None;
+                    item.to_effect()
+                }
+                OverlayKey::Char(ch) => {
+                    if let Some(d) = ch.to_digit(10).filter(|&d| d >= 1 && d <= count as u32) {
+                        let item = LauncherItem::ALL[(d - 1) as usize];
+                        *overlay = None;
+                        return item.to_effect();
+                    }
+                    match ch {
+                        'k' => {
+                            launcher.selected = if launcher.selected == 0 {
+                                count - 1
+                            } else {
+                                launcher.selected - 1
+                            };
+                            OverlayEffect::Redraw
+                        }
+                        'j' => {
+                            launcher.selected = (launcher.selected + 1) % count;
+                            OverlayEffect::Redraw
+                        }
+                        'q' => {
+                            *overlay = None;
+                            OverlayEffect::CloseOverlay
+                        }
+                        _ => OverlayEffect::None,
+                    }
+                }
+                _ => OverlayEffect::None,
+            }
+        }
+        ActiveOverlay::ConfirmClose { pane_id, .. } => {
+            let id = pane_id.clone();
+            match key {
+                OverlayKey::Char('y' | 'Y') | OverlayKey::Enter => {
+                    *overlay = None;
+                    OverlayEffect::ClosePane(id)
+                }
+                OverlayKey::Char('n' | 'N') | OverlayKey::Esc | OverlayKey::CtrlC => {
+                    *overlay = None;
+                    OverlayEffect::CloseOverlay
+                }
+                _ => OverlayEffect::None,
+            }
+        }
+        ActiveOverlay::Help => match key {
+            OverlayKey::Char('s') => {
+                *overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(view)));
+                OverlayEffect::Redraw
+            }
+            OverlayKey::Char('+') => {
+                *overlay = Some(ActiveOverlay::Launcher(QuickLauncher::default()));
+                OverlayEffect::Redraw
+            }
+            OverlayKey::Char('d') => {
+                *overlay = None;
+                OverlayEffect::Detach
+            }
+            OverlayKey::Esc
+            | OverlayKey::Enter
+            | OverlayKey::CtrlC
+            | OverlayKey::Char('q' | '?') => {
+                *overlay = None;
+                OverlayEffect::CloseOverlay
+            }
+            _ => OverlayEffect::None,
+        },
+    }
+}
+
+/// Processes a mouse click/tap while an overlay is open.
+pub fn handle_click(
+    overlay: &mut Option<ActiveOverlay>,
+    hits: &[OverlayHit],
+    card_bounds: Option<(usize, usize, usize, usize)>,
+    col: usize,
+    row: usize,
+    view: Option<&WorkspaceView>,
+) -> OverlayEffect {
+    if let Some(hit) = hits.iter().find(|h| h.contains(col, row)) {
+        return match &hit.action {
+            OverlayHitAction::SelectSession(pane_id) => {
+                let id = pane_id.clone();
+                *overlay = None;
+                OverlayEffect::FocusPane(id)
+            }
+            OverlayHitAction::Launch(item) => {
+                let eff = item.to_effect();
+                *overlay = None;
+                eff
+            }
+            OverlayHitAction::OpenLauncher => {
+                *overlay = Some(ActiveOverlay::Launcher(QuickLauncher::default()));
+                OverlayEffect::Redraw
+            }
+            OverlayHitAction::OpenPicker => {
+                *overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(view)));
+                OverlayEffect::Redraw
+            }
+            OverlayHitAction::AskCloseSelected => {
+                if let Some(ActiveOverlay::Picker(picker)) = overlay.as_ref() {
+                    let entries = SessionPicker::entries(view, &picker.filter);
+                    if let Some(entry) = entries.get(picker.selected) {
+                        let pane_id = entry.pane_id.clone();
+                        let label = format!("{} · {}", entry.agent.display_name(), entry.project);
+                        *overlay = Some(ActiveOverlay::ConfirmClose { pane_id, label });
+                        return OverlayEffect::Redraw;
+                    }
+                }
+                OverlayEffect::None
+            }
+            OverlayHitAction::ConfirmClose(pane_id) => {
+                let id = pane_id.clone();
+                *overlay = None;
+                OverlayEffect::ClosePane(id)
+            }
+            OverlayHitAction::Detach => {
+                *overlay = None;
+                OverlayEffect::Detach
+            }
+            OverlayHitAction::Dismiss => {
+                *overlay = None;
+                OverlayEffect::CloseOverlay
+            }
+        };
+    }
+
+    // Tapping outside the modal card dismisses it cleanly.
+    if let Some((cx, cy, cw, ch)) = card_bounds {
+        let inside = col >= cx && col < cx + cw && row >= cy && row < cy + ch;
+        if !inside {
+            *overlay = None;
+            return OverlayEffect::CloseOverlay;
+        }
+    }
+    OverlayEffect::None
+}
+
+/// Converts raw bytes read from stdin into overlay key events (arrows, Esc, Enter, UTF-8 text).
+pub fn decode_overlay_keys(bytes: &[u8]) -> Vec<OverlayKey> {
+    let mut keys = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == 0x1b {
+            if bytes[i..].starts_with(b"\x1b[A") || bytes[i..].starts_with(b"\x1bOA") {
+                keys.push(OverlayKey::Up);
+                i += 3;
+                continue;
+            }
+            if bytes[i..].starts_with(b"\x1b[B") || bytes[i..].starts_with(b"\x1bOB") {
+                keys.push(OverlayKey::Down);
+                i += 3;
+                continue;
+            }
+            if bytes[i..].starts_with(b"\x1b[") {
+                // Skip other CSI escape sequences (Left/Right/Home/End/etc.).
+                i += 2;
+                while i < bytes.len() && !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'~') {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+                continue;
+            }
+            keys.push(OverlayKey::Esc);
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\r' | b'\n' => {
+                keys.push(OverlayKey::Enter);
+                i += 1;
+            }
+            0x7f | 0x08 => {
+                keys.push(OverlayKey::Backspace);
+                i += 1;
+            }
+            b'\t' => {
+                keys.push(OverlayKey::Tab);
+                i += 1;
+            }
+            0x03 => {
+                keys.push(OverlayKey::CtrlC);
+                i += 1;
+            }
+            0x04 => {
+                keys.push(OverlayKey::CtrlD);
+                i += 1;
+            }
+            0x17 => {
+                keys.push(OverlayKey::CtrlW);
+                i += 1;
+            }
+            0x10 => {
+                // Ctrl+P = Up
+                keys.push(OverlayKey::Up);
+                i += 1;
+            }
+            0x0e => {
+                // Ctrl+N = Down
+                keys.push(OverlayKey::Down);
+                i += 1;
+            }
+            _ if b < 0x20 => {
+                i += 1;
+            }
+            _ => {
+                // Decode one UTF-8 character safely.
+                if let Ok(s) = std::str::from_utf8(&bytes[i..])
+                    && let Some(ch) = s.chars().next()
+                {
+                    keys.push(OverlayKey::Char(ch));
+                    i += ch.len_utf8();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{session, snapshot, view_with};
+
+    #[test]
+    fn picker_groups_sessions_by_project_and_filters_live() {
+        let mut view = view_with(snapshot(&["hi"], 10));
+        let mut s3 = session("p3", AgentKind::Agy, AgentStatus::Idle);
+        s3.project = "api-service".into();
+        view.sessions.push(s3);
+
+        let all = SessionPicker::entries(Some(&view), "");
+        assert_eq!(all.len(), 3);
+        let rows = SessionPicker::rows(&all);
+        assert!(
+            matches!(rows[0], PickerRow::ProjectHeader { ref project, count: 2 } if project == "RULO")
+        );
+        assert!(
+            matches!(rows[3], PickerRow::ProjectHeader { ref project, count: 1 } if project == "api-service")
+        );
+
+        let filtered = SessionPicker::entries(Some(&view), "api");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].pane_id, "p3");
+    }
+
+    #[test]
+    fn picker_number_key_jumps_directly_when_filter_empty() {
+        let view = view_with(snapshot(&["hi"], 10));
+        let mut overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(Some(&view))));
+        let eff = handle_key(&mut overlay, OverlayKey::Char('2'), Some(&view));
+        assert_eq!(eff, OverlayEffect::FocusPane("p2".into()));
+        assert!(overlay.is_none());
+    }
+
+    #[test]
+    fn picker_ctrl_w_asks_confirmation_before_closing_pane() {
+        let view = view_with(snapshot(&["hi"], 10));
+        let mut overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(Some(&view))));
+        let eff = handle_key(&mut overlay, OverlayKey::CtrlW, Some(&view));
+        assert_eq!(eff, OverlayEffect::Redraw);
+        assert!(
+            matches!(overlay, Some(ActiveOverlay::ConfirmClose { ref pane_id, .. }) if pane_id == "p1")
+        );
+
+        let eff = handle_key(&mut overlay, OverlayKey::Char('y'), Some(&view));
+        assert_eq!(eff, OverlayEffect::ClosePane("p1".into()));
+        assert!(overlay.is_none());
+    }
+
+    #[test]
+    fn launcher_spawns_agent_or_splits_by_number() {
+        let view = view_with(snapshot(&["hi"], 10));
+        let mut overlay = Some(ActiveOverlay::Launcher(QuickLauncher::default()));
+        assert_eq!(
+            handle_key(&mut overlay, OverlayKey::Char('2'), Some(&view)),
+            OverlayEffect::SpawnTab {
+                agent: Some(AgentKind::Claude)
+            }
+        );
+
+        let mut overlay = Some(ActiveOverlay::Launcher(QuickLauncher::default()));
+        assert_eq!(
+            handle_key(&mut overlay, OverlayKey::Char('7'), Some(&view)),
+            OverlayEffect::SplitFocused {
+                direction: SplitDirection::Vertical
+            }
+        );
+    }
+
+    #[test]
+    fn decode_overlay_keys_handles_arrows_utf8_and_escape() {
+        assert_eq!(
+            decode_overlay_keys(b"\x1b[A\x1b[B\r\x1b"),
+            vec![
+                OverlayKey::Up,
+                OverlayKey::Down,
+                OverlayKey::Enter,
+                OverlayKey::Esc
+            ]
+        );
+        assert_eq!(
+            decode_overlay_keys("ñ".as_bytes()),
+            vec![OverlayKey::Char('ñ')]
+        );
+    }
+}

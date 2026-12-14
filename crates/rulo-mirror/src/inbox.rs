@@ -26,13 +26,26 @@ pub enum Event {
 }
 
 /// Owned by the daemon client's message callback; dropping it means no more messages.
-pub struct InboxWriter(Arc<Mutex<Inbox>>);
+pub struct InboxWriter {
+    shared: Arc<Mutex<Inbox>>,
+    on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+}
 
 pub struct InboxReader(Arc<Mutex<Inbox>>);
 
 pub fn inbox() -> (InboxWriter, InboxReader) {
+    inbox_with_wake(None)
+}
+
+pub fn inbox_with_wake(on_wake: Option<Arc<dyn Fn() + Send + Sync>>) -> (InboxWriter, InboxReader) {
     let shared = Arc::new(Mutex::new(Inbox::default()));
-    (InboxWriter(Arc::clone(&shared)), InboxReader(shared))
+    (
+        InboxWriter {
+            shared: Arc::clone(&shared),
+            on_wake,
+        },
+        InboxReader(shared),
+    )
 }
 
 fn lock(inbox: &Mutex<Inbox>) -> MutexGuard<'_, Inbox> {
@@ -43,24 +56,36 @@ fn lock(inbox: &Mutex<Inbox>) -> MutexGuard<'_, Inbox> {
 
 impl InboxWriter {
     pub fn push(&self, msg: DaemonMessage) {
-        let mut inbox = lock(&self.0);
-        match msg {
-            DaemonMessage::State(mut next) => {
-                if let Some(prev) = inbox.pending.take() {
-                    let mut older = prev.visible_panes;
-                    next.apply_delta_cache(&mut older);
+        let should_wake = {
+            let mut inbox = lock(&self.shared);
+            match msg {
+                DaemonMessage::State(mut next) => {
+                    if let Some(prev) = inbox.pending.take() {
+                        let mut older = prev.visible_panes;
+                        next.apply_delta_cache(&mut older);
+                    }
+                    inbox.pending = Some(next);
+                    true
                 }
-                inbox.pending = Some(next);
+                DaemonMessage::ShutdownEmpty => {
+                    inbox.shutdown = true;
+                    true
+                }
+                _ => false,
             }
-            DaemonMessage::ShutdownEmpty => inbox.shutdown = true,
-            _ => {}
+        };
+        if should_wake && let Some(wake) = &self.on_wake {
+            wake();
         }
     }
 }
 
 impl Drop for InboxWriter {
     fn drop(&mut self) {
-        lock(&self.0).disconnected = true;
+        lock(&self.shared).disconnected = true;
+        if let Some(wake) = &self.on_wake {
+            wake();
+        }
     }
 }
 

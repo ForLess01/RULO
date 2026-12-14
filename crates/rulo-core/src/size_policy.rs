@@ -1,6 +1,6 @@
 //! Decides which attached client owns the PTY sizes ("latest active client wins").
 //!
-//! Several clients (the desktop GUI, a phone over SSH running `rulo attach`) mirror the
+//! Several clients (the desktop GUI, a phone over SSH running `rulo mirror`) mirror the
 //! same panes, but a PTY has exactly one size. The client that attached or interacted most
 //! recently owns the sizes; every client's requested sizes are remembered so they can be
 //! reapplied the moment that client becomes the owner again (for example when the user

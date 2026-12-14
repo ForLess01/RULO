@@ -2269,8 +2269,8 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "rulo-agents",
- "rulo-attach",
  "rulo-core",
+ "rulo-mirror",
  "rulo-notify",
  "swash",
  "tracing",
@@ -2279,17 +2279,6 @@ dependencies = [
  "wgpu",
  "windows-sys 0.61.2",
  "winit",
-]
-
-[[package]]
-name = "rulo-attach"
-version = "0.1.0"
-dependencies = [
- "alacritty_terminal",
- "libc",
- "rulo-agents",
- "rulo-core",
- "unicode-width",
 ]
 
 [[package]]
@@ -2305,6 +2294,17 @@ dependencies = [
  "serde_json",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rulo-mirror"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "libc",
+ "rulo-agents",
+ "rulo-core",
+ "unicode-width",
 ]
 
 [[package]]

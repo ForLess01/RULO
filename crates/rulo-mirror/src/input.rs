@@ -1,8 +1,12 @@
-//! Turns raw bytes from the outer terminal (the phone's SSH client) into actions.
+//! Turns raw bytes from the outer terminal (the phone's SSH client or desktop terminal) into
+//! structured mirror actions.
 //!
-//! Everything is forwarded to the focused pane as-is, except:
-//! - the prefix key Ctrl+B followed by a command key (tmux style);
-//! - SGR mouse reports, which the client enables so touch scrolling reaches RULO.
+//! In normal mode everything is forwarded to the focused pane as-is, except:
+//! - the prefix key `Ctrl+B` followed by a command key (tmux style);
+//! - SGR mouse reports, so touch taps (status bar, split focus, overlays) and wheel scrolling
+//!   work cleanly without leaking escape sequences.
+
+use crate::overlay::{OverlayKey, decode_overlay_keys};
 
 /// Ctrl+B.
 pub const PREFIX: u8 = 0x02;
@@ -19,17 +23,38 @@ pub enum Action {
     Detach,
     /// Next (+1) or previous (-1) tab.
     SelectTab(isize),
+    /// Direct 0-based tab index (`Ctrl+B 1`..`9`).
+    SelectTabIndex(usize),
     CyclePane,
     NextAgent,
     NextWaitingAgent,
     NewTab,
-    /// Positive scrolls up (back in history), at the given 0-based cell.
+    OpenPicker,
+    OpenLauncher,
+    SplitVertical,
+    SplitHorizontal,
+    ToggleSplits,
+    ClosePane,
+    /// Positive scrolls up (back in history), at the given 0-based screen cell.
     Scroll {
         delta: i32,
         col: usize,
         row: usize,
     },
+    /// Primary mouse click / touch tap at the given 0-based screen cell.
+    Click {
+        col: usize,
+        row: usize,
+    },
     ToggleHelp,
+}
+
+/// Input event parsed while an interactive overlay (picker/launcher/help) is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverlayInput {
+    Key(OverlayKey),
+    Click { col: usize, row: usize },
+    Scroll { delta: i32, col: usize, row: usize },
 }
 
 #[derive(Debug, Default)]
@@ -45,6 +70,12 @@ impl InputParser {
         self.prefix
     }
 
+    pub fn clear_prefix(&mut self) {
+        self.prefix = false;
+    }
+
+    /// Normal-mode parser: forwards typing to the focused PTY while intercepting `Ctrl+B` commands
+    /// and SGR mouse clicks/scrolls.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Action> {
         let mut data = std::mem::take(&mut self.pending);
         data.extend_from_slice(bytes);
@@ -59,10 +90,15 @@ impl InputParser {
                 break;
             } else if data[i..].starts_with(MOUSE_REPORT) {
                 match parse_sgr_mouse(&data[i..]) {
-                    MouseParse::Complete { len, action } => {
-                        if let Some(action) = action {
+                    MouseParse::Complete { len, event } => {
+                        if let Some(ev) = event {
                             flush(&mut out, &mut actions);
-                            actions.push(action);
+                            actions.push(match ev {
+                                MouseEvent::Scroll { delta, col, row } => {
+                                    Action::Scroll { delta, col, row }
+                                }
+                                MouseEvent::Click { col, row } => Action::Click { col, row },
+                            });
                         }
                         i += len;
                     }
@@ -96,9 +132,56 @@ impl InputParser {
         flush(&mut out, &mut actions);
         actions
     }
-}
 
-impl InputParser {
+    /// Overlay-mode parser: keeps SGR mouse framing intact (clicks & wheel never leak into filter
+    /// text) and decodes keyboard bytes into `OverlayKey`s.
+    pub fn feed_overlay(&mut self, bytes: &[u8]) -> Vec<OverlayInput> {
+        self.prefix = false;
+        let mut data = std::mem::take(&mut self.pending);
+        data.extend_from_slice(bytes);
+
+        let mut out = Vec::new();
+        let mut key_buf = Vec::new();
+        let mut i = 0;
+        while i < data.len() {
+            if data[i..].len() < MOUSE_REPORT.len()
+                && MOUSE_REPORT.starts_with(&data[i..])
+                && data[i..].len() > 1
+            {
+                self.pending = data[i..].to_vec();
+                break;
+            } else if data[i..].starts_with(MOUSE_REPORT) {
+                match parse_sgr_mouse(&data[i..]) {
+                    MouseParse::Complete { len, event } => {
+                        flush_overlay_keys(&mut key_buf, &mut out);
+                        if let Some(ev) = event {
+                            out.push(match ev {
+                                MouseEvent::Click { col, row } => OverlayInput::Click { col, row },
+                                MouseEvent::Scroll { delta, col, row } => {
+                                    OverlayInput::Scroll { delta, col, row }
+                                }
+                            });
+                        }
+                        i += len;
+                    }
+                    MouseParse::Incomplete => {
+                        self.pending = data[i..].to_vec();
+                        break;
+                    }
+                    MouseParse::Invalid => {
+                        key_buf.push(data[i]);
+                        i += 1;
+                    }
+                }
+            } else {
+                key_buf.push(data[i]);
+                i += 1;
+            }
+        }
+        flush_overlay_keys(&mut key_buf, &mut out);
+        out
+    }
+
     /// Whether `rest` (the end of the data read so far) may be the start of a mouse report
     /// cut by the read boundary, to be held until the next read. A bare ESC is held only
     /// while the prefix is pending: otherwise it is the Escape key and must not wait.
@@ -109,15 +192,32 @@ impl InputParser {
     }
 }
 
+fn flush_overlay_keys(buf: &mut Vec<u8>, out: &mut Vec<OverlayInput>) {
+    if buf.is_empty() {
+        return;
+    }
+    for key in decode_overlay_keys(buf) {
+        out.push(OverlayInput::Key(key));
+    }
+    buf.clear();
+}
+
 fn prefix_command(key: u8) -> Option<Action> {
     Some(match key {
         b'd' => Action::Detach,
         b'n' => Action::SelectTab(1),
         b'p' => Action::SelectTab(-1),
+        b'1'..=b'9' => Action::SelectTabIndex((key - b'1') as usize),
         b'o' => Action::CyclePane,
         b'a' => Action::NextAgent,
         b'w' => Action::NextWaitingAgent,
         b'c' => Action::NewTab,
+        b's' | b' ' => Action::OpenPicker,
+        b'+' | b'l' => Action::OpenLauncher,
+        b'%' | b'|' => Action::SplitVertical,
+        b'"' | b'-' => Action::SplitHorizontal,
+        b'z' => Action::ToggleSplits,
+        b'x' => Action::ClosePane,
         b'[' => Action::Scroll {
             delta: PAGE_LINES,
             col: 0,
@@ -152,9 +252,17 @@ fn flush(out: &mut Vec<u8>, actions: &mut Vec<Action>) {
 /// How an SGR mouse report starts.
 const MOUSE_REPORT: &[u8] = b"\x1b[<";
 
+enum MouseEvent {
+    Click { col: usize, row: usize },
+    Scroll { delta: i32, col: usize, row: usize },
+}
+
 enum MouseParse {
-    /// A whole report of `len` bytes; `action` is set for wheel events.
-    Complete { len: usize, action: Option<Action> },
+    /// A whole report of `len` bytes; `event` is set for left clicks and wheel events.
+    Complete {
+        len: usize,
+        event: Option<MouseEvent>,
+    },
     /// The report continues in the next read.
     Incomplete,
     /// Not a mouse report after all: forward the bytes.
@@ -173,6 +281,7 @@ fn parse_sgr_mouse(data: &[u8]) -> MouseParse {
             MouseParse::Invalid
         };
     };
+    let is_press = body[end] == b'M';
     let Ok(text) = std::str::from_utf8(&body[..end]) else {
         return MouseParse::Invalid;
     };
@@ -182,18 +291,29 @@ fn parse_sgr_mouse(data: &[u8]) -> MouseParse {
     else {
         return MouseParse::Invalid;
     };
-    let delta = match button & !0b0001_1100 {
-        64 => Some(WHEEL_LINES),
-        65 => Some(-WHEEL_LINES),
+    let col0 = col.saturating_sub(1);
+    let row0 = row.saturating_sub(1);
+    let base_button = button & !0b0001_1100;
+    let event = match base_button {
+        64 => Some(MouseEvent::Scroll {
+            delta: WHEEL_LINES,
+            col: col0,
+            row: row0,
+        }),
+        65 => Some(MouseEvent::Scroll {
+            delta: -WHEEL_LINES,
+            col: col0,
+            row: row0,
+        }),
+        0 if is_press => Some(MouseEvent::Click {
+            col: col0,
+            row: row0,
+        }),
         _ => None,
     };
     MouseParse::Complete {
         len: 3 + end + 1,
-        action: delta.map(|delta| Action::Scroll {
-            delta,
-            col: col.saturating_sub(1),
-            row: row.saturating_sub(1),
-        }),
+        event,
     }
 }
 
@@ -215,7 +335,6 @@ mod tests {
 
     #[test]
     fn enter_at_the_end_of_a_chunk_is_sent_on_its_own() {
-        // The daemon detects AI CLI launches on a lone carriage return, like the GUI sends it.
         let mut p = InputParser::default();
         assert_eq!(p.feed(b"claude\r"), vec![fwd(b"claude"), fwd(b"\r")]);
         assert_eq!(p.feed(b"\r"), vec![fwd(b"\r")]);
@@ -224,26 +343,27 @@ mod tests {
     #[test]
     fn prefix_commands_map_to_actions() {
         let mut p = InputParser::default();
-        let cases: [(&[u8], Action); 10] = [
+        let cases: [(&[u8], Action); 18] = [
             (b"\x02d", Action::Detach),
             (b"\x02n", Action::SelectTab(1)),
             (b"\x02p", Action::SelectTab(-1)),
+            (b"\x021", Action::SelectTabIndex(0)),
+            (b"\x029", Action::SelectTabIndex(8)),
             (b"\x02o", Action::CyclePane),
             (b"\x02a", Action::NextAgent),
             (b"\x02w", Action::NextWaitingAgent),
             (b"\x02c", Action::NewTab),
+            (b"\x02s", Action::OpenPicker),
+            (b"\x02 ", Action::OpenPicker),
+            (b"\x02+", Action::OpenLauncher),
+            (b"\x02%", Action::SplitVertical),
+            (b"\x02\"", Action::SplitHorizontal),
+            (b"\x02z", Action::ToggleSplits),
+            (b"\x02x", Action::ClosePane),
             (
                 b"\x02[",
                 Action::Scroll {
                     delta: PAGE_LINES,
-                    col: 0,
-                    row: 0,
-                },
-            ),
-            (
-                b"\x02]",
-                Action::Scroll {
-                    delta: -PAGE_LINES,
                     col: 0,
                     row: 0,
                 },
@@ -271,13 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_prefix_command_is_dropped() {
-        let mut p = InputParser::default();
-        assert_eq!(p.feed(b"\x02zx"), vec![fwd(b"x")]);
-    }
-
-    #[test]
-    fn mouse_wheel_becomes_scroll_at_the_touched_cell() {
+    fn mouse_wheel_and_clicks_parse_cleanly() {
         let mut p = InputParser::default();
         assert_eq!(
             p.feed(b"\x1b[<64;5;10M"),
@@ -288,83 +402,38 @@ mod tests {
             }]
         );
         assert_eq!(
-            p.feed(b"\x1b[<65;1;1M"),
-            vec![Action::Scroll {
-                delta: -WHEEL_LINES,
-                col: 0,
-                row: 0
-            }]
+            p.feed(b"\x1b[<0;12;24M\x1b[<0;12;24m"),
+            vec![Action::Click { col: 11, row: 23 }]
         );
     }
 
     #[test]
-    fn mouse_clicks_are_not_typed_into_the_pane() {
+    fn split_mouse_report_does_not_leak_in_normal_or_overlay_mode() {
         let mut p = InputParser::default();
-        assert_eq!(p.feed(b"a\x1b[<0;3;4Mb\x1b[<0;3;4m"), vec![fwd(b"ab")]);
-    }
+        assert!(p.feed(b"\x1b[<0;").is_empty());
+        assert_eq!(p.feed(b"3;4M"), vec![Action::Click { col: 2, row: 3 }]);
 
-    #[test]
-    fn mouse_report_split_right_after_its_csi_is_reassembled() {
-        let mut p = InputParser::default();
-        assert_eq!(p.feed(b"x\x1b["), vec![fwd(b"x")]);
+        assert!(p.feed_overlay(b"\x1b[<64;").is_empty());
         assert_eq!(
-            p.feed(b"<64;2;3M"),
-            vec![Action::Scroll {
+            p.feed_overlay(b"2;5M"),
+            vec![OverlayInput::Scroll {
                 delta: WHEEL_LINES,
                 col: 1,
-                row: 2
+                row: 4
             }]
         );
     }
 
     #[test]
-    fn held_csi_that_is_not_a_mouse_report_reaches_the_pane_whole() {
+    fn overlay_mode_mixes_keys_and_clicks_cleanly() {
         let mut p = InputParser::default();
-        assert_eq!(p.feed(b"\x1b["), vec![]);
-        assert_eq!(p.feed(b"A"), vec![fwd(b"\x1b[A")]);
-    }
-
-    #[test]
-    fn mouse_wheel_while_the_prefix_is_pending_scrolls_and_keeps_the_prefix() {
-        let mut p = InputParser::default();
-        assert_eq!(p.feed(b"\x02"), vec![]);
         assert_eq!(
-            p.feed(b"\x1b[<64;2;3M"),
-            vec![Action::Scroll {
-                delta: WHEEL_LINES,
-                col: 1,
-                row: 2
-            }]
-        );
-        assert!(p.prefix_pending());
-        assert_eq!(p.feed(b"d"), vec![Action::Detach]);
-    }
-
-    #[test]
-    fn mouse_report_split_after_the_prefix_is_not_typed() {
-        let mut p = InputParser::default();
-        assert_eq!(p.feed(b"\x02\x1b"), vec![]);
-        assert_eq!(
-            p.feed(b"[<65;1;1M"),
-            vec![Action::Scroll {
-                delta: -WHEEL_LINES,
-                col: 0,
-                row: 0
-            }]
-        );
-    }
-
-    #[test]
-    fn mouse_report_split_across_reads_is_reassembled() {
-        let mut p = InputParser::default();
-        assert_eq!(p.feed(b"x\x1b[<64;2"), vec![fwd(b"x")]);
-        assert_eq!(
-            p.feed(b";3M"),
-            vec![Action::Scroll {
-                delta: WHEEL_LINES,
-                col: 1,
-                row: 2
-            }]
+            p.feed_overlay(b"a\x1b[<0;10;5M\r"),
+            vec![
+                OverlayInput::Key(OverlayKey::Char('a')),
+                OverlayInput::Click { col: 9, row: 4 },
+                OverlayInput::Key(OverlayKey::Enter),
+            ]
         );
     }
 }

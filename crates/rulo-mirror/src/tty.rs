@@ -1,0 +1,192 @@
+//! Raw mode, terminal size, event-driven `poll` wakeup pipe, and `SIGWINCH` handling (Unix only).
+
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
+
+/// Global non-blocking write-end fd notified by the `SIGWINCH` handler (or `-1` when inactive).
+static WINCH_PIPE_FD: AtomicI32 = AtomicI32::new(-1);
+
+extern "C" fn handle_sigwinch(_sig: libc::c_int) {
+    let fd = WINCH_PIPE_FD.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let b: u8 = b'W';
+        unsafe {
+            let _ = libc::write(fd, (&b as *const u8).cast(), 1);
+        }
+    }
+}
+
+/// Puts stdin in raw mode; the original settings come back on drop.
+pub struct RawMode {
+    original: libc::termios,
+}
+
+impl RawMode {
+    pub fn enable() -> io::Result<Self> {
+        // SAFETY: `termios` is plain data; tcgetattr fully initializes it on success.
+        let mut original: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut original) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut raw = original;
+        unsafe { libc::cfmakeraw(&mut raw) };
+        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { original })
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.original) };
+    }
+}
+
+/// Self-pipe used to wake `poll()` immediately when a daemon frame arrives or `SIGWINCH` fires.
+pub struct WakePipe {
+    read_fd: libc::c_int,
+    write_fd: libc::c_int,
+}
+
+impl WakePipe {
+    pub fn new() -> io::Result<Arc<Self>> {
+        let mut fds = [-1i32; 2];
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for fd in fds {
+            set_nonblocking_cloexec(fd);
+        }
+        Ok(Arc::new(Self {
+            read_fd: fds[0],
+            write_fd: fds[1],
+        }))
+    }
+
+    /// Wakes `poll()` immediately (non-blocking, safe to call from any thread).
+    pub fn notify(&self) {
+        let b: u8 = 1;
+        unsafe {
+            let _ = libc::write(self.write_fd, (&b as *const u8).cast(), 1);
+        }
+    }
+
+    /// Drains any queued wakeup bytes from the pipe.
+    pub fn drain(&self) {
+        let mut scratch = [0u8; 64];
+        loop {
+            let n = unsafe { libc::read(self.read_fd, scratch.as_mut_ptr().cast(), scratch.len()) };
+            if n <= 0 {
+                break;
+            }
+        }
+    }
+
+    pub fn read_fd(&self) -> libc::c_int {
+        self.read_fd
+    }
+
+    /// Installs `SIGWINCH` -> `self.write_fd` so terminal resizes wake `poll()` immediately.
+    pub fn install_sigwinch(&self) -> SigwinchGuard {
+        WINCH_PIPE_FD.store(self.write_fd, Ordering::Release);
+        let mut sa: libc::sigaction = unsafe { std::mem::zeroed() };
+        sa.sa_sigaction = handle_sigwinch as *const () as usize;
+        sa.sa_flags = libc::SA_RESTART;
+        unsafe {
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(libc::SIGWINCH, &sa, std::ptr::null_mut());
+        }
+        SigwinchGuard
+    }
+}
+
+impl Drop for WakePipe {
+    fn drop(&mut self) {
+        let _ =
+            WINCH_PIPE_FD.compare_exchange(self.write_fd, -1, Ordering::AcqRel, Ordering::Relaxed);
+        unsafe {
+            libc::close(self.read_fd);
+            libc::close(self.write_fd);
+        }
+    }
+}
+
+pub struct SigwinchGuard;
+
+impl Drop for SigwinchGuard {
+    fn drop(&mut self) {
+        WINCH_PIPE_FD.store(-1, Ordering::Release);
+        unsafe {
+            libc::signal(libc::SIGWINCH, libc::SIG_DFL);
+        }
+    }
+}
+
+fn set_nonblocking_cloexec(fd: libc::c_int) {
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            let _ = libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+        }
+        let fd_flags = libc::fcntl(fd, libc::F_GETFD);
+        if fd_flags >= 0 {
+            let _ = libc::fcntl(fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC);
+        }
+    }
+}
+
+pub fn is_terminal() -> bool {
+    unsafe { libc::isatty(libc::STDIN_FILENO) == 1 && libc::isatty(libc::STDOUT_FILENO) == 1 }
+}
+
+/// Columns and rows of the terminal on stdout.
+pub fn size() -> Option<(usize, usize)> {
+    // SAFETY: TIOCGWINSZ only writes into the provided `winsize`.
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) } == 0;
+    (ok && ws.ws_col > 0 && ws.ws_row > 0).then_some((ws.ws_col as usize, ws.ws_row as usize))
+}
+
+/// Waits until stdin is readable, the wakeup pipe is signaled (daemon state or SIGWINCH), or
+/// `timeout_ms` elapses (`-1` blocks indefinitely). Returns `true` when stdin is ready to read.
+pub fn poll_events(wake: &WakePipe, timeout_ms: i32) -> io::Result<bool> {
+    let mut fds = [
+        libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: wake.read_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+    if n < 0 {
+        let err = io::Error::last_os_error();
+        return if err.kind() == io::ErrorKind::Interrupted {
+            Ok(false)
+        } else {
+            Err(err)
+        };
+    }
+    let stdin = (fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0;
+    let wake_hit = (fds[1].revents & libc::POLLIN) != 0;
+    if wake_hit {
+        wake.drain();
+    }
+    Ok(stdin)
+}
+
+/// Reads what is available on stdin; `Ok(0)` means the terminal went away.
+pub fn read_stdin(buf: &mut [u8]) -> io::Result<usize> {
+    let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len()) };
+    if n < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(n as usize)
+    }
+}

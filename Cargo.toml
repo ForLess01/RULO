@@ -5,7 +5,7 @@ members = [
     "crates/rulo-agents",
     "crates/rulo-notify",
     "crates/rulo-app",
-    "crates/rulo-attach",
+    "crates/rulo-mirror",
 ]
 
 [workspace.package]
