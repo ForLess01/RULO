@@ -621,6 +621,75 @@ impl TerminalPane {
         })
     }
 
+    /// Terminates every running child/descendant process inside this pane while keeping
+    /// the pane's shell alive (or letting an `initial_command; exec $SHELL` pane fall back
+    /// to its interactive shell). Sends `SIGTERM` immediately and escalates surviving
+    /// descendants to `SIGKILL` after a brief grace period.
+    pub fn kill_child_processes(&self) -> usize {
+        #[cfg(unix)]
+        {
+            if self.exited.load(Ordering::Acquire) {
+                return 0;
+            }
+            let fg = foreground_pgid(&**self.master.lock())
+                .filter(|&g| g > 1 && Some(g as u32) != self.child_pid);
+            let pids = crate::process::collect_descendant_pids(fg, self.child_pid);
+            if pids.is_empty() && fg.is_none() {
+                return 0;
+            }
+            // SAFETY: signaling verified descendant PIDs and the pane's non-shell foreground group.
+            unsafe {
+                for &pid in &pids {
+                    libc::kill(pid as libc::pid_t, libc::SIGTERM);
+                }
+                if let Some(g) = fg {
+                    libc::kill(-g as libc::pid_t, libc::SIGTERM);
+                }
+            }
+            let count = if pids.is_empty() { 1 } else { pids.len() };
+
+            // Escalate any survivors to SIGKILL after a brief grace window, re-querying the
+            // shell's live descendant tree right before signaling so a reaped PID reused by
+            // an unrelated process is never touched.
+            let shell_pid = self.child_pid;
+            let exited = Arc::clone(&self.exited);
+            let _ = thread::Builder::new()
+                .name("rulo-pane-killall".to_string())
+                .spawn(move || {
+                    let deadline = Instant::now() + Duration::from_millis(300);
+                    let group_alive =
+                        || fg.is_some_and(|g| unsafe { libc::kill(-g as libc::pid_t, 0) } == 0);
+                    while Instant::now() < deadline {
+                        let any_desc = !exited.load(Ordering::Acquire)
+                            && !crate::process::collect_descendant_pids(fg, shell_pid).is_empty();
+                        if !any_desc && !group_alive() {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(30));
+                    }
+                    if !exited.load(Ordering::Acquire) {
+                        for pid in crate::process::collect_descendant_pids(fg, shell_pid) {
+                            unsafe {
+                                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                            }
+                        }
+                    }
+                    if let Some(g) = fg
+                        && unsafe { libc::kill(-g as libc::pid_t, 0) } == 0
+                    {
+                        unsafe {
+                            libc::kill(-g as libc::pid_t, libc::SIGKILL);
+                        }
+                    }
+                });
+            count
+        }
+        #[cfg(not(unix))]
+        {
+            0
+        }
+    }
+
     /// Escalates to SIGKILL when the process (or its foreground group) is still alive after
     /// `grace`. `Drop` only sends SIGHUP, which a process that is still starting up, or one
     /// that ignores it, can survive. Call before dropping a pane whose process must die.
@@ -2032,5 +2101,38 @@ mod tests {
         );
         let (_, osc7_gen) = pane.osc7_cwd();
         assert!(osc7_gen >= 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_child_processes_terminates_children_and_keeps_shell_alive() {
+        let pane = TerminalPane::spawn(
+            std::env::temp_dir(),
+            Some("sleep 60"),
+            80,
+            24,
+            Arc::new(|| {}),
+        )
+        .expect("spawn shell pane with child");
+        assert!(
+            wait_for(|| {
+                let fg = foreground_pgid(&**pane.master.lock())
+                    .filter(|&g| g > 1 && Some(g as u32) != pane.child_pid);
+                !crate::process::collect_descendant_pids(fg, pane.child_pid).is_empty()
+            }),
+            "expected child sleep process under shell"
+        );
+
+        let killed = pane.kill_child_processes();
+        assert!(killed >= 1, "expected at least one descendant targeted");
+        assert!(
+            wait_for(|| {
+                let fg = foreground_pgid(&**pane.master.lock())
+                    .filter(|&g| g > 1 && Some(g as u32) != pane.child_pid);
+                crate::process::collect_descendant_pids(fg, pane.child_pid).is_empty()
+            }),
+            "descendant processes should be gone after kill_child_processes"
+        );
+        assert!(pane.is_alive(), "pane shell itself must remain alive");
     }
 }

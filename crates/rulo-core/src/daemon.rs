@@ -879,6 +879,21 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                     .unwrap_or_else(crate::home_dir);
                 let _ = st.workspace.spawn_tab(target_cwd, agent, cols, rows);
             }
+            ClientRequest::SpawnTabInSpace {
+                space_id,
+                agent,
+                cols,
+                rows,
+            } => {
+                let target_cwd = st
+                    .workspace
+                    .space_cwd(&space_id)
+                    .or_else(|| st.workspace.focused_session().map(|s| s.cwd.clone()))
+                    .unwrap_or_else(crate::home_dir);
+                let _ =
+                    st.workspace
+                        .spawn_tab_in_space(Some(space_id), target_cwd, agent, cols, rows);
+            }
             ClientRequest::NewSpace {
                 cwd,
                 agent,
@@ -931,8 +946,41 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                     if empty {
                         st.queue_broadcast(DaemonMessage::ShutdownEmpty);
                         st.shutdown.store(true, Ordering::Release);
+                        st.wake_signal.notify();
                         stop_after = true;
                     }
+                }
+            }
+            ClientRequest::KillProjectProcesses { space_id } => {
+                let pane_ids = st.workspace.pane_ids_for_space(&space_id);
+                for id in pane_ids {
+                    if let Some(s) = st.workspace.session(&id) {
+                        let _ = s.pane.kill_child_processes();
+                    }
+                }
+            }
+            ClientRequest::CloseProject { space_id } => {
+                let pane_ids = st.workspace.pane_ids_for_space(&space_id);
+                let mut empty = false;
+                for id in pane_ids {
+                    if let Some(s) = st.workspace.session(&id) {
+                        let _ = s.pane.kill_child_processes();
+                        #[cfg(unix)]
+                        s.pane.kill_if_alive_after(Duration::from_millis(400));
+                    }
+                    if let Some(MonitorEffect::Dismiss(pid)) = st.monitor.remove_pane(&id) {
+                        st.queue_broadcast(DaemonMessage::Dismiss(pid));
+                    }
+                    if st.workspace.close_pane(&id) {
+                        empty = true;
+                        break;
+                    }
+                }
+                if empty {
+                    st.queue_broadcast(DaemonMessage::ShutdownEmpty);
+                    st.shutdown.store(true, Ordering::Release);
+                    st.wake_signal.notify();
+                    stop_after = true;
                 }
             }
             ClientRequest::FocusPane { pane_id } => {

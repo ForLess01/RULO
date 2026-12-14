@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
-pub const IPC_PROTOCOL_VERSION: u32 = 6;
+pub const IPC_PROTOCOL_VERSION: u32 = 7;
 
 pub fn pack_rgba(c: Rgba) -> u32 {
     let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -833,6 +833,12 @@ pub enum ClientRequest {
         cols: usize,
         rows: usize,
     },
+    SpawnTabInSpace {
+        space_id: String,
+        agent: Option<AgentKind>,
+        cols: usize,
+        rows: usize,
+    },
     NewSpace {
         cwd: Option<PathBuf>,
         agent: Option<AgentKind>,
@@ -856,6 +862,15 @@ pub enum ClientRequest {
     },
     CloseTab {
         tab_idx: usize,
+    },
+    /// Closes every tab and pane belonging to `space_id` and terminates their process trees.
+    CloseProject {
+        space_id: String,
+    },
+    /// Terminates all child/foreground processes running inside every pane of `space_id`
+    /// while keeping the project's tabs open.
+    KillProjectProcesses {
+        space_id: String,
     },
     FocusPane {
         pane_id: String,
@@ -1455,7 +1470,7 @@ mod tests {
 
     #[test]
     fn remote_control_request_and_view_cross_the_wire() {
-        assert_eq!(IPC_PROTOCOL_VERSION, 6);
+        assert_eq!(IPC_PROTOCOL_VERSION, 7);
         let req = ClientRequest::ToggleRemoteControl {
             root: PathBuf::from("/work/my project"),
         };

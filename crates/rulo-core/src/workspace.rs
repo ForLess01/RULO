@@ -607,6 +607,29 @@ impl Workspace {
             .collect()
     }
 
+    /// All pane IDs across every tab belonging to `space_id` (active and archived).
+    pub fn pane_ids_for_space(&self, space_id: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for tab in &self.tabs {
+            if tab.space_id == space_id {
+                out.extend(tab.root.pane_ids());
+            }
+        }
+        out
+    }
+
+    /// Representative working directory of `space_id`, if any tab in that space still exists.
+    pub fn space_cwd(&self, space_id: &str) -> Option<PathBuf> {
+        for tab in &self.tabs {
+            if tab.space_id == space_id
+                && let Some(s) = self.session(&tab.focused_pane)
+            {
+                return Some(s.cwd.clone());
+            }
+        }
+        None
+    }
+
     pub fn close_pane(&mut self, pane_id: &str) -> bool {
         self.sessions.retain(|s| s.pane_id != pane_id);
         let active_cwds: std::collections::HashSet<PathBuf> =

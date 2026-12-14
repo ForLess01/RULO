@@ -275,7 +275,7 @@ mod macos_proc {
         }
     }
 
-    fn child_pids(ppid: i32) -> Vec<i32> {
+    pub(super) fn child_pids(ppid: i32) -> Vec<i32> {
         if ppid <= 0 {
             return Vec::new();
         }
@@ -428,7 +428,7 @@ mod linux_proc {
         }
     }
 
-    fn child_pids(pid: i32) -> Vec<i32> {
+    pub(super) fn child_pids(pid: i32) -> Vec<i32> {
         let mut out = Vec::new();
         let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
             return out;
@@ -826,6 +826,58 @@ mod windows_proc {
 
     pub fn inspect(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> LiveProcessInfo {
         inspect_and_sample(fg_pgid, shell_pid, false).0
+    }
+}
+
+/// Returns descendant PIDs running inside a pane (excluding the pane's shell itself),
+/// ordered children-first for clean termination.
+pub fn collect_descendant_pids(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> Vec<i32> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::collections::HashSet;
+
+        #[cfg(target_os = "macos")]
+        let list_children = macos_proc::child_pids;
+        #[cfg(target_os = "linux")]
+        let list_children = linux_proc::child_pids;
+
+        let shell = shell_pid.map(|p| p as i32).unwrap_or(0);
+        let self_pid = std::process::id() as i32;
+        let mut seen: HashSet<i32> = HashSet::with_capacity(16);
+        let mut queue: Vec<(i32, u8)> = Vec::with_capacity(16);
+        let mut out: Vec<i32> = Vec::new();
+
+        if shell > 1 && shell != self_pid && seen.insert(shell) {
+            queue.push((shell, 0));
+        }
+        if let Some(fg) = fg_pgid.filter(|&p| p > 1 && p != self_pid && p != shell)
+            && seen.insert(fg)
+        {
+            queue.push((fg, 1));
+            out.push(fg);
+        }
+
+        let mut idx = 0;
+        while idx < queue.len() && seen.len() < 256 {
+            let (pid, depth) = queue[idx];
+            idx += 1;
+            if depth < 8 {
+                for ch in list_children(pid) {
+                    if ch > 1 && ch != self_pid && ch != shell && seen.insert(ch) {
+                        queue.push((ch, depth + 1));
+                        out.push(ch);
+                    }
+                }
+            }
+        }
+        // Children before parents so terminating leaves prevents parents from respawning them.
+        out.reverse();
+        out
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (fg_pgid, shell_pid);
+        Vec::new()
     }
 }
 
