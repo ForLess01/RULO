@@ -476,10 +476,14 @@ pub fn agent_is_accepting_input(agent: AgentKind, text: &str) -> bool {
             if opencode_interrupt_re().is_match(&tail) {
                 return false;
             }
-            tail.contains("ctrl+p")
-                || tail.contains("OpenCode")
-                || tail.contains("ctrl+x")
-                || tail.contains("tab agents")
+            // The idle home screen centers the prompt box, so in a tall pane its
+            // `ctrl+p commands` hint sits well above the 15-line tail: scan the whole
+            // visible screen for the idle chrome, while the interrupt hint above stays
+            // tail-scoped because it always renders in the bottom status rows.
+            text.contains("ctrl+p")
+                || text.contains("OpenCode")
+                || text.contains("ctrl+x")
+                || text.contains("tab agents")
         }
         AgentKind::Codex => {
             if codex_interrupt_re().is_match(&tail) {
@@ -1432,7 +1436,11 @@ Done, the fix is in place.
         );
         // Interactive shells and unrelated shell invocations must stay Shell even with stale banners.
         assert_eq!(
-            detect_agent_kind("/bin/zsh | -zsh", "Antigravity CLI", "Antigravity CLI 1.5.30"),
+            detect_agent_kind(
+                "/bin/zsh | -zsh",
+                "Antigravity CLI",
+                "Antigravity CLI 1.5.30"
+            ),
             AgentKind::Shell
         );
         assert_eq!(
@@ -1495,5 +1503,38 @@ Done, the fix is in place.
             AgentKind::OpenCode,
             "esc interrupt\nctrl+p commands"
         ));
+    }
+
+    /// OpenCode's home screen centers its prompt box, so in a tall pane the
+    /// `ctrl+p commands` hint sits far above the bottom status rows.
+    fn opencode_tall_home_screen() -> String {
+        let mut lines = vec![
+            "                 █▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█".to_string(),
+            "       ┃  Ask anything… \"What is the tech stack of this project?\"".to_string(),
+            "       ┃  Build · GPT-5 OpenAI · high".to_string(),
+            "       ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀".to_string(),
+            "       ~/project    shift+tab agents  ctrl+p commands".to_string(),
+        ];
+        lines.extend(std::iter::repeat_n(String::new(), 20));
+        lines.push("  ⊙ 1 MCP failed /mcps                                2.5.1".to_string());
+        lines.push(String::new());
+        lines.push(" GPT-5 · 400k ctx · effort: high".to_string());
+        lines.join("\n")
+    }
+
+    #[test]
+    fn opencode_idle_home_screen_in_tall_pane_is_accepting_input() {
+        let screen = opencode_tall_home_screen();
+        assert!(agent_is_accepting_input(AgentKind::OpenCode, &screen));
+        assert_ne!(
+            infer_agent_status(AgentKind::OpenCode, &screen, false, AgentStatus::Working),
+            AgentStatus::Working
+        );
+    }
+
+    #[test]
+    fn opencode_interrupt_hint_still_means_working_in_tall_pane() {
+        let screen = format!("{}\n  ■■■□□□  esc interrupt", opencode_tall_home_screen());
+        assert!(!agent_is_accepting_input(AgentKind::OpenCode, &screen));
     }
 }
