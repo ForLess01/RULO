@@ -1258,6 +1258,19 @@ impl Workspace {
     }
 }
 
+/// Canonical project root of `cwd`: the nearest ancestor holding `.git`, else `cwd` itself.
+/// Its basename is what `resolve_project_name` reports, so the two always agree.
+pub fn resolve_project_root(cwd: &Path) -> PathBuf {
+    let mut cur = Some(cwd);
+    while let Some(dir) = cur {
+        if dir.join(".git").exists() {
+            return dir.to_path_buf();
+        }
+        cur = dir.parent();
+    }
+    cwd.to_path_buf()
+}
+
 pub fn resolve_project_name(cwd: &Path) -> String {
     let mut cur = Some(cwd);
     while let Some(dir) = cur {
@@ -1340,5 +1353,23 @@ mod tests {
             RemoveResult::RemovedDescendant
         ));
         assert_eq!(tree.pane_ids(), vec!["p2"]);
+    }
+
+    #[test]
+    fn project_root_is_the_git_root_else_the_cwd() {
+        let base = std::env::temp_dir().join(format!("rulo-root-{}", std::process::id()));
+        let repo = base.join("repo");
+        let nested = repo.join("src").join("deep");
+        let plain = base.join("plain");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+
+        assert_eq!(resolve_project_root(&nested), repo);
+        assert_eq!(resolve_project_root(&repo), repo);
+        assert_eq!(resolve_project_root(&plain), plain);
+        assert_eq!(resolve_project_name(&resolve_project_root(&nested)), "repo");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
