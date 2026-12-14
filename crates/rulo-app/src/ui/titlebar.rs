@@ -13,16 +13,25 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
     let sidebar_w = f.sidebar_w;
     let mut hits = std::mem::take(&mut f.hits);
 
-    // 1. Base Surfaces — Left Sidebar + Right Outer Chrome Canvas + Rounded Terminal Container
-    dl.rect(Rect::new(0.0, 0.0, width, height), theme.topbar_bg, None);
+    // 1. Base Surfaces — Vibrant macOS Translucent Sidebar & Unified Toolbar + Deep Terminal Canvas
+    let topbar_tint = if cfg!(target_os = "macos") {
+        theme.topbar_bg.with_alpha(0.44)
+    } else {
+        theme.topbar_bg
+    };
+    let sidebar_tint = if cfg!(target_os = "macos") {
+        theme.sidebar_bg.with_alpha(0.38)
+    } else {
+        theme.sidebar_bg
+    };
+    dl.rect(Rect::new(0.0, 0.0, width, TOPBAR_H), topbar_tint, None);
     dl.rect(
         Rect::new(0.0, TOPBAR_H, sidebar_w, (height - TOPBAR_H).max(0.0)),
-        theme.sidebar_bg,
+        sidebar_tint,
         None,
     );
 
-    // Full-bleed terminal canvas flush against the sidebar seam and window edges:
-    // eliminates dead outer gutters while keeping a crisp 1px top seam fused into the active tab.
+    // Full-bleed terminal canvas flush against the sidebar seam and window edges.
     let term_card_rect = Rect::new(
         sidebar_w,
         TOPBAR_H,
@@ -36,15 +45,15 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
         (term_card_rect.h - 1.0).max(1.0),
     );
 
-    // 1px Hairline Chrome Dividers (sidebar header hairline + draggable right seam)
-    dl.rect(
-        Rect::new(0.0, TOPBAR_H - 1.0, sidebar_w, 1.0),
-        theme.border,
-        None,
-    );
+    // Subtle translucent Apple hairline separating the sidebar from the terminal canvas
     let sidebar_border_grab = Rect::new(sidebar_w - 4.0, 0.0, 8.0, height);
     let sidebar_border_active =
         chrome.sidebar_dragging || (!settings_open && sidebar_border_grab.contains(mx, my));
+    let seam_col = if cfg!(target_os = "macos") {
+        Rgba::new(1.0, 1.0, 1.0, 0.08)
+    } else {
+        theme.border
+    };
     dl.rect(
         Rect::new(
             sidebar_w - if sidebar_border_active { 1.5 } else { 1.0 },
@@ -55,19 +64,29 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
         if sidebar_border_active {
             theme.accent_orange.with_alpha(0.75)
         } else {
-            theme.border
+            seam_col
         },
         None,
     );
 
-    // 2. Top Bar — Drag region & Sidebar Toggle (centered in compact rail when minimized!)
-    let topbar_cy = (TOPBAR_H - 1.0) * 0.5;
+    // 2. Top Bar — Drag region & Sidebar Toggle (aligned beside native macOS traffic lights)
+    let topbar_cy = TOPBAR_H * 0.5;
+    let drag_start_x = if cfg!(target_os = "macos") { 72.0 } else { 0.0 };
     hits.push(HitRegion {
-        rect: Rect::new(0.0, 0.0, width, TOPBAR_H),
+        rect: Rect::new(drag_start_x, 0.0, (width - drag_start_x).max(0.0), TOPBAR_H),
         target: HitTarget::TitlebarDrag,
     });
 
-    let toggle_x = if chrome.sidebar_expanded {
+    let toggle_x = if cfg!(target_os = "macos") {
+        if chrome.sidebar_expanded {
+            // Top-right of the sidebar header (Arc / Linear / Cursor style): leaves the
+            // top-left corner pure frosted glass for hover-revealed macOS traffic lights.
+            (sidebar_w - 36.0).max(80.0)
+        } else {
+            // Collapsed compact rail: sits just clear of the 0..76 traffic-light reveal zone.
+            78.0
+        }
+    } else if chrome.sidebar_expanded {
         10.0
     } else {
         ((sidebar_w - 1.0 - 26.0) * 0.5).round()
@@ -76,8 +95,8 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
     if !settings_open && toggle_rect.contains(mx, my) {
         dl.rounded_rect(
             toggle_rect,
-            6.0,
-            theme.pill_hover_bg,
+            6.5,
+            Rgba::new(1.0, 1.0, 1.0, 0.09),
             Rgba::TRANSPARENT,
             0.0,
             None,
@@ -87,12 +106,12 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
         icons,
         toggle_rect.x + toggle_rect.w * 0.5,
         topbar_cy,
-        15.0,
+        14.5,
         IconId::Sidebar,
         if !settings_open && toggle_rect.contains(mx, my) {
             1.0
         } else {
-            0.85
+            0.78
         },
         None,
     );
@@ -127,21 +146,16 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
     let mut hits = std::mem::take(&mut f.hits);
     let mut deferred_tooltip = std::mem::take(&mut f.deferred_tooltip);
 
-    // Live RULO overall resource telemetry (CPU, RAM, GPU):
-    // - When sidebar is expanded: sits in the top-left sidebar titlebar.
-    // - When sidebar is minimized: moves seamlessly into the topbar just left of the right-side controls
-    //   so the overall KPIs remain visible at all times without crowding the 48px compact rail.
+    // Keep the left sidebar header pure Apple glass (traffic lights + sidebar toggle only).
+    // Quiet hardware telemetry sits unobtrusively to the left of the right-side toolbar icons,
+    // revealing full CPU/RAM/GPU/thermal breakdown on hover.
+    let _ = (chrome, sidebar_w, toggle_rect);
     let base_right_controls_w = 104.0f32;
     let mut right_controls_w = base_right_controls_w;
-    let (metrics_avail_right, metrics_avail_w) = if chrome.sidebar_expanded {
-        let avail_left = toggle_rect.x + toggle_rect.w + 6.0;
-        let avail_right = sidebar_w - 8.0;
-        (avail_right, (avail_right - avail_left).max(0.0))
-    } else {
-        let avail_right = width - base_right_controls_w - 6.0;
-        let min_tabs_reserve = term_card_rect.x + 12.0 + 140.0;
-        (avail_right, (avail_right - min_tabs_reserve).max(0.0))
-    };
+    let avail_right = width - base_right_controls_w - 8.0;
+    let min_tabs_reserve = term_card_rect.x.max(108.0) + 180.0;
+    let (metrics_avail_right, metrics_avail_w) =
+        (avail_right, (avail_right - min_tabs_reserve).max(0.0));
 
     if metrics_avail_w >= 82.0 {
         let rulo_cpu = app_metrics.gui_cpu_percent + view.daemon_cpu_percent;
@@ -218,17 +232,15 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
 
         let pad_x = 6.0f32;
         let pill_w = (content_w + pad_x * 2.0).min(metrics_avail_w);
-        if !chrome.sidebar_expanded {
-            right_controls_w = base_right_controls_w + pill_w + 12.0;
-        }
+        right_controls_w = base_right_controls_w + pill_w + 14.0;
         let metrics_rect = Rect::new(metrics_avail_right - pill_w, topbar_cy - 10.5, pill_w, 21.0);
         let metrics_hover = !settings_open && metrics_rect.contains(mx, my);
         if metrics_hover {
             dl.rounded_rect(
                 metrics_rect,
-                5.5,
-                theme.pill_hover_bg,
-                theme.border,
+                6.5,
+                Rgba::new(1.0, 1.0, 1.0, 0.08),
+                Rgba::new(1.0, 1.0, 1.0, 0.10),
                 1.0,
                 None,
             );
@@ -237,7 +249,7 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
         let val_col = if metrics_hover {
             theme.text_primary
         } else {
-            theme.text_secondary
+            theme.text_dim
         };
         let cpu_icon_col = if rulo_cpu >= 50.0 {
             theme.status_waiting
@@ -463,9 +475,12 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     let reduce_motion = orbital::system_reduce_motion();
     let mut needs_smooth_anim = f.needs_smooth_anim;
 
-    // 3. Top Bar — Folder-Style Horizontal Tabs (NO 'x' button; keyboard-first Cmd+W)
-    //    Z-order: inactive tabs behind -> full-bleed terminal canvas -> active tab fused on top!
-    let tab_start_x = term_card_rect.x + 8.0;
+    // 3. Top Bar — Apple Unified Toolbar with Floating Glass Pill Tabs (Safari / Xcode style)
+    let tab_start_x = if cfg!(target_os = "macos") {
+        term_card_rect.x.max(108.0) + 8.0
+    } else {
+        term_card_rect.x + 8.0
+    };
     let tab_area_max_x = (width - right_controls_w).max(tab_start_x + 40.0);
 
     let active_space_id = view.active_space_id();
@@ -480,7 +495,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     let avail_for_tabs = (tab_area_max_x - tab_start_x - 32.0).max(80.0);
     let tab_w = (avail_for_tabs / tab_count as f32).clamp(132.0, 268.0);
 
-    // Precompute tab layout slots so we can draw inactive -> terminal card -> active cleanly
+    // Precompute centered floating pill slots inside the 38px unified toolbar
     let mut tab_slots: Vec<(usize, Rect)> = Vec::with_capacity(visible_tab_indices.len());
     let mut cur_tab_x = tab_start_x;
     for idx in visible_tab_indices {
@@ -488,13 +503,8 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             break;
         }
         let w = tab_w.min(tab_area_max_x - cur_tab_x - 30.0).max(70.0);
-        let tab_top = 7.0;
-        let is_active = idx == view.active_tab;
-        let tab_h = if is_active {
-            TOPBAR_H - tab_top + 1.5
-        } else {
-            TOPBAR_H - tab_top
-        };
+        let tab_top = 6.0;
+        let tab_h = 26.0;
         tab_slots.push((idx, Rect::new(cur_tab_x, tab_top, w, tab_h)));
         cur_tab_x += w + 4.0;
     }
@@ -519,7 +529,35 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             }
         };
 
-    // Pass 3a: Draw INACTIVE folder tabs tucked behind the rounded terminal container border
+    // Pass 3a: Terminal Canvas — single pane fills edge-to-edge; multi-pane split tabs reveal
+    // a recessed vibrant channel backing behind individual rounded Apple pane viewports.
+    let active_is_split = view
+        .active_tab()
+        .is_some_and(|t| !t.zoomed && t.root.pane_ids().len() > 1);
+    let term_fill = if active_is_split {
+        if cfg!(target_os = "macos") {
+            theme.topbar_bg.with_alpha(0.46)
+        } else {
+            theme.window_bg
+        }
+    } else if cfg!(target_os = "macos") {
+        theme.terminal_bg.with_alpha(0.96)
+    } else {
+        theme.terminal_bg
+    };
+    let top_hairline = if cfg!(target_os = "macos") {
+        Rgba::new(1.0, 1.0, 1.0, 0.07)
+    } else {
+        theme.tab_neutral_border
+    };
+    dl.rect(term_card_rect, term_fill, None);
+    dl.rect(
+        Rect::new(term_card_rect.x, term_card_rect.y, term_card_rect.w, 1.0),
+        top_hairline,
+        None,
+    );
+
+    // Pass 3b: Draw INACTIVE tabs (borderless & clean at rest; soft translucent pill on hover)
     let dragged_idx = dragging_tab.map(|(i, _)| i);
     for &(idx, tab_rect) in &tab_slots {
         if idx == view.active_tab || dragged_idx == Some(idx) {
@@ -531,23 +569,25 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         let (agent, title, status, is_zoomed, git_branch, git_added, git_deleted) =
             view.tab_display_info(tab);
         let is_hover = !settings_open && tab_rect.contains(mx, my);
-        // Inactive tabs stay quiet: a neutral hairline, unless the agent needs attention.
-        let border_col = if matches!(
+        let needs_attention = matches!(
             status,
             AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Blocked
-        ) {
-            tab_accent_for(agent, status, false, is_hover)
+        );
+        let (bg, border_col, border_w) = if needs_attention {
+            let alert = tab_accent_for(agent, status, false, is_hover);
+            (
+                alert.with_alpha(if is_hover { 0.18 } else { 0.11 }),
+                alert.with_alpha(0.35),
+                1.0,
+            )
+        } else if is_hover {
+            (Rgba::new(1.0, 1.0, 1.0, 0.06), Rgba::TRANSPARENT, 0.0)
         } else {
-            theme
-                .tab_neutral_border
-                .with_alpha(if is_hover { 0.75 } else { 0.4 })
+            (Rgba::TRANSPARENT, Rgba::TRANSPARENT, 0.0)
         };
-        let bg = if is_hover {
-            theme.tab_hover_bg
-        } else {
-            theme.tab_idle_bg
-        };
-        dl.folder_tab(tab_rect, 8.5, bg, border_col, 1.15, true, None);
+        if bg.a > 0.0 || border_w > 0.0 {
+            dl.rounded_rect(tab_rect, 7.5, bg, border_col, border_w, None);
+        }
         let pane_badges = tab_pane_badges(view, tab);
         if draw_folder_tab_content(
             dl,
@@ -564,7 +604,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             git_added,
             git_deleted,
             &pane_badges,
-            bg,
+            theme.topbar_bg,
             anim_time_secs,
             reduce_motion,
         ) {
@@ -602,30 +642,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         });
     }
 
-    // Pass 3b: Full-bleed Terminal Surface + 1px top hairline seam (fused seamlessly into the active tab)
-    let active_tab_border_col = view
-        .tabs
-        .get(view.active_tab)
-        .map(|tab| {
-            let (agent, _, status, _, _, _, _) = view.tab_display_info(tab);
-            if matches!(
-                status,
-                AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Blocked
-            ) {
-                tab_accent_for(agent, status, true, false).with_alpha(0.45)
-            } else {
-                theme.tab_neutral_border
-            }
-        })
-        .unwrap_or_else(|| theme.tab_neutral_border);
-    dl.rect(term_card_rect, theme.terminal_bg, None);
-    dl.rect(
-        Rect::new(term_card_rect.x, term_card_rect.y, term_card_rect.w, 1.0),
-        active_tab_border_col,
-        None,
-    );
-
-    // Pass 3c: Draw ACTIVE (and/or dragged) folder tab on top, seamlessly fused into the terminal container!
+    // Pass 3c: Draw ACTIVE (and/or dragged) floating Apple Glass Pill tab with top specular rim
     for &(idx, base_rect) in &tab_slots {
         if idx != view.active_tab && dragged_idx != Some(idx) {
             continue;
@@ -639,37 +656,35 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             let max_x = (tab_area_max_x - base_rect.w - 28.0).max(min_x);
             Rect::new(
                 (base_rect.x + dx).clamp(min_x, max_x),
-                base_rect.y - 1.0,
+                base_rect.y - 0.5,
                 base_rect.w,
-                base_rect.h + 1.0,
+                base_rect.h,
             )
         } else {
             base_rect
         };
         let (agent, title, status, is_zoomed, git_branch, git_added, git_deleted) =
             view.tab_display_info(tab);
-        let accent = tab_accent_for(agent, status, true, false);
-        let border_col = if is_being_dragged {
-            theme.accent_orange
+        let pill_bg = if cfg!(target_os = "macos") {
+            Rgba::new(1.0, 1.0, 1.0, if is_being_dragged { 0.15 } else { 0.11 })
         } else {
-            theme.tab_neutral_border
+            theme.tab_hover_bg
         };
-        dl.folder_tab(
-            tab_rect,
-            8.5,
-            theme.terminal_bg,
-            border_col,
-            if is_being_dragged { 1.6 } else { 1.35 },
-            true,
-            None,
-        );
-        // Active marker: an agent-coloured bar along the top edge of the fused tab.
-        dl.rounded_rect(
-            Rect::new(tab_rect.x + 7.0, tab_rect.y + 0.5, tab_rect.w - 14.0, 2.5),
-            1.25,
-            accent,
-            accent,
-            0.0,
+        let border_col = if is_being_dragged {
+            theme.accent_orange.with_alpha(0.8)
+        } else if matches!(
+            status,
+            AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Blocked
+        ) {
+            tab_accent_for(agent, status, true, false).with_alpha(0.45)
+        } else {
+            Rgba::new(1.0, 1.0, 1.0, 0.13)
+        };
+        dl.rounded_rect(tab_rect, 7.5, pill_bg, border_col, 1.0, None);
+        // Subtle 1px machined-glass top specular edge highlight (Apple Liquid Glass cue)
+        dl.rect(
+            Rect::new(tab_rect.x + 8.0, tab_rect.y + 0.5, tab_rect.w - 16.0, 1.0),
+            Rgba::new(1.0, 1.0, 1.0, 0.16),
             Some(tab_rect),
         );
         if draw_folder_tab_content(
@@ -677,7 +692,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             atlas,
             icons,
             theme,
-            Rect::new(tab_rect.x, tab_rect.y, tab_rect.w, tab_rect.h - 1.5),
+            tab_rect,
             true,
             agent,
             &title,
@@ -687,7 +702,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             git_added,
             git_deleted,
             &tab_pane_badges(view, tab),
-            theme.terminal_bg,
+            theme.tab_hover_bg,
             anim_time_secs,
             reduce_motion,
         ) {
@@ -731,8 +746,8 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         if !settings_open && plus_rect.contains(mx, my) {
             dl.rounded_rect(
                 plus_rect,
-                6.0,
-                theme.pill_hover_bg,
+                6.5,
+                Rgba::new(1.0, 1.0, 1.0, 0.09),
                 Rgba::TRANSPARENT,
                 0.0,
                 None,
@@ -783,15 +798,22 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     ] {
         let hover = !settings_open && rect.contains(mx, my);
         if hover {
-            dl.rounded_rect(rect, 6.0, theme.pill_hover_bg, Rgba::TRANSPARENT, 0.0, None);
+            dl.rounded_rect(
+                rect,
+                6.5,
+                Rgba::new(1.0, 1.0, 1.0, 0.09),
+                Rgba::TRANSPARENT,
+                0.0,
+                None,
+            );
         }
         dl.icon_centered(
             icons,
             rect.x + rect.w * 0.5,
             topbar_cy,
-            15.0,
+            14.5,
             icon_id,
-            if hover { 1.0 } else { alpha },
+            if hover { 1.0 } else { alpha * 0.85 },
             None,
         );
         hits.push(HitRegion { rect, target });

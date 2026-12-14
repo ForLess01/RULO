@@ -1498,7 +1498,7 @@ pub(super) fn draw_folder_tab_content(
         const STEP: f32 = 14.0;
         for (i, &(pane_agent, pane_status)) in pane_badges[..shown].iter().enumerate().rev() {
             let cx = tab_rect.x + 15.0 + i as f32 * STEP;
-            dl.circle(cx, tab_cy, 9.2, tab_bg, Some(tab_rect));
+            dl.circle(cx, tab_cy, 9.2, tab_bg.with_alpha(0.65), Some(tab_rect));
             dl.agent_icon(
                 icons,
                 cx,
@@ -1748,9 +1748,8 @@ fn draw_tab_git_chip(
     chip.x - 6.0
 }
 
-/// RULO orbital halo around a tab's agent icon when the agent needs motion or attention.
-/// Done and Idle icons stay clean (zero generic status dots). Returns `true` when the halo
-/// is actively animating and needs smooth frame pacing.
+/// Subtle macOS Dock-style luminous micro-bar underneath a tab's agent icon when active
+/// or needing attention (zero overlap with adjacent icons in split-tab stacks).
 #[allow(clippy::too_many_arguments)]
 fn draw_icon_orbital_halo(
     dl: &mut DrawList,
@@ -1763,54 +1762,54 @@ fn draw_icon_orbital_halo(
     anim_time_secs: f32,
     reduce_motion: bool,
 ) -> bool {
-    use std::f32::consts::TAU;
-    let radius = 8.4;
-    let stroke = 1.35;
+    let bar_y = cy + 8.5;
     match status {
         AgentStatus::Working => {
             let color = if agent.is_ai_agent() {
                 let [r, g, b] = agent.brand_rgb();
-                Rgba::new(r, g, b, 0.92)
+                Rgba::new(r, g, b, 1.0)
             } else {
-                theme.accent_orange.with_alpha(0.92)
+                theme.accent_orange
             };
-            let (start, sweep) = if reduce_motion {
-                (0.0, TAU * 0.42)
+            let (w, alpha) = if reduce_motion {
+                (8.0, 0.85)
             } else {
-                let start = (anim_time_secs * 3.8).rem_euclid(TAU);
-                let sweep = TAU * (0.30 + 0.16 * (anim_time_secs * 2.1).sin());
-                (start, sweep)
+                let wave = (anim_time_secs * 3.2).sin() * 0.5 + 0.5;
+                (5.5 + 4.0 * wave, 0.45 + 0.50 * wave)
             };
-            dl.arc(cx, cy, radius, stroke, start, sweep, color, Some(tab_rect));
+            dl.rounded_rect(
+                Rect::new(cx - w * 0.5, bar_y, w, 1.6),
+                0.8,
+                color.with_alpha(alpha),
+                Rgba::TRANSPARENT,
+                0.0,
+                Some(tab_rect),
+            );
             !reduce_motion
         }
         AgentStatus::Blocked => {
             let alpha = if reduce_motion {
                 0.85
             } else {
-                0.38 + 0.52 * ((anim_time_secs * 3.4).sin() * 0.5 + 0.5)
+                0.38 + 0.55 * ((anim_time_secs * 3.4).sin() * 0.5 + 0.5)
             };
-            dl.arc(
-                cx,
-                cy,
-                radius,
-                stroke,
-                0.0,
-                TAU,
+            dl.rounded_rect(
+                Rect::new(cx - 4.0, bar_y, 8.0, 1.6),
+                0.8,
                 theme.status_waiting.with_alpha(alpha),
+                Rgba::TRANSPARENT,
+                0.0,
                 Some(tab_rect),
             );
             !reduce_motion
         }
         AgentStatus::Failed | AgentStatus::RateLimited => {
-            dl.arc(
-                cx,
-                cy,
-                radius,
-                stroke,
+            dl.rounded_rect(
+                Rect::new(cx - 4.0, bar_y, 8.0, 1.6),
+                0.8,
+                theme.status_failed.with_alpha(0.85),
+                Rgba::TRANSPARENT,
                 0.0,
-                TAU,
-                theme.status_failed.with_alpha(0.82),
                 Some(tab_rect),
             );
             false

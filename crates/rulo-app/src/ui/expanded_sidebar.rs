@@ -82,16 +82,16 @@ fn draw_sidebar_actions(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let new_hover = !settings_open && new_btn.contains(mx, my);
     dl.rounded_rect(
         new_btn,
-        7.5,
+        8.0,
         if new_hover || new_t > 0.25 {
-            theme.pill_hover_bg
+            Rgba::new(1.0, 1.0, 1.0, 0.11)
         } else {
-            theme.pill_bg
+            Rgba::new(1.0, 1.0, 1.0, 0.06)
         },
         if new_hover {
-            theme.accent_orange.with_alpha(0.55)
+            Rgba::new(1.0, 1.0, 1.0, 0.16)
         } else {
-            theme.border
+            Rgba::new(1.0, 1.0, 1.0, 0.08)
         },
         1.0,
         None,
@@ -152,19 +152,21 @@ fn draw_sidebar_actions(f: &mut Frame<'_>, st: &mut ExpandedState) {
 
     let search_hover = !settings_open && search_rect.contains(mx, my);
     let search_border = if chrome.search_focused {
-        theme.accent_orange.with_alpha(0.75)
+        theme.accent_orange.with_alpha(0.65)
     } else if search_hover {
-        theme.accent_orange.with_alpha(0.45)
+        Rgba::new(1.0, 1.0, 1.0, 0.16)
     } else {
-        theme.border
+        Rgba::new(1.0, 1.0, 1.0, 0.08)
     };
     dl.rounded_rect(
         search_rect,
-        7.5,
-        if search_hover && !chrome.search_focused {
-            theme.pill_hover_bg
+        8.0,
+        if chrome.search_focused {
+            Rgba::new(0.0, 0.0, 0.0, 0.28)
+        } else if search_hover {
+            Rgba::new(1.0, 1.0, 1.0, 0.10)
         } else {
-            theme.input_bg
+            Rgba::new(1.0, 1.0, 1.0, 0.06)
         },
         search_border,
         1.0,
@@ -318,14 +320,14 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let inner_w = st.inner_w;
     let mut y = st.y;
 
-    // Animated Icon + Count Segmented Filter Bar (All grid | Animated Hourglass | Animated Walker!)
+    // Apple NSSegmentedControl-style translucent track (recessed glass, zero hard borders)
     let (all_n, waiting_n, working_n, archived_n) = view.counts();
     let track_rect = Rect::new(pad, y, inner_w, 30.0);
     dl.rounded_rect(
         track_rect,
-        8.0,
-        theme.segment_track_bg,
-        theme.border,
+        8.5,
+        Rgba::new(0.0, 0.0, 0.0, 0.24),
+        Rgba::new(1.0, 1.0, 1.0, 0.06),
         1.0,
         None,
     );
@@ -410,25 +412,32 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
         let active = !chrome.archived_expanded && chrome.filter == filter_kind;
         let hover = !settings_open && rect.contains(mx, my);
         let bg = if active {
-            theme.pill_active_bg
+            Rgba::new(1.0, 1.0, 1.0, 0.13)
         } else if hover {
-            theme.pill_hover_bg
+            Rgba::new(1.0, 1.0, 1.0, 0.06)
         } else {
             Rgba::TRANSPARENT
         };
         if bg.a > 0.0 {
             dl.rounded_rect(
                 rect,
-                6.0,
+                6.5,
                 bg,
                 if active {
-                    theme.pill_active_border
+                    Rgba::new(1.0, 1.0, 1.0, 0.12)
                 } else {
                     Rgba::TRANSPARENT
                 },
                 if active { 1.0 } else { 0.0 },
                 None,
             );
+            if active {
+                dl.rect(
+                    Rect::new(rect.x + 6.0, rect.y + 0.5, (rect.w - 12.0).max(0.0), 1.0),
+                    Rgba::new(1.0, 1.0, 1.0, 0.15),
+                    Some(rect),
+                );
+            }
         }
 
         // Animated icon + text label as in the reference ("All 12", "Waiting 2"). When the
@@ -572,10 +581,10 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             if add_hover {
                 dl.rounded_rect(
                     add_btn,
-                    4.5,
-                    theme.pill_active_bg,
-                    theme.border,
-                    1.0,
+                    5.0,
+                    Rgba::new(1.0, 1.0, 1.0, 0.10),
+                    Rgba::TRANSPARENT,
+                    0.0,
                     Some(list_rect),
                 );
             }
@@ -600,33 +609,32 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 let all_btn = Rect::new(add_btn.x - 36.0, sy + 2.0, 32.0, 16.0);
                 let all_hover =
                     !settings_open && all_btn.contains(mx, my) && list_rect.contains(mx, my);
-                dl.rounded_rect(
-                    all_btn,
-                    4.5,
-                    if chrome.show_all_tabs || all_hover {
-                        theme.pill_active_bg
-                    } else {
-                        theme.pill_bg
-                    },
-                    if chrome.show_all_tabs {
-                        theme.accent_orange.with_alpha(0.55)
-                    } else {
-                        theme.border
-                    },
-                    1.0,
-                    Some(list_rect),
-                );
+                if chrome.show_all_tabs || all_hover {
+                    dl.rounded_rect(
+                        all_btn,
+                        5.0,
+                        Rgba::new(
+                            1.0,
+                            1.0,
+                            1.0,
+                            if chrome.show_all_tabs { 0.13 } else { 0.07 },
+                        ),
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        Some(list_rect),
+                    );
+                }
                 dl.text_centered_in(
                     atlas,
                     all_btn,
                     "All",
                     FontFace::UiTiny,
                     if chrome.show_all_tabs {
-                        theme.accent_orange
+                        theme.text_primary
                     } else if all_hover {
                         theme.text_primary
                     } else {
-                        theme.text_secondary
+                        theme.text_muted
                     },
                     Some(all_btn),
                 );
@@ -762,20 +770,21 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         })
                 });
 
+            // Zero-carditis Apple Finder/Xcode section header: borderless translucent fill
             if is_selected_proj {
                 dl.rounded_rect(
                     hdr_rect,
-                    6.5,
-                    theme.accent_orange.with_alpha(0.14),
-                    theme.accent_orange.with_alpha(0.45),
-                    1.0,
+                    7.0,
+                    Rgba::new(1.0, 1.0, 1.0, 0.085),
+                    Rgba::TRANSPARENT,
+                    0.0,
                     Some(list_rect),
                 );
             } else if hdr_hover {
                 dl.rounded_rect(
                     hdr_rect,
-                    6.5,
-                    theme.row_hover_bg.with_alpha(0.75),
+                    7.0,
+                    Rgba::new(1.0, 1.0, 1.0, 0.05),
                     Rgba::TRANSPARENT,
                     0.0,
                     Some(list_rect),
@@ -787,23 +796,21 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 hdr_cy,
                 13.0,
                 IconId::Folder,
-                if is_selected_proj { 1.0 } else { 0.6 },
+                if is_selected_proj { 0.96 } else { 0.56 },
                 Some(list_rect),
             );
 
             let collapsed_dot = is_collapsed && (group_has_waiting || group_has_working);
-            dl.rounded_rect(
-                badge_rect,
-                5.0,
-                if badge_hover {
-                    theme.pill_active_bg
-                } else {
-                    theme.pill_bg
-                },
-                Rgba::TRANSPARENT,
-                0.0,
-                Some(list_rect),
-            );
+            if badge_hover {
+                dl.rounded_rect(
+                    badge_rect,
+                    5.0,
+                    Rgba::new(1.0, 1.0, 1.0, 0.10),
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Some(list_rect),
+                );
+            }
             dl.text_centered_in(
                 atlas,
                 badge_rect,
@@ -1040,23 +1047,35 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     );
                 }
 
-                // Flat, borderless row at rest; crisp minimal surface on hover/selection
-                let row_bg = if is_dragged_row || is_selected {
-                    theme.row_selected_bg
+                // Authentic Apple macOS sidebar list selection: frosted translucent pill, zero harsh borders
+                let row_bg = if is_dragged_row {
+                    Rgba::new(1.0, 1.0, 1.0, 0.15)
+                } else if is_selected {
+                    Rgba::new(1.0, 1.0, 1.0, 0.11)
                 } else if is_hover {
-                    theme.row_hover_bg
+                    Rgba::new(1.0, 1.0, 1.0, 0.055)
                 } else {
                     Rgba::TRANSPARENT
                 };
                 if row_bg.a > 0.0 {
                     let (border_col, border_w) = if is_dragged_row {
-                        (theme.accent_orange.with_alpha(0.85), 1.25)
-                    } else if is_selected {
-                        (theme.row_selected_border, 1.0)
+                        (theme.accent_orange.with_alpha(0.75), 1.0)
                     } else {
                         (Rgba::TRANSPARENT, 0.0)
                     };
-                    dl.rounded_rect(row_rect, 6.5, row_bg, border_col, border_w, Some(list_rect));
+                    dl.rounded_rect(row_rect, 7.5, row_bg, border_col, border_w, Some(list_rect));
+                    if is_selected && !is_dragged_row {
+                        dl.rect(
+                            Rect::new(
+                                row_rect.x + 7.0,
+                                row_rect.y + 0.5,
+                                (row_rect.w - 14.0).max(0.0),
+                                1.0,
+                            ),
+                            Rgba::new(1.0, 1.0, 1.0, 0.10),
+                            Some(list_rect),
+                        );
+                    }
                 }
 
                 let top_line_cy = row_rect.y + 12.5;
@@ -1086,10 +1105,10 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     if archive_hover {
                         dl.rounded_rect(
                             archive_btn,
-                            4.5,
-                            theme.pill_active_bg,
-                            theme.border,
-                            1.0,
+                            5.0,
+                            Rgba::new(1.0, 1.0, 1.0, 0.12),
+                            Rgba::TRANSPARENT,
+                            0.0,
                             Some(list_rect),
                         );
                         let (l1, l2) = if chrome.archived_expanded {
@@ -1315,7 +1334,7 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let tb_cy = tb_y + toolbar_h * 0.5;
     dl.rect(
         Rect::new(0.0, tb_y, sidebar_w - 1.0, 1.0),
-        theme.border,
+        Rgba::new(1.0, 1.0, 1.0, 0.07),
         None,
     );
     let quick_agents = [
@@ -1456,12 +1475,12 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let arch_cy = arch_y + archived_h * 0.5;
     dl.rect(
         Rect::new(0.0, arch_y, sidebar_w - 1.0, 1.0),
-        theme.border,
+        Rgba::new(1.0, 1.0, 1.0, 0.06),
         None,
     );
     let arch_rect = Rect::new(0.0, arch_y + 1.0, sidebar_w - 1.0, archived_h - 1.0);
     if chrome.archived_expanded || (!settings_open && arch_rect.contains(mx, my)) {
-        dl.rect(arch_rect, theme.row_hover_bg, None);
+        dl.rect(arch_rect, Rgba::new(1.0, 1.0, 1.0, 0.06), None);
     }
     dl.icon_centered(
         icons,

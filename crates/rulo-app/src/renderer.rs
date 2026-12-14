@@ -222,6 +222,7 @@ impl DrawList {
     }
 
     /// Renders a top-rounded folder tab (optional open bottom seam so active tab merges into terminal card).
+    #[allow(dead_code)] // superseded by floating Apple glass pill tabs; kept in shaders
     pub fn folder_tab(
         &mut self,
         r: Rect,
@@ -602,7 +603,7 @@ impl MetalRenderer {
         layer.setDevice(Some(&device));
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
         layer.setFramebufferOnly(true);
-        layer.setOpaque(true);
+        layer.setOpaque(false);
         layer.setDisplaySyncEnabled(true);
         let refresh_mhz = window
             .current_monitor()
@@ -920,11 +921,12 @@ impl MetalRenderer {
         color_att.setTexture(Some(&texture));
         color_att.setLoadAction(MTLLoadAction::Clear);
         color_att.setStoreAction(MTLStoreAction::Store);
+        let _ = clear;
         color_att.setClearColor(MTLClearColor {
-            red: clear.r as f64,
-            green: clear.g as f64,
-            blue: clear.b as f64,
-            alpha: 1.0,
+            red: 0.0,
+            green: 0.0,
+            blue: 0.0,
+            alpha: 0.0,
         });
 
         let Some(encoder) = cmd_buf.renderCommandEncoderWithDescriptor(&pass) else {

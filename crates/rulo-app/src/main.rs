@@ -136,6 +136,7 @@ struct RuloApp {
     session_row_rects: Vec<(String, String, Rect)>,
     filter_anim_interval_ms: Option<u64>,
     smooth_anim: bool,
+    traffic_lights_alpha: f32,
     main_rect: Rect,
     pane_rects: Vec<(String, Rect)>,
     pane_output_layouts: Vec<(String, Rect, f32)>,
@@ -217,6 +218,7 @@ impl RuloApp {
             session_row_rects: Vec::new(),
             filter_anim_interval_ms: None,
             smooth_anim: false,
+            traffic_lights_alpha: 0.0,
             main_rect: Rect::new(260.0, 38.0, 1100.0, 800.0),
             pane_rects: Vec::new(),
             pane_output_layouts: Vec::new(),
@@ -465,6 +467,10 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => self.on_cursor_moved(position),
+            WindowEvent::CursorLeft { .. } => {
+                self.mouse_pos = (-100.0, -100.0);
+                self.request_redraw();
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,

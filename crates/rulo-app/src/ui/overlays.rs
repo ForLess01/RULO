@@ -31,15 +31,38 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
         target: HitTarget::SidebarResize,
     });
 
-    // Deferred floating hover tooltips (always rendered cleanly above terminal panes!)
+    // Deferred floating hover tooltips (Apple glass sheet with diffused drop shadow + specular rim)
     if let Some((tip_rect, line1, line2)) = deferred_tooltip {
         dl.rounded_rect(
+            Rect::new(
+                tip_rect.x - 1.0,
+                tip_rect.y + 4.0,
+                tip_rect.w + 2.0,
+                tip_rect.h + 2.0,
+            ),
+            11.0,
+            Rgba::new(0.0, 0.0, 0.0, 0.34),
+            Rgba::TRANSPARENT,
+            0.0,
+            None,
+        );
+        dl.rounded_rect(
             tip_rect,
-            8.0,
-            theme.tooltip_bg.with_alpha(0.98),
-            theme.tooltip_border,
+            9.5,
+            theme.tooltip_bg.with_alpha(0.94),
+            Rgba::new(1.0, 1.0, 1.0, 0.14),
             1.0,
             None,
+        );
+        dl.rect(
+            Rect::new(
+                tip_rect.x + 9.0,
+                tip_rect.y + 0.5,
+                (tip_rect.w - 18.0).max(0.0),
+                1.0,
+            ),
+            Rgba::new(1.0, 1.0, 1.0, 0.18),
+            Some(tip_rect),
         );
         dl.text_vcentered_truncated(
             atlas,
@@ -489,20 +512,42 @@ fn draw_toast(
         ph,
     );
     let cy = rect.y + rect.h * 0.5;
+    // Soft diffused shadow + frosted Apple HUD capsule with specular top edge
+    dl.rounded_rect(
+        Rect::new(rect.x - 1.0, rect.y + 4.0, rect.w + 2.0, rect.h + 2.0),
+        15.0,
+        Rgba::new(0.0, 0.0, 0.0, 0.32),
+        Rgba::TRANSPARENT,
+        0.0,
+        None,
+    );
     dl.rounded_rect(
         rect,
         14.0,
-        theme.overlay_item_bg.with_alpha(0.96),
-        theme.status_done.with_alpha(0.55),
+        theme.overlay_item_bg.with_alpha(0.92),
+        Rgba::new(1.0, 1.0, 1.0, 0.15),
         1.0,
         None,
     );
-    dl.circle(rect.x + 13.0, cy, 3.2, theme.status_done, Some(rect));
+    dl.rect(
+        Rect::new(rect.x + 12.0, rect.y + 0.5, (rect.w - 24.0).max(0.0), 1.0),
+        Rgba::new(1.0, 1.0, 1.0, 0.18),
+        Some(rect),
+    );
+    dl.text_vcentered(
+        atlas,
+        rect.x + 11.0,
+        cy,
+        "\u{f00c}",
+        FontFace::UiTiny,
+        theme.status_done,
+        Some(rect),
+    );
     dl.text_vcentered_truncated(
         atlas,
-        rect.x + 22.0,
+        rect.x + 24.0,
         cy,
-        rect.w - 30.0,
+        rect.w - 32.0,
         msg,
         FontFace::UiSmall,
         theme.text_primary,

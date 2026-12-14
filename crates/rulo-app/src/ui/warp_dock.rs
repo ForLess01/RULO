@@ -20,25 +20,36 @@ pub(super) fn draw_warp_command_dock(
     history: &CommandHistory,
     ime_preedit: Option<&str>,
 ) -> WarpDockLayout {
-    // Full-width docked bottom surface with a crisp 1px top hairline divider
-    let dock_bg = theme.dock_bg;
-    dl.rect(dock_rect, dock_bg, Some(dock_rect));
-    let top_hairline = if focused {
-        theme.branch_chip_border
+    // Floating Apple frosted-glass composer capsule (concentric with split pane corners)
+    let dock_bg = if focused {
+        Rgba::new(1.0, 1.0, 1.0, 0.055)
     } else {
-        theme.border
+        Rgba::new(1.0, 1.0, 1.0, 0.03)
     };
-    dl.rect(
-        Rect::new(dock_rect.x, dock_rect.y, dock_rect.w, 1.0),
-        top_hairline,
-        Some(dock_rect),
-    );
+    let dock_rim = if focused {
+        Rgba::new(1.0, 1.0, 1.0, 0.12)
+    } else {
+        Rgba::new(1.0, 1.0, 1.0, 0.06)
+    };
+    dl.rounded_rect(dock_rect, 8.5, dock_bg, dock_rim, 1.0, None);
+    if focused {
+        dl.rect(
+            Rect::new(
+                dock_rect.x + 9.0,
+                dock_rect.y + 0.5,
+                (dock_rect.w - 18.0).max(0.0),
+                1.0,
+            ),
+            Rgba::new(1.0, 1.0, 1.0, 0.14),
+            Some(dock_rect),
+        );
+    }
 
-    // Row 1: Context chips — [user] [folder ~/path] [branch main]
+    // Row 1: Context chips — borderless subtle frosted Apple pills
     let chips_y = dock_rect.y + 1.0 + top_pad;
     let chips_cy = chips_y + chips_h * 0.5;
-    let chip_bg = theme.dock_chip_bg;
-    let chip_border = theme.dock_chip_border;
+    let chip_bg = Rgba::new(1.0, 1.0, 1.0, 0.065);
+    let chip_border = Rgba::TRANSPARENT;
     let chip_gap = 6.0f32;
     let chip_pad_x = 7.0f32;
 
@@ -78,7 +89,7 @@ pub(super) fn draw_warp_command_dock(
         let pill_w = uw + chip_pad_x * 2.0;
         if cur_x + pill_w < right_limit {
             let pill = Rect::new(cur_x, chips_y, pill_w, chips_h);
-            dl.rounded_rect(pill, 5.0, chip_bg, chip_border, 1.0, Some(dock_rect));
+            dl.rounded_rect(pill, 5.5, chip_bg, chip_border, 0.0, Some(dock_rect));
             dl.text_centered_in(
                 atlas,
                 pill,
@@ -137,7 +148,7 @@ pub(super) fn draw_warp_command_dock(
         .min((right_limit - cur_x).max(0.0));
     if cwd_pill_w >= 44.0 {
         let pill = Rect::new(cur_x, chips_y, cwd_pill_w, chips_h);
-        dl.rounded_rect(pill, 5.0, chip_bg, chip_border, 1.0, Some(dock_rect));
+        dl.rounded_rect(pill, 5.5, chip_bg, chip_border, 0.0, Some(dock_rect));
         dl.icon_centered(
             icons,
             cur_x + chip_pad_x + folder_icon_w * 0.5,
@@ -178,7 +189,7 @@ pub(super) fn draw_warp_command_dock(
         let pill_w = natural_w.min((right_limit - cur_x).max(0.0));
         if pill_w >= 36.0 {
             let pill = Rect::new(cur_x, chips_y, pill_w, chips_h);
-            dl.rounded_rect(pill, 5.0, chip_bg, chip_border, 1.0, Some(dock_rect));
+            dl.rounded_rect(pill, 5.5, chip_bg, chip_border, 0.0, Some(dock_rect));
             let icon_x = cur_x + chip_pad_x;
             dl.text_vcentered(
                 atlas,

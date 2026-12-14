@@ -1,13 +1,15 @@
 #[cfg(target_os = "macos")]
-use objc2::MainThreadMarker;
-#[cfg(target_os = "macos")]
 use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
+use objc2::{MainThreadMarker, MainThreadOnly};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication,
-    NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSPasteboard, NSPasteboardTypeFileURL,
-    NSPasteboardTypePDF, NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF, NSView,
-    NSWindow, NSWindowButton, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSPasteboard,
+    NSPasteboardTypeFileURL, NSPasteboardTypePDF, NSPasteboardTypePNG, NSPasteboardTypeString,
+    NSPasteboardTypeTIFF, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowOrderingMode,
+    NSWindowStyleMask, NSWindowTitleVisibility,
 };
 #[cfg(target_os = "macos")]
 use objc2_foundation::{NSData, NSDictionary, NSURL};
@@ -61,18 +63,40 @@ pub fn configure_macos_window(window: &Window) -> Result<(), String> {
             ns_window.setAppearance(Some(&dark));
         }
 
-        let bg = NSColor::colorWithSRGBRed_green_blue_alpha(0.043, 0.043, 0.055, 1.0);
-        ns_window.setBackgroundColor(Some(&bg));
+        ns_window.setOpaque(false);
+        ns_window.setBackgroundColor(Some(&NSColor::clearColor()));
 
-        // Hide macOS traffic lights (Ghostty-style clean borderless chrome)
+        // Keep native macOS traffic lights active but hidden at rest (`alpha = 0.0`);
+        // hovering the top-left corner fades them smoothly in (Arc / Ghostty style).
         for btn_kind in [
             NSWindowButton::CloseButton,
             NSWindowButton::MiniaturizeButton,
             NSWindowButton::ZoomButton,
         ] {
             if let Some(btn) = ns_window.standardWindowButton(btn_kind) {
-                btn.setHidden(true);
+                btn.setHidden(false);
+                btn.setAlphaValue(0.0);
             }
+        }
+
+        // Mount a real hardware-accelerated behind-window NSVisualEffectView underneath
+        // the transparent Metal view so the sidebar & unified toolbar get native macOS vibrancy.
+        if let (Some(mtm), Some(superview)) = (MainThreadMarker::new(), unsafe { view.superview() })
+        {
+            let fx =
+                NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), view.frame());
+            fx.setMaterial(NSVisualEffectMaterial::Sidebar);
+            fx.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+            fx.setState(NSVisualEffectState::FollowsWindowActiveState);
+            fx.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable
+                    | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            superview.addSubview_positioned_relativeTo(
+                &fx,
+                NSWindowOrderingMode::Below,
+                Some(&view),
+            );
         }
 
         Ok(())
@@ -126,6 +150,54 @@ pub fn configure_macos_window(window: &Window) -> Result<(), String> {
     {
         window.set_theme(Some(winit::window::Theme::Dark));
         Ok(())
+    }
+}
+
+/// Sets the opacity of macOS native window buttons (close/minimize/zoom) for smooth hover reveal.
+pub fn set_macos_traffic_lights_alpha(window: &Window, alpha: f64) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(view) = ns_view_from_window(window) {
+            if let Some(ns_window) = view.window() {
+                let a = alpha.clamp(0.0, 1.0);
+                for btn_kind in [
+                    NSWindowButton::CloseButton,
+                    NSWindowButton::MiniaturizeButton,
+                    NSWindowButton::ZoomButton,
+                ] {
+                    if let Some(btn) = ns_window.standardWindowButton(btn_kind) {
+                        btn.setAlphaValue(a);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, alpha);
+    }
+}
+
+/// Returns true when the live OS pointer sits inside the top-left macOS traffic-light reveal zone.
+/// Queries AppKit directly so hovering over the native buttons themselves keeps them visible.
+pub fn is_pointer_in_traffic_lights_zone(window: &Window, topbar_h: f32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(view) = ns_view_from_window(window) {
+            if let Some(ns_window) = view.window() {
+                let frame = ns_window.frame();
+                let pt = ns_window.mouseLocationOutsideOfEventStream();
+                let x = pt.x as f32;
+                let y_from_top = (frame.size.height - pt.y) as f32;
+                return (0.0..=82.0).contains(&x) && (0.0..=(topbar_h + 4.0)).contains(&y_from_top);
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, topbar_h);
+        false
     }
 }
 

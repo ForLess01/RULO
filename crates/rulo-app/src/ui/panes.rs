@@ -1,7 +1,11 @@
 use super::*;
 
-/// Height of the per-pane header strip drawn on top of each pane of a split tab.
-pub(super) const PANE_HEADER_H: f32 = 20.0;
+/// Height of the frameless floating header inside each rounded pane of a split tab.
+pub(super) const PANE_HEADER_H: f32 = 26.0;
+/// Corner radius of each split-pane viewport (Arc / macOS Tahoe split style).
+const SPLIT_PANE_RADIUS: f32 = 10.0;
+/// Breathing channel between split panes so each viewport reads as a crisp Apple surface.
+const SPLIT_DIVIDER_GAP: f32 = 6.0;
 
 /// Effective `(pad_x, pad_y)` inside a terminal pane. Multi-pane split views tighten both
 /// axes so side-by-side panes keep their columns instead of losing space to wide gutters.
@@ -65,33 +69,54 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
 
     // 5. Main Terminal Split Panes (Classic direct PTY & Warp-style bottom-docked command bar)
     if let Some(tab) = view.active_tab() {
-        let (rects, dividers) = if tab.zoomed {
+        let is_split = !tab.zoomed && tab.root.pane_ids().len() > 1;
+        let (rects, dividers) = if !is_split {
             (vec![(tab.focused_pane.clone(), main_rect)], Vec::new())
         } else {
-            tab.root.layout(main_rect, 1.0)
+            let split_bounds = Rect::new(
+                main_rect.x + 6.0,
+                main_rect.y + 5.0,
+                (main_rect.w - 12.0).max(1.0),
+                (main_rect.h - 11.0).max(1.0),
+            );
+            tab.root.layout(split_bounds, SPLIT_DIVIDER_GAP)
         };
         let multi_pane = rects.len() > 1;
         let (pad_x, pad_y) = effective_pane_padding(config.pane_padding, multi_pane);
-        let rects: Vec<(String, Option<Rect>, Rect)> = rects
+        let rects: Vec<(String, Rect, Option<Rect>, Rect)> = rects
             .into_iter()
             .map(|(id, full)| {
                 let (header, body) = split_pane_header(full, multi_pane);
-                (id, header, body)
+                (id, full, header, body)
             })
             .collect();
         // Pointer hit-testing and cell mapping work on the terminal body, never the header.
         pane_rects = rects
             .iter()
-            .map(|(id, _, body)| (id.clone(), *body))
+            .map(|(id, _, _, body)| (id.clone(), *body))
             .collect();
 
         let cell_w = atlas.term_metrics.cell_w;
         let cell_h = atlas.term_metrics.cell_h;
         let empty_prompt = WarpPromptState::default();
 
-        for (pane_idx, (pane_id, header_rect, prect)) in rects.iter().enumerate() {
+        for (pane_idx, (pane_id, full_rect, header_rect, prect)) in rects.iter().enumerate() {
             let is_focused = tab.focused_pane == *pane_id;
             let session_opt = view.session(pane_id);
+            if multi_pane {
+                if draw_split_pane_surface(
+                    dl,
+                    theme,
+                    *full_rect,
+                    session_opt,
+                    is_focused,
+                    config.active_pane_border,
+                    anim_time_secs + pane_idx as f32 * 0.43,
+                    reduce_motion,
+                ) {
+                    needs_smooth_anim = true;
+                }
+            }
             if let Some(header) = header_rect {
                 if draw_pane_header(
                     dl,
@@ -101,7 +126,6 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     *header,
                     session_opt,
                     is_focused,
-                    config.active_pane_border,
                     anim_time_secs + pane_idx as f32 * 0.43,
                     reduce_motion,
                 ) {
@@ -129,21 +153,24 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
             let dock_bot_pad = 12.0f32;
             let dock_header_h = dock_top_pad + dock_chips_h + dock_chips_gap;
 
+            let dock_inset = if multi_pane { 6.0f32 } else { 8.0f32 };
             let (output_rect, dock_card_rect, dock_max_cols) = if warp_active {
-                let text_area_w = (prect.w - dock_pad_x * 2.0).max(cell_w * 8.0);
+                let card_w = (prect.w - dock_inset * 2.0).max(80.0);
+                let text_area_w = (card_w - dock_pad_x * 2.0).max(cell_w * 8.0);
                 let max_cols = (text_area_w / cell_w).floor().max(8.0) as usize;
                 let line_count = prompt_state.wrapped_lines(max_cols).len().clamp(1, 6);
                 let desired_dock_h =
                     1.0 + dock_header_h + (line_count as f32 * cell_h) + dock_bot_pad;
                 let max_dock_h = (prect.h * 0.42).max(66.0);
                 let dock_h = desired_dock_h.min(max_dock_h);
-                let out_h = (prect.h - dock_h).max(cell_h * 3.0);
+                let total_bottom = dock_h + dock_inset;
+                let out_h = (prect.h - total_bottom).max(cell_h * 3.0);
                 let out_r = Rect::new(prect.x, prect.y, prect.w, out_h);
                 let card_r = Rect::new(
-                    prect.x,
+                    prect.x + dock_inset,
                     out_r.y + out_r.h,
-                    prect.w.max(80.0),
-                    (prect.h - out_h).max(56.0),
+                    card_w,
+                    (prect.h - out_h - dock_inset).max(52.0),
                 );
                 (out_r, Some(card_r), max_cols)
             } else {
@@ -537,15 +564,18 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
             }
 
             if multi_pane && !is_focused && config.unfocused_split_dim > 0.005 {
-                dl.rect(
-                    *prect,
+                dl.rounded_rect(
+                    *full_rect,
+                    SPLIT_PANE_RADIUS,
                     Rgba::new(0.0, 0.0, 0.0, config.unfocused_split_dim),
-                    Some(*prect),
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Some(*full_rect),
                 );
             }
         }
 
-        // Split dividers
+        // Apple Split Dividers: clean open channel at rest; soft centered pill handle on hover
         for div in dividers {
             let grab = match div.direction {
                 SplitDirection::Vertical => {
@@ -556,24 +586,30 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                 }
             };
             let hover = !settings_open && grab.contains(mx, my);
-            let col = if hover {
-                theme.accent_orange.with_alpha(0.7)
-            } else {
-                theme.divider
-            };
-            let draw_r = if hover {
-                match div.direction {
+            if hover {
+                let handle = match div.direction {
                     SplitDirection::Vertical => {
-                        Rect::new(div.rect.x - 0.5, div.rect.y, 2.0, div.rect.h)
+                        let cx = div.rect.x + div.rect.w * 0.5;
+                        let cy = div.rect.y + div.rect.h * 0.5;
+                        let h = (div.rect.h * 0.16).clamp(32.0, 64.0);
+                        Rect::new(cx - 1.5, cy - h * 0.5, 3.0, h)
                     }
                     SplitDirection::Horizontal => {
-                        Rect::new(div.rect.x, div.rect.y - 0.5, div.rect.w, 2.0)
+                        let cx = div.rect.x + div.rect.w * 0.5;
+                        let cy = div.rect.y + div.rect.h * 0.5;
+                        let w = (div.rect.w * 0.16).clamp(32.0, 64.0);
+                        Rect::new(cx - w * 0.5, cy - 1.5, w, 3.0)
                     }
-                }
-            } else {
-                div.rect
-            };
-            dl.rect(draw_r, col, None);
+                };
+                dl.rounded_rect(
+                    handle,
+                    1.5,
+                    Rgba::new(1.0, 1.0, 1.0, 0.48),
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    None,
+                );
+            }
             hits.push(HitRegion {
                 rect: grab,
                 target: HitTarget::Divider {
@@ -618,111 +654,122 @@ pub(super) fn pane_status_color(theme: &Theme, status: AgentStatus) -> Rgba {
     }
 }
 
-/// Smooth cosine-eased horizontal centre for the kinetic hairline trace sweeping across
-/// a working pane's header (full ping-pong cycle ~3.6s).
-fn kinetic_sweep_center(header: Rect, anim_time_secs: f32, span_w: f32) -> f32 {
-    use std::f32::consts::TAU;
-    let t = 0.5 - 0.5 * (anim_time_secs * TAU / 3.6).cos();
-    let half = span_w * 0.5;
-    header.x + half + (header.w - span_w).max(0.0) * t
+/// Three ultra-delicate vertical silk-wave bars (Apple Live Activity / Siri waveform style):
+/// borderless, crisp on Retina, zero clunky progress bars or circular C-spinners.
+fn silk_wave_bar_height(bar_idx: usize, anim_time_secs: f32, reduce_motion: bool) -> f32 {
+    if reduce_motion {
+        return match bar_idx {
+            1 => 8.5,
+            _ => 5.0,
+        };
+    }
+    let phase = anim_time_secs * 5.0 + bar_idx as f32 * 1.15;
+    let wave = phase.sin() * 0.5 + 0.5;
+    3.2 + 6.4 * wave
 }
 
-/// RULO's signature orbital micro-spinner: two counter-orbiting GPU arcs echoing the
-/// footer's orbital rings (no generic status dots).
-fn draw_orbital_micro_spinner(
+fn draw_silk_wave(
     dl: &mut DrawList,
-    cx: f32,
+    left_x: f32,
     cy: f32,
     color: Rgba,
     anim_time_secs: f32,
     reduce_motion: bool,
     clip: Rect,
 ) {
-    use std::f32::consts::TAU;
-    let radius = 4.4;
-    let stroke = 1.45;
-    if reduce_motion {
-        dl.arc(
-            cx,
-            cy,
-            radius,
-            stroke,
+    for i in 0..3 {
+        let h = silk_wave_bar_height(i, anim_time_secs, reduce_motion);
+        let alpha = 0.48 + 0.44 * ((h - 3.2) / 6.4).clamp(0.0, 1.0);
+        let x = left_x + i as f32 * 3.5;
+        dl.rounded_rect(
+            Rect::new(x, cy - h * 0.5, 1.6, h),
+            0.8,
+            color.with_alpha(alpha),
+            Rgba::TRANSPARENT,
             0.0,
-            TAU * 0.42,
-            color.with_alpha(0.92),
             Some(clip),
         );
-        return;
     }
-    let primary_start = (anim_time_secs * 4.2).rem_euclid(TAU);
-    let primary_sweep = TAU * (0.34 + 0.16 * (anim_time_secs * 2.3).sin());
-    let echo_start = (-anim_time_secs * 2.1).rem_euclid(TAU);
-    let echo_sweep = TAU * 0.18;
-    dl.arc(
-        cx,
-        cy,
-        radius,
-        stroke,
-        echo_start,
-        echo_sweep,
-        color.with_alpha(0.24),
-        Some(clip),
-    );
-    dl.arc(
-        cx,
-        cy,
-        radius,
-        stroke,
-        primary_start,
-        primary_sweep,
-        color.with_alpha(0.95),
-        Some(clip),
-    );
 }
 
-/// Breathing orbital beacon for a pane waiting on user approval/input.
-fn draw_blocked_beacon(
+/// Draws one split pane's Apple rounded viewport surface: deep high-contrast fill and a
+/// continuous 1px machined-glass rim. When an AI agent is Working or Blocked, the continuous
+/// rim gently breathes in luminance instead of slapping a sliding bar segment onto the border.
+#[allow(clippy::too_many_arguments)]
+fn draw_split_pane_surface(
     dl: &mut DrawList,
-    cx: f32,
-    cy: f32,
-    color: Rgba,
+    theme: &Theme,
+    full: Rect,
+    session: Option<&SessionView>,
+    is_focused: bool,
+    show_focus_accent: bool,
     anim_time_secs: f32,
     reduce_motion: bool,
-    clip: Rect,
-) {
-    use std::f32::consts::TAU;
-    let wave = if reduce_motion {
-        0.7
+) -> bool {
+    let (agent, status) = session
+        .map(|s| (s.agent, s.status))
+        .unwrap_or((AgentKind::Shell, AgentStatus::Idle));
+    let accent = pane_accent(theme, agent, status);
+    let fill = if cfg!(target_os = "macos") {
+        theme.terminal_bg.with_alpha(0.97)
     } else {
-        (anim_time_secs * 3.4).sin() * 0.5 + 0.5
+        theme.terminal_bg
     };
-    let outer_r = 3.8 + 1.1 * wave;
-    let outer_a = 0.25 + 0.55 * (1.0 - wave * 0.5);
-    dl.arc(
-        cx,
-        cy,
-        outer_r,
-        1.15,
-        0.0,
-        TAU,
-        color.with_alpha(outer_a),
-        Some(clip),
-    );
-    dl.arc(
-        cx,
-        cy,
-        1.8,
-        1.3,
-        0.0,
-        TAU,
-        color.with_alpha(0.95),
-        Some(clip),
-    );
+    let mut animating = false;
+    let rim = if matches!(status, AgentStatus::Failed | AgentStatus::RateLimited) {
+        accent.with_alpha(if is_focused { 0.42 } else { 0.25 })
+    } else if agent.is_ai_agent() && status == AgentStatus::Blocked {
+        let wave = if reduce_motion {
+            0.65
+        } else {
+            animating = true;
+            (anim_time_secs * 3.0).sin() * 0.5 + 0.5
+        };
+        theme.status_waiting.with_alpha(0.18 + 0.26 * wave)
+    } else if agent.is_ai_agent() && status == AgentStatus::Working {
+        let wave = if reduce_motion {
+            0.55
+        } else {
+            animating = true;
+            (anim_time_secs * 2.4).sin() * 0.5 + 0.5
+        };
+        let tint = accent.mix(Rgba::new(1.0, 1.0, 1.0, 1.0), 0.35);
+        tint.with_alpha(if is_focused {
+            0.16 + 0.16 * wave
+        } else {
+            0.10 + 0.12 * wave
+        })
+    } else if is_focused {
+        if show_focus_accent {
+            accent
+                .mix(Rgba::new(1.0, 1.0, 1.0, 1.0), 0.55)
+                .with_alpha(0.24)
+        } else {
+            Rgba::new(1.0, 1.0, 1.0, 0.14)
+        }
+    } else {
+        Rgba::new(1.0, 1.0, 1.0, 0.06)
+    };
+    dl.rounded_rect(full, SPLIT_PANE_RADIUS, fill, rim, 1.0, None);
+    // Subtle 1px machined-glass top specular edge on the focused split viewport
+    if is_focused {
+        dl.rect(
+            Rect::new(
+                full.x + SPLIT_PANE_RADIUS,
+                full.y + 0.5,
+                (full.w - SPLIT_PANE_RADIUS * 2.0).max(0.0),
+                1.0,
+            ),
+            Rgba::new(1.0, 1.0, 1.0, 0.14),
+            Some(full),
+        );
+    }
+    animating
 }
 
-/// Header strip of one pane in a split tab: slim architectural strip blended into the
-/// terminal surface, with RULO's orbital micro-arc and kinetic hairline trace for active
-/// work (zero generic status dots). Returns `true` when actively animating.
+/// Frameless minimalist header floating cleanly inside the top of a rounded split pane.
+/// No bordered status pills, no sliding bars: live work uses borderless silk-wave bars +
+/// softly breathing typography.
 #[allow(clippy::too_many_arguments)]
 fn draw_pane_header(
     dl: &mut DrawList,
@@ -732,7 +779,6 @@ fn draw_pane_header(
     header: Rect,
     session: Option<&SessionView>,
     is_focused: bool,
-    show_focus_accent: bool,
     anim_time_secs: f32,
     reduce_motion: bool,
 ) -> bool {
@@ -751,100 +797,148 @@ fn draw_pane_header(
             AgentStatus::Idle,
             String::new(),
         ));
-    let cy = header.y + header.h * 0.5;
+    let cy = header.y + header.h * 0.5 + 0.5;
     let accent = pane_accent(theme, agent, status);
     let mut animating = false;
 
-    // Seamless terminal surface: unfocused panes stay flush with `terminal_bg`; focused
-    // pane gets a whisper-light tint instead of a heavy boxed slab.
-    dl.rect(header, theme.terminal_bg, Some(header));
-    if is_focused {
-        let wash = if agent.is_ai_agent() {
-            accent.with_alpha(0.055)
-        } else {
-            theme.tab_hover_bg.with_alpha(0.32)
-        };
-        dl.rect(header, wash, Some(header));
-    }
-
-    // Bottom architectural hairline + kinetic energy sweep when the agent is Working.
-    let hairline_y = header.y + header.h - 1.0;
+    // Whisper-subtle inset hairline separating the floating header from terminal lines
     dl.rect(
-        Rect::new(header.x, hairline_y, header.w, 1.0),
-        if is_focused && show_focus_accent {
-            accent.with_alpha(0.55)
-        } else {
-            theme.divider.with_alpha(0.75)
-        },
+        Rect::new(
+            header.x + 12.0,
+            header.y + header.h - 1.0,
+            (header.w - 24.0).max(0.0),
+            1.0,
+        ),
+        Rgba::new(1.0, 1.0, 1.0, if is_focused { 0.05 } else { 0.03 }),
         Some(header),
     );
 
-    if agent.is_ai_agent() && status == AgentStatus::Working {
-        let span_w = (header.w * 0.30).clamp(36.0, 128.0).min(header.w);
-        let center_x = if reduce_motion {
-            header.x + header.w * 0.5
-        } else {
-            animating = true;
-            kinetic_sweep_center(header, anim_time_secs, span_w)
-        };
-        let y_mid = header.y + header.h - 1.5;
-        for (frac, h, alpha) in [(1.0, 1.5, 0.22), (0.54, 1.5, 0.52), (0.22, 2.0, 0.95)] {
-            let w = (span_w * frac).max(6.0);
-            let y = if h > 1.5 {
-                header.y + header.h - 2.0
-            } else {
-                y_mid
-            };
-            dl.rounded_rect(
-                Rect::new(center_x - w * 0.5, y, w, h),
-                h * 0.5,
-                accent.with_alpha(alpha),
-                Rgba::TRANSPARENT,
-                0.0,
-                Some(header),
-            );
-        }
-    } else if agent.is_ai_agent() && status == AgentStatus::Blocked {
-        let pulse = if reduce_motion {
-            0.75
-        } else {
-            animating = true;
-            0.32 + 0.58 * ((anim_time_secs * 3.4).sin() * 0.5 + 0.5)
-        };
-        dl.rect(
-            Rect::new(header.x, header.y + header.h - 1.5, header.w, 1.5),
-            theme.status_waiting.with_alpha(pulse),
-            Some(header),
-        );
-    } else if is_focused && show_focus_accent {
-        dl.rect(
-            Rect::new(header.x, header.y + header.h - 1.5, header.w, 1.5),
-            accent.with_alpha(0.78),
-            Some(header),
-        );
-    }
-
-    // Left: crisp agent icon aligned to the split-pane terminal text column.
-    let icon_x = header.x + 11.0;
+    // Left: crisp agent icon + SF Pro title
+    let icon_x = header.x + 14.0;
     dl.agent_icon(
         icons,
         icon_x,
         cy,
-        12.0,
+        12.5,
         agent,
-        if is_focused { 1.0 } else { 0.58 },
+        if is_focused { 0.96 } else { 0.55 },
         Some(header),
     );
 
-    // Right: RULO-native live indicator (orbital micro-arc / beacon / minimal Nerd glyph).
-    let mut right = header.x + header.w - 8.0;
-    let status_col = match status {
-        AgentStatus::Done => theme.status_done.with_alpha(0.68),
-        AgentStatus::Working => accent.with_alpha(0.95),
-        _ => pane_status_color(theme, status),
-    };
-    if !detail.is_empty() && header.w >= 200.0 {
-        let max_w = (header.w * 0.38).min(165.0);
+    // Right: borderless live status — silk-wave + breathing text for Working, quiet glyphs at rest
+    let mut right = header.x + header.w - 12.0;
+    let show_detail = !detail.is_empty() && header.w >= 200.0;
+    if agent.is_ai_agent() && status == AgentStatus::Working {
+        let shimmer = if reduce_motion {
+            0.82
+        } else {
+            animating = true;
+            0.54 + 0.36 * ((anim_time_secs * 2.6).sin() * 0.5 + 0.5)
+        };
+        let label_col = accent.mix(theme.text_primary, 0.35).with_alpha(shimmer);
+        if show_detail {
+            let max_w = (header.w * 0.36).min(155.0);
+            let dw = atlas.measure_text(FontFace::UiTiny, &detail).min(max_w);
+            dl.text_vcentered_truncated(
+                atlas,
+                right - dw,
+                cy,
+                max_w,
+                &detail,
+                FontFace::UiTiny,
+                label_col,
+                Some(header),
+            );
+            right -= dw + 7.0;
+        }
+        draw_silk_wave(
+            dl,
+            right - 9.0,
+            cy,
+            accent,
+            anim_time_secs,
+            reduce_motion,
+            header,
+        );
+        right -= 15.0;
+    } else if agent.is_ai_agent() && status == AgentStatus::Blocked {
+        let pulse = if reduce_motion {
+            0.88
+        } else {
+            animating = true;
+            0.52 + 0.44 * ((anim_time_secs * 3.2).sin() * 0.5 + 0.5)
+        };
+        let col = theme.status_waiting.with_alpha(pulse);
+        if show_detail {
+            let max_w = (header.w * 0.36).min(155.0);
+            let dw = atlas.measure_text(FontFace::UiTiny, &detail).min(max_w);
+            dl.text_vcentered_truncated(
+                atlas,
+                right - dw,
+                cy,
+                max_w,
+                &detail,
+                FontFace::UiTiny,
+                col,
+                Some(header),
+            );
+            right -= dw + 6.0;
+        }
+        let glyph = "\u{f071}";
+        let gw = atlas.measure_text(FontFace::UiTiny, glyph).max(9.0);
+        dl.text_vcentered(
+            atlas,
+            right - gw,
+            cy,
+            glyph,
+            FontFace::UiTiny,
+            col,
+            Some(header),
+        );
+        right -= gw + 6.0;
+    } else if agent.is_ai_agent() {
+        let status_col = match status {
+            AgentStatus::Done => theme
+                .status_done
+                .with_alpha(if is_focused { 0.62 } else { 0.42 }),
+            _ => pane_status_color(theme, status),
+        };
+        if show_detail {
+            let max_w = (header.w * 0.36).min(155.0);
+            let dw = atlas.measure_text(FontFace::UiTiny, &detail).min(max_w);
+            dl.text_vcentered_truncated(
+                atlas,
+                right - dw,
+                cy,
+                max_w,
+                &detail,
+                FontFace::UiTiny,
+                status_col,
+                Some(header),
+            );
+            right -= dw + 5.0;
+        }
+        let glyph = match status {
+            AgentStatus::Done => "\u{f00c}",
+            AgentStatus::Failed => "\u{f00d}",
+            AgentStatus::RateLimited => "\u{f017}",
+            _ => "",
+        };
+        if !glyph.is_empty() {
+            let gw = atlas.measure_text(FontFace::UiTiny, glyph).max(8.0);
+            dl.text_vcentered(
+                atlas,
+                right - gw,
+                cy,
+                glyph,
+                FontFace::UiTiny,
+                status_col,
+                Some(header),
+            );
+            right -= gw + 6.0;
+        }
+    } else if show_detail {
+        let max_w = (header.w * 0.32).min(120.0);
         let dw = atlas.measure_text(FontFace::UiTiny, &detail).min(max_w);
         dl.text_vcentered_truncated(
             atlas,
@@ -853,69 +947,15 @@ fn draw_pane_header(
             max_w,
             &detail,
             FontFace::UiTiny,
-            status_col,
+            theme
+                .text_dim
+                .with_alpha(if is_focused { 0.72 } else { 0.48 }),
             Some(header),
         );
-        right -= dw + 6.0;
-    }
-    if agent.is_ai_agent() {
-        match status {
-            AgentStatus::Working => {
-                draw_orbital_micro_spinner(
-                    dl,
-                    right - 5.0,
-                    cy,
-                    accent,
-                    anim_time_secs,
-                    reduce_motion,
-                    header,
-                );
-                if !reduce_motion {
-                    animating = true;
-                }
-                right -= 14.0;
-            }
-            AgentStatus::Blocked => {
-                draw_blocked_beacon(
-                    dl,
-                    right - 5.0,
-                    cy,
-                    theme.status_waiting,
-                    anim_time_secs,
-                    reduce_motion,
-                    header,
-                );
-                if !reduce_motion {
-                    animating = true;
-                }
-                right -= 14.0;
-            }
-            AgentStatus::Done | AgentStatus::Failed | AgentStatus::RateLimited => {
-                let glyph = match status {
-                    AgentStatus::Done => "\u{f00c}",
-                    AgentStatus::Failed => "\u{f00d}",
-                    AgentStatus::RateLimited => "\u{f017}",
-                    _ => "",
-                };
-                if !glyph.is_empty() {
-                    let gw = atlas.measure_text(FontFace::UiTiny, glyph).max(8.0);
-                    dl.text_vcentered(
-                        atlas,
-                        right - gw,
-                        cy,
-                        glyph,
-                        FontFace::UiTiny,
-                        status_col,
-                        Some(header),
-                    );
-                    right -= gw + 4.0;
-                }
-            }
-            AgentStatus::Idle => {}
-        }
+        right -= dw + 8.0;
     }
 
-    let title_x = icon_x + 11.0;
+    let title_x = icon_x + 12.0;
     dl.text_vcentered_truncated(
         atlas,
         title_x,
@@ -930,7 +970,7 @@ fn draw_pane_header(
         if is_focused {
             theme.text_primary
         } else {
-            theme.text_secondary.with_alpha(0.74)
+            theme.text_secondary.with_alpha(0.68)
         },
         Some(header),
     );
@@ -976,27 +1016,17 @@ mod tests {
     }
 
     #[test]
-    fn kinetic_sweep_stays_within_header_bounds_across_full_cycle() {
-        let header = Rect::new(50.0, 0.0, 300.0, PANE_HEADER_H);
-        let span = 90.0;
-        let min_c = header.x + span * 0.5;
-        let max_c = header.x + header.w - span * 0.5;
-        let mut saw_left = false;
-        let mut saw_right = false;
-        for step in 0..72 {
-            let t = step as f32 * 0.05;
-            let c = kinetic_sweep_center(header, t, span);
-            assert!(
-                c >= min_c - 0.01 && c <= max_c + 0.01,
-                "t={t} center={c} out of [{min_c}, {max_c}]"
-            );
-            if c < min_c + 5.0 {
-                saw_left = true;
+    fn silk_wave_bars_oscillate_within_refined_bounds() {
+        for i in 0..3 {
+            let mut min_h = f32::INFINITY;
+            let mut max_h = 0.0f32;
+            for step in 0..64 {
+                let h = silk_wave_bar_height(i, step as f32 * 0.05, false);
+                assert!((3.0..=10.0).contains(&h), "bar {i} height {h}");
+                min_h = min_h.min(h);
+                max_h = max_h.max(h);
             }
-            if c > max_c - 5.0 {
-                saw_right = true;
-            }
+            assert!(max_h - min_h > 4.0);
         }
-        assert!(saw_left && saw_right);
     }
 }

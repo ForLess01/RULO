@@ -172,6 +172,39 @@ impl RuloApp {
             }
         }
 
+        let dt = self.frame_pacer.dt_secs(now);
+
+        // Smoothly fade native macOS traffic lights in on top-left corner hover, and back out at rest.
+        let mut animate_traffic_lights = false;
+        if cfg!(target_os = "macos")
+            && !self.window_occluded
+            && let Some(ref w) = self.window
+        {
+            let in_zone =
+                !self.settings_open && platform::is_pointer_in_traffic_lights_zone(w, ui::TOPBAR_H);
+            let target_tl = if in_zone { 1.0f32 } else { 0.0f32 };
+            let k = (dt * 20.0).min(1.0);
+            let diff = target_tl - self.traffic_lights_alpha;
+            if diff.abs() <= 0.01 {
+                if (self.traffic_lights_alpha - target_tl).abs() > f32::EPSILON {
+                    self.traffic_lights_alpha = target_tl;
+                    platform::set_macos_traffic_lights_alpha(w, target_tl as f64);
+                }
+            } else {
+                self.traffic_lights_alpha += diff * k;
+                platform::set_macos_traffic_lights_alpha(w, self.traffic_lights_alpha as f64);
+                animate_traffic_lights = true;
+            }
+            // While revealed, poll lightly so leaving upward past NSThemeFrame always fades them out.
+            if self.traffic_lights_alpha > 0.01 && !animate_traffic_lights {
+                let check_at = now + Duration::from_millis(120);
+                next_wakeup = Some(match next_wakeup {
+                    Some(cur) => cur.min(check_at),
+                    None => check_at,
+                });
+            }
+        }
+
         // Smooth 60fps hover-split animation for the full-width [New session | Search] row
         let mut animate_action_row = false;
         if !self.window_occluded && self.chrome.sidebar_expanded && !self.settings_open {
@@ -191,7 +224,6 @@ impl RuloApp {
                 0.0
             };
 
-            let dt = self.frame_pacer.dt_secs(now);
             let k = (dt * 18.0).min(1.0);
             let diff = target_split - self.chrome.action_split;
             if diff.abs() <= 0.008 {
@@ -218,7 +250,8 @@ impl RuloApp {
                 });
         let smooth_ui_anim =
             !self.window_occluded && self.window_focused && !self.settings_open && self.smooth_anim;
-        if animate_compact_loader || animate_action_row || smooth_ui_anim {
+        if animate_compact_loader || animate_action_row || animate_traffic_lights || smooth_ui_anim
+        {
             let (due, wake_at) = self.frame_pacer.pace(now, None);
             if due {
                 self.request_redraw();
