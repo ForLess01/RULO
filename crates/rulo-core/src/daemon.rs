@@ -797,6 +797,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                 initial_cwd,
                 protocol_version,
                 remote,
+                resume,
             } => {
                 if protocol_mismatch(protocol_version) {
                     tracing::warn!(
@@ -823,8 +824,13 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                     } else {
                         st.gui_frontmost = true;
                     }
-                    // The newest client imposes its size (its ResizePane requests follow).
-                    st.mark_client_active(client_id);
+                    if resume {
+                        // Back from a dropped connection: whoever was active keeps the sizes.
+                        st.pane_sizes.join(client_id);
+                    } else {
+                        // The newest client imposes its size (its ResizePane requests follow).
+                        st.mark_client_active(client_id);
+                    }
                     let full_view = st.build_full_view();
                     if let Some(client) = st.clients.iter().find(|c| c.id == client_id) {
                         *client.last_sent_gens.lock() = full_view.pane_gens.clone();
@@ -1329,6 +1335,7 @@ mod tests {
                 initial_cwd: std::env::temp_dir(),
                 protocol_version: IPC_PROTOCOL_VERSION + 7,
                 remote: false,
+                resume: false,
             },
         )
         .unwrap();

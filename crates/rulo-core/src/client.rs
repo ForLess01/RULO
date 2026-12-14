@@ -43,13 +43,19 @@ pub fn check_protocol_version(daemon_version: u32) -> Result<(), String> {
 /// connection drops (the daemon disconnects clients whose socket writes time out).
 const REATTACH_WINDOW: Duration = Duration::from_secs(10);
 
-fn attach(stream: &mut IpcStream, initial_cwd: &Path, remote: bool) -> std::io::Result<()> {
+fn attach(
+    stream: &mut IpcStream,
+    initial_cwd: &Path,
+    remote: bool,
+    resume: bool,
+) -> std::io::Result<()> {
     write_frame(
         stream,
         &ClientRequest::Attach {
             initial_cwd: initial_cwd.to_path_buf(),
             protocol_version: IPC_PROTOCOL_VERSION,
             remote,
+            resume,
         },
     )
 }
@@ -66,7 +72,7 @@ fn reattach(
     let mut backoff = Duration::from_millis(50);
     while !closed.load(Ordering::Acquire) && Instant::now() < deadline {
         if let Ok(mut stream) = IpcStream::connect(socket_path)
-            && attach(&mut stream, initial_cwd, remote).is_ok()
+            && attach(&mut stream, initial_cwd, remote, true).is_ok()
         {
             return Some(stream);
         }
@@ -151,7 +157,7 @@ impl DaemonClient {
             .map_err(|e| format!("failed to clone daemon stream: {e}"))?;
         let writer = Arc::new(Mutex::new(stream));
 
-        attach(&mut writer.lock(), &initial_cwd, remote)
+        attach(&mut writer.lock(), &initial_cwd, remote, false)
             .map_err(|e| format!("failed to attach to daemon: {e}"))?;
 
         let closed = Arc::new(AtomicBool::new(false));
@@ -487,7 +493,10 @@ mod tests {
 
         let (mut first, _) = listener.accept().unwrap();
         let attach: ClientRequest = read_frame(&mut first).unwrap();
-        assert!(matches!(attach, ClientRequest::Attach { .. }));
+        assert!(matches!(
+            attach,
+            ClientRequest::Attach { resume: false, .. }
+        ));
         assert_eq!(client.connection_generation(), 0);
         // Daemon gives up on this client (e.g. write timeout) and closes the socket.
         first.shutdown(std::net::Shutdown::Both).unwrap();
@@ -501,7 +510,8 @@ mod tests {
             .expect("client should reconnect")
             .unwrap();
         let attach: ClientRequest = read_frame(&mut second).unwrap();
-        assert!(matches!(attach, ClientRequest::Attach { .. }));
+        // A transparent re-attach must not take the pane sizes from whoever is typing.
+        assert!(matches!(attach, ClientRequest::Attach { resume: true, .. }));
 
         write_frame(&mut second, &DaemonMessage::Dismiss("pane-1".to_string())).unwrap();
         match rx
