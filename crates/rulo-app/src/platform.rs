@@ -472,11 +472,17 @@ fn escape_posix_path(raw: &str) -> String {
     out
 }
 
+/// True for an `https://` URL with no whitespace or control characters, the only kind
+/// handed to the system opener.
+pub fn is_openable_url(url: &str) -> bool {
+    url.starts_with("https://") && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// Opens an `https://` URL in the system browser. Returns `false` when it was refused or the
 /// opener could not be started.
 pub fn open_url(url: &str) -> bool {
     use std::process::{Command, Stdio};
-    if !url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if !is_openable_url(url) {
         return false;
     }
     #[cfg(target_os = "macos")]
@@ -500,6 +506,24 @@ pub fn open_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plain_https_urls_reach_the_browser_opener() {
+        assert!(is_openable_url("https://claude.ai/code?environment=e"));
+        for bad in [
+            "http://claude.ai",
+            "file:///etc/passwd",
+            "-a Calculator",
+            "https://x y",
+            "https://x\u{7}",
+        ] {
+            assert!(!is_openable_url(bad), "{bad:?}");
+            assert!(
+                !open_url(bad),
+                "open_url must refuse {bad:?} before spawning"
+            );
+        }
+    }
 
     #[test]
     fn formats_simple_and_spaced_paths_cleanly() {

@@ -38,6 +38,37 @@ pub struct RemoteUiState {
     pub popover: Option<(PathBuf, Rect)>,
     /// The global (footer) list popover is open.
     pub global_open: bool,
+    /// Project root of each header cwd, so frames do not walk the filesystem every time.
+    pub roots: std::collections::HashMap<PathBuf, PathBuf>,
+}
+
+/// Most cwds the root cache keeps before it starts over.
+const ROOT_CACHE_MAX: usize = 256;
+
+/// The project root of `cwd`, resolved once and then served from `cache`.
+pub(super) fn cached_root(
+    cache: &mut std::collections::HashMap<PathBuf, PathBuf>,
+    cwd: &Path,
+    resolve: impl Fn(&Path) -> PathBuf,
+) -> PathBuf {
+    if let Some(root) = cache.get(cwd) {
+        return root.clone();
+    }
+    if cache.len() >= ROOT_CACHE_MAX {
+        cache.clear();
+    }
+    let root = resolve(cwd);
+    cache.insert(cwd.to_path_buf(), root.clone());
+    root
+}
+
+/// True when a click on `target` leaves the footer list open: its indicator toggles it and
+/// clicks inside the list (its body or an "Off" row) act on it.
+pub fn keeps_global_list_open(target: Option<&HitTarget>) -> bool {
+    matches!(
+        target,
+        Some(HitTarget::RemoteGlobal | HitTarget::RemoteCard | HitTarget::RemoteToggle(_))
+    )
 }
 
 pub(super) fn tone_of(state: Option<&RemoteControlState>) -> Tone {
@@ -62,9 +93,10 @@ pub(super) fn state_label(state: Option<&RemoteControlState>) -> String {
 /// Root and service view of the project whose working directory is `cwd`.
 pub(super) fn lookup<'a>(
     views: &'a [RemoteControlView],
+    roots: &mut std::collections::HashMap<PathBuf, PathBuf>,
     cwd: &Path,
 ) -> (PathBuf, Option<&'a RemoteControlView>) {
-    let root = resolve_project_root(cwd);
+    let root = cached_root(roots, cwd, resolve_project_root);
     let found = views.iter().find(|v| v.root == root);
     (root, found)
 }
@@ -75,8 +107,7 @@ pub(super) fn active_count(views: &[RemoteControlView]) -> usize {
 
 /// Only plain https links are handed to the system browser.
 pub(super) fn openable_url(url: &str) -> Option<&str> {
-    (url.starts_with("https://") && !url.chars().any(|c| c.is_whitespace() || c.is_control()))
-        .then_some(url)
+    crate::platform::is_openable_url(url).then_some(url)
 }
 
 const NO_OUTPUT: &str = "(no output yet)";
@@ -472,6 +503,49 @@ pub(super) fn draw_global_popover(
 mod tests {
     use super::*;
 
+    #[test]
+    fn header_roots_are_resolved_once_per_cwd() {
+        let calls = std::cell::Cell::new(0);
+        let resolve = |cwd: &Path| {
+            calls.set(calls.get() + 1);
+            cwd.join("root")
+        };
+        let mut cache = std::collections::HashMap::new();
+        let a = Path::new("/work/a");
+        assert_eq!(cached_root(&mut cache, a, resolve), a.join("root"));
+        assert_eq!(cached_root(&mut cache, a, resolve), a.join("root"));
+        assert_eq!(calls.get(), 1);
+        cached_root(&mut cache, Path::new("/work/b"), resolve);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn the_root_cache_stays_bounded() {
+        let mut cache = std::collections::HashMap::new();
+        for i in 0..(ROOT_CACHE_MAX * 2) {
+            cached_root(
+                &mut cache,
+                &PathBuf::from(format!("/w/{i}")),
+                Path::to_path_buf,
+            );
+        }
+        assert!(cache.len() <= ROOT_CACHE_MAX);
+    }
+
+    #[test]
+    fn only_clicks_outside_the_footer_list_close_it() {
+        assert!(keeps_global_list_open(Some(&HitTarget::RemoteGlobal)));
+        assert!(keeps_global_list_open(Some(&HitTarget::RemoteCard)));
+        assert!(keeps_global_list_open(Some(&HitTarget::RemoteToggle(
+            PathBuf::from("/p")
+        ))));
+        assert!(!keeps_global_list_open(Some(
+            &HitTarget::RemoteConsoleToggle
+        )));
+        assert!(!keeps_global_list_open(Some(&HitTarget::SoundToggleBtn)));
+        assert!(!keeps_global_list_open(None));
+    }
+
     fn view(state: RemoteControlState) -> RemoteControlView {
         RemoteControlView {
             root: PathBuf::from("/work/p"),
@@ -526,14 +600,15 @@ mod tests {
         let mut v = view(RemoteControlState::Connected);
         v.root = root.clone();
         let views = vec![v];
+        let mut roots = std::collections::HashMap::new();
 
-        let (r, found) = lookup(&views, &nested);
+        let (r, found) = lookup(&views, &mut roots, &nested);
         assert_eq!(r, root);
         assert!(found.is_some());
 
         let other = dir.join("elsewhere");
         std::fs::create_dir_all(&other).unwrap();
-        let (r, found) = lookup(&views, &other);
+        let (r, found) = lookup(&views, &mut roots, &other);
         assert_eq!(r, other);
         assert!(found.is_none());
         let _ = std::fs::remove_dir_all(&dir);

@@ -424,7 +424,7 @@ pub struct UiFrameOutput {
     pub preview_popover_rect: Option<Rect>,
 }
 
-pub use remote_control::RemoteUiState;
+pub use remote_control::{RemoteUiState, keeps_global_list_open};
 
 mod compact_rail;
 mod expanded_sidebar;
