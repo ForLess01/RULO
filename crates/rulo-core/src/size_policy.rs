@@ -54,6 +54,17 @@ impl PaneSizePolicy {
         self.sizes_of(client)
     }
 
+    /// Registers a client that re-attached after a dropped connection as the least recently
+    /// active one: it owns the sizes only when nobody else does.
+    pub fn join(&mut self, client: ClientId) {
+        if !self.recent.contains(&client) {
+            self.recent.insert(0, client);
+        }
+        if self.owner.is_none() {
+            self.owner = Some(client);
+        }
+    }
+
     /// Forgets a disconnected client. When it owned the sizes, ownership passes to the most
     /// recently active remaining client and its requested sizes are returned to be applied.
     pub fn remove(&mut self, client: ClientId) -> Vec<(String, PaneSize)> {
@@ -121,6 +132,30 @@ mod tests {
         // A pane the owner sized keeps the owner's size.
         assert_eq!(p.request(GUI, "a", (210, 50)), None);
         assert_eq!(p.owner(), Some(PHONE));
+    }
+
+    #[test]
+    fn rejoining_client_never_takes_the_sizes() {
+        const GUI_AGAIN: ClientId = 3;
+        let mut p = PaneSizePolicy::default();
+        p.activate(GUI);
+        p.activate(PHONE);
+        p.request(PHONE, "a", (60, 30));
+        // The GUI's connection drops and comes back under a new id while the phone types.
+        p.remove(GUI);
+        p.join(GUI_AGAIN);
+        assert_eq!(p.owner(), Some(PHONE));
+        assert_eq!(p.request(GUI_AGAIN, "a", (200, 50)), None);
+        // It still inherits the sizes when the phone leaves.
+        assert_eq!(p.remove(PHONE), vec![("a".to_string(), (200, 50))]);
+        assert_eq!(p.owner(), Some(GUI_AGAIN));
+    }
+
+    #[test]
+    fn rejoining_client_owns_the_sizes_when_nobody_else_does() {
+        let mut p = PaneSizePolicy::default();
+        p.join(GUI);
+        assert_eq!(p.owner(), Some(GUI));
     }
 
     #[test]
