@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
-pub const IPC_PROTOCOL_VERSION: u32 = 4;
+pub const IPC_PROTOCOL_VERSION: u32 = 5;
 
 pub fn pack_rgba(c: Rgba) -> u32 {
     let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u32;

@@ -25,7 +25,8 @@ impl PaneSizePolicy {
     }
 
     /// Records the size `client` wants for `pane_id`. Returns the size to apply now when
-    /// `client` owns the sizes (or nobody does yet, in which case it becomes the owner).
+    /// `client` owns the sizes (or nobody does yet, in which case it becomes the owner), or
+    /// when the owner never asked for a size for that pane (a split only the GUI shows).
     pub fn request(&mut self, client: ClientId, pane_id: &str, size: PaneSize) -> Option<PaneSize> {
         self.requested
             .entry(client)
@@ -35,7 +36,11 @@ impl PaneSizePolicy {
             self.touch(client);
             self.owner = Some(client);
         }
-        (self.owner == Some(client)).then_some(size)
+        let owner_sized_pane = self
+            .owner
+            .and_then(|owner| self.requested.get(&owner))
+            .is_some_and(|sizes| sizes.contains_key(pane_id));
+        (self.owner == Some(client) || !owner_sized_pane).then_some(size)
     }
 
     /// Marks `client` as the most recently active one. When that changes the owner, returns
@@ -102,6 +107,20 @@ mod tests {
         p.activate(GUI);
         assert_eq!(p.request(GUI, "a", (200, 50)), Some((200, 50)));
         assert_eq!(p.owner(), Some(GUI));
+    }
+
+    #[test]
+    fn non_owner_sizes_apply_to_panes_the_owner_never_sized() {
+        let mut p = PaneSizePolicy::default();
+        p.activate(GUI);
+        p.request(GUI, "a", (200, 50));
+        p.activate(PHONE);
+        p.request(PHONE, "a", (60, 30));
+        // The phone only ever showed pane "a": the GUI still sizes the panes it alone shows.
+        assert_eq!(p.request(GUI, "b", (100, 40)), Some((100, 40)));
+        // A pane the owner sized keeps the owner's size.
+        assert_eq!(p.request(GUI, "a", (210, 50)), None);
+        assert_eq!(p.owner(), Some(PHONE));
     }
 
     #[test]

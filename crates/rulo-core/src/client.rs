@@ -4,6 +4,7 @@ use crate::ipc::{
 };
 use crate::transport::IpcStream;
 use parking_lot::Mutex;
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -267,6 +268,12 @@ fn spawn_detached_daemon() -> Result<(), String> {
     let stderr_file = stdout_file.as_ref().and_then(|f| f.try_clone().ok());
 
     let mut cmd = Command::new(exe);
+    for (var, value) in ssh_session_env(|var| std::env::var_os(var), launchd_ssh_auth_sock) {
+        match value {
+            Some(value) => cmd.env(var, value),
+            None => cmd.env_remove(var),
+        };
+    }
     cmd.arg("--daemon")
         .stdin(Stdio::null())
         .stdout(stdout_file.map(Stdio::from).unwrap_or_else(Stdio::null))
@@ -292,11 +299,106 @@ fn spawn_detached_daemon() -> Result<(), String> {
     Ok(())
 }
 
+/// Environment changes for a daemon spawned from inside an SSH session (`rulo attach` from a
+/// phone). The daemon outlives that session and every shell it spawns later, including tabs
+/// opened from the Mac, inherits its environment: drop the session's variables and point
+/// `SSH_AUTH_SOCK` at the local agent instead of a forwarded socket that dies with SSH.
+/// `None` removes the variable. Outside SSH nothing changes.
+fn ssh_session_env(
+    get: impl Fn(&str) -> Option<OsString>,
+    local_agent: impl FnOnce() -> Option<OsString>,
+) -> Vec<(&'static str, Option<OsString>)> {
+    const SESSION_VARS: [&str; 3] = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"];
+    if !SESSION_VARS.iter().any(|var| get(var).is_some()) {
+        return Vec::new();
+    }
+    let mut changes: Vec<_> = SESSION_VARS.iter().map(|&var| (var, None)).collect();
+    changes.push(("SSH_AUTH_SOCK", local_agent()));
+    changes
+}
+
+/// The SSH agent socket launchd gives GUI apps on macOS.
+fn launchd_ssh_auth_sock() -> Option<OsString> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("launchctl")
+            .args(["getenv", "SSH_AUTH_SOCK"])
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let path = String::from_utf8(out.stdout).ok()?;
+        let path = path.trim();
+        (!path.is_empty()).then(|| OsString::from(path))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::daemon::run_daemon_at;
+    use std::ffi::OsString;
     use std::sync::mpsc;
+
+    fn env_of(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<OsString> {
+        let vars: Vec<(String, String)> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        move |key| {
+            vars.iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| OsString::from(v))
+        }
+    }
+
+    #[test]
+    fn daemon_spawned_outside_ssh_keeps_its_environment() {
+        let env = env_of(&[(
+            "SSH_AUTH_SOCK",
+            "/private/tmp/com.apple.launchd.x/Listeners",
+        )]);
+        let changes = ssh_session_env(env, || panic!("no lookup outside SSH"));
+        assert!(changes.is_empty());
+    }
+
+    #[test]
+    fn daemon_spawned_from_ssh_drops_the_session_and_uses_the_local_agent() {
+        let env = env_of(&[
+            ("SSH_CONNECTION", "100.64.0.2 51000 100.64.0.1 22"),
+            ("SSH_CLIENT", "100.64.0.2 51000 22"),
+            ("SSH_TTY", "/dev/ttys004"),
+            ("SSH_AUTH_SOCK", "/tmp/ssh-abc/agent.123"),
+        ]);
+        let changes = ssh_session_env(env, || {
+            Some(OsString::from("/private/tmp/com.apple.launchd.x/Listeners"))
+        });
+        assert_eq!(
+            changes,
+            vec![
+                ("SSH_CONNECTION", None),
+                ("SSH_CLIENT", None),
+                ("SSH_TTY", None),
+                (
+                    "SSH_AUTH_SOCK",
+                    Some(OsString::from("/private/tmp/com.apple.launchd.x/Listeners"))
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn daemon_spawned_from_ssh_without_a_local_agent_drops_the_forwarded_one() {
+        let env = env_of(&[
+            ("SSH_TTY", "/dev/ttys004"),
+            ("SSH_AUTH_SOCK", "/tmp/ssh-abc/agent.123"),
+        ]);
+        let changes = ssh_session_env(env, || None);
+        assert_eq!(changes.last(), Some(&("SSH_AUTH_SOCK", None)));
+    }
 
     #[test]
     fn protocol_check_accepts_zero_and_exact_and_rejects_others() {
