@@ -86,24 +86,18 @@ impl RuloApp {
             preview.popover_rect = frame.preview_popover_rect;
         }
 
-        // After a transparent re-attach the daemon knows nothing about this client's sizes.
-        let generation = self.client.connection_generation();
-        if generation != self.pane_sizes_generation {
-            self.pane_sizes_generation = generation;
-            self.last_pane_sizes.clear();
-        }
-        self.last_pane_sizes
-            .retain(|pid, _| self.view.session(pid).is_some());
-        // Notify daemon only when a visible pane's grid (cols, rows) changed
-        for (pid, cols, rows) in frame.pane_sizes {
-            if self.last_pane_sizes.get(&pid).copied() != Some((cols, rows)) {
-                self.last_pane_sizes.insert(pid.clone(), (cols, rows));
-                self.client.send(ClientRequest::ResizePane {
-                    pane_id: pid,
-                    cols,
-                    rows,
-                });
-            }
+        let view = &self.view;
+        let changed = self.pane_size_sync.changes(
+            self.client.connection_generation(),
+            frame.pane_sizes,
+            |pid| view.session(pid).is_some(),
+        );
+        for (pane_id, cols, rows) in changed {
+            self.client.send(ClientRequest::ResizePane {
+                pane_id,
+                cols,
+                rows,
+            });
         }
 
         renderer.render(&self.draw_list, self.theme.window_bg);

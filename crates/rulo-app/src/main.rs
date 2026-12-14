@@ -23,6 +23,7 @@ mod warp_prompt;
 #[cfg(target_os = "macos")]
 use crate::app::config::winit_option_as_alt;
 use crate::app::config::{CONFIG_SAVE_DEBOUNCE, theme_from_config};
+use crate::app::pane_size_sync::PaneSizeSync;
 use crate::command::Command;
 use crate::input::{
     ImeState, KeybindTable, encode_key_for_pty, format_trigger_for_config, option_acts_as_alt,
@@ -58,7 +59,7 @@ use rulo_notify::{
     AVAILABLE_SOUND_PRESETS, NotifyCallbackEvent, RuloNotifier, open_macos_notification_settings,
     play_sound_configured,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
@@ -140,9 +141,8 @@ struct RuloApp {
     warp_prompts: WarpPromptStore,
     /// Transient pointer, drag, hover and selection state (see `interaction.rs`).
     interaction: InteractionState,
-    last_pane_sizes: HashMap<String, (usize, usize)>,
-    /// Daemon connection the sizes in `last_pane_sizes` were sent on.
-    pane_sizes_generation: u64,
+    /// Pane sizes already sent to the daemon (see `app/pane_size_sync.rs`).
+    pane_size_sync: PaneSizeSync,
     ime: ImeState,
     pending_dropped_files: Vec<PathBuf>,
     protocol_warned: bool,
@@ -219,8 +219,7 @@ impl RuloApp {
             search_ime_anchor: None,
             interaction: InteractionState::default(),
             warp_prompts: WarpPromptStore::new(),
-            last_pane_sizes: HashMap::new(),
-            pane_sizes_generation: 0,
+            pane_size_sync: PaneSizeSync::default(),
             ime: ImeState::default(),
             pending_dropped_files: Vec::new(),
             protocol_warned: false,
