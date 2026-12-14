@@ -31,26 +31,16 @@ pub struct RemoteControlScreen {
 pub fn parse_screen(text: &str) -> RemoteControlScreen {
     let lower = text.to_lowercase();
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let state = if lower.contains("disconnected") || lower.contains("not connected") {
-        RemoteControlState::Error(first_line_with(&lines, &["disconnected", "not connected"]))
-    } else if has_word(&lower, "connected") {
-        RemoteControlState::Connected
-    } else if ["connecting", "starting", "registering", "initializing"]
-        .iter()
-        .any(|w| lower.contains(w))
-    {
-        RemoteControlState::Connecting
-    } else if ["error", "failed", "unable to", "not logged in"]
-        .iter()
-        .any(|w| lower.contains(w))
-    {
-        RemoteControlState::Error(first_line_with(
-            &lines,
-            &["error", "failed", "unable to", "not logged in"],
-        ))
-    } else {
-        RemoteControlState::Running
-    };
+    let state = latest_status(&lines).unwrap_or_else(|| {
+        if ["unable to", "not logged in"]
+            .iter()
+            .any(|w| lower.contains(w))
+        {
+            RemoteControlState::Error(first_line_with(&lines, &["unable to", "not logged in"]))
+        } else {
+            RemoteControlState::Running
+        }
+    });
     RemoteControlScreen {
         state,
         capacity: parse_capacity(text),
@@ -58,12 +48,32 @@ pub fn parse_screen(text: &str) -> RemoteControlScreen {
     }
 }
 
-/// True when `word` appears in `lower` as a whole word (not inside `disconnected`).
-fn has_word(lower: &str, word: &str) -> bool {
-    lower.match_indices(word).any(|(i, _)| {
-        let before = lower[..i].chars().next_back();
-        let after = lower[i + word.len()..].chars().next();
-        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+/// The state announced by the bottom-most status line. A status line starts with its
+/// status word after any marker glyphs (`·✔︎· Connected · <project>`), so words inside a
+/// project name or older lines that scrolled up never decide the state.
+fn latest_status(lines: &[&str]) -> Option<RemoteControlState> {
+    lines.iter().rev().find_map(|line| {
+        let lead = line
+            .trim_start_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase();
+        let starts = |words: &[&str]| words.iter().any(|w| lead.starts_with(w));
+        if starts(&["disconnected", "not connected", "error", "failed"]) {
+            Some(RemoteControlState::Error(
+                line.chars().take(CONSOLE_LINE_MAX_CHARS).collect(),
+            ))
+        } else if lead.split(|c: char| !c.is_alphanumeric()).next() == Some("connected") {
+            Some(RemoteControlState::Connected)
+        } else if starts(&[
+            "connecting",
+            "reconnecting",
+            "starting",
+            "registering",
+            "initializing",
+        ]) {
+            Some(RemoteControlState::Connecting)
+        } else {
+            None
+        }
     })
 }
 
@@ -100,10 +110,33 @@ pub fn sh_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// `name` reduced to characters that neither `cmd.exe` nor PowerShell interprets inside
+/// double quotes; every other character becomes `_`.
+pub fn windows_safe_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// `name` as one shell word for the platform's service shell.
+fn quote_name(name: &str) -> String {
+    if cfg!(windows) {
+        format!("\"{}\"", windows_safe_name(name))
+    } else {
+        sh_quote(name)
+    }
+}
+
 /// The shell command that starts Remote Control for the project called `name`. `resume`
 /// reattaches to the session the CLI recorded for the directory (`--continue`).
 pub fn default_command(name: &str, resume: bool) -> String {
-    let mut cmd = format!("claude remote-control --name {}", sh_quote(name));
+    let mut cmd = format!("claude remote-control --name {}", quote_name(name));
     if resume {
         cmd.push_str(" --continue");
     }
@@ -501,6 +534,38 @@ mod tests {
     fn a_project_named_like_an_error_is_still_connected() {
         let screen = parse_screen("·✔︎· Connected · error-handler\n    Capacity: 0/32\n");
         assert_eq!(screen.state, RemoteControlState::Connected);
+    }
+
+    #[test]
+    fn a_project_named_like_a_disconnect_is_still_connected() {
+        let screen = parse_screen("·✔︎· Connected · disconnected-app\n    Capacity: 1/32\n");
+        assert_eq!(screen.state, RemoteControlState::Connected);
+    }
+
+    #[test]
+    fn the_latest_status_line_wins_over_an_older_one() {
+        let recovered = parse_screen("·✘· Disconnected · P\nReconnecting…\n·✔︎· Connected · P\n");
+        assert_eq!(recovered.state, RemoteControlState::Connected);
+        let dropped = parse_screen("·✔︎· Connected · P\n·✘· Disconnected · P\n");
+        assert_eq!(
+            dropped.state,
+            RemoteControlState::Error("·✘· Disconnected · P".to_string())
+        );
+    }
+
+    #[test]
+    fn windows_names_keep_only_characters_no_windows_shell_interprets() {
+        assert_eq!(windows_safe_name("my app_v1.2-x"), "my app_v1.2-x");
+        assert_eq!(windows_safe_name("a&b|c\"d'e$(f)`g%h"), "a_b_c_d_e__f__g_h");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_commands_quote_the_sanitized_name() {
+        assert_eq!(
+            default_command("a&b", true),
+            "claude remote-control --name \"a_b\" --continue"
+        );
     }
 
     #[test]
