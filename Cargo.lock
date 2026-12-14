@@ -2281,6 +2281,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rulo-attach"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "libc",
+ "rulo-agents",
+ "rulo-core",
+ "unicode-width",
+]
+
+[[package]]
 name = "rulo-core"
 version = "0.1.0"
 dependencies = [
