@@ -54,20 +54,10 @@ impl InputParser {
         let mut i = 0;
         while i < data.len() {
             let b = data[i];
-            if self.prefix {
-                self.prefix = false;
-                if b == PREFIX {
-                    out.push(PREFIX);
-                } else if let Some(action) = prefix_command(b) {
-                    flush(&mut out, &mut actions);
-                    actions.push(action);
-                }
-                i += 1;
-            } else if b == PREFIX {
-                flush(&mut out, &mut actions);
-                self.prefix = true;
-                i += 1;
-            } else if data[i..].starts_with(b"\x1b[<") {
+            if self.splits_mouse_report(&data[i..]) {
+                self.pending = data[i..].to_vec();
+                break;
+            } else if data[i..].starts_with(MOUSE_REPORT) {
                 match parse_sgr_mouse(&data[i..]) {
                     MouseParse::Complete { len, action } => {
                         if let Some(action) = action {
@@ -85,6 +75,19 @@ impl InputParser {
                         i += 1;
                     }
                 }
+            } else if self.prefix {
+                self.prefix = false;
+                if b == PREFIX {
+                    out.push(PREFIX);
+                } else if let Some(action) = prefix_command(b) {
+                    flush(&mut out, &mut actions);
+                    actions.push(action);
+                }
+                i += 1;
+            } else if b == PREFIX {
+                flush(&mut out, &mut actions);
+                self.prefix = true;
+                i += 1;
             } else {
                 out.push(b);
                 i += 1;
@@ -92,6 +95,17 @@ impl InputParser {
         }
         flush(&mut out, &mut actions);
         actions
+    }
+}
+
+impl InputParser {
+    /// Whether `rest` (the end of the data read so far) may be the start of a mouse report
+    /// cut by the read boundary, to be held until the next read. A bare ESC is held only
+    /// while the prefix is pending: otherwise it is the Escape key and must not wait.
+    fn splits_mouse_report(&self, rest: &[u8]) -> bool {
+        rest.len() < MOUSE_REPORT.len()
+            && MOUSE_REPORT.starts_with(rest)
+            && (rest.len() > 1 || self.prefix)
     }
 }
 
@@ -134,6 +148,9 @@ fn flush(out: &mut Vec<u8>, actions: &mut Vec<Action>) {
         actions.push(Action::Forward(bytes));
     }
 }
+
+/// How an SGR mouse report starts.
+const MOUSE_REPORT: &[u8] = b"\x1b[<";
 
 enum MouseParse {
     /// A whole report of `len` bytes; `action` is set for wheel events.
@@ -284,6 +301,57 @@ mod tests {
     fn mouse_clicks_are_not_typed_into_the_pane() {
         let mut p = InputParser::default();
         assert_eq!(p.feed(b"a\x1b[<0;3;4Mb\x1b[<0;3;4m"), vec![fwd(b"ab")]);
+    }
+
+    #[test]
+    fn mouse_report_split_right_after_its_csi_is_reassembled() {
+        let mut p = InputParser::default();
+        assert_eq!(p.feed(b"x\x1b["), vec![fwd(b"x")]);
+        assert_eq!(
+            p.feed(b"<64;2;3M"),
+            vec![Action::Scroll {
+                delta: WHEEL_LINES,
+                col: 1,
+                row: 2
+            }]
+        );
+    }
+
+    #[test]
+    fn held_csi_that_is_not_a_mouse_report_reaches_the_pane_whole() {
+        let mut p = InputParser::default();
+        assert_eq!(p.feed(b"\x1b["), vec![]);
+        assert_eq!(p.feed(b"A"), vec![fwd(b"\x1b[A")]);
+    }
+
+    #[test]
+    fn mouse_wheel_while_the_prefix_is_pending_scrolls_and_keeps_the_prefix() {
+        let mut p = InputParser::default();
+        assert_eq!(p.feed(b"\x02"), vec![]);
+        assert_eq!(
+            p.feed(b"\x1b[<64;2;3M"),
+            vec![Action::Scroll {
+                delta: WHEEL_LINES,
+                col: 1,
+                row: 2
+            }]
+        );
+        assert!(p.prefix_pending());
+        assert_eq!(p.feed(b"d"), vec![Action::Detach]);
+    }
+
+    #[test]
+    fn mouse_report_split_after_the_prefix_is_not_typed() {
+        let mut p = InputParser::default();
+        assert_eq!(p.feed(b"\x02\x1b"), vec![]);
+        assert_eq!(
+            p.feed(b"[<65;1;1M"),
+            vec![Action::Scroll {
+                delta: -WHEEL_LINES,
+                col: 0,
+                row: 0
+            }]
+        );
     }
 
     #[test]

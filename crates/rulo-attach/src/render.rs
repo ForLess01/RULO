@@ -156,6 +156,10 @@ fn pane_row(s: &CompactPaneSnapshot, r: usize, cols: usize) -> String {
                 push_sgr(&mut line, cell.1, cell.2, attrs);
             }
             line.push(ch);
+            if ch == ' ' {
+                // A blank stands for every column of the cell it replaces.
+                line.extend(std::iter::repeat_n(' ', cell_width - 1));
+            }
             width += cell_width;
         }
     }
@@ -435,6 +439,31 @@ mod tests {
             )
             .unwrap(),
             "a漢 "
+        );
+    }
+
+    #[test]
+    fn a_blanked_wide_character_keeps_both_of_its_columns() {
+        let wide = pack_flags(CellFlags {
+            wide: true,
+            ..Default::default()
+        });
+        let spacer = pack_flags(CellFlags {
+            wide_spacer: true,
+            ..Default::default()
+        });
+        // The pane lays 'a' out as wide, but the outer terminal draws it one column wide.
+        let mut snap = snapshot(&["xa yz"], 5);
+        snap.cells[1] = CompactCell('a', FG, BG, wide);
+        snap.cells[2] = CompactCell(' ', FG, BG, spacer);
+        let view = view_with(snap);
+        assert_eq!(
+            row_text(
+                &Renderer::default().render(Some(&view), 5, 2, Overlay::default()),
+                1
+            )
+            .unwrap(),
+            "x  yz"
         );
     }
 
