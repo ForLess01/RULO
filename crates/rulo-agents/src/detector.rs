@@ -96,15 +96,45 @@ fn is_script_interpreter(base: &str) -> bool {
     ) || base.starts_with("python")
 }
 
+fn is_shell_binary(base: &str) -> bool {
+    matches!(base, "sh" | "bash" | "zsh" | "fish" | "dash")
+}
+
 /// Classifies one process by its exact argv[0] basename. For script interpreters
-/// (`node .../bin/claude`) the script basename (or an npm package directory such as
-/// `claude-code`) is used instead. Returns `(agent, argv0_is_interpreter)`.
+/// (`node .../bin/claude`) and wrapper shells (`bash .../bin/agy`) the script
+/// basename (or an npm package directory such as `claude-code`) is used instead.
+/// Returns `(agent, argv0_is_interpreter)`.
 fn agent_from_argv(segment: &str) -> (Option<AgentKind>, bool) {
-    let mut tokens = segment.split_whitespace();
-    let Some(argv0) = tokens.next() else {
+    let tokens: Vec<&str> = segment.split_whitespace().collect();
+    agent_from_tokens(&tokens)
+}
+
+fn agent_from_tokens(tokens: &[&str]) -> (Option<AgentKind>, bool) {
+    let Some(&argv0) = tokens.first() else {
         return (None, false);
     };
+    let rest = &tokens[1..];
     let base0 = basename_lower(argv0).trim_start_matches('-').to_string();
+    if base0 == "env" {
+        let mut idx = 0usize;
+        while idx < rest.len() {
+            let tok = rest[idx];
+            if tok == "--" {
+                idx += 1;
+                break;
+            }
+            if tok == "-u" || tok == "-C" {
+                idx = (idx + 2).min(rest.len());
+                continue;
+            }
+            if tok.starts_with('-') || tok.contains('=') {
+                idx += 1;
+                continue;
+            }
+            break;
+        }
+        return agent_from_tokens(&rest[idx..]);
+    }
     if let Some(kind) = agent_from_name(&base0) {
         return (Some(kind), false);
     }
@@ -119,10 +149,44 @@ fn agent_from_argv(segment: &str) -> (Option<AgentKind>, bool) {
     {
         return (Some(kind), false);
     }
+    if is_shell_binary(&base0) {
+        // Wrapper launcher scripts: `bash /Users/u/.local/bin/agy`.
+        // Keep `argv0_is_interpreter = false` so interactive shells and unrelated
+        // shell scripts never allow stale screen-banner fallback.
+        let mut idx = 0usize;
+        while idx < rest.len() {
+            let tok = rest[idx];
+            if tok == "--" {
+                idx += 1;
+                break;
+            }
+            if tok == "-o" || tok == "+o" {
+                idx = (idx + 2).min(rest.len());
+                continue;
+            }
+            if tok.starts_with('-') {
+                // `-c` / `-lc` runs an inline command string, not a launcher script path.
+                if !tok.starts_with("--") && tok[1..].contains('c') {
+                    return (None, false);
+                }
+                idx += 1;
+                continue;
+            }
+            break;
+        }
+        if let Some(&script_tok) = rest.get(idx) {
+            let script = basename_lower(script_tok);
+            let stem = script.strip_suffix(".sh").unwrap_or(&script);
+            if let Some(kind) = agent_from_name(stem) {
+                return (Some(kind), false);
+            }
+        }
+        return (None, false);
+    }
     if !is_script_interpreter(&base0) {
         return (None, false);
     }
-    for tok in tokens.filter(|t| !t.starts_with('-')).take(1) {
+    for tok in rest.iter().copied().filter(|t| !t.starts_with('-')).take(1) {
         let script = basename_lower(tok);
         let stem = script
             .strip_suffix(".js")
@@ -1317,6 +1381,31 @@ Done, the fix is in place.
             detect_agent_kind("/opt/x/versions/2.1.345", "", ""),
             AgentKind::Shell
         );
+        // Pipe-delimited macOS process trees with shell wrapper launchers:
+        assert_eq!(
+            detect_agent_kind(
+                "/bin/bash | bash /Users/u/.local/bin/agy | /Users/u/.local/libexec/agy/agy | /bin/zsh | -zsh",
+                "",
+                ""
+            ),
+            AgentKind::Agy
+        );
+        assert_eq!(
+            detect_agent_kind("bash /Users/u/.local/bin/agy", "", ""),
+            AgentKind::Agy
+        );
+        assert_eq!(
+            detect_agent_kind("/usr/bin/env bash /Users/u/.local/bin/agy", "", ""),
+            AgentKind::Agy
+        );
+        assert_eq!(
+            detect_agent_kind("/usr/bin/env FOO=1 claude --resume", "", ""),
+            AgentKind::Claude
+        );
+        assert_eq!(
+            detect_agent_kind("sh /opt/bin/codex.sh", "", ""),
+            AgentKind::Codex
+        );
     }
 
     #[test]
@@ -1338,6 +1427,27 @@ Done, the fix is in place.
                 "git log",
                 "git",
                 "commit 1\n  add antigravity support\n  claude code docs"
+            ),
+            AgentKind::Shell
+        );
+        // Interactive shells and unrelated shell invocations must stay Shell even with stale banners.
+        assert_eq!(
+            detect_agent_kind("/bin/zsh | -zsh", "Antigravity CLI", "Antigravity CLI 1.5.30"),
+            AgentKind::Shell
+        );
+        assert_eq!(
+            detect_agent_kind(
+                "bash -c echo agy",
+                "Antigravity CLI",
+                "Antigravity CLI 1.5.30"
+            ),
+            AgentKind::Shell
+        );
+        assert_eq!(
+            detect_agent_kind(
+                "bash /tmp/claude-notes.sh",
+                "Claude Code",
+                "Welcome to Claude Code"
             ),
             AgentKind::Shell
         );

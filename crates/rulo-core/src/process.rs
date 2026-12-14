@@ -371,7 +371,7 @@ mod macos_proc {
 
         (
             LiveProcessInfo {
-                command_line: cmd_parts.join(" "),
+                command_line: cmd_parts.join(" | "),
                 process_name: primary_name,
                 cwd,
             },
@@ -1172,5 +1172,16 @@ mod tests {
                 "unexpected SoC temperature reading: {temp}"
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_inspect_delimit_process_segments_with_pipes() {
+        let info = inspect_pty_process(None, Some(std::process::id()));
+        assert!(
+            info.command_line.contains(" | "),
+            "expected pipe-delimited process segments, got: {:?}",
+            info.command_line
+        );
     }
 }

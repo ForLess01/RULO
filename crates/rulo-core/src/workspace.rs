@@ -1194,12 +1194,18 @@ impl Workspace {
             let raw_title = s.pane.title();
 
             if let Some(ref proc_info) = proc_info_opt {
-                let combined_cmd = format!(
-                    "{} {} {}",
-                    proc_info.process_name,
-                    proc_info.command_line,
-                    s.pane.command_hint()
-                );
+                let mut combined_parts = Vec::with_capacity(3);
+                if !proc_info.process_name.is_empty() {
+                    combined_parts.push(proc_info.process_name.as_str());
+                }
+                if !proc_info.command_line.is_empty() {
+                    combined_parts.push(proc_info.command_line.as_str());
+                }
+                let cmd_hint = s.pane.command_hint();
+                if !cmd_hint.is_empty() {
+                    combined_parts.push(cmd_hint);
+                }
+                let combined_cmd = combined_parts.join(" | ");
 
                 // Detect live foreground agent (instant on macOS via libproc/sysctl!).
                 // Trust the live OS foreground process first: if the user exited an inline AI CLI
