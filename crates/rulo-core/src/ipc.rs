@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
-pub const IPC_PROTOCOL_VERSION: u32 = 5;
+pub const IPC_PROTOCOL_VERSION: u32 = 6;
 
 pub fn pack_rgba(c: Rgba) -> u32 {
     let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -373,6 +373,33 @@ pub struct ProjectChatGroup {
     pub pane_ids: Vec<String>,
 }
 
+/// State of a daemon-managed Remote Control service, as read from the CLI screen.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RemoteControlState {
+    /// Launched (or relaunching) and not connected yet.
+    Connecting,
+    Connected,
+    /// The process runs but its screen is not recognized: shown as "Running", never guessed.
+    Running,
+    Error(String),
+}
+
+/// One Remote Control service (enabled project) as shown by the clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteControlView {
+    /// Canonical project root (git root, else cwd): the service key.
+    pub root: PathBuf,
+    /// Session name passed to the CLI (the project name).
+    pub name: String,
+    pub state: RemoteControlState,
+    /// Used and total session slots (`Capacity: 1/32`).
+    pub capacity: Option<(u32, u32)>,
+    /// The `https://claude.ai/code...` URL printed by the CLI.
+    pub url: Option<String>,
+    /// Last non-empty lines of the CLI screen, for "Show console".
+    pub console_tail: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkspaceView {
     #[serde(default)]
@@ -388,6 +415,8 @@ pub struct WorkspaceView {
     pub daemon_rss_bytes: u64,
     #[serde(default)]
     pub daemon_cpu_percent: f32,
+    #[serde(default)]
+    pub remote_controls: Vec<RemoteControlView>,
 }
 
 impl WorkspaceView {
@@ -928,6 +957,11 @@ pub enum ClientRequest {
     SetClientFocus {
         frontmost: bool,
     },
+    /// Turns the Remote Control service of a project on or off. `root` is the canonical
+    /// project root (`resolve_project_root`), as reported by `RemoteControlView::root`.
+    ToggleRemoteControl {
+        root: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1174,6 +1208,7 @@ mod tests {
             quotas: HashMap::new(),
             daemon_rss_bytes: 0,
             daemon_cpu_percent: 0.0,
+            remote_controls: Vec::new(),
         };
 
         let projects = view.projects();
@@ -1237,6 +1272,7 @@ mod tests {
             quotas: HashMap::new(),
             daemon_rss_bytes: 0,
             daemon_cpu_percent: 0.0,
+            remote_controls: Vec::new(),
         };
 
         let spaces = view.projects();
@@ -1415,5 +1451,42 @@ mod tests {
         let v = grouping_view();
         let names: Vec<_> = v.projects().into_iter().map(|p| p.name).collect();
         assert_eq!(names, vec!["RULO", "websistemas"]);
+    }
+
+    #[test]
+    fn remote_control_request_and_view_cross_the_wire() {
+        assert_eq!(IPC_PROTOCOL_VERSION, 6);
+        let req = ClientRequest::ToggleRemoteControl {
+            root: PathBuf::from("/work/my project"),
+        };
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &req).unwrap();
+        let back: ClientRequest = read_frame(&mut buf.as_slice()).unwrap();
+        assert!(matches!(
+            back,
+            ClientRequest::ToggleRemoteControl { root } if root == std::path::Path::new("/work/my project")
+        ));
+
+        let view = RemoteControlView {
+            root: PathBuf::from("/work/p"),
+            name: "p".into(),
+            state: RemoteControlState::Error("boom".into()),
+            capacity: Some((1, 32)),
+            url: Some("https://claude.ai/code?environment=e".into()),
+            console_tail: vec!["line".into()],
+        };
+        let json = serde_json::to_string(&view).unwrap();
+        assert_eq!(
+            serde_json::from_str::<RemoteControlView>(&json).unwrap(),
+            view
+        );
+    }
+
+    #[test]
+    fn a_state_frame_without_remote_controls_still_deserializes() {
+        let mut value = serde_json::to_value(WorkspaceView::default()).unwrap();
+        value.as_object_mut().unwrap().remove("remote_controls");
+        let view: WorkspaceView = serde_json::from_value(value).unwrap();
+        assert!(view.remote_controls.is_empty());
     }
 }

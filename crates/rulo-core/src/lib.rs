@@ -4,6 +4,7 @@ pub mod daemon;
 pub mod git;
 pub mod ipc;
 pub mod process;
+pub mod remote_control;
 pub mod size_policy;
 pub mod terminal;
 pub mod theme;
@@ -45,16 +46,18 @@ pub use config::{
 pub use git::{GitRepoStats, GitStatsCache};
 pub use ipc::{
     AgentChatGroup, ClientRequest, CompactCell, CompactPaneSnapshot, DaemonMessage,
-    IPC_PROTOCOL_VERSION, ProjectChatGroup, ProjectSummary, QuotaView, SessionView, TabView,
-    TermModifiers, TermMouseAction, TermMouseButton, WorkspaceView, pack_rgba, unpack_rgba,
+    IPC_PROTOCOL_VERSION, ProjectChatGroup, ProjectSummary, QuotaView, RemoteControlState,
+    RemoteControlView, SessionView, TabView, TermModifiers, TermMouseAction, TermMouseButton,
+    WorkspaceView, pack_rgba, unpack_rgba,
 };
 pub use process::{
     LiveProcessInfo, ResourceUsage, compute_cpu_percent, inspect_pty_process, sample_pid_usage,
     sample_pty_tree_usage, sample_soc_temperature_c,
 };
+pub use remote_control::{RemoteControlManager, RemoteControlScreen, parse_screen};
 pub use terminal::{CellFlags, RenderCell, TerminalPane, TerminalRenderSnapshot};
 pub use theme::{Rgba, Theme};
 pub use workspace::{
     NavDirection, Rect, SessionFilter, SessionGroup, SessionMeta, SplitDirection, SplitDivider,
-    SplitNode, Tab, Workspace, resolve_project_name,
+    SplitNode, Tab, Workspace, resolve_project_name, resolve_project_root,
 };

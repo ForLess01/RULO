@@ -4,6 +4,7 @@ use crate::ipc::{
     write_frame,
 };
 use crate::process::{compute_cpu_percent, sample_pid_usage};
+use crate::remote_control::{RemoteControlManager, store_path_beside};
 use crate::size_policy::{ClientId, PaneSize, PaneSizePolicy};
 use crate::terminal::{PtyInput, TerminalPane};
 use crate::theme::Theme;
@@ -103,6 +104,9 @@ struct DaemonState {
     daemon_last_cpu_ns: u64,
     daemon_last_res_sample: Instant,
     on_detached_notify: Option<Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync>>,
+    /// Hidden `claude remote-control` services, one per enabled project. Not part of the
+    /// workspace: they have no tab and no session.
+    remote_control: RemoteControlManager,
 }
 
 fn elapsed_display_bucket(secs: f64) -> u64 {
@@ -167,6 +171,7 @@ impl DaemonState {
                 elapsed_display_bucket(elapsed).hash(&mut h);
             }
         }
+        self.remote_control.hash_visible_state(&mut h);
         (self.daemon_rss_bytes / (1024 * 1024)).hash(&mut h);
         ((self.daemon_cpu_percent * 2.0).round() as u32).hash(&mut h);
         if let Some(tab) = self.workspace.active_tab() {
@@ -258,6 +263,7 @@ impl DaemonState {
             quotas,
             daemon_rss_bytes: self.daemon_rss_bytes,
             daemon_cpu_percent: self.daemon_cpu_percent,
+            remote_controls: self.remote_control.views(),
         }
     }
 
@@ -559,7 +565,9 @@ pub fn run_daemon_at(
         daemon_last_cpu_ns: 0,
         daemon_last_res_sample: Instant::now() - Duration::from_secs(10),
         on_detached_notify,
+        remote_control: RemoteControlManager::new(socket_path.parent().map(store_path_beside)),
     }));
+    state.lock().remote_control.restore(Instant::now());
 
     // 1. Event-driven PTY wake broadcaster: ZERO idle wakeups (Condvar), ~8ms burst coalescing (~120fps)
     {
@@ -627,6 +635,9 @@ pub fn run_daemon_at(
                         if let Some(codex_q) = disk_codex_q {
                             st.quotas.apply_disk_codex_quota(now, codex_q);
                         }
+                        // Before the empty-sessions early continue: the services run (and
+                        // die) independently of any tab.
+                        st.remote_control.tick(now);
                         if st.workspace.sessions.is_empty() {
                             next_sleep = Duration::from_millis(1000);
                             continue;
@@ -689,7 +700,9 @@ pub fn run_daemon_at(
                             Vec::new()
                         };
 
-                        next_sleep = if st.workspace.has_active_work() {
+                        next_sleep = if st.workspace.has_active_work()
+                            || st.remote_control.is_transitioning()
+                        {
                             Duration::from_millis(250)
                         } else {
                             Duration::from_millis(1500)
@@ -773,6 +786,7 @@ fn counts_as_activity(req: &ClientRequest) -> bool {
             | ClientRequest::FocusChanged { .. }
             | ClientRequest::SetClientFocus { .. }
             | ClientRequest::ExtractSelection { .. }
+            | ClientRequest::ToggleRemoteControl { .. }
     )
 }
 
@@ -1072,6 +1086,13 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                 st.gui_frontmost = frontmost;
                 need_broadcast = false;
             }
+            ClientRequest::ToggleRemoteControl { root } => {
+                // Only a directory can host the service; ignore stale or bogus roots, but
+                // always allow turning off one that is already running.
+                if root.is_dir() || st.remote_control.is_enabled(&root) {
+                    st.remote_control.toggle(&root, Instant::now());
+                }
+            }
         }
 
         let reply_target = if direct_reply.is_some() {
@@ -1148,6 +1169,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::remote_control::RestartPolicy;
     use std::io::Read;
     use std::os::unix::net::UnixStream;
 
@@ -1202,6 +1224,11 @@ mod tests {
             daemon_last_cpu_ns: 0,
             daemon_last_res_sample: Instant::now(),
             on_detached_notify: None,
+            remote_control: RemoteControlManager::with_launcher(
+                None,
+                Arc::new(|_, _| "sleep 30".to_string()),
+                RestartPolicy::default(),
+            ),
         }
     }
 
@@ -1535,5 +1562,33 @@ mod tests {
                 .iter()
                 .any(|p| matches!(p.msg, DaemonMessage::ShutdownEmpty))
         );
+    }
+
+    #[test]
+    fn remote_control_state_reaches_the_view_and_the_fingerprint() {
+        let dir = std::env::temp_dir().join(format!("rulo-rc-daemon-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut st = test_state();
+        assert!(st.build_base_view().remote_controls.is_empty());
+        let before = st.visual_fingerprint();
+
+        st.remote_control.toggle(&dir, Instant::now());
+
+        let view = st.build_base_view();
+        assert_eq!(view.remote_controls.len(), 1);
+        assert_eq!(view.remote_controls[0].root, dir);
+        assert_ne!(st.visual_fingerprint(), before, "toggling must broadcast");
+
+        st.remote_control.toggle(&dir, Instant::now());
+        assert!(st.build_base_view().remote_controls.is_empty());
+        assert_eq!(st.visual_fingerprint(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toggling_remote_control_does_not_steal_the_pane_sizes() {
+        assert!(!counts_as_activity(&ClientRequest::ToggleRemoteControl {
+            root: std::path::PathBuf::from("/p"),
+        }));
     }
 }

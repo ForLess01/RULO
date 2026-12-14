@@ -82,5 +82,6 @@ pub fn view_with(snap: CompactPaneSnapshot) -> WorkspaceView {
         quotas: HashMap::new(),
         daemon_rss_bytes: 0,
         daemon_cpu_percent: 0.0,
+        remote_controls: Vec::new(),
     }
 }
