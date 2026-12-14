@@ -151,7 +151,7 @@ impl Default for AppConfig {
             unfocused_split_dim: 0.24,
             focus_follows_mouse: true,
             copy_on_select: true,
-            pane_padding: 12.0,
+            pane_padding: 8.0,
             active_pane_border: true,
             notifications_enabled: true,
             sound_enabled: true,
@@ -763,7 +763,7 @@ impl AppConfig {
         self.sound_volume = self.sound_volume.clamp(0.0, 1.0);
         self.sound_repeat = self.sound_repeat.clamp(1, 5);
         self.unfocused_split_dim = self.unfocused_split_dim.clamp(0.0, 0.55);
-        self.pane_padding = self.pane_padding.clamp(6.0, 24.0);
+        self.pane_padding = self.pane_padding.clamp(2.0, 24.0);
         if !self.terminal_bg_tint.is_finite() {
             self.terminal_bg_tint = 0.0;
         }

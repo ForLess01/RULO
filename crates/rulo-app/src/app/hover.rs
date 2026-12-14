@@ -52,7 +52,8 @@ impl RuloApp {
         let renderer = self.renderer.as_ref()?;
         let cell_w = renderer.atlas.term_metrics.cell_w;
         let cell_h = renderer.atlas.term_metrics.cell_h;
-        let pad_x = self.config.pane_padding;
+        let multi_pane = self.pane_rects.len() > 1;
+        let (pad_x, pad_y) = ui::effective_pane_padding(self.config.pane_padding, multi_pane);
         let (origin_x, origin_y) = if let Some((_, out_rect, oy)) = self
             .pane_output_layouts
             .iter()
@@ -61,7 +62,6 @@ impl RuloApp {
             (out_rect.x + pad_x, *oy)
         } else {
             let (_, prect) = self.pane_rects.iter().find(|(id, _)| id == pane_id)?;
-            let pad_y = (self.config.pane_padding * 0.85).max(6.0);
             (prect.x + pad_x, prect.y + pad_y)
         };
         let col = ((px - origin_x) / cell_w).floor().max(0.0) as usize;
@@ -73,7 +73,8 @@ impl RuloApp {
         let renderer = self.renderer.as_ref()?;
         let cell_w = renderer.atlas.term_metrics.cell_w;
         let cell_h = renderer.atlas.term_metrics.cell_h;
-        let pad_x = self.config.pane_padding;
+        let multi_pane = self.pane_rects.len() > 1;
+        let (pad_x, pad_y) = ui::effective_pane_padding(self.config.pane_padding, multi_pane);
         let (origin_x, origin_y) = if let Some((_, out_rect, oy)) = self
             .pane_output_layouts
             .iter()
@@ -85,7 +86,6 @@ impl RuloApp {
                 .pane_rects
                 .iter()
                 .find(|(id, _)| id == &detected.pane_id)?;
-            let pad_y = (self.config.pane_padding * 0.85).max(6.0);
             (prect.x + pad_x, prect.y + pad_y)
         };
         let x = origin_x + detected.col_start as f32 * cell_w;

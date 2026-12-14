@@ -440,6 +440,7 @@ mod sidebar;
 mod titlebar;
 mod warp_dock;
 
+pub(crate) use panes::effective_pane_padding;
 pub(crate) use settings::appearance_max_scroll;
 use settings::{draw_folder_tab_content, draw_settings_modal};
 use warp_dock::draw_warp_command_dock;
@@ -492,6 +493,7 @@ struct Frame<'a> {
     search_ime_anchor: Option<(f32, f32, f32)>,
     action_row_rects: Option<(Rect, Rect)>,
     filter_anim_interval_ms: Option<u64>,
+    needs_smooth_anim: bool,
     preview_popover_rect: Option<Rect>,
     hits: Vec<HitRegion>,
     deferred_tooltip: Option<(Rect, String, String)>,
@@ -528,6 +530,7 @@ pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
         search_ime_anchor: None,
         action_row_rects: None,
         filter_anim_interval_ms: None,
+        needs_smooth_anim: false,
         preview_popover_rect: None,
         hits: Vec::with_capacity(80),
         deferred_tooltip: None,
@@ -549,8 +552,9 @@ pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
     panes::draw_panes(&mut f);
     overlays::draw_overlays(&mut f);
 
-    // Keep frames coming at the display's native refresh rate while an arc eases toward a new value.
-    let smooth_anim = f.inp.arc_anim.is_animating(f.inp.anim_time_secs);
+    // Keep frames coming at the display's native refresh rate while an orbital arc eases
+    // or a live split/tab orbital animation is active.
+    let smooth_anim = f.inp.arc_anim.is_animating(f.inp.anim_time_secs) || f.needs_smooth_anim;
     UiFrameOutput {
         hit_regions: f.hits,
         sidebar_list_rect: f.sidebar_list_rect,

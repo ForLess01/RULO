@@ -27,8 +27,10 @@ impl RuloApp {
             .pane_output_layouts
             .iter()
             .find(|(id, _, _)| id == pid)?;
+        let (pad_x, _) =
+            ui::effective_pane_padding(self.config.pane_padding, self.pane_rects.len() > 1);
         Some((
-            out_rect.x + self.config.pane_padding + compact.cursor_col as f32 * cell_w,
+            out_rect.x + pad_x + compact.cursor_col as f32 * cell_w,
             *oy + compact.cursor_row as f32 * cell_h,
             cell_w,
             cell_h,

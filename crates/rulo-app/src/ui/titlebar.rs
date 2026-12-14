@@ -21,19 +21,19 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
         None,
     );
 
-    let card_margin_x = 8.0;
-    let card_margin_bot = 8.0;
+    // Full-bleed terminal canvas flush against the sidebar seam and window edges:
+    // eliminates dead outer gutters while keeping a crisp 1px top seam fused into the active tab.
     let term_card_rect = Rect::new(
-        sidebar_w + card_margin_x,
+        sidebar_w,
         TOPBAR_H,
-        (width - sidebar_w - card_margin_x * 2.0).max(1.0),
-        (height - TOPBAR_H - card_margin_bot).max(1.0),
+        (width - sidebar_w).max(1.0),
+        (height - TOPBAR_H).max(1.0),
     );
     let main_rect = Rect::new(
-        term_card_rect.x + 2.0,
-        term_card_rect.y + 2.0,
-        (term_card_rect.w - 4.0).max(1.0),
-        (term_card_rect.h - 4.0).max(1.0),
+        term_card_rect.x,
+        term_card_rect.y + 1.0,
+        term_card_rect.w,
+        (term_card_rect.h - 1.0).max(1.0),
     );
 
     // 1px Hairline Chrome Dividers (sidebar header hairline + draggable right seam)
@@ -459,9 +459,13 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     let mut hits = std::mem::take(&mut f.hits);
     let mut deferred_tooltip = std::mem::take(&mut f.deferred_tooltip);
 
+    let anim_time_secs = f.inp.anim_time_secs;
+    let reduce_motion = orbital::system_reduce_motion();
+    let mut needs_smooth_anim = f.needs_smooth_anim;
+
     // 3. Top Bar — Folder-Style Horizontal Tabs (NO 'x' button; keyboard-first Cmd+W)
-    //    Z-order: inactive tabs behind -> rounded terminal container -> active tab fused on top!
-    let tab_start_x = term_card_rect.x + 12.0;
+    //    Z-order: inactive tabs behind -> full-bleed terminal canvas -> active tab fused on top!
+    let tab_start_x = term_card_rect.x + 8.0;
     let tab_area_max_x = (width - right_controls_w).max(tab_start_x + 40.0);
 
     let active_space_id = view.active_space_id();
@@ -545,7 +549,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         };
         dl.folder_tab(tab_rect, 8.5, bg, border_col, 1.15, true, None);
         let pane_badges = tab_pane_badges(view, tab);
-        draw_folder_tab_content(
+        if draw_folder_tab_content(
             dl,
             atlas,
             icons,
@@ -561,7 +565,11 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             git_deleted,
             &pane_badges,
             bg,
-        );
+            anim_time_secs,
+            reduce_motion,
+        ) {
+            needs_smooth_anim = true;
+        }
         if is_hover && dragging_tab.is_none() {
             let (tab_rss, tab_cpu) = view.tab_resource_usage(tab);
             let pane_count = tab.root.pane_ids().len();
@@ -594,7 +602,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         });
     }
 
-    // Pass 3b: Rounded Terminal Container Card (matches sketch!)
+    // Pass 3b: Full-bleed Terminal Surface + 1px top hairline seam (fused seamlessly into the active tab)
     let active_tab_border_col = view
         .tabs
         .get(view.active_tab)
@@ -610,12 +618,10 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             }
         })
         .unwrap_or_else(|| theme.tab_neutral_border);
-    dl.rounded_rect(
-        term_card_rect,
-        11.0,
-        theme.terminal_bg,
+    dl.rect(term_card_rect, theme.terminal_bg, None);
+    dl.rect(
+        Rect::new(term_card_rect.x, term_card_rect.y, term_card_rect.w, 1.0),
         active_tab_border_col,
-        1.25,
         None,
     );
 
@@ -666,7 +672,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             0.0,
             Some(tab_rect),
         );
-        draw_folder_tab_content(
+        if draw_folder_tab_content(
             dl,
             atlas,
             icons,
@@ -682,7 +688,11 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             git_deleted,
             &tab_pane_badges(view, tab),
             theme.terminal_bg,
-        );
+            anim_time_secs,
+            reduce_motion,
+        ) {
+            needs_smooth_anim = true;
+        }
         if !settings_open && dragging_tab.is_none() && base_rect.contains(mx, my) {
             let (tab_rss, tab_cpu) = view.tab_resource_usage(tab);
             let pane_count = tab.root.pane_ids().len();
@@ -791,6 +801,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     f.hits = hits;
     f.deferred_tooltip = deferred_tooltip;
     f.tab_slots = tab_slots;
+    f.needs_smooth_anim = needs_smooth_anim;
 }
 
 #[cfg(test)]

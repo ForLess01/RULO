@@ -1485,17 +1485,20 @@ pub(super) fn draw_folder_tab_content(
     git_deleted: u32,
     pane_badges: &[(AgentKind, AgentStatus)],
     tab_bg: Rgba,
-) {
+    anim_time_secs: f32,
+    reduce_motion: bool,
+) -> bool {
+    let mut animating = false;
     let tab_cy = tab_rect.y + tab_rect.h * 0.5;
     let icon_alpha = if is_active { 1.0 } else { 0.85 };
     let (shown, overflow) = super::titlebar::pane_avatar_stack(pane_badges.len());
     let title_start = if shown > 0 {
-        // Split tab: one overlapping avatar per pane (leftmost on top), each with a status
-        // dot, so the tab itself says which chats share it.
-        const STEP: f32 = 11.0;
+        // Split tab: crisp overlapping avatars (leftmost on top). Active/blocked panes wear
+        // RULO's orbital halo instead of noisy corner dots; done/idle icons stay clean.
+        const STEP: f32 = 14.0;
         for (i, &(pane_agent, pane_status)) in pane_badges[..shown].iter().enumerate().rev() {
             let cx = tab_rect.x + 15.0 + i as f32 * STEP;
-            dl.circle(cx, tab_cy, 8.6, tab_bg, Some(tab_rect));
+            dl.circle(cx, tab_cy, 9.2, tab_bg, Some(tab_rect));
             dl.agent_icon(
                 icons,
                 cx,
@@ -1505,9 +1508,21 @@ pub(super) fn draw_folder_tab_content(
                 icon_alpha,
                 Some(tab_rect),
             );
-            draw_icon_status_dot(dl, theme, tab_rect, cx, tab_cy, pane_status, tab_bg);
+            if draw_icon_orbital_halo(
+                dl,
+                theme,
+                tab_rect,
+                cx,
+                tab_cy,
+                pane_agent,
+                pane_status,
+                anim_time_secs + i as f32 * 0.37,
+                reduce_motion,
+            ) {
+                animating = true;
+            }
         }
-        let mut end = tab_rect.x + 15.0 + (shown - 1) as f32 * STEP + 9.0;
+        let mut end = tab_rect.x + 15.0 + (shown - 1) as f32 * STEP + 9.5;
         if overflow > 0 {
             let more = format!("+{overflow}");
             dl.text_vcentered(
@@ -1532,15 +1547,19 @@ pub(super) fn draw_folder_tab_content(
             icon_alpha,
             Some(tab_rect),
         );
-        draw_icon_status_dot(
+        if draw_icon_orbital_halo(
             dl,
             theme,
             tab_rect,
             tab_rect.x + 15.0,
             tab_cy,
+            agent,
             status,
-            tab_bg,
-        );
+            anim_time_secs,
+            reduce_motion,
+        ) {
+            animating = true;
+        }
         tab_rect.x + 28.0
     };
 
@@ -1602,6 +1621,7 @@ pub(super) fn draw_folder_tab_content(
         },
         Some(tab_rect),
     );
+    animating
 }
 
 /// One quiet capsule with the branch and its diff: `⎇ main │ +2.5k -1.2k`. Counts are
@@ -1728,29 +1748,75 @@ fn draw_tab_git_chip(
     chip.x - 6.0
 }
 
-/// Status dot on the bottom-right of a tab's agent icon, ringed in the tab background so
-/// it reads as a badge. Idle agents get no dot.
-fn draw_icon_status_dot(
+/// RULO orbital halo around a tab's agent icon when the agent needs motion or attention.
+/// Done and Idle icons stay clean (zero generic status dots). Returns `true` when the halo
+/// is actively animating and needs smooth frame pacing.
+#[allow(clippy::too_many_arguments)]
+fn draw_icon_orbital_halo(
     dl: &mut DrawList,
     theme: &Theme,
     tab_rect: Rect,
-    icon_cx: f32,
-    icon_cy: f32,
+    cx: f32,
+    cy: f32,
+    agent: AgentKind,
     status: AgentStatus,
-    tab_bg: Rgba,
-) {
-    if status == AgentStatus::Idle {
-        return;
+    anim_time_secs: f32,
+    reduce_motion: bool,
+) -> bool {
+    use std::f32::consts::TAU;
+    let radius = 8.4;
+    let stroke = 1.35;
+    match status {
+        AgentStatus::Working => {
+            let color = if agent.is_ai_agent() {
+                let [r, g, b] = agent.brand_rgb();
+                Rgba::new(r, g, b, 0.92)
+            } else {
+                theme.accent_orange.with_alpha(0.92)
+            };
+            let (start, sweep) = if reduce_motion {
+                (0.0, TAU * 0.42)
+            } else {
+                let start = (anim_time_secs * 3.8).rem_euclid(TAU);
+                let sweep = TAU * (0.30 + 0.16 * (anim_time_secs * 2.1).sin());
+                (start, sweep)
+            };
+            dl.arc(cx, cy, radius, stroke, start, sweep, color, Some(tab_rect));
+            !reduce_motion
+        }
+        AgentStatus::Blocked => {
+            let alpha = if reduce_motion {
+                0.85
+            } else {
+                0.38 + 0.52 * ((anim_time_secs * 3.4).sin() * 0.5 + 0.5)
+            };
+            dl.arc(
+                cx,
+                cy,
+                radius,
+                stroke,
+                0.0,
+                TAU,
+                theme.status_waiting.with_alpha(alpha),
+                Some(tab_rect),
+            );
+            !reduce_motion
+        }
+        AgentStatus::Failed | AgentStatus::RateLimited => {
+            dl.arc(
+                cx,
+                cy,
+                radius,
+                stroke,
+                0.0,
+                TAU,
+                theme.status_failed.with_alpha(0.82),
+                Some(tab_rect),
+            );
+            false
+        }
+        AgentStatus::Done | AgentStatus::Idle => false,
     }
-    let (dx, dy) = (icon_cx + 5.0, icon_cy + 5.0);
-    dl.circle(dx, dy, 3.0, tab_bg, Some(tab_rect));
-    dl.circle(
-        dx,
-        dy,
-        2.1,
-        super::panes::pane_status_color(theme, status),
-        Some(tab_rect),
-    );
 }
 
 #[cfg(test)]
