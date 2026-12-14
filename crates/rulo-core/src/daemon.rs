@@ -284,6 +284,23 @@ impl DaemonState {
         });
     }
 
+    /// Whether a desktop GUI (not only `rulo attach` terminals) is attached.
+    fn gui_attached(&self) -> bool {
+        self.clients
+            .iter()
+            .any(|c| !self.remote_clients.contains(&c.id))
+    }
+
+    /// Sends an agent notification to the GUI, or fires it on the Mac directly when no GUI
+    /// is attached: terminal clients do not show notifications.
+    fn deliver_notify(&mut self, ev: AgentNotificationEvent) {
+        if self.gui_attached() {
+            self.queue_broadcast(DaemonMessage::Notify(ev));
+        } else if let Some(ref cb) = self.on_detached_notify {
+            cb(&ev);
+        }
+    }
+
     fn take_pending(&mut self) -> Vec<PendingBroadcast> {
         std::mem::take(&mut self.pending)
     }
@@ -401,11 +418,7 @@ impl DaemonState {
         let handed_over = self.pane_sizes.remove(id);
         self.apply_pane_sizes(handed_over);
         // Only a GUI client can be frontmost: with none left, desktop notifications resume.
-        if !self
-            .clients
-            .iter()
-            .any(|c| !self.remote_clients.contains(&c.id))
-        {
+        if !self.gui_attached() {
             self.gui_frontmost = false;
         }
         if self.clients.is_empty() {
@@ -650,13 +663,7 @@ pub fn run_daemon_at(
 
                         for effect in effects {
                             match effect {
-                                MonitorEffect::Notify(ev) => {
-                                    if !st.clients.is_empty() {
-                                        st.queue_broadcast(DaemonMessage::Notify(ev));
-                                    } else if let Some(ref cb) = st.on_detached_notify {
-                                        cb(&ev);
-                                    }
-                                }
+                                MonitorEffect::Notify(ev) => st.deliver_notify(ev),
                                 MonitorEffect::Dismiss(pid) => {
                                     if !st.clients.is_empty() {
                                         st.queue_broadcast(DaemonMessage::Dismiss(pid));
@@ -1352,6 +1359,66 @@ mod tests {
         st.remove_client(1);
         assert!(!st.gui_frontmost);
         assert_eq!(st.clients.len(), 1);
+    }
+
+    fn counting_notify(st: &mut DaemonState) -> Arc<AtomicU64> {
+        let fired = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&fired);
+        st.on_detached_notify = Some(Arc::new(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        fired
+    }
+
+    fn sample_notification() -> AgentNotificationEvent {
+        AgentNotificationEvent {
+            pane_id: "p1".to_string(),
+            agent: AgentKind::Claude,
+            transition: rulo_agents::NotificationTransition::Complete,
+            title: "done".to_string(),
+            subtitle: String::new(),
+            body: String::new(),
+            plan: rulo_agents::PromptPlan::non_interactive(),
+            duration_secs: None,
+            sound_only: false,
+        }
+    }
+
+    #[test]
+    fn notification_fires_on_the_mac_when_only_remote_clients_are_attached() {
+        let mut st = test_state();
+        let fired = counting_notify(&mut st);
+        let (phone, _phone_side) = client_pair(2);
+        st.clients.push(phone);
+        st.remote_clients.insert(2);
+
+        st.deliver_notify(sample_notification());
+        assert_eq!(fired.load(Ordering::SeqCst), 1);
+        assert!(st.take_pending().is_empty());
+    }
+
+    #[test]
+    fn notification_goes_to_the_gui_when_it_is_attached() {
+        let mut st = test_state();
+        let fired = counting_notify(&mut st);
+        let (gui, _gui_side) = client_pair(1);
+        let (phone, _phone_side) = client_pair(2);
+        st.clients.push(gui);
+        st.clients.push(phone);
+        st.remote_clients.insert(2);
+
+        st.deliver_notify(sample_notification());
+        assert_eq!(fired.load(Ordering::SeqCst), 0);
+        assert_eq!(st.take_pending().len(), 1);
+    }
+
+    #[test]
+    fn notification_fires_on_the_mac_with_no_client_attached() {
+        let mut st = test_state();
+        let fired = counting_notify(&mut st);
+
+        st.deliver_notify(sample_notification());
+        assert_eq!(fired.load(Ordering::SeqCst), 1);
     }
 
     #[test]
