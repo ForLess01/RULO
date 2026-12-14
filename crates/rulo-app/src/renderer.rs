@@ -492,7 +492,9 @@ impl DrawList {
             return;
         }
         let full_w = atlas.measure_text(face, text);
-        if full_w <= max_width {
+        // Allow tiny f32 rounding slack so text sized to its own measured width
+        // never gets falsely truncated after add/subtract layout arithmetic.
+        if full_w <= max_width + 0.05 {
             self.text_vcentered(atlas, x, center_y, text, face, color, clip);
             return;
         }

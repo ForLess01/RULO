@@ -129,8 +129,10 @@ pub(super) fn draw_warp_command_dock(
     let folder_icon_w = 11.5f32;
     let folder_gap = 5.0f32;
     let cwd_text_natural = atlas.measure_text(FontFace::UiSmall, &cwd_label);
+    let cwd_chrome_w = chip_pad_x * 2.0 + folder_icon_w + folder_gap;
+    let cwd_natural_w = (cwd_chrome_w + cwd_text_natural).ceil();
     let cwd_max_pill_w = (right_limit - cur_x - branch_reserve).max(76.0);
-    let cwd_pill_w = (chip_pad_x * 2.0 + folder_icon_w + folder_gap + cwd_text_natural)
+    let cwd_pill_w = cwd_natural_w
         .min(cwd_max_pill_w)
         .min((right_limit - cur_x).max(0.0));
     if cwd_pill_w >= 44.0 {
@@ -146,7 +148,11 @@ pub(super) fn draw_warp_command_dock(
             Some(pill),
         );
         let text_x = cur_x + chip_pad_x + folder_icon_w + folder_gap;
-        let text_budget = (cwd_pill_w - chip_pad_x * 2.0 - folder_icon_w - folder_gap).max(16.0);
+        let text_budget = if cwd_pill_w >= cwd_natural_w {
+            cwd_text_natural
+        } else {
+            (cwd_pill_w - cwd_chrome_w).max(16.0)
+        };
         dl.text_vcentered_truncated(
             atlas,
             text_x,
@@ -167,7 +173,8 @@ pub(super) fn draw_warp_command_dock(
     // Chip 3: Git branch icon + branch name (+ optional diff counts)
     if let Some((branch, added, deleted)) = branch_info {
         let bw = atlas.measure_text(FontFace::UiSmall, branch);
-        let natural_w = chip_pad_x * 2.0 + git_icon_w + 4.0 + bw;
+        let branch_chrome_w = chip_pad_x * 2.0 + git_icon_w + 4.0;
+        let natural_w = (branch_chrome_w + bw).ceil();
         let pill_w = natural_w.min((right_limit - cur_x).max(0.0));
         if pill_w >= 36.0 {
             let pill = Rect::new(cur_x, chips_y, pill_w, chips_h);
@@ -183,7 +190,11 @@ pub(super) fn draw_warp_command_dock(
                 Some(pill),
             );
             let branch_x = icon_x + git_icon_w + 4.0;
-            let branch_budget = (pill_w - chip_pad_x * 2.0 - git_icon_w - 4.0).max(12.0);
+            let branch_budget = if pill_w >= natural_w {
+                bw
+            } else {
+                (pill_w - branch_chrome_w).max(12.0)
+            };
             dl.text_vcentered_truncated(
                 atlas,
                 branch_x,
