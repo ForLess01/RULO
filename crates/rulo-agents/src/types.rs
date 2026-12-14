@@ -103,7 +103,7 @@ impl AgentStatus {
             Self::Idle => "Idle",
             Self::Working => "Working",
             Self::Blocked => "Waiting",
-            Self::Done => "Done",
+            Self::Done => "Ready",
             Self::Failed => "Failed",
             Self::RateLimited => "Rate limited",
         }

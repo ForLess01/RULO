@@ -46,7 +46,8 @@ fn working_hint_re() -> &'static Regex {
             // Generic activity words ("thinking", "generating", ...) only count on a
             // status line: at line start (after an optional glyph) and followed by an
             // ellipsis. Anywhere else they are ordinary prose in the agent's answer.
-            r"(?im)(?:(?:esc|ctrl\+c)\s+(?:to\s+)?(?:cancel|interrupt)|esc interrupt|running \d+ shell|^\s*(?:\S\s+)?(?:cogitating|thinking|reasoning|generating|evaluating|streaming|working|running|searching|reading|editing|writing|analyzing|planning|building|testing|compiling|exploring|checking|fetching|updating|verifying|executing|synthesizing|processing|loading|connecting|calling|invoking|churning|brewing|simmering|pondering)\s*(?:…|\.\.\.)|^\s*[✻✶✽✢✳⏺]\s+\S.*(?:…|\.\.\.)|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]\s+\S+)",
+            // Braille range U+2801..U+28FF covers both 6-dot (`⠋..⠏`) and 8-dot (`⣷..⣿`) CLI spinners.
+            r"(?im)(?:(?:esc|ctrl\+c)\s+(?:to\s+)?(?:cancel|interrupt)|esc interrupt|running \d+ shell|^\s*(?:\S\s+)?(?:cogitating|thinking|reasoning|generating|evaluating|streaming|working|running|searching|reading|editing|writing|analyzing|planning|building|testing|compiling|exploring|checking|fetching|updating|verifying|executing|synthesizing|processing|loading|connecting|calling|invoking|churning|brewing|simmering|pondering)\s*(?:…|\.\.\.)|^\s*[✻✶✽✢✳⏺]\s+\S.*(?:…|\.\.\.)|[\u{2801}-\u{28ff}]\s+\S+)",
         )
         .expect("valid regex")
     })
@@ -566,7 +567,7 @@ pub fn extract_live_status_line(
     screen_text: &str,
 ) -> String {
     match status {
-        AgentStatus::Done => return "Done".to_string(),
+        AgentStatus::Done => return "Ready".to_string(),
         AgentStatus::RateLimited => return "Rate limited".to_string(),
         AgentStatus::Failed => return "Failed".to_string(),
         AgentStatus::Blocked => {
@@ -590,11 +591,135 @@ pub fn extract_live_status_line(
         AgentStatus::Working => {}
     }
 
-    // For Working: classify the most recent semantic activity cleanly across all AI CLIs
+    // 1. Prefer the exact live status line rendered by this specific AI CLI
+    //    (e.g. Agy's `⣷ Running command...`, Claude's `✻ Churning…`, Codex's `• Working`).
+    if let Some(native) = extract_native_agent_status(agent, screen_text) {
+        return native;
+    }
+
+    // 2. Fallback: classify the most recent semantic activity across visible output.
     if let Some(label) = classify_working_activity(screen_text) {
         return label;
     }
     "Working".to_string()
+}
+
+fn is_braille_spinner(c: char) -> bool {
+    ('\u{2801}'..='\u{28ff}').contains(&c)
+}
+
+/// Cleans a CLI's native spinner status line into a crisp header label: strips trailing
+/// shortcut hints like `(esc to interrupt · 12s)`, trailing ellipses, and extra padding.
+fn clean_native_status_label(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    // Strip trailing shortcut/timer parentheticals like `(esc to cancel)` or `(12s • esc to interrupt)`
+    if let Some(idx) = s.find('(') {
+        let paren_lower = s[idx..].to_ascii_lowercase();
+        if paren_lower.contains("esc")
+            || paren_lower.contains("ctrl+c")
+            || paren_lower.contains("interrupt")
+            || paren_lower.contains("cancel")
+        {
+            s = s[..idx].trim();
+        }
+    }
+    // Strip inline `esc interrupt` / `esc to cancel` suffix without parens
+    for marker in [
+        "esc to interrupt",
+        "esc to cancel",
+        "ctrl+c to interrupt",
+        "esc interrupt",
+    ] {
+        if let Some(idx) = s.to_ascii_lowercase().find(marker) {
+            s = s[..idx].trim();
+        }
+    }
+    let s = s
+        .trim_end_matches(|c: char| matches!(c, '.' | '…' | '·' | '•' | '-' | ' '))
+        .trim();
+    if s.len() < 2 || is_banner_or_chrome_line(s) {
+        return None;
+    }
+    Some(truncate_chars(s, 28))
+}
+
+/// Reads the live spinner / status line directly from the active AI CLI's own TUI chrome
+/// so the header reflects each agent's exact state (`Working`, `Running command`, `Churning`,
+/// `Thinking`, etc.) instead of guessing from older scrollback lines.
+pub fn extract_native_agent_status(agent: AgentKind, screen_text: &str) -> Option<String> {
+    let tail = last_n_lines(screen_text, 10);
+    for raw in tail.iter().rev() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut chars = trimmed.chars();
+        let Some(first) = chars.next() else {
+            continue;
+        };
+        let rest = chars.as_str().trim_start();
+
+        match agent {
+            AgentKind::Agy => {
+                if is_braille_spinner(first) && !rest.is_empty() {
+                    if let Some(label) = clean_native_status_label(rest) {
+                        return Some(label);
+                    }
+                }
+            }
+            AgentKind::Claude => {
+                let is_claude_spinner =
+                    is_braille_spinner(first) || matches!(first, '✻' | '✶' | '✽' | '✢' | '✳' | '·');
+                if is_claude_spinner && !rest.is_empty() {
+                    let lower = rest.to_ascii_lowercase();
+                    if rest.contains('…')
+                        || rest.contains("...")
+                        || lower.contains("esc to")
+                        || lower.contains("ctrl+c")
+                    {
+                        if let Some(label) = clean_native_status_label(rest) {
+                            return Some(label);
+                        }
+                    }
+                }
+            }
+            AgentKind::Codex => {
+                let lower = trimmed.to_ascii_lowercase();
+                if is_braille_spinner(first)
+                    || ((first == '•' || first == '◦')
+                        && (lower.contains("esc to") || rest.contains("...") || rest.contains('…')))
+                {
+                    if let Some(label) = clean_native_status_label(rest) {
+                        return Some(label);
+                    }
+                }
+            }
+            AgentKind::OpenCode => {
+                let lower = trimmed.to_ascii_lowercase();
+                if (trimmed.contains("■■") && trimmed.contains('□'))
+                    || lower.contains("esc interrupt")
+                {
+                    let without_blocks: String = trimmed
+                        .chars()
+                        .filter(|&c| !matches!(c, '■' | '□' | '▪' | '▫'))
+                        .collect();
+                    if let Some(label) = clean_native_status_label(&without_blocks) {
+                        return Some(label);
+                    }
+                    return Some("Working".to_string());
+                }
+            }
+            AgentKind::Gemini => {
+                if (is_braille_spinner(first) || first == '✦') && !rest.is_empty() {
+                    if let Some(label) = clean_native_status_label(rest) {
+                        return Some(label);
+                    }
+                }
+            }
+            AgentKind::Shell => return None,
+        }
+    }
+    None
 }
 
 /// Inspects recent visible lines to identify the live AI action (`Running command`, `Reading`,
@@ -1591,5 +1716,60 @@ Done, the fix is in place.
             ),
             AgentStatus::Working
         );
+    }
+
+    #[test]
+    fn extracts_native_per_agent_live_status_and_uses_ready_when_idle() {
+        // Antigravity 8-dot Braille spinner lines (from real screenshots)
+        let agy_working = "> Eso de Done\n⣷  Working...\n└ Tip: Press ctrl+o to expand";
+        assert_eq!(
+            infer_agent_status(AgentKind::Agy, agy_working, false, AgentStatus::Idle),
+            AgentStatus::Working
+        );
+        assert_eq!(
+            extract_live_status_line(AgentKind::Agy, AgentStatus::Working, agy_working),
+            "Working"
+        );
+
+        let agy_cmd = "○ Thought for 11.4s\n● Ran (grep -rn Done)\n⣷  Running command...";
+        assert_eq!(
+            extract_live_status_line(AgentKind::Agy, AgentStatus::Working, agy_cmd),
+            "Running command"
+        );
+
+        // Claude Code spinner status line with shortcut hint
+        let claude = "✻ Churning… (esc to interrupt · 12s)\n❯ ";
+        assert_eq!(
+            extract_live_status_line(AgentKind::Claude, AgentStatus::Working, claude),
+            "Churning"
+        );
+
+        // Codex live status line
+        let codex = "• Working (12s • esc to interrupt)\n› ";
+        assert_eq!(
+            extract_live_status_line(AgentKind::Codex, AgentStatus::Working, codex),
+            "Working"
+        );
+
+        // OpenCode block progress bar + label
+        let opencode = "  ■■■□□□  Thinking  esc interrupt";
+        assert_eq!(
+            extract_live_status_line(AgentKind::OpenCode, AgentStatus::Working, opencode),
+            "Thinking"
+        );
+
+        // Gemini CLI spinner
+        let gemini = "⠋ Analyzing codebase... (esc to cancel)\n> ";
+        assert_eq!(
+            extract_live_status_line(AgentKind::Gemini, AgentStatus::Working, gemini),
+            "Analyzing codebase"
+        );
+
+        // Idle/finished turn reports honest "Ready", never presumptive "Done"
+        assert_eq!(
+            extract_live_status_line(AgentKind::Agy, AgentStatus::Done, "> "),
+            "Ready"
+        );
+        assert_eq!(AgentStatus::Done.label(), "Ready");
     }
 }
