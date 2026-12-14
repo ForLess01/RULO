@@ -360,6 +360,7 @@ pub struct SessionMeta {
     pub last_screen_hash: u64,
     pub last_screen_change: Instant,
     pub last_inspected_gen: u64,
+    pub last_osc7_gen: u64,
     pub last_proc_check: Instant,
     pub cached_screen_text: String,
     pub archived: bool,
@@ -494,6 +495,7 @@ impl Workspace {
             last_screen_hash: 0,
             last_screen_change: initial_change,
             last_inspected_gen: 0,
+            last_osc7_gen: 0,
             last_proc_check: now - Duration::from_secs(10),
             cached_screen_text: String::new(),
             archived: false,
@@ -573,6 +575,7 @@ impl Workspace {
             last_screen_hash: 0,
             last_screen_change: initial_change,
             last_inspected_gen: 0,
+            last_osc7_gen: 0,
             last_proc_check: now - Duration::from_secs(10),
             cached_screen_text: String::new(),
             archived: false,
@@ -1113,20 +1116,48 @@ impl Workspace {
                 None
             };
 
-            if let Some(ref proc_info) = proc_info_opt {
-                let old_project = s.project.clone();
-                if let Some(ref live_cwd) = proc_info.cwd {
-                    if live_cwd != &s.cwd {
-                        s.cwd = live_cwd.clone();
+            // Apply immediate OSC 7 CWD updates from shell integration before waiting on the
+            // slower OS process-tree poll. Only existing directories are accepted.
+            let mut applied_osc7 = false;
+            let (osc7_path, osc7_gen) = s.pane.osc7_cwd();
+            if osc7_gen != s.last_osc7_gen {
+                s.last_osc7_gen = osc7_gen;
+                if let Some(new_cwd) = osc7_path
+                    && new_cwd.is_dir()
+                {
+                    applied_osc7 = true;
+                    if new_cwd != s.cwd {
+                        let old_project = s.project.clone();
+                        s.cwd = new_cwd;
                         s.project = resolve_project_name(&s.cwd);
                         if s.title == old_project || s.title.is_empty() {
                             s.title = s.project.clone();
                         }
                     }
                 }
+            }
+
+            if let Some(ref proc_info) = proc_info_opt {
+                if !applied_osc7
+                    && let Some(ref live_cwd) = proc_info.cwd
+                    && live_cwd != &s.cwd
+                {
+                    let old_project = s.project.clone();
+                    s.cwd = live_cwd.clone();
+                    s.project = resolve_project_name(&s.cwd);
+                    if s.title == old_project || s.title.is_empty() {
+                        s.title = s.project.clone();
+                    }
+                }
 
                 // Non-blocking Git cache lookup (~5us `.git/HEAD` + async background diff worker)
                 let git = self.git_cache.get_for_cwd(&s.cwd, now, sample_resources);
+                s.git_branch = git.branch;
+                s.git_added = git.added;
+                s.git_deleted = git.deleted;
+            } else if applied_osc7 {
+                // Keep git branch/stats immediately in sync when OSC 7 detects a directory change.
+                let git = self.git_cache.get_for_cwd(&s.cwd, now, false);
                 s.git_branch = git.branch;
                 s.git_added = git.added;
                 s.git_deleted = git.deleted;

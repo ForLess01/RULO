@@ -3,6 +3,7 @@ use crate::process::{
     LiveProcessInfo, ResourceUsage, inspect_and_sample_pty, inspect_pty_process,
     sample_pty_tree_usage,
 };
+use crate::shell_integration::{OscEvent, OscScanner, ShellPromptState};
 use crate::theme::{Rgba, Theme};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -330,6 +331,8 @@ pub struct TerminalPane {
     proxy: TermEventProxy,
     ai_overlay: Arc<Mutex<Option<AiOverlayState>>>,
     title: Arc<Mutex<String>>,
+    osc7_cwd: Arc<Mutex<(Option<PathBuf>, u64)>>,
+    prompt_state: Arc<Mutex<ShellPromptState>>,
     cwd: PathBuf,
     command_hint: String,
     child_pid: Option<u32>,
@@ -433,6 +436,31 @@ impl TerminalPane {
             if std::env::var("LC_ALL").is_err() {
                 cmd.env("LC_ALL", "en_US.UTF-8");
             }
+            // Automatic zsh shell integration (OSC 7 CWD + OSC 133 prompt markers) via ZDOTDIR.
+            // Never injected into daemon service panes (`shell_after_command == false`).
+            if shell_after_command
+                && crate::shell_integration::is_zsh_shell(&shell)
+                && crate::config::AppConfig::load().shell_integration
+            {
+                let state_dir = crate::ipc::default_state_dir();
+                match crate::shell_integration::prepare_zsh_integration_dir(&state_dir) {
+                    Ok(zsh_dir) => {
+                        match std::env::var_os("ZDOTDIR") {
+                            Some(orig) if std::path::Path::new(&orig) != zsh_dir => {
+                                cmd.env("RULO_ORIG_ZDOTDIR", orig);
+                            }
+                            _ => {
+                                cmd.env_remove("RULO_ORIG_ZDOTDIR");
+                            }
+                        }
+                        cmd.env("ZDOTDIR", &zsh_dir);
+                        cmd.env("RULO_SHELL_INTEGRATION", "1");
+                    }
+                    Err(err) => {
+                        tracing::debug!("skipping zsh shell integration: {err}");
+                    }
+                }
+            }
         }
 
         let mut child = pair
@@ -456,6 +484,9 @@ impl TerminalPane {
         let title = Arc::new(Mutex::new(
             initial_command.map(str::to_string).unwrap_or(shell_title),
         ));
+        let osc7_cwd: Arc<Mutex<(Option<PathBuf>, u64)>> = Arc::new(Mutex::new((None, 0)));
+        let prompt_state: Arc<Mutex<ShellPromptState>> =
+            Arc::new(Mutex::new(ShellPromptState::Unknown));
         let exited = Arc::new(AtomicBool::new(false));
         let dirty_gen = Arc::new(AtomicU64::new(1));
         let last_output = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(60)));
@@ -481,6 +512,8 @@ impl TerminalPane {
             let term = Arc::clone(&term);
             let master = Arc::clone(&master);
             let ai_overlay = Arc::clone(&ai_overlay);
+            let osc7_cwd = Arc::clone(&osc7_cwd);
+            let prompt_state = Arc::clone(&prompt_state);
             let size = Arc::clone(&size);
             let wake = Arc::clone(&wake);
             let exited = Arc::clone(&exited);
@@ -490,12 +523,30 @@ impl TerminalPane {
                 .name("rulo-pty-reader".to_string())
                 .spawn(move || {
                     let mut parser: ansi::Processor = ansi::Processor::new();
+                    let mut osc_scanner = OscScanner::new();
+                    let mut osc_events = Vec::new();
                     let mut buf = [0u8; 16384];
                     loop {
                         match reader.read(&mut buf) {
                             Ok(0) => break,
                             Ok(n) => {
                                 let chunk = &buf[..n];
+                                osc_events.clear();
+                                osc_scanner.feed(chunk, &mut osc_events);
+                                for ev in osc_events.drain(..) {
+                                    match ev {
+                                        OscEvent::Cwd(path) => {
+                                            let mut guard = osc7_cwd.lock();
+                                            if guard.0.as_ref() != Some(&path) {
+                                                guard.0 = Some(path);
+                                                guard.1 = guard.1.wrapping_add(1).max(1);
+                                            }
+                                        }
+                                        OscEvent::Prompt(st) => {
+                                            *prompt_state.lock() = st;
+                                        }
+                                    }
+                                }
                                 // If an inline AI CLI overlay buffer is active, track the live
                                 // foreground PGID (`tcgetpgrp`, ~1us) and seamlessly restore the
                                 // saved shell buffer the instant the AI CLI exits back to the shell!
@@ -557,6 +608,8 @@ impl TerminalPane {
             proxy,
             ai_overlay,
             title,
+            osc7_cwd,
+            prompt_state,
             cwd,
             command_hint: initial_command.unwrap_or("zsh").to_string(),
             child_pid,
@@ -857,6 +910,16 @@ impl TerminalPane {
 
     pub fn cwd(&self) -> &PathBuf {
         &self.cwd
+    }
+
+    /// Latest local working directory reported via OSC 7 and its monotonic update counter.
+    pub fn osc7_cwd(&self) -> (Option<PathBuf>, u64) {
+        self.osc7_cwd.lock().clone()
+    }
+
+    /// Latest shell prompt/command lifecycle marker reported via OSC 133.
+    pub fn shell_prompt_state(&self) -> ShellPromptState {
+        *self.prompt_state.lock()
     }
 
     pub fn command_hint(&self) -> &str {
@@ -1944,5 +2007,30 @@ mod tests {
             vec![b"a".to_vec(), b"bcd".to_vec(), b"e".to_vec()],
             "keystrokes behind a slow child merge, but never across a pause"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pty_reader_tracks_osc7_cwd_and_osc133_prompt_state() {
+        let cwd = std::env::temp_dir();
+        let pane = TerminalPane::spawn_service(
+            cwd.clone(),
+            "printf '\\033]7;file:///tmp/osc7-demo\\007\\033]133;D;0\\007'",
+            80,
+            24,
+            Arc::new(|| {}),
+        )
+        .expect("spawn service pane");
+
+        assert!(
+            wait_for(|| pane.osc7_cwd().0 == Some(PathBuf::from("/tmp/osc7-demo"))),
+            "expected PTY reader to capture OSC 7 CWD"
+        );
+        assert!(
+            wait_for(|| pane.shell_prompt_state() == ShellPromptState::CommandDone(Some(0))),
+            "expected PTY reader to capture OSC 133 prompt state"
+        );
+        let (_, osc7_gen) = pane.osc7_cwd();
+        assert!(osc7_gen >= 1);
     }
 }

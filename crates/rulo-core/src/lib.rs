@@ -5,6 +5,7 @@ pub mod git;
 pub mod ipc;
 pub mod process;
 pub mod remote_control;
+pub mod shell_integration;
 pub mod size_policy;
 pub mod terminal;
 pub mod theme;
@@ -55,6 +56,7 @@ pub use process::{
     sample_pty_tree_usage, sample_soc_temperature_c,
 };
 pub use remote_control::{RemoteControlManager, RemoteControlScreen, parse_screen};
+pub use shell_integration::{OscEvent, OscScanner, ShellPromptState};
 pub use terminal::{CellFlags, RenderCell, TerminalPane, TerminalRenderSnapshot};
 pub use theme::{Rgba, Theme};
 pub use workspace::{

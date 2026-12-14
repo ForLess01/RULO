@@ -128,6 +128,8 @@ pub struct AppConfig {
     pub macos_option_as_alt: MacosOptionAsAlt,
     /// Right-click behaviour in terminal panes: `menu` (default), `paste` or `select`.
     pub right_click_action: RightClickAction,
+    /// Automatic shell integration (`zsh` OSC 7 CWD + OSC 133 prompt markers via `ZDOTDIR`).
+    pub shell_integration: bool,
 
     // Ghostty-style editable keybinds: `"super+d=split_vertical"`, `"super+l=clear_terminal"`, `"super+x=unbind"`, `"super+k=text:\x0c"`
     pub keybinds: Vec<String>,
@@ -164,6 +166,7 @@ impl Default for AppConfig {
             input_mode: TerminalInputMode::Classic,
             macos_option_as_alt: MacosOptionAsAlt::False,
             right_click_action: RightClickAction::Menu,
+            shell_integration: true,
             keybinds: default_keybinds(),
         }
     }
@@ -567,6 +570,15 @@ impl AppConfig {
                     "true" => cfg.macos_option_as_alt = MacosOptionAsAlt::True,
                     _ => {}
                 },
+                "shell-integration" => match val.to_ascii_lowercase().as_str() {
+                    "none" | "off" | "disabled" => cfg.shell_integration = false,
+                    "detect" | "zsh" | "auto" => cfg.shell_integration = true,
+                    _ => {
+                        if let Some(b) = parse_bool(val) {
+                            cfg.shell_integration = b;
+                        }
+                    }
+                },
                 "keybind" => {
                     saw_keybind = true;
                     if !val.is_empty() {
@@ -699,13 +711,20 @@ impl AppConfig {
         );
         out.push_str("# Keep false on layouts that type @ [ { # with Option.\n");
         out.push_str(&format!(
-            "macos-option-as-alt = {}\n\n",
+            "macos-option-as-alt = {}\n",
             match self.macos_option_as_alt {
                 MacosOptionAsAlt::False => "false",
                 MacosOptionAsAlt::Left => "left",
                 MacosOptionAsAlt::Right => "right",
                 MacosOptionAsAlt::True => "true",
             }
+        ));
+        out.push_str(
+            "# Automatic zsh shell integration (OSC 7 CWD + OSC 133 prompt markers): true | false.\n",
+        );
+        out.push_str(&format!(
+            "shell-integration = {}\n\n",
+            self.shell_integration
         ));
 
         out.push_str(
@@ -1128,5 +1147,21 @@ keybind = super+alt+digit_2=select_agent:2
         assert!(path.exists());
         assert!(!cfg.keybinds.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shell_integration_defaults_true_and_parses_ghostty_values() {
+        assert!(AppConfig::default().shell_integration);
+        assert!(!AppConfig::parse_ghostty_config("shell-integration = none\n").shell_integration);
+        assert!(!AppConfig::parse_ghostty_config("shell-integration = false\n").shell_integration);
+        assert!(AppConfig::parse_ghostty_config("shell-integration = detect\n").shell_integration);
+        assert!(AppConfig::parse_ghostty_config("shell-integration = zsh\n").shell_integration);
+
+        let cfg = AppConfig {
+            shell_integration: false,
+            ..AppConfig::default()
+        };
+        let round = AppConfig::parse_ghostty_config(&cfg.to_ghostty_config());
+        assert!(!round.shell_integration);
     }
 }
