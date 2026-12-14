@@ -174,6 +174,7 @@ impl DaemonState {
         self.remote_control.hash_visible_state(&mut h);
         (self.daemon_rss_bytes / (1024 * 1024)).hash(&mut h);
         ((self.daemon_cpu_percent * 2.0).round() as u32).hash(&mut h);
+        self.remote_clients.len().hash(&mut h);
         if let Some(tab) = self.workspace.active_tab() {
             let ids = if tab.zoomed {
                 vec![tab.focused_pane.clone()]
@@ -264,6 +265,7 @@ impl DaemonState {
             daemon_rss_bytes: self.daemon_rss_bytes,
             daemon_cpu_percent: self.daemon_cpu_percent,
             remote_controls: self.remote_control.views(),
+            mirror_clients: self.remote_clients.len(),
         }
     }
 
@@ -439,7 +441,9 @@ impl DaemonState {
 
     fn remove_client(&mut self, id: u64) {
         self.clients.retain(|c| c.id != id);
-        self.remote_clients.remove(&id);
+        if self.remote_clients.remove(&id) {
+            self.wake_signal.notify();
+        }
         let handed_over = self.pane_sizes.remove(id);
         self.apply_pane_sizes(handed_over);
         // Only a GUI client can be frontmost: with none left, desktop notifications resume.

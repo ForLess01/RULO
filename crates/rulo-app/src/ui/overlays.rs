@@ -144,17 +144,30 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
     }
     f.inp.remote_ui.popover = remote_shown;
 
-    // Footer list of active Remote Control services (opened by clicking the indicator).
+    // Footer list of active Remote Control / Mirror sessions (opened by clicking the indicator).
     if let (true, Some(anchor)) = (f.inp.remote_ui.global_open, remote_global_anchor) {
         let rows = remote_control::global_rows(&view.remote_controls);
-        let (pw, ph) = remote_control::global_size(&rows);
+        let (pw, ph) = remote_control::global_size(&rows, view.mirror_clients);
         let rect = Rect::new(
             (anchor.x + anchor.w - pw).max(8.0),
             (anchor.y - ph - 8.0).max(TOPBAR_H + 8.0),
             pw,
             ph,
         );
-        remote_control::draw_global_popover(dl, atlas, theme, &mut hits, &rows, rect, mouse_pos);
+        if remote_control::draw_global_popover(
+            dl,
+            atlas,
+            theme,
+            &mut hits,
+            &rows,
+            view.mirror_clients,
+            rect,
+            mouse_pos,
+            f.inp.anim_time_secs,
+            orbital::system_reduce_motion(),
+        ) {
+            f.needs_smooth_anim = true;
+        }
     }
 
     // Hover File Preview Floating Popover (rendered cleanly over terminal panes!)

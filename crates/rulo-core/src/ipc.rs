@@ -417,6 +417,9 @@ pub struct WorkspaceView {
     pub daemon_cpu_percent: f32,
     #[serde(default)]
     pub remote_controls: Vec<RemoteControlView>,
+    /// Number of currently attached terminal mirror clients (`rulo mirror` / Moshi SSH).
+    #[serde(default)]
+    pub mirror_clients: usize,
 }
 
 impl WorkspaceView {
@@ -1224,6 +1227,7 @@ mod tests {
             daemon_rss_bytes: 0,
             daemon_cpu_percent: 0.0,
             remote_controls: Vec::new(),
+            mirror_clients: 0,
         };
 
         let projects = view.projects();
@@ -1288,6 +1292,7 @@ mod tests {
             daemon_rss_bytes: 0,
             daemon_cpu_percent: 0.0,
             remote_controls: Vec::new(),
+            mirror_clients: 0,
         };
 
         let spaces = view.projects();

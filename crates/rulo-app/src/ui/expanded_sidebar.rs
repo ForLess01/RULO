@@ -1391,47 +1391,87 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
         });
     }
 
-    let remote_n = remote_control::active_count(&view.remote_controls);
+    let remote_n = remote_control::active_count(&view.remote_controls) + view.mirror_clients;
+    let remote_tone = remote_control::global_tone(&view.remote_controls, view.mirror_clients);
+    let remote_col = remote_control::tone_color(theme, remote_tone);
     let remote_open = f.inp.remote_ui.global_open;
     let remote_hover = !settings_open && remote_rect.contains(mx, my);
-    if remote_hover || remote_open {
+    let reduce_motion = orbital::system_reduce_motion();
+    if remote_n > 0 {
         dl.rounded_rect(
             remote_rect,
-            7.0,
-            theme.pill_hover_bg,
+            8.0,
+            remote_col.with_alpha(if remote_hover || remote_open {
+                0.16
+            } else {
+                0.10
+            }),
+            remote_col.with_alpha(if remote_hover || remote_open {
+                0.36
+            } else {
+                0.22
+            }),
+            1.0,
+            None,
+        );
+    } else if remote_hover || remote_open {
+        dl.rounded_rect(
+            remote_rect,
+            8.0,
+            Rgba::new(1.0, 1.0, 1.0, 0.09),
             Rgba::TRANSPARENT,
             0.0,
             None,
         );
     }
     let remote_icon_x = if remote_n > 0 {
-        remote_rect.x + 13.0
+        remote_rect.x + 13.5
     } else {
         remote_rect.x + remote_rect.w * 0.5
     };
+    if remote_n > 0
+        && matches!(
+            remote_tone,
+            remote_control::Tone::Green | remote_control::Tone::Amber
+        )
+    {
+        if remote_control::draw_signal_waves(
+            dl,
+            remote_icon_x,
+            tb_cy,
+            7.2,
+            13.2,
+            remote_col,
+            anim_time_secs,
+            reduce_motion,
+            Some(remote_rect),
+        ) {
+            f.needs_smooth_anim = true;
+        }
+    }
     dl.icon_centered(
         icons,
         remote_icon_x,
         tb_cy,
-        15.0,
+        14.5,
         IconId::Phone,
         if remote_n > 0 {
             1.0
         } else if remote_hover || remote_open {
-            0.85
+            0.88
         } else {
-            0.4
+            0.42
         },
         None,
     );
     if remote_n > 0 {
         dl.text_vcentered(
             atlas,
-            remote_rect.x + 23.0,
+            remote_rect.x + 24.5,
             tb_cy,
             &remote_n.to_string(),
             FontFace::UiSmall,
-            theme.status_done,
+            remote_col,
             None,
         );
     }

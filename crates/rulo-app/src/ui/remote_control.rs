@@ -105,6 +105,154 @@ pub(super) fn active_count(views: &[RemoteControlView]) -> usize {
     views.len()
 }
 
+/// Overall live status tone for the global Remote Control indicator in the footer,
+/// combining attached `rulo mirror` / Moshi clients with per-project Remote Control services.
+pub(super) fn global_tone(views: &[RemoteControlView], mirror_clients: usize) -> Tone {
+    if mirror_clients > 0
+        || views
+            .iter()
+            .any(|v| matches!(v.state, RemoteControlState::Connected))
+    {
+        Tone::Green
+    } else if views.iter().any(|v| {
+        matches!(
+            v.state,
+            RemoteControlState::Connecting | RemoteControlState::Running
+        )
+    }) {
+        Tone::Amber
+    } else if views
+        .iter()
+        .any(|v| matches!(v.state, RemoteControlState::Error(_)))
+    {
+        Tone::Red
+    } else {
+        Tone::Off
+    }
+}
+
+/// Apple Continuity / AirDrop-style horizontal broadcast wave arcs radiating symmetrically
+/// from `(cx, cy)` when `rulo mirror` / Moshi or Remote Control is live. Returns `true`
+/// while animating so the frame pacer stays at native display refresh.
+pub(super) fn draw_signal_waves(
+    dl: &mut DrawList,
+    cx: f32,
+    cy: f32,
+    inner_r: f32,
+    outer_r: f32,
+    color: Rgba,
+    anim_time_secs: f32,
+    reduce_motion: bool,
+    clip: Option<Rect>,
+) -> bool {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let sweep = 0.78f32; // ~45 deg subtle wireless broadcast arc on each side
+    let right_start = FRAC_PI_2 - sweep * 0.5;
+    let left_start = (3.0 * FRAC_PI_2) - sweep * 0.5;
+
+    if reduce_motion {
+        for (frac, alpha) in [(0.25, 0.78), (0.72, 0.36)] {
+            let r = inner_r + (outer_r - inner_r) * frac;
+            dl.arc(
+                cx,
+                cy,
+                r,
+                1.2,
+                right_start,
+                sweep,
+                color.with_alpha(alpha),
+                clip,
+            );
+            dl.arc(
+                cx,
+                cy,
+                r,
+                1.2,
+                left_start,
+                sweep,
+                color.with_alpha(alpha),
+                clip,
+            );
+        }
+        return false;
+    }
+
+    const PERIOD_SECS: f32 = 1.9;
+    for wave_idx in 0..2 {
+        let phase = (anim_time_secs / PERIOD_SECS + wave_idx as f32 * 0.5).rem_euclid(1.0);
+        // Smooth ease-out expansion with gentle fade-in at birth and clean fade-out at outer edge
+        let eased = 1.0 - (1.0 - phase).powi(2);
+        let r = inner_r + (outer_r - inner_r) * eased;
+        let fade_in = (phase / 0.15).min(1.0);
+        let fade_out = (1.0 - phase).powf(1.55);
+        let alpha = (fade_in * fade_out * 0.85).clamp(0.0, 0.85);
+        if alpha > 0.02 {
+            let stroke = 1.35 - 0.35 * eased;
+            dl.arc(
+                cx,
+                cy,
+                r,
+                stroke,
+                right_start,
+                sweep,
+                color.with_alpha(alpha),
+                clip,
+            );
+            dl.arc(
+                cx,
+                cy,
+                r,
+                stroke,
+                left_start,
+                sweep,
+                color.with_alpha(alpha),
+                clip,
+            );
+        }
+    }
+    let _ = PI;
+    true
+}
+
+/// Compact live wireless pulse glyph used inside the Remote Control popovers (replaces
+/// static generic status dots).
+fn draw_row_signal_indicator(
+    dl: &mut DrawList,
+    cx: f32,
+    cy: f32,
+    theme: &Theme,
+    tone: Tone,
+    anim_time_secs: f32,
+    reduce_motion: bool,
+    clip: Option<Rect>,
+) -> bool {
+    let col = tone_color(theme, tone);
+    match tone {
+        Tone::Green | Tone::Amber => {
+            dl.circle(cx, cy, 2.2, col.with_alpha(0.95), clip);
+            draw_signal_waves(
+                dl,
+                cx,
+                cy,
+                3.6,
+                7.6,
+                col,
+                anim_time_secs,
+                reduce_motion,
+                clip,
+            )
+        }
+        Tone::Red => {
+            dl.circle(cx, cy, 2.6, col.with_alpha(0.92), clip);
+            false
+        }
+        Tone::Off => {
+            dl.circle(cx, cy, 2.2, col.with_alpha(0.45), clip);
+            false
+        }
+    }
+}
+
 /// Only plain https links are handed to the system browser.
 pub(super) fn openable_url(url: &str) -> Option<&str> {
     crate::platform::is_openable_url(url).then_some(url)
@@ -217,13 +365,27 @@ pub(super) fn popover_size(rows: &[Row]) -> (f32, f32) {
 }
 
 fn card_style(dl: &mut DrawList, rect: Rect) {
+    // Apple Control Center frosted glass sheet: soft ambient shadow + crisp 1px rim + top glint
+    dl.rounded_rect(
+        Rect::new(rect.x - 1.0, rect.y + 5.0, rect.w + 2.0, rect.h + 3.0),
+        12.5,
+        Rgba::new(0.0, 0.0, 0.0, 0.36),
+        Rgba::TRANSPARENT,
+        0.0,
+        None,
+    );
     dl.rounded_rect(
         rect,
-        8.0,
-        Rgba::from_hex(0x181820).with_alpha(0.98),
-        Rgba::from_hex(0x323240),
+        11.0,
+        Rgba::from_hex(0x16161E).with_alpha(0.95),
+        Rgba::new(1.0, 1.0, 1.0, 0.14),
         1.0,
         None,
+    );
+    dl.rect(
+        Rect::new(rect.x + 11.0, rect.y + 0.5, (rect.w - 22.0).max(0.0), 1.0),
+        Rgba::new(1.0, 1.0, 1.0, 0.18),
+        Some(rect),
     );
 }
 
@@ -403,58 +565,189 @@ pub(super) fn draw_popover(
     }
 }
 
-const GLOBAL_ROW_H: f32 = 26.0;
-const GLOBAL_W: f32 = 250.0;
+const GLOBAL_ROW_H: f32 = 28.0;
+const GLOBAL_W: f32 = 264.0;
 
-/// Size of the footer list popover.
-pub(super) fn global_size(rows: &[GlobalRow]) -> (f32, f32) {
-    let body = rows.len().max(1) as f32 * GLOBAL_ROW_H;
-    (GLOBAL_W, 28.0 + body + POP_PAD * 0.5)
+/// Size of the footer list popover (accounts for live `rulo mirror` / Moshi clients + services).
+pub(super) fn global_size(rows: &[GlobalRow], mirror_clients: usize) -> (f32, f32) {
+    let has_mirror = mirror_clients > 0;
+    let body = if !has_mirror && rows.is_empty() {
+        38.0
+    } else {
+        let mirror_h = if has_mirror { GLOBAL_ROW_H } else { 0.0 };
+        let sep_h = if has_mirror && !rows.is_empty() {
+            7.0
+        } else {
+            0.0
+        };
+        mirror_h + sep_h + rows.len() as f32 * GLOBAL_ROW_H
+    };
+    (GLOBAL_W, 30.0 + body + POP_PAD * 0.7)
 }
 
-/// Draws the footer list of active services with an "Off" action per entry.
+/// Draws the footer list of active `rulo mirror` / Moshi clients and Remote Control services,
+/// with live Apple Continuity broadcast wave animations. Returns `true` when animating.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_global_popover(
     dl: &mut DrawList,
     atlas: &mut GlyphAtlas,
     theme: &Theme,
     hits: &mut Vec<HitRegion>,
     rows: &[GlobalRow],
+    mirror_clients: usize,
     rect: Rect,
     mouse: (f32, f32),
-) {
+    anim_time_secs: f32,
+    reduce_motion: bool,
+) -> bool {
     card_style(dl, rect);
     hits.push(HitRegion {
         rect,
         target: HitTarget::RemoteCard,
     });
     let clip = Some(rect);
-    let x0 = rect.x + POP_PAD;
+    let x0 = rect.x + POP_PAD + 2.0;
+    let mut animating = false;
+
     dl.text_vcentered(
         atlas,
         x0,
-        rect.y + 15.0,
+        rect.y + 16.5,
         "Remote Control",
         FontFace::UiMedium,
         theme.text_primary,
         clip,
     );
-    let mut y = rect.y + 28.0;
-    if rows.is_empty() {
+
+    let active_any = mirror_clients > 0 || !rows.is_empty();
+    if active_any {
+        let header_tone = if mirror_clients > 0 || rows.iter().any(|r| r.tone == Tone::Green) {
+            Tone::Green
+        } else if rows.iter().any(|r| r.tone == Tone::Amber) {
+            Tone::Amber
+        } else {
+            Tone::Red
+        };
+        let badge_txt = match header_tone {
+            Tone::Green => "Live",
+            Tone::Amber => "Syncing",
+            _ => "Issue",
+        };
+        let badge_col = tone_color(theme, header_tone);
+        let bw = atlas.measure_text(FontFace::UiTiny, badge_txt);
+        let right_x = rect.x + rect.w - POP_PAD - 2.0;
+        dl.text_vcentered(
+            atlas,
+            right_x - bw,
+            rect.y + 16.5,
+            badge_txt,
+            FontFace::UiTiny,
+            badge_col.with_alpha(0.92),
+            clip,
+        );
+        if draw_row_signal_indicator(
+            dl,
+            right_x - bw - 12.0,
+            rect.y + 16.5,
+            theme,
+            header_tone,
+            anim_time_secs,
+            reduce_motion,
+            clip,
+        ) {
+            animating = true;
+        }
+    }
+
+    let mut y = rect.y + 30.0;
+    if !active_any {
         dl.text_vcentered(
             atlas,
             x0,
-            y + GLOBAL_ROW_H * 0.5,
-            "No active services",
-            FontFace::UiTiny,
-            theme.text_muted,
+            y + 10.0,
+            "No active mirror or services",
+            FontFace::UiSmall,
+            theme.text_secondary,
             clip,
         );
-        return;
+        dl.text_vcentered(
+            atlas,
+            x0,
+            y + 26.0,
+            "Run rulo mirror over SSH or Moshi",
+            FontFace::UiTiny,
+            theme.text_dim,
+            clip,
+        );
+        return false;
     }
-    for row in rows {
+
+    // Live `rulo mirror` / Moshi SSH connection row
+    if mirror_clients > 0 {
         let cy = y + GLOBAL_ROW_H * 0.5;
-        let off = Rect::new(rect.x + rect.w - POP_PAD - 32.0, cy - 10.0, 32.0, 20.0);
-        clickable(
+        let pill = Rect::new(rect.x + 7.0, y + 2.0, rect.w - 14.0, GLOBAL_ROW_H - 4.0);
+        dl.rounded_rect(
+            pill,
+            7.0,
+            theme.status_done.with_alpha(0.08),
+            theme.status_done.with_alpha(0.18),
+            1.0,
+            clip,
+        );
+        if draw_row_signal_indicator(
+            dl,
+            x0 + 6.0,
+            cy,
+            theme,
+            Tone::Green,
+            anim_time_secs,
+            reduce_motion,
+            clip,
+        ) {
+            animating = true;
+        }
+        let client_label = if mirror_clients == 1 {
+            "1 connected".to_string()
+        } else {
+            format!("{mirror_clients} connected")
+        };
+        let cw = atlas.measure_text(FontFace::UiTiny, &client_label);
+        let right_x = rect.x + rect.w - POP_PAD - 4.0;
+        dl.text_vcentered(
+            atlas,
+            right_x - cw,
+            cy,
+            &client_label,
+            FontFace::UiTiny,
+            theme.status_done.with_alpha(0.92),
+            clip,
+        );
+        let title_w = (right_x - cw - (x0 + 20.0) - 8.0).max(40.0);
+        dl.text_vcentered_truncated(
+            atlas,
+            x0 + 20.0,
+            cy,
+            title_w,
+            "Mirror / Moshi",
+            FontFace::UiSmall,
+            theme.text_primary,
+            clip,
+        );
+        y += GLOBAL_ROW_H;
+        if !rows.is_empty() {
+            dl.rect(
+                Rect::new(rect.x + 12.0, y + 3.0, rect.w - 24.0, 1.0),
+                Rgba::new(1.0, 1.0, 1.0, 0.07),
+                clip,
+            );
+            y += 7.0;
+        }
+    }
+
+    for (idx, row) in rows.iter().enumerate() {
+        let cy = y + GLOBAL_ROW_H * 0.5;
+        let off = Rect::new(rect.x + rect.w - POP_PAD - 34.0, cy - 10.0, 34.0, 20.0);
+        let off_hover = clickable(
             dl,
             hits,
             theme,
@@ -463,21 +756,43 @@ pub(super) fn draw_global_popover(
             rect,
             HitTarget::RemoteToggle(row.root.clone()),
         );
-        dl.rounded_rect(off, 5.0, Rgba::TRANSPARENT, theme.border, 1.0, clip);
+        dl.rounded_rect(
+            off,
+            6.0,
+            Rgba::new(1.0, 1.0, 1.0, if off_hover { 0.14 } else { 0.07 }),
+            Rgba::TRANSPARENT,
+            0.0,
+            clip,
+        );
         dl.text_centered_in(
             atlas,
             off,
             "Off",
             FontFace::UiTiny,
-            theme.text_secondary,
+            if off_hover {
+                theme.text_primary
+            } else {
+                theme.text_secondary
+            },
             clip,
         );
-        dl.circle(x0 + 3.0, cy, 3.0, tone_color(theme, row.tone), clip);
+        if draw_row_signal_indicator(
+            dl,
+            x0 + 6.0,
+            cy,
+            theme,
+            row.tone,
+            anim_time_secs + (idx + 1) as f32 * 0.25,
+            reduce_motion,
+            clip,
+        ) {
+            animating = true;
+        }
         let label_w = atlas.measure_text(FontFace::UiTiny, &row.label).min(80.0);
-        let name_w = (off.x - x0 - 14.0 - label_w - 14.0).max(30.0);
+        let name_w = (off.x - (x0 + 20.0) - label_w - 10.0).max(30.0);
         dl.text_vcentered_truncated(
             atlas,
-            x0 + 14.0,
+            x0 + 20.0,
             cy,
             name_w,
             &row.name,
@@ -497,6 +812,7 @@ pub(super) fn draw_global_popover(
         );
         y += GLOBAL_ROW_H;
     }
+    animating
 }
 
 #[cfg(test)]
@@ -726,6 +1042,22 @@ mod tests {
         let v = view(RemoteControlState::Running);
         let wide = popover_size(&popover_rows("p", Some(&v), true));
         assert!(wide.0 > narrow.0);
-        assert!(global_size(&[]).1 > 0.0);
+        assert!(global_size(&[], 0).1 > 0.0);
+    }
+
+    #[test]
+    fn mirror_clients_drive_live_tone_and_global_popover_size() {
+        assert_eq!(global_tone(&[], 0), Tone::Off);
+        assert_eq!(global_tone(&[], 1), Tone::Green);
+        assert_eq!(
+            global_tone(&[view(RemoteControlState::Connecting)], 0),
+            Tone::Amber
+        );
+        assert_eq!(
+            global_tone(&[view(RemoteControlState::Connecting)], 1),
+            Tone::Green
+        );
+        let rows = global_rows(&[view(RemoteControlState::Connected)]);
+        assert!(global_size(&rows, 1).1 > global_size(&rows, 0).1);
     }
 }
