@@ -793,6 +793,10 @@ pub enum ClientRequest {
         /// It never marks the GUI as frontmost, so desktop notifications keep firing.
         #[serde(default)]
         remote: bool,
+        /// A transparent re-attach after a dropped connection, not a user arriving: the
+        /// client does not take the pane sizes from the client that was active.
+        #[serde(default)]
+        resume: bool,
     },
     SpawnTab {
         cwd: Option<PathBuf>,
