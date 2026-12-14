@@ -258,6 +258,15 @@ impl RuloApp {
             .find(|hr| hr.rect.contains(mx, my))
             .map(|hr| hr.target.clone());
 
+        // The footer list closes on any click outside of it (and its indicator).
+        if !matches!(
+            target,
+            Some(HitTarget::RemoteGlobal | HitTarget::RemoteCard | HitTarget::RemoteToggle(_))
+        ) && std::mem::take(&mut self.remote_ui.global_open)
+        {
+            self.request_redraw();
+        }
+
         let Some(target) = target else {
             return;
         };
@@ -607,6 +616,22 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
+            HitTarget::RemoteToggle(root) => {
+                self.client
+                    .send(ClientRequest::ToggleRemoteControl { root });
+            }
+            HitTarget::RemoteOpenUrl(url) => {
+                if !crate::platform::open_url(&url) {
+                    self.show_toast("Could not open the browser");
+                }
+            }
+            HitTarget::RemoteConsoleToggle => {
+                self.remote_ui.console_open = !self.remote_ui.console_open;
+            }
+            HitTarget::RemoteGlobal => {
+                self.remote_ui.global_open = !self.remote_ui.global_open;
+            }
+            HitTarget::RemoteCard => {}
             HitTarget::NotifyTestBtn => {
                 self.send_test_notification();
             }

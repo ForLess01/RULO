@@ -151,6 +151,7 @@ struct RuloApp {
     toast: Option<(String, Instant)>,
     anim_epoch: Instant,
     arc_anim: orbital::ArcAnimator,
+    remote_ui: ui::RemoteUiState,
     last_anim_frame: Instant,
     last_waiting_badge: usize,
     app_metrics: AppResourceMetrics,
@@ -228,6 +229,7 @@ impl RuloApp {
             toast: None,
             anim_epoch: Instant::now(),
             arc_anim: orbital::ArcAnimator::default(),
+            remote_ui: ui::RemoteUiState::default(),
             last_anim_frame: Instant::now(),
             last_waiting_badge: 0,
             app_metrics: AppResourceMetrics {

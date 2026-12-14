@@ -22,6 +22,8 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
     let mut hits = std::mem::take(&mut f.hits);
     let deferred_tooltip = std::mem::take(&mut f.deferred_tooltip);
     let deferred_quota_popover = std::mem::take(&mut f.deferred_quota_popover);
+    let deferred_remote_popover = std::mem::take(&mut f.deferred_remote_popover);
+    let remote_global_anchor = f.remote_global_anchor;
 
     // Draggable sidebar right border hitbox (on top of panes & sidebar!)
     hits.push(HitRegion {
@@ -97,6 +99,39 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
             &rows,
             Rect::new(px, py, pw, ph),
         );
+    }
+
+    // Remote Control hover popover of a project header (stays open over the icon or itself).
+    let remote_shown = match deferred_remote_popover {
+        Some((root, name, icon)) => {
+            let console_open = f.inp.remote_ui.console_open;
+            let svc = view.remote_controls.iter().find(|v| v.root == root);
+            let rows = remote_control::popover_rows(&name, svc, console_open);
+            let (pw, ph) = remote_control::popover_size(&rows);
+            let px = sidebar_w + 8.0;
+            let py = (icon.y - 8.0).clamp(TOPBAR_H + 6.0, (height - ph - 6.0).max(TOPBAR_H + 6.0));
+            let rect = Rect::new(px, py, pw, ph);
+            remote_control::draw_popover(dl, atlas, theme, &mut hits, &rows, rect, mouse_pos);
+            Some((root, rect))
+        }
+        None => None,
+    };
+    if remote_shown.is_none() {
+        f.inp.remote_ui.console_open = false;
+    }
+    f.inp.remote_ui.popover = remote_shown;
+
+    // Footer list of active Remote Control services (opened by clicking the indicator).
+    if let (true, Some(anchor)) = (f.inp.remote_ui.global_open, remote_global_anchor) {
+        let rows = remote_control::global_rows(&view.remote_controls);
+        let (pw, ph) = remote_control::global_size(&rows);
+        let rect = Rect::new(
+            (anchor.x + anchor.w - pw).max(8.0),
+            (anchor.y - ph - 8.0).max(TOPBAR_H + 8.0),
+            pw,
+            ph,
+        );
+        remote_control::draw_global_popover(dl, atlas, theme, &mut hits, &rows, rect, mouse_pos);
     }
 
     // Hover File Preview Floating Popover (rendered cleanly over terminal panes!)

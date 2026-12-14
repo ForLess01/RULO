@@ -137,6 +137,14 @@ pub enum HitTarget {
     SplitHorizBtn,
     QuickAgent(AgentKind),
     SoundToggleBtn,
+    /// Turns the Remote Control service of the project root on or off.
+    RemoteToggle(std::path::PathBuf),
+    RemoteOpenUrl(String),
+    RemoteConsoleToggle,
+    /// Body of a Remote Control popover: swallows clicks that miss its rows.
+    RemoteCard,
+    /// Footer indicator: opens the list of active services.
+    RemoteGlobal,
     NotifyTestBtn,
     Pane(String),
     Divider {
@@ -416,10 +424,13 @@ pub struct UiFrameOutput {
     pub preview_popover_rect: Option<Rect>,
 }
 
+pub use remote_control::RemoteUiState;
+
 mod compact_rail;
 mod expanded_sidebar;
 mod overlays;
 mod panes;
+mod remote_control;
 mod settings;
 mod sidebar;
 mod titlebar;
@@ -452,6 +463,7 @@ pub struct UiFrameInput<'a> {
     pub toast: Option<&'a str>,
     pub anim_time_secs: f32,
     pub arc_anim: &'a mut ArcAnimator,
+    pub remote_ui: &'a mut RemoteUiState,
     pub dragging_tab: Option<(usize, f32)>,
     pub dragging_session: Option<(&'a str, f32)>,
     pub app_metrics: AppResourceMetrics,
@@ -480,6 +492,10 @@ struct Frame<'a> {
     hits: Vec<HitRegion>,
     deferred_tooltip: Option<(Rect, String, String)>,
     deferred_quota_popover: Option<(AgentKind, Rect, bool)>,
+    /// Hovered Remote Control header: `(root, project name, icon rect)`.
+    deferred_remote_popover: Option<(std::path::PathBuf, String, Rect)>,
+    /// Footer indicator rect, anchor of the global list popover.
+    remote_global_anchor: Option<Rect>,
     tab_slots: Vec<(usize, Rect)>,
     session_row_rects: Vec<(String, String, Rect)>,
     pane_rects: Vec<(String, Rect)>,
@@ -512,6 +528,8 @@ pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
         hits: Vec::with_capacity(80),
         deferred_tooltip: None,
         deferred_quota_popover: None,
+        deferred_remote_popover: None,
+        remote_global_anchor: None,
         tab_slots: Vec::new(),
         session_row_rects: Vec::new(),
         pane_rects: Vec::new(),
