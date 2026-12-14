@@ -575,6 +575,7 @@ mod tests {
         assert_eq!(parse_screen("").state, RemoteControlState::Running);
     }
 
+    #[cfg(unix)]
     #[test]
     fn default_command_quotes_every_interpolated_value() {
         assert_eq!(
