@@ -714,6 +714,11 @@ impl RuloApp {
                     }
                 }
             }
+            HitTarget::PaneHeader(pane_id) => {
+                self.active_preview = None;
+                self.focus_pane_optimistic(&pane_id);
+                self.request_redraw();
+            }
             HitTarget::Pane(pane_id) => {
                 self.active_preview = None;
                 self.focus_pane_optimistic(&pane_id);

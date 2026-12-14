@@ -147,6 +147,8 @@ pub enum HitTarget {
     RemoteGlobal,
     NotifyTestBtn,
     Pane(String),
+    /// Header strip of a pane in a split tab: clicking it only focuses that pane.
+    PaneHeader(String),
     Divider {
         path: Vec<bool>,
         direction: SplitDirection,

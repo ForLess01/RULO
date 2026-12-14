@@ -347,6 +347,98 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
     f.deferred_tooltip = deferred_tooltip;
 }
 
+/// Most pane avatars a split tab shows before collapsing the rest into a `+N` count.
+pub(super) const TAB_AVATAR_MAX: usize = 3;
+
+/// How many pane avatars a tab with `pane_count` panes shows, and how many more it
+/// summarises as `+N`. Single-pane tabs show no stack: their agent icon says it all.
+pub(super) fn pane_avatar_stack(pane_count: usize) -> (usize, usize) {
+    if pane_count < 2 {
+        return (0, 0);
+    }
+    let shown = pane_count.min(TAB_AVATAR_MAX);
+    (shown, pane_count - shown)
+}
+
+/// Line counts shortened for the tab's git chip: `999`, `2.5k`, `12k`, `1.2M`. The
+/// tooltip keeps the exact numbers.
+pub(super) fn compact_count(n: u32) -> String {
+    fn with_tenths(tenths: u32, unit: char) -> String {
+        if tenths % 10 == 0 {
+            format!("{}{unit}", tenths / 10)
+        } else {
+            format!("{}.{}{unit}", tenths / 10, tenths % 10)
+        }
+    }
+    match n {
+        0..=999 => n.to_string(),
+        1_000..=9_999 => with_tenths(n / 100, 'k'),
+        10_000..=999_999 => format!("{}k", n / 1_000),
+        _ => with_tenths(n / 100_000, 'M'),
+    }
+}
+
+/// How much of the git chip a tab can show without squeezing its title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GitChipFit {
+    /// Branch name and diff.
+    Full,
+    /// Branch glyph and diff only: the branch name is the first thing to go.
+    DiffOnly,
+    Hidden,
+}
+
+/// Picks the widest git chip variant whose width fits in `avail`. Pass
+/// `f32::INFINITY` as `diff_only_w` when there is no diff to fall back to.
+pub(super) fn fit_git_chip(avail: f32, full_w: f32, diff_only_w: f32) -> GitChipFit {
+    if full_w <= avail {
+        GitChipFit::Full
+    } else if diff_only_w <= avail {
+        GitChipFit::DiffOnly
+    } else {
+        GitChipFit::Hidden
+    }
+}
+
+/// First tooltip line of a tab: what runs in it, plus the git branch and the exact diff
+/// counts the tab's chip shortens.
+pub(super) fn tab_tooltip_title(
+    agent: AgentKind,
+    title: &str,
+    git_branch: Option<&str>,
+    git_added: u32,
+    git_deleted: u32,
+) -> String {
+    let mut line = if agent.is_ai_agent() {
+        format!("{}  ·  {title}", agent.display_name())
+    } else {
+        format!("{title}  ·  Shell")
+    };
+    if let Some(branch) = git_branch.filter(|b| !b.is_empty()) {
+        line.push_str(&format!("  ·  {NF_GIT_BRANCH} {branch}"));
+        if git_added > 0 || git_deleted > 0 {
+            line.push_str(&format!("  +{git_added} -{git_deleted}"));
+        }
+    }
+    line
+}
+
+/// Agent and status of every pane in `tab`, in layout order, for the tab's avatar stack.
+fn tab_pane_badges(
+    view: &WorkspaceView,
+    tab: &rulo_core::ipc::TabView,
+) -> Vec<(AgentKind, AgentStatus)> {
+    tab.root
+        .pane_ids()
+        .iter()
+        .map(|pid| {
+            view.session(pid)
+                .map(|s| (s.agent, s.status))
+                .unwrap_or((AgentKind::Shell, AgentStatus::Idle))
+        })
+        .collect()
+}
+
 pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     let view = f.inp.view;
     let chrome = f.inp.chrome;
@@ -435,13 +527,24 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         let (agent, title, status, is_zoomed, git_branch, git_added, git_deleted) =
             view.tab_display_info(tab);
         let is_hover = !settings_open && tab_rect.contains(mx, my);
-        let border_col = tab_accent_for(agent, status, false, is_hover);
+        // Inactive tabs stay quiet: a neutral hairline, unless the agent needs attention.
+        let border_col = if matches!(
+            status,
+            AgentStatus::Failed | AgentStatus::RateLimited | AgentStatus::Blocked
+        ) {
+            tab_accent_for(agent, status, false, is_hover)
+        } else {
+            theme
+                .tab_neutral_border
+                .with_alpha(if is_hover { 0.75 } else { 0.4 })
+        };
         let bg = if is_hover {
             theme.tab_hover_bg
         } else {
             theme.tab_idle_bg
         };
         dl.folder_tab(tab_rect, 8.5, bg, border_col, 1.15, true, None);
+        let pane_badges = tab_pane_badges(view, tab);
         draw_folder_tab_content(
             dl,
             atlas,
@@ -456,21 +559,14 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             git_branch.as_deref(),
             git_added,
             git_deleted,
+            &pane_badges,
+            bg,
         );
         if is_hover && dragging_tab.is_none() {
             let (tab_rss, tab_cpu) = view.tab_resource_usage(tab);
             let pane_count = tab.root.pane_ids().len();
-            let l1 = if agent.is_ai_agent() {
-                format!("{}  ·  {}", agent.display_name(), title)
-            } else if let Some(ref b) = git_branch {
-                if !b.is_empty() {
-                    format!("{title}  ·  {b}")
-                } else {
-                    format!("{title}  ·  Shell")
-                }
-            } else {
-                format!("{title}  ·  Shell")
-            };
+            let l1 =
+                tab_tooltip_title(agent, &title, git_branch.as_deref(), git_added, git_deleted);
             let l2 = if pane_count > 1 {
                 format!(
                     "{NF_CPU} {}   {NF_RAM} {}   ·  {} panes",
@@ -487,7 +583,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             };
             let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
             let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
-            let tw = (w1.max(w2) + 22.0).clamp(150.0, 265.0);
+            let tw = (w1.max(w2) + 22.0).clamp(150.0, 340.0);
             let tip_x = (tab_rect.x + tab_rect.w * 0.5 - tw * 0.5)
                 .clamp(sidebar_w + 8.0, (width - tw - 8.0).max(sidebar_w + 8.0));
             deferred_tooltip = Some((Rect::new(tip_x, TOPBAR_H + 6.0, tw, 42.0), l1, l2));
@@ -546,10 +642,11 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         };
         let (agent, title, status, is_zoomed, git_branch, git_added, git_deleted) =
             view.tab_display_info(tab);
+        let accent = tab_accent_for(agent, status, true, false);
         let border_col = if is_being_dragged {
             theme.accent_orange
         } else {
-            tab_accent_for(agent, status, true, false)
+            theme.tab_neutral_border
         };
         dl.folder_tab(
             tab_rect,
@@ -559,6 +656,15 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             if is_being_dragged { 1.6 } else { 1.35 },
             true,
             None,
+        );
+        // Active marker: an agent-coloured bar along the top edge of the fused tab.
+        dl.rounded_rect(
+            Rect::new(tab_rect.x + 7.0, tab_rect.y + 0.5, tab_rect.w - 14.0, 2.5),
+            1.25,
+            accent,
+            accent,
+            0.0,
+            Some(tab_rect),
         );
         draw_folder_tab_content(
             dl,
@@ -574,21 +680,14 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             git_branch.as_deref(),
             git_added,
             git_deleted,
+            &tab_pane_badges(view, tab),
+            theme.terminal_bg,
         );
         if !settings_open && dragging_tab.is_none() && base_rect.contains(mx, my) {
             let (tab_rss, tab_cpu) = view.tab_resource_usage(tab);
             let pane_count = tab.root.pane_ids().len();
-            let l1 = if agent.is_ai_agent() {
-                format!("{}  ·  {}", agent.display_name(), title)
-            } else if let Some(ref b) = git_branch {
-                if !b.is_empty() {
-                    format!("{title}  ·  {b}")
-                } else {
-                    format!("{title}  ·  Shell")
-                }
-            } else {
-                format!("{title}  ·  Shell")
-            };
+            let l1 =
+                tab_tooltip_title(agent, &title, git_branch.as_deref(), git_added, git_deleted);
             let l2 = if pane_count > 1 {
                 format!(
                     "{NF_CPU} {}   {NF_RAM} {}   ·  {} panes",
@@ -605,7 +704,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             };
             let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
             let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
-            let tw = (w1.max(w2) + 22.0).clamp(150.0, 265.0);
+            let tw = (w1.max(w2) + 22.0).clamp(150.0, 340.0);
             let tip_x = (base_rect.x + base_rect.w * 0.5 - tw * 0.5)
                 .clamp(sidebar_w + 8.0, (width - tw - 8.0).max(sidebar_w + 8.0));
             deferred_tooltip = Some((Rect::new(tip_x, TOPBAR_H + 6.0, tw, 42.0), l1, l2));
@@ -692,4 +791,80 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     f.hits = hits;
     f.deferred_tooltip = deferred_tooltip;
     f.tab_slots = tab_slots;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn avatar_stack_shows_every_pane_up_to_the_cap() {
+        assert_eq!(pane_avatar_stack(2), (2, 0));
+        assert_eq!(pane_avatar_stack(TAB_AVATAR_MAX), (TAB_AVATAR_MAX, 0));
+    }
+
+    #[test]
+    fn avatar_stack_collapses_extra_panes_into_an_overflow_count() {
+        assert_eq!(pane_avatar_stack(TAB_AVATAR_MAX + 2), (TAB_AVATAR_MAX, 2));
+    }
+
+    #[test]
+    fn tab_tooltip_carries_exact_branch_and_diff() {
+        assert_eq!(
+            tab_tooltip_title(AgentKind::Claude, "Fix bug", Some("main"), 3, 1),
+            format!("Claude Code  ·  Fix bug  ·  {NF_GIT_BRANCH} main  +3 -1")
+        );
+    }
+
+    #[test]
+    fn tab_tooltip_omits_empty_diff_and_missing_branch() {
+        assert_eq!(
+            tab_tooltip_title(AgentKind::Shell, "Zsh", Some("main"), 0, 0),
+            format!("Zsh  ·  Shell  ·  {NF_GIT_BRANCH} main")
+        );
+        assert_eq!(
+            tab_tooltip_title(AgentKind::Shell, "Zsh", None, 0, 0),
+            "Zsh  ·  Shell"
+        );
+        assert_eq!(
+            tab_tooltip_title(AgentKind::OpenCode, "Chat", Some(""), 2, 0),
+            "OpenCode  ·  Chat"
+        );
+    }
+
+    #[test]
+    fn compact_count_keeps_small_numbers_exact() {
+        assert_eq!(compact_count(0), "0");
+        assert_eq!(compact_count(999), "999");
+    }
+
+    #[test]
+    fn compact_count_shortens_thousands_and_millions() {
+        assert_eq!(compact_count(1_000), "1k");
+        assert_eq!(compact_count(2_543), "2.5k");
+        assert_eq!(compact_count(12_400), "12k");
+        assert_eq!(compact_count(1_250_000), "1.2M");
+    }
+
+    #[test]
+    fn git_chip_shows_branch_and_diff_when_both_fit() {
+        assert_eq!(fit_git_chip(200.0, 120.0, 60.0), GitChipFit::Full);
+        assert_eq!(fit_git_chip(120.0, 120.0, 60.0), GitChipFit::Full);
+    }
+
+    #[test]
+    fn git_chip_drops_branch_name_before_the_diff_when_tight() {
+        assert_eq!(fit_git_chip(80.0, 120.0, 60.0), GitChipFit::DiffOnly);
+    }
+
+    #[test]
+    fn git_chip_hides_when_even_the_diff_does_not_fit() {
+        assert_eq!(fit_git_chip(40.0, 120.0, 60.0), GitChipFit::Hidden);
+    }
+
+    #[test]
+    fn avatar_stack_is_hidden_for_single_pane_tabs() {
+        assert_eq!(pane_avatar_stack(1), (0, 0));
+        assert_eq!(pane_avatar_stack(0), (0, 0));
+    }
 }

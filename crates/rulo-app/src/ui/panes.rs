@@ -1,5 +1,25 @@
 use super::*;
 
+/// Height of the per-pane header strip drawn on top of each pane of a split tab.
+pub(super) const PANE_HEADER_H: f32 = 24.0;
+
+/// Splits a pane's layout rect into its header strip and its terminal body. Only split
+/// tabs get a header (a lone pane already has the tab itself as its label), and a pane
+/// too short to spare the strip keeps its whole rect for the terminal.
+pub(super) fn split_pane_header(rect: Rect, multi_pane: bool) -> (Option<Rect>, Rect) {
+    if !multi_pane || rect.h <= PANE_HEADER_H * 2.0 {
+        return (None, rect);
+    }
+    let header = Rect::new(rect.x, rect.y, rect.w, PANE_HEADER_H);
+    let body = Rect::new(
+        rect.x,
+        rect.y + PANE_HEADER_H,
+        rect.w,
+        rect.h - PANE_HEADER_H,
+    );
+    (Some(header), body)
+}
+
 pub(super) fn draw_panes(f: &mut Frame<'_>) {
     let view = f.inp.view;
     let chrome = f.inp.chrome;
@@ -35,15 +55,42 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
             tab.root.layout(main_rect, 1.0)
         };
         let multi_pane = rects.len() > 1;
-        pane_rects = rects.clone();
+        let rects: Vec<(String, Option<Rect>, Rect)> = rects
+            .into_iter()
+            .map(|(id, full)| {
+                let (header, body) = split_pane_header(full, multi_pane);
+                (id, header, body)
+            })
+            .collect();
+        // Pointer hit-testing and cell mapping work on the terminal body, never the header.
+        pane_rects = rects
+            .iter()
+            .map(|(id, _, body)| (id.clone(), *body))
+            .collect();
 
         let cell_w = atlas.term_metrics.cell_w;
         let cell_h = atlas.term_metrics.cell_h;
         let empty_prompt = WarpPromptState::default();
 
-        for (pane_id, prect) in &rects {
+        for (pane_id, header_rect, prect) in &rects {
             let is_focused = tab.focused_pane == *pane_id;
             let session_opt = view.session(pane_id);
+            if let Some(header) = header_rect {
+                draw_pane_header(
+                    dl,
+                    atlas,
+                    icons,
+                    theme,
+                    *header,
+                    session_opt,
+                    is_focused,
+                    config.active_pane_border,
+                );
+                hits.push(HitRegion {
+                    rect: *header,
+                    target: HitTarget::PaneHeader(pane_id.clone()),
+                });
+            }
             let is_ai_agent = session_opt.map(|s| s.agent.is_ai_agent()).unwrap_or(false);
             let compact_opt = view.visible_panes.get(pane_id);
             let is_alt_screen = compact_opt.map(|c| c.is_alt_screen()).unwrap_or(false);
@@ -475,14 +522,6 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     Some(*prect),
                 );
             }
-
-            if multi_pane && is_focused && config.active_pane_border {
-                dl.rect(
-                    Rect::new(prect.x, prect.y, prect.w, 2.0),
-                    theme.accent_orange.with_alpha(0.8),
-                    Some(*prect),
-                );
-            }
         }
 
         // Split dividers
@@ -530,4 +569,168 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
     f.pane_output_layouts = pane_output_layouts;
     f.warp_dock_layouts = warp_dock_layouts;
     f.pane_sizes = pane_sizes;
+}
+
+/// Accent of a pane: its agent's brand colour, the shell accent for plain shells, and the
+/// alert colours when the agent needs attention.
+fn pane_accent(theme: &Theme, agent: AgentKind, status: AgentStatus) -> Rgba {
+    match status {
+        AgentStatus::Failed | AgentStatus::RateLimited => theme.status_failed,
+        AgentStatus::Blocked => theme.status_waiting,
+        _ if agent.is_ai_agent() => {
+            let [r, g, b] = agent.brand_rgb();
+            Rgba::new(r, g, b, 1.0)
+        }
+        _ => theme.tab_shell_accent,
+    }
+}
+
+/// Colour of a pane's live status, matching the sidebar session rows.
+pub(super) fn pane_status_color(theme: &Theme, status: AgentStatus) -> Rgba {
+    match status {
+        AgentStatus::Done => theme.status_done.with_alpha(0.82),
+        AgentStatus::Blocked => theme.status_waiting,
+        AgentStatus::Failed | AgentStatus::RateLimited => theme.status_failed,
+        AgentStatus::Working => theme.accent_orange.with_alpha(0.95),
+        AgentStatus::Idle => theme.text_dim,
+    }
+}
+
+/// Header strip of one pane in a split tab: agent icon, title and live status, so every
+/// chat sharing the tab is labelled and the focused one is marked with its agent accent.
+#[allow(clippy::too_many_arguments)]
+fn draw_pane_header(
+    dl: &mut DrawList,
+    atlas: &mut GlyphAtlas,
+    icons: &IconAtlas,
+    theme: &Theme,
+    header: Rect,
+    session: Option<&SessionView>,
+    is_focused: bool,
+    show_focus_accent: bool,
+) {
+    let (agent, title, status, detail) = session
+        .map(|s| {
+            (
+                s.agent,
+                s.display_title().to_string(),
+                s.status,
+                s.status_detail.clone(),
+            )
+        })
+        .unwrap_or((
+            AgentKind::Shell,
+            "Shell".to_string(),
+            AgentStatus::Idle,
+            String::new(),
+        ));
+    let cy = header.y + header.h * 0.5;
+    let accent = pane_accent(theme, agent, status);
+
+    dl.rect(
+        header,
+        if is_focused {
+            theme.tab_hover_bg
+        } else {
+            theme.tab_idle_bg
+        },
+        Some(header),
+    );
+    let underline = if is_focused && show_focus_accent {
+        Rect::new(header.x, header.y + header.h - 2.0, header.w, 2.0)
+    } else {
+        Rect::new(header.x, header.y + header.h - 1.0, header.w, 1.0)
+    };
+    dl.rect(
+        underline,
+        if is_focused && show_focus_accent {
+            accent.with_alpha(0.9)
+        } else {
+            theme.divider
+        },
+        Some(header),
+    );
+
+    let icon_x = header.x + 14.0;
+    dl.agent_icon(
+        icons,
+        icon_x,
+        cy,
+        13.0,
+        agent,
+        if is_focused { 1.0 } else { 0.6 },
+        Some(header),
+    );
+
+    // Right side: status dot + live status detail ("Responding", "Done", ...).
+    let mut right = header.x + header.w - 10.0;
+    let status_col = pane_status_color(theme, status);
+    if !detail.is_empty() && header.w >= 220.0 {
+        let max_w = (header.w * 0.38).min(170.0);
+        let dw = atlas.measure_text(FontFace::UiTiny, &detail).min(max_w);
+        dl.text_vcentered_truncated(
+            atlas,
+            right - dw,
+            cy,
+            max_w,
+            &detail,
+            FontFace::UiTiny,
+            status_col,
+            Some(header),
+        );
+        right -= dw + 7.0;
+    }
+    if agent.is_ai_agent() {
+        dl.circle(right - 3.0, cy, 3.0, status_col, Some(header));
+        right -= 12.0;
+    }
+
+    let title_x = icon_x + 13.0;
+    dl.text_vcentered_truncated(
+        atlas,
+        title_x,
+        cy,
+        (right - title_x - 4.0).max(16.0),
+        &title,
+        if is_focused {
+            FontFace::UiMedium
+        } else {
+            FontFace::UiSmall
+        },
+        if is_focused {
+            theme.text_primary
+        } else {
+            theme.text_secondary.with_alpha(0.8)
+        },
+        Some(header),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_pane_gets_a_header_strip_above_its_terminal_body() {
+        let full = Rect::new(10.0, 20.0, 400.0, 300.0);
+        let (header, body) = split_pane_header(full, true);
+        let header = header.expect("split panes get a header");
+        assert_eq!(header, Rect::new(10.0, 20.0, 400.0, PANE_HEADER_H));
+        assert_eq!(
+            body,
+            Rect::new(10.0, 20.0 + PANE_HEADER_H, 400.0, 300.0 - PANE_HEADER_H)
+        );
+    }
+
+    #[test]
+    fn single_pane_keeps_its_full_rect_without_header() {
+        let full = Rect::new(10.0, 20.0, 400.0, 300.0);
+        assert_eq!(split_pane_header(full, false), (None, full));
+    }
+
+    #[test]
+    fn pane_too_short_for_a_header_keeps_its_full_rect() {
+        let full = Rect::new(0.0, 0.0, 400.0, PANE_HEADER_H * 2.0);
+        assert_eq!(split_pane_header(full, true), (None, full));
+    }
 }

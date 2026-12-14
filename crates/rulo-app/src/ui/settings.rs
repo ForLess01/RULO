@@ -1483,23 +1483,69 @@ pub(super) fn draw_folder_tab_content(
     git_branch: Option<&str>,
     git_added: u32,
     git_deleted: u32,
+    pane_badges: &[(AgentKind, AgentStatus)],
+    tab_bg: Rgba,
 ) {
     let tab_cy = tab_rect.y + tab_rect.h * 0.5;
-    dl.agent_icon(
-        icons,
-        tab_rect.x + 15.0,
-        tab_cy,
-        14.0,
-        agent,
-        if is_active { 1.0 } else { 0.85 },
-        Some(tab_rect),
-    );
+    let icon_alpha = if is_active { 1.0 } else { 0.85 };
+    let (shown, overflow) = super::titlebar::pane_avatar_stack(pane_badges.len());
+    let title_start = if shown > 0 {
+        // Split tab: one overlapping avatar per pane (leftmost on top), each with a status
+        // dot, so the tab itself says which chats share it.
+        const STEP: f32 = 11.0;
+        for (i, &(pane_agent, pane_status)) in pane_badges[..shown].iter().enumerate().rev() {
+            let cx = tab_rect.x + 15.0 + i as f32 * STEP;
+            dl.circle(cx, tab_cy, 8.6, tab_bg, Some(tab_rect));
+            dl.agent_icon(
+                icons,
+                cx,
+                tab_cy,
+                13.0,
+                pane_agent,
+                icon_alpha,
+                Some(tab_rect),
+            );
+            draw_icon_status_dot(dl, theme, tab_rect, cx, tab_cy, pane_status, tab_bg);
+        }
+        let mut end = tab_rect.x + 15.0 + (shown - 1) as f32 * STEP + 9.0;
+        if overflow > 0 {
+            let more = format!("+{overflow}");
+            dl.text_vcentered(
+                atlas,
+                end + 2.0,
+                tab_cy,
+                &more,
+                FontFace::UiTiny,
+                theme.text_dim,
+                Some(tab_rect),
+            );
+            end += atlas.measure_text(FontFace::UiTiny, &more) + 3.0;
+        }
+        end + 6.0
+    } else {
+        dl.agent_icon(
+            icons,
+            tab_rect.x + 15.0,
+            tab_cy,
+            14.0,
+            agent,
+            icon_alpha,
+            Some(tab_rect),
+        );
+        draw_icon_status_dot(
+            dl,
+            theme,
+            tab_rect,
+            tab_rect.x + 15.0,
+            tab_cy,
+            status,
+            tab_bg,
+        );
+        tab_rect.x + 28.0
+    };
 
-    // Right-aligned badges inside folder tab: [branch] [+N] [-M] [ZOOM] (NO close 'x'!)
+    // Right-aligned badges inside folder tab: [ZOOM] [git chip] (NO close 'x'!)
     let mut right_cursor = tab_rect.x + tab_rect.w - 9.0;
-    if !is_active && status.is_waiting() {
-        right_cursor -= 12.0;
-    }
 
     if is_zoomed && tab_rect.w >= 120.0 {
         let zr = Rect::new(right_cursor - 36.0, tab_cy - 8.0, 36.0, 16.0);
@@ -1522,78 +1568,25 @@ pub(super) fn draw_folder_tab_content(
         right_cursor -= 42.0;
     }
 
-    if let Some(branch) = git_branch {
-        let min_title_space = 56.0;
-        let title_start = tab_rect.x + 28.0;
-
-        if git_deleted > 0 {
-            let del_s = format!("-{git_deleted}");
-            let dw = atlas.measure_text(FontFace::UiTiny, &del_s);
-            if right_cursor - dw - 4.0 > title_start + min_title_space {
-                dl.text_vcentered(
-                    atlas,
-                    right_cursor - dw,
-                    tab_cy,
-                    &del_s,
-                    FontFace::UiTiny,
-                    theme.status_failed,
-                    Some(tab_rect),
-                );
-                right_cursor -= dw + 5.0;
-            }
-        }
-        if git_added > 0 {
-            let add_s = format!("+{git_added}");
-            let aw = atlas.measure_text(FontFace::UiTiny, &add_s);
-            if right_cursor - aw - 4.0 > title_start + min_title_space {
-                dl.text_vcentered(
-                    atlas,
-                    right_cursor - aw,
-                    tab_cy,
-                    &add_s,
-                    FontFace::UiTiny,
-                    theme.status_done,
-                    Some(tab_rect),
-                );
-                right_cursor -= aw + 6.0;
-            }
-        }
-
-        let branch_label = if branch.chars().count() > 14 {
-            let mut s: String = branch.chars().take(13).collect();
-            s.push('…');
-            s
-        } else {
-            branch.to_string()
-        };
-        let bw = atlas.measure_text(FontFace::UiTiny, &branch_label);
-        let pill_w = bw + 12.0;
-        if right_cursor - pill_w - 6.0 > title_start + min_title_space {
-            let br = Rect::new(right_cursor - pill_w, tab_cy - 8.5, pill_w, 17.0);
-            dl.rounded_rect(
-                br,
-                4.5,
-                theme.branch_chip_bg,
-                theme.branch_chip_border,
-                1.0,
-                Some(tab_rect),
-            );
-            dl.text_centered_in(
-                atlas,
-                br,
-                &branch_label,
-                FontFace::UiTiny,
-                theme.branch_chip_text,
-                Some(br),
-            );
-            right_cursor -= pill_w + 6.0;
-        }
+    if let Some(branch) = git_branch.filter(|b| !b.is_empty()) {
+        right_cursor = draw_tab_git_chip(
+            dl,
+            atlas,
+            theme,
+            tab_rect,
+            right_cursor,
+            title_start + 64.0,
+            branch,
+            git_added,
+            git_deleted,
+            is_active,
+        );
     }
 
-    let title_budget = (right_cursor - (tab_rect.x + 28.0) - 4.0).max(20.0);
+    let title_budget = (right_cursor - title_start - 4.0).max(20.0);
     dl.text_vcentered_truncated(
         atlas,
-        tab_rect.x + 28.0,
+        title_start,
         tab_cy,
         title_budget,
         title,
@@ -1609,16 +1602,155 @@ pub(super) fn draw_folder_tab_content(
         },
         Some(tab_rect),
     );
+}
 
-    if !is_active && status.is_waiting() {
-        dl.circle(
-            tab_rect.x + tab_rect.w - 10.0,
-            tab_cy,
-            3.0,
-            theme.status_waiting,
-            Some(tab_rect),
+/// One quiet capsule with the branch and its diff: `⎇ main │ +2.5k -1.2k`. Counts are
+/// shortened (the tooltip has the exact ones), and when the tab is tight the branch name
+/// goes first, then the whole chip, so the title never gets squeezed. Returns the new
+/// right edge for the content to its left.
+#[allow(clippy::too_many_arguments)]
+fn draw_tab_git_chip(
+    dl: &mut DrawList,
+    atlas: &mut GlyphAtlas,
+    theme: &Theme,
+    tab_rect: Rect,
+    right_x: f32,
+    min_left_x: f32,
+    branch: &str,
+    git_added: u32,
+    git_deleted: u32,
+    is_active: bool,
+) -> f32 {
+    use super::titlebar::{GitChipFit, compact_count, fit_git_chip};
+    const PAD: f32 = 7.0;
+    const GAP: f32 = 4.0;
+    const SEP: f32 = 13.0; // 6 + hairline + 6
+
+    let face = FontFace::UiTiny;
+    let branch_label = if branch.chars().count() > 12 {
+        let mut s: String = branch.chars().take(11).collect();
+        s.push('…');
+        s
+    } else {
+        branch.to_string()
+    };
+    let glyph = NF_GIT_BRANCH.to_string();
+    let add_s = (git_added > 0).then(|| format!("+{}", compact_count(git_added)));
+    let del_s = (git_deleted > 0).then(|| format!("-{}", compact_count(git_deleted)));
+
+    let glyph_w = atlas.measure_text(face, &glyph);
+    let name_w = atlas.measure_text(face, &branch_label);
+    let add_w = add_s
+        .as_deref()
+        .map_or(0.0, |t| atlas.measure_text(face, t));
+    let del_w = del_s
+        .as_deref()
+        .map_or(0.0, |t| atlas.measure_text(face, t));
+    let has_diff = add_s.is_some() || del_s.is_some();
+    let diff_w = add_w
+        + del_w
+        + if add_s.is_some() && del_s.is_some() {
+            GAP
+        } else {
+            0.0
+        };
+
+    let full_w = PAD + glyph_w + GAP + name_w + if has_diff { SEP + diff_w } else { 0.0 } + PAD;
+    let diff_only_w = if has_diff {
+        PAD + glyph_w + GAP + diff_w + PAD
+    } else {
+        f32::INFINITY
+    };
+    let fit = fit_git_chip(right_x - min_left_x, full_w, diff_only_w);
+    let chip_w = match fit {
+        GitChipFit::Full => full_w,
+        GitChipFit::DiffOnly => diff_only_w,
+        GitChipFit::Hidden => return right_x,
+    };
+
+    let cy = tab_rect.y + tab_rect.h * 0.5;
+    let fade = if is_active { 1.0 } else { 0.7 };
+    let chip = Rect::new(right_x - chip_w, cy - 8.5, chip_w, 17.0);
+    dl.rounded_rect(
+        chip,
+        8.5,
+        theme
+            .branch_chip_bg
+            .with_alpha(theme.branch_chip_bg.a * fade),
+        theme
+            .branch_chip_border
+            .with_alpha(theme.branch_chip_border.a * if is_active { 1.0 } else { 0.6 }),
+        1.0,
+        Some(tab_rect),
+    );
+
+    let text_col = theme
+        .branch_chip_text
+        .with_alpha(theme.branch_chip_text.a * fade);
+    let mut x = chip.x + PAD;
+    dl.text_vcentered(atlas, x, cy, &glyph, face, text_col, Some(chip));
+    x += glyph_w + GAP;
+    if fit == GitChipFit::Full {
+        dl.text_vcentered(atlas, x, cy, &branch_label, face, text_col, Some(chip));
+        x += name_w;
+        if has_diff {
+            dl.rect(
+                Rect::new(x + 6.0, chip.y + 4.0, 1.0, chip.h - 8.0),
+                theme.branch_chip_border,
+                Some(chip),
+            );
+            x += SEP;
+        }
+    }
+    if let Some(t) = add_s.as_deref() {
+        dl.text_vcentered(
+            atlas,
+            x,
+            cy,
+            t,
+            face,
+            theme.status_done.with_alpha(fade),
+            Some(chip),
+        );
+        x += add_w + GAP;
+    }
+    if let Some(t) = del_s.as_deref() {
+        dl.text_vcentered(
+            atlas,
+            x,
+            cy,
+            t,
+            face,
+            theme.status_failed.with_alpha(fade),
+            Some(chip),
         );
     }
+    chip.x - 6.0
+}
+
+/// Status dot on the bottom-right of a tab's agent icon, ringed in the tab background so
+/// it reads as a badge. Idle agents get no dot.
+fn draw_icon_status_dot(
+    dl: &mut DrawList,
+    theme: &Theme,
+    tab_rect: Rect,
+    icon_cx: f32,
+    icon_cy: f32,
+    status: AgentStatus,
+    tab_bg: Rgba,
+) {
+    if status == AgentStatus::Idle {
+        return;
+    }
+    let (dx, dy) = (icon_cx + 5.0, icon_cy + 5.0);
+    dl.circle(dx, dy, 3.0, tab_bg, Some(tab_rect));
+    dl.circle(
+        dx,
+        dy,
+        2.1,
+        super::panes::pane_status_color(theme, status),
+        Some(tab_rect),
+    );
 }
 
 #[cfg(test)]
