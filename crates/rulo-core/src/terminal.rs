@@ -587,20 +587,22 @@ impl TerminalPane {
                 // `exited` is checked before every signal and a probe alone is never trusted.
                 let gone = || exited.load(Ordering::Acquire);
                 // SAFETY: signal 0 only probes for existence.
-                while Instant::now() < deadline && !gone() && unsafe { libc::kill(pid, 0) } == 0 {
+                let group_alive = || group.is_some_and(|g| unsafe { libc::kill(-g, 0) } == 0);
+                while Instant::now() < deadline
+                    && ((!gone() && unsafe { libc::kill(pid, 0) } == 0) || group_alive())
+                {
                     thread::sleep(Duration::from_millis(50));
                 }
-                if gone() {
-                    return;
-                }
-                // SAFETY: plain signal delivery to the child this pane still owns: `exited`
-                // is unset, so the reader has not reaped it and its pid is not reusable yet.
+                // SAFETY: plain signal delivery. The child is signalled only while `exited` is
+                // unset, so its pid is not reusable yet. The foreground group is signalled even
+                // after the shell was reaped: a job-control shell can put the command in its
+                // own group, which outlives the shell, and a group id cannot be reused while
+                // any member of the group is still alive.
                 unsafe {
-                    if libc::kill(pid, 0) == 0 {
+                    if !gone() && libc::kill(pid, 0) == 0 {
                         libc::kill(pid, libc::SIGKILL);
                     }
                     if let Some(g) = group
-                        && !gone()
                         && libc::kill(-g, 0) == 0
                     {
                         libc::kill(-g, libc::SIGKILL);

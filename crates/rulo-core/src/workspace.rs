@@ -1260,7 +1260,11 @@ impl Workspace {
 
 /// Canonical project root of `cwd`: the nearest ancestor holding `.git`, else `cwd` itself.
 /// Its basename is what `resolve_project_name` reports, so the two always agree.
+/// The project root that keys per-project services: the git root containing `cwd`, else
+/// `cwd`, canonicalized so a symlinked path and its target name the same project.
 pub fn resolve_project_root(cwd: &Path) -> PathBuf {
+    let canonical = std::fs::canonicalize(cwd).ok();
+    let cwd = canonical.as_deref().unwrap_or(cwd);
     let mut cur = Some(cwd);
     while let Some(dir) = cur {
         if dir.join(".git").exists() {
@@ -1365,10 +1369,20 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(&plain).unwrap();
 
-        assert_eq!(resolve_project_root(&nested), repo);
-        assert_eq!(resolve_project_root(&repo), repo);
-        assert_eq!(resolve_project_root(&plain), plain);
+        let canonical_repo = std::fs::canonicalize(&repo).unwrap();
+        assert_eq!(resolve_project_root(&nested), canonical_repo);
+        assert_eq!(resolve_project_root(&repo), canonical_repo);
+        assert_eq!(
+            resolve_project_root(&plain),
+            std::fs::canonicalize(&plain).unwrap()
+        );
         assert_eq!(resolve_project_name(&resolve_project_root(&nested)), "repo");
+        #[cfg(unix)]
+        {
+            let link = base.join("link");
+            std::os::unix::fs::symlink(&nested, &link).unwrap();
+            assert_eq!(resolve_project_root(&link), canonical_repo);
+        }
 
         let _ = std::fs::remove_dir_all(&base);
     }

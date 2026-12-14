@@ -291,6 +291,20 @@ impl DaemonState {
     }
 
     /// Whether a desktop GUI (not only `rulo attach` terminals) is attached.
+    /// Turns the Remote Control service of `root` on or off. Only absolute roots count; an
+    /// existing directory is keyed by its canonical path, so a symlink and its target are
+    /// one service, and an enabled root whose directory is gone can still be turned off.
+    fn toggle_remote_control(&mut self, root: &Path, now: Instant) {
+        if !root.is_absolute() {
+            return;
+        }
+        match std::fs::canonicalize(root).ok().filter(|p| p.is_dir()) {
+            Some(dir) => self.remote_control.toggle(&dir, now),
+            None if self.remote_control.is_enabled(root) => self.remote_control.toggle(root, now),
+            None => {}
+        }
+    }
+
     fn gui_attached(&self) -> bool {
         self.clients
             .iter()
@@ -1087,11 +1101,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                 need_broadcast = false;
             }
             ClientRequest::ToggleRemoteControl { root } => {
-                // Only a directory can host the service; ignore stale or bogus roots, but
-                // always allow turning off one that is already running.
-                if root.is_dir() || st.remote_control.is_enabled(&root) {
-                    st.remote_control.toggle(&root, Instant::now());
-                }
+                st.toggle_remote_control(&root, Instant::now());
             }
         }
 
@@ -1583,6 +1593,51 @@ mod tests {
         assert!(st.build_base_view().remote_controls.is_empty());
         assert_eq!(st.visual_fingerprint(), before);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toggle_requests_key_services_by_canonical_root_and_ignore_bogus_roots() {
+        let base = std::env::temp_dir().join(format!("rulo-rc-toggle-{}", std::process::id()));
+        let real = base.join("proj");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(base.join("file.txt"), b"x").unwrap();
+        let canonical = std::fs::canonicalize(&real).unwrap();
+        let roots = |st: &DaemonState| -> Vec<std::path::PathBuf> {
+            st.build_base_view()
+                .remote_controls
+                .into_iter()
+                .map(|v| v.root)
+                .collect()
+        };
+        let now = Instant::now();
+        let mut st = test_state();
+
+        st.toggle_remote_control(Path::new("."), now);
+        st.toggle_remote_control(&base.join("missing"), now);
+        st.toggle_remote_control(&base.join("file.txt"), now);
+        assert!(
+            roots(&st).is_empty(),
+            "relative, missing and file roots are ignored"
+        );
+
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        st.toggle_remote_control(&link, now);
+        assert_eq!(roots(&st), vec![canonical.clone()]);
+        st.toggle_remote_control(&real, now);
+        assert!(
+            roots(&st).is_empty(),
+            "a symlink and its target are one service"
+        );
+
+        st.toggle_remote_control(&real, now);
+        std::fs::remove_dir_all(&real).unwrap();
+        st.toggle_remote_control(&canonical, now);
+        assert!(
+            roots(&st).is_empty(),
+            "a deleted project can still be turned off"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
