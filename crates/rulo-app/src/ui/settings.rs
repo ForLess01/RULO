@@ -728,10 +728,8 @@ pub(super) fn draw_settings_modal(
             );
         }
         SettingsTab::Notifications => {
-            let scroll = settings_scroll.clamp(
-                0.0,
-                notifications_max_scroll(height, notifications_bundled),
-            );
+            let scroll =
+                settings_scroll.clamp(0.0, notifications_max_scroll(height, notifications_bundled));
             let mut y = y - scroll;
             draw_settings_section_header(
                 dl,
@@ -1343,7 +1341,12 @@ pub(crate) fn appearance_max_scroll() -> f32 {
 /// Height of the Notifications tab content from first header through the footnote(s).
 fn notifications_content_h(notifications_bundled: bool) -> f32 {
     let agent_rows = 5usize.div_ceil(2) as f32;
-    18.0 + 34.0 + 34.0 + 34.0 + 36.0 + 40.0 + 16.0
+    18.0 + 34.0
+        + 34.0
+        + 34.0
+        + 36.0
+        + 40.0
+        + 16.0
         + agent_rows * (34.0 + 7.0)
         + 6.0
         + 18.0
@@ -1899,8 +1902,6 @@ mod tests {
     fn notifications_scroll_unlocks_on_compact_windows() {
         assert_eq!(notifications_max_scroll(840.0, true), 0.0);
         assert!(notifications_max_scroll(480.0, true) > 0.0);
-        assert!(
-            notifications_max_scroll(480.0, false) > notifications_max_scroll(480.0, true)
-        );
+        assert!(notifications_max_scroll(480.0, false) > notifications_max_scroll(480.0, true));
     }
 }
