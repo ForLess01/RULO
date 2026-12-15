@@ -293,6 +293,16 @@ fn spawn_detached_daemon() -> Result<(), String> {
             None => cmd.env_remove(var),
         };
     }
+    let stripped_proxy_vars = crate::env_sanitize::stale_proxy_env_removals_current();
+    if !stripped_proxy_vars.is_empty() {
+        tracing::info!(
+            vars = ?stripped_proxy_vars,
+            "stripping ephemeral/stale proxy env vars from detached RULO daemon"
+        );
+        for var in stripped_proxy_vars {
+            cmd.env_remove(var);
+        }
+    }
     cmd.arg("--daemon")
         .stdin(Stdio::null())
         .stdout(stdout_file.map(Stdio::from).unwrap_or_else(Stdio::null))

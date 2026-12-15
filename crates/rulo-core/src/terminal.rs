@@ -424,6 +424,9 @@ impl TerminalPane {
             }
         }
         cmd.cwd(&cwd);
+        for var in crate::env_sanitize::stale_proxy_env_removals_current() {
+            cmd.env_remove(var);
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TERM_PROGRAM", "RULO");

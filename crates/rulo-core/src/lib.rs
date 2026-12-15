@@ -1,6 +1,7 @@
 pub mod client;
 pub mod config;
 pub mod daemon;
+mod env_sanitize;
 pub mod git;
 pub mod ipc;
 pub mod process;
