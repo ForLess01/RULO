@@ -386,14 +386,14 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
     space_last_tab: HashMap<String, String>,
+    /// Project each Space held on the last regroup; see `regroup_space_ids`.
+    space_projects: HashMap<String, String>,
     pub sidebar_visible: bool,
     pub sidebar_width: f32,
     pub filter: SessionFilter,
     pub search_query: String,
     pub search_focused: bool,
     pub archived_expanded: bool,
-    pub sound_enabled: bool,
-    pub notifications_enabled: bool,
     pub sidebar_scroll: f32,
     git_cache: GitStatsCache,
     next_id: u64,
@@ -407,14 +407,13 @@ impl Workspace {
             tabs: Vec::new(),
             active_tab: 0,
             space_last_tab: HashMap::new(),
+            space_projects: HashMap::new(),
             sidebar_visible: true,
             sidebar_width: 260.0,
             filter: SessionFilter::All,
             search_query: String::new(),
             search_focused: false,
             archived_expanded: false,
-            sound_enabled: true,
-            notifications_enabled: true,
             sidebar_scroll: 0.0,
             git_cache: GitStatsCache::new(Some(Arc::clone(&wake))),
             next_id: 1,
@@ -1317,7 +1316,41 @@ impl Workspace {
                 title: s.title.clone(),
             });
         }
+        self.regroup_tabs_by_project();
         snapshots
+    }
+
+    /// Moves tabs whose project changed (a `cd` into another repo, or a tab opened on another
+    /// folder) into that project's Space, so each sidebar project only lists its own tabs.
+    fn regroup_tabs_by_project(&mut self) {
+        let tabs: Vec<(String, Option<String>)> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let project = std::iter::once(tab.focused_pane.clone())
+                    .chain(tab.root.pane_ids())
+                    .find_map(|pid| self.sessions.iter().find(|s| s.pane_id == pid))
+                    .map(|s| s.project.clone());
+                (tab.space_id.clone(), project)
+            })
+            .collect();
+        let mut next_id = self.next_id;
+        let (ids, space_projects) = regroup_space_ids(&tabs, &self.space_projects, || {
+            let id = format!("space-{next_id}");
+            next_id += 1;
+            id
+        });
+        self.next_id = next_id;
+        self.space_projects = space_projects;
+        for (idx, (tab, id)) in self.tabs.iter_mut().zip(ids).enumerate() {
+            if tab.space_id != id {
+                tab.space_id = id;
+                if idx == self.active_tab || !self.space_last_tab.contains_key(&tab.space_id) {
+                    self.space_last_tab
+                        .insert(tab.space_id.clone(), tab.id.clone());
+                }
+            }
+        }
     }
 
     pub fn tab_display_info(&self, tab: &Tab) -> (AgentKind, String, AgentStatus, bool) {
@@ -1331,6 +1364,78 @@ impl Workspace {
             tab.zoomed,
         )
     }
+}
+
+/// Regroups tabs so every Space holds tabs of a single project.
+///
+/// `tabs` holds each tab's `(space_id, project)`; `space_projects` is the project each Space
+/// had on the previous pass. A Space keeps its remembered project while one of its tabs is
+/// still in it; otherwise it adopts its first tab's project. A project owns at most one
+/// Space, and stable Spaces claim theirs first. A tab whose project differs from its
+/// Space's moves to the Space owning its project, or to a new Space from `alloc`.
+/// Returns each tab's new `space_id` and the project of every Space after regrouping.
+fn regroup_space_ids(
+    tabs: &[(String, Option<String>)],
+    space_projects: &HashMap<String, String>,
+    mut alloc: impl FnMut() -> String,
+) -> (Vec<String>, HashMap<String, String>) {
+    let mut spaces: Vec<&str> = Vec::new();
+    for (space, _) in tabs {
+        if !spaces.contains(&space.as_str()) {
+            spaces.push(space);
+        }
+    }
+    fn projects_in<'a>(
+        tabs: &'a [(String, Option<String>)],
+        space: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
+        tabs.iter()
+            .filter(move |(s, _)| s == space)
+            .filter_map(|(_, p)| p.as_deref())
+    }
+
+    let mut owner: HashMap<String, String> = HashMap::new();
+    let mut space_project: HashMap<String, String> = HashMap::new();
+    let mut claim = |space: &str, project: &str, owner: &mut HashMap<String, String>| {
+        if !owner.contains_key(project) {
+            owner.insert(project.to_string(), space.to_string());
+            space_project.insert(space.to_string(), project.to_string());
+        }
+    };
+    let mut unsettled = Vec::new();
+    for &space in &spaces {
+        match space_projects.get(space) {
+            Some(kept) if projects_in(tabs, space).any(|p| p == kept) => {
+                claim(space, kept, &mut owner)
+            }
+            _ => unsettled.push(space),
+        }
+    }
+    for space in unsettled {
+        if let Some(first) = projects_in(tabs, space).next() {
+            claim(space, first, &mut owner);
+        }
+    }
+
+    let mut ids = Vec::with_capacity(tabs.len());
+    for (space, project) in tabs {
+        let Some(project) = project else {
+            ids.push(space.clone());
+            continue;
+        };
+        if space_project.get(space) == Some(project) {
+            ids.push(space.clone());
+            continue;
+        }
+        let target = owner.entry(project.clone()).or_insert_with(|| {
+            let id = alloc();
+            space_project.insert(id.clone(), project.clone());
+            id
+        });
+        ids.push(target.clone());
+    }
+    space_project.retain(|space, _| ids.contains(space));
+    (ids, space_project)
 }
 
 /// Canonical project root of `cwd`: the nearest ancestor holding `.git`, else `cwd` itself.
@@ -1386,6 +1491,83 @@ pub fn strip_title_status_prefix(title: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn regroup(
+        tabs: &[(&str, Option<&str>)],
+        remembered: &[(&str, &str)],
+    ) -> (Vec<String>, HashMap<String, String>) {
+        let tabs: Vec<(String, Option<String>)> = tabs
+            .iter()
+            .map(|(s, p)| (s.to_string(), p.map(str::to_string)))
+            .collect();
+        let remembered: HashMap<String, String> = remembered
+            .iter()
+            .map(|(s, p)| (s.to_string(), p.to_string()))
+            .collect();
+        let mut next = 0;
+        regroup_space_ids(&tabs, &remembered, || {
+            next += 1;
+            format!("new-{next}")
+        })
+    }
+
+    #[test]
+    fn tabs_matching_their_space_project_stay_put() {
+        let (ids, projects) = regroup(
+            &[("s1", Some("a")), ("s1", Some("a")), ("s2", Some("b"))],
+            &[("s1", "a"), ("s2", "b")],
+        );
+        assert_eq!(ids, ["s1", "s1", "s2"]);
+        assert_eq!(projects.get("s1").map(String::as_str), Some("a"));
+        assert_eq!(projects.get("s2").map(String::as_str), Some("b"));
+    }
+
+    #[test]
+    fn tab_that_cds_into_another_open_project_joins_that_project_space() {
+        let (ids, _) = regroup(
+            &[("s1", Some("a")), ("s1", Some("b")), ("s2", Some("b"))],
+            &[("s1", "a"), ("s2", "b")],
+        );
+        assert_eq!(ids, ["s1", "s2", "s2"]);
+    }
+
+    #[test]
+    fn tab_that_cds_into_an_unopened_project_gets_its_own_space() {
+        let (ids, projects) = regroup(
+            &[("s1", Some("a")), ("s1", Some("c")), ("s1", Some("c"))],
+            &[("s1", "a")],
+        );
+        assert_eq!(ids, ["s1", "new-1", "new-1"]);
+        assert_eq!(projects.get("new-1").map(String::as_str), Some("c"));
+    }
+
+    #[test]
+    fn the_tab_that_changed_project_moves_even_when_it_is_first_in_its_space() {
+        let (ids, _) = regroup(&[("s1", Some("c")), ("s1", Some("a"))], &[("s1", "a")]);
+        assert_eq!(ids, ["new-1", "s1"]);
+    }
+
+    #[test]
+    fn single_tab_space_follows_its_tab_into_a_new_project() {
+        let (ids, projects) = regroup(&[("s1", Some("c"))], &[("s1", "a")]);
+        assert_eq!(ids, ["s1"]);
+        assert_eq!(projects.get("s1").map(String::as_str), Some("c"));
+    }
+
+    #[test]
+    fn single_tab_space_that_cds_into_an_open_project_merges_into_it() {
+        let (ids, _) = regroup(
+            &[("s1", Some("b")), ("s2", Some("b"))],
+            &[("s1", "a"), ("s2", "b")],
+        );
+        assert_eq!(ids, ["s2", "s2"]);
+    }
+
+    #[test]
+    fn tabs_without_a_session_keep_their_space() {
+        let (ids, _) = regroup(&[("s1", Some("a")), ("s1", None)], &[("s1", "a")]);
+        assert_eq!(ids, ["s1", "s1"]);
+    }
 
     #[test]
     fn agent_status_glyphs_are_stripped_from_osc_titles() {
