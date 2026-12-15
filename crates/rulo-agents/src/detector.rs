@@ -955,10 +955,10 @@ fn humanize_tui_option_label(num: usize, raw: &str) -> String {
         || lower.starts_with("yes, always")
         || lower.starts_with("allow always")
     {
-        return format!("{num}. Siempre");
+        return format!("{num}. Always");
     }
     if lower == "yes" || lower.starts_with("yes,") || lower.starts_with("allow once") {
-        return format!("{num}. Sí");
+        return format!("{num}. Yes");
     }
     if lower == "no"
         || lower.starts_with("no,")
@@ -1053,7 +1053,7 @@ pub fn extract_tui_numbered_menu(text: &str) -> Option<PromptPlan> {
     Some(PromptPlan {
         kind: PromptPlanKind::TuiMenu,
         actions,
-        reply_placeholder: Some("Escribe tu respuesta...".to_string()),
+        reply_placeholder: Some("Type your reply...".to_string()),
         reply_prefix_keys: Vec::new(),
         timeout_secs: 300,
     })
@@ -1069,7 +1069,7 @@ pub fn extract_binary_yn_prompt(text: &str) -> Option<PromptPlan> {
         actions: vec![
             NotificationAction {
                 id: "yes".to_string(),
-                label: "Sí".to_string(),
+                label: "Yes".to_string(),
                 mode: ActionMode::TextSubmit,
                 keys: Vec::new(),
                 text: "y".to_string(),
@@ -1082,7 +1082,7 @@ pub fn extract_binary_yn_prompt(text: &str) -> Option<PromptPlan> {
                 text: "n".to_string(),
             },
         ],
-        reply_placeholder: Some("Escribe tu respuesta...".to_string()),
+        reply_placeholder: Some("Type your reply...".to_string()),
         reply_prefix_keys: Vec::new(),
         timeout_secs: 300,
     })
@@ -1112,7 +1112,7 @@ pub fn build_prompt_plan(
             PromptPlan {
                 kind: PromptPlanKind::OpenBlocked,
                 actions: Vec::new(),
-                reply_placeholder: Some("Escribe tu respuesta...".to_string()),
+                reply_placeholder: Some("Type your reply...".to_string()),
                 reply_prefix_keys: Vec::new(),
                 timeout_secs: 300,
             }
@@ -1120,7 +1120,7 @@ pub fn build_prompt_plan(
         NotificationTransition::Complete => PromptPlan {
             kind: PromptPlanKind::OpenComplete,
             actions: Vec::new(),
-            reply_placeholder: Some("Escribe tu siguiente instrucción...".to_string()),
+            reply_placeholder: Some("Type your next instruction...".to_string()),
             reply_prefix_keys: Vec::new(),
             timeout_secs: 180,
         },
@@ -1157,8 +1157,8 @@ pub fn format_title(
 
     if transition == NotificationTransition::Test {
         return match project {
-            Some(p) if !p.is_empty() => format!("{} · {} · Prueba", agent.display_name(), p),
-            _ => format!("{} · Prueba", agent.display_name()),
+            Some(p) if !p.is_empty() => format!("{} · {} · Test", agent.display_name(), p),
+            _ => format!("{} · Test", agent.display_name()),
         };
     }
 
@@ -1183,25 +1183,25 @@ pub fn format_subtitle(
     plan: Option<&PromptPlan>,
 ) -> String {
     match transition {
-        NotificationTransition::RateLimited => "⏳ Límite de cuota alcanzado".to_string(),
-        NotificationTransition::Failed => "❌ Error en ejecución".to_string(),
-        NotificationTransition::Test => "🧪 Prueba de notificación nativa".to_string(),
+        NotificationTransition::RateLimited => "⏳ Rate limit reached".to_string(),
+        NotificationTransition::Failed => "❌ Execution error".to_string(),
+        NotificationTransition::Test => "🧪 Native notification test".to_string(),
         NotificationTransition::Blocked => {
             if let Some(p) = plan {
                 match p.kind {
                     PromptPlanKind::TuiMenu | PromptPlanKind::BinaryYn => {
-                        return "🔐 Requiere aprobación".to_string();
+                        return "🔐 Approval required".to_string();
                     }
                     _ => {}
                 }
             }
-            "✋ Requiere intervención".to_string()
+            "✋ Attention required".to_string()
         }
         NotificationTransition::Complete => {
             if question.is_some() {
-                "❓ Requiere intervención".to_string()
+                "❓ Input requested".to_string()
             } else {
-                "✅ Tarea terminada".to_string()
+                "✅ Task complete".to_string()
             }
         }
     }
@@ -1259,9 +1259,9 @@ Do you want to run `cargo test`?
         );
         assert_eq!(plan.kind, PromptPlanKind::TuiMenu);
         assert_eq!(plan.actions.len(), 3);
-        assert_eq!(plan.actions[0].label, "1. Sí");
+        assert_eq!(plan.actions[0].label, "1. Yes");
         assert_eq!(plan.actions[0].keys, vec!["enter"]);
-        assert_eq!(plan.actions[1].label, "2. Siempre");
+        assert_eq!(plan.actions[1].label, "2. Always");
         assert_eq!(plan.actions[1].keys, vec!["down", "enter"]);
         assert_eq!(plan.actions[2].label, "3. No");
         assert_eq!(plan.actions[2].keys, vec!["down", "down", "enter"]);
@@ -1293,7 +1293,7 @@ Do you want to make this edit?
 ";
         let plan = extract_tui_numbered_menu(text).expect("menu");
         assert_eq!(plan.actions.len(), 2);
-        assert_eq!(plan.actions[0].label, "1. Sí");
+        assert_eq!(plan.actions[0].label, "1. Yes");
         assert_eq!(plan.actions[1].label, "2. No");
         assert_eq!(
             infer_agent_status(AgentKind::Claude, text, false, AgentStatus::Working),

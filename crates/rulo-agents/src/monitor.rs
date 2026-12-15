@@ -15,12 +15,21 @@ use std::time::{Duration, Instant};
 /// complete. Long enough to absorb brief pauses between tool calls or LLM chunks.
 const AGENT_READY_DELAY: Duration = Duration::from_millis(2200);
 const AGENT_READY_RECHECK: Duration = Duration::from_millis(1000);
+/// Upper bound on waiting for a prompt to become ready after leaving `Working`;
+/// avoids firing a stale completion minutes later on non-standard TUI screens.
+const MAX_PENDING_COMPLETE_WAIT: Duration = Duration::from_secs(12);
 /// Short settle debounce for Blocked / RateLimited so a single-tick TUI redraw glitch
 /// never fires a phantom urgent alert.
 const ALERT_SETTLE_DELAY: Duration = Duration::from_millis(600);
 /// Minimum actual working time before a `Complete` notification can fire (excludes
 /// the settle window so brief typing/resize blips never pass as finished turns).
 const MIN_COMPLETE_WORK_SECS: f64 = 1.5;
+/// Working time between two identical Blocked prompts above which the second prompt
+/// is treated as a brand-new approval request rather than a redraw flicker.
+const BLOCKED_REAL_WORK_SECS: f64 = 2.0;
+/// Window during which an identical screen tail for the same transition is deduplicated
+/// as a TUI redraw flicker. After this window, legitimate repeated turns/prompts notify.
+const SAME_SCREEN_DEDUPE_WINDOW: Duration = Duration::from_secs(30);
 /// Cooldown after a `Complete` notification during which short follow-up blips (< 2.5s)
 /// are treated as trailing echo instead of a brand-new finished task.
 const COMPLETE_ECHO_COOLDOWN: Duration = Duration::from_secs(6);
@@ -36,6 +45,7 @@ pub enum MonitorEffect {
 struct PendingCompletion {
     next_check: Instant,
     started_at: Instant,
+    entered_settle_at: Instant,
     /// Actual working duration before the pane entered the settle phase.
     worked_secs: f64,
     project: String,
@@ -47,6 +57,9 @@ struct PendingAlert {
     ready_at: Instant,
     status: AgentStatus,
     started_at: Option<Instant>,
+    /// Actual working duration before entering this alert state (used to distinguish
+    /// a brief redraw flicker from a genuine new approval prompt after real work).
+    worked_secs: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -153,22 +166,56 @@ impl AgentMonitor {
             self.pending_alerts.remove(pane_id);
         }
 
+        // Direct transition out of Blocked / RateLimited into Done / Idle / Failed (e.g.
+        // resolved between poll ticks or from a remote client): dismiss the stale alert
+        // banner, and schedule a Failed notification if the pane landed in Failed.
+        if matches!(old_status, AgentStatus::Blocked | AgentStatus::RateLimited)
+            && matches!(
+                snap.status,
+                AgentStatus::Done | AgentStatus::Idle | AgentStatus::Failed
+            )
+        {
+            if self.active_notifications.remove(pane_id) {
+                effects.push(MonitorEffect::Dismiss(pane_id.clone()));
+            }
+            if snap.status == AgentStatus::Failed {
+                self.pending_completions.insert(
+                    pane_id.clone(),
+                    PendingCompletion {
+                        next_check: now + ALERT_SETTLE_DELAY,
+                        started_at: now,
+                        entered_settle_at: now,
+                        worked_secs: 0.0,
+                        project: snap.project.clone(),
+                        agent: snap.agent,
+                    },
+                );
+            }
+        }
+
         // Transition into Blocked or RateLimited -> debounce briefly before firing so
         // 1-tick TUI redraw flickers never ring.
         if matches!(snap.status, AgentStatus::Blocked | AgentStatus::RateLimited)
             && old_status != snap.status
         {
-            let started_at = self
-                .pending_completions
-                .remove(pane_id)
-                .map(|p| p.started_at)
-                .or_else(|| self.working_started.remove(pane_id));
+            let (started_at, worked_secs) =
+                if let Some(p) = self.pending_completions.remove(pane_id) {
+                    (Some(p.started_at), p.worked_secs)
+                } else if let Some(start) = self.working_started.remove(pane_id) {
+                    (
+                        Some(start),
+                        now.saturating_duration_since(start).as_secs_f64(),
+                    )
+                } else {
+                    (None, 0.0)
+                };
             self.pending_alerts.insert(
                 pane_id.clone(),
                 PendingAlert {
                     ready_at: now + ALERT_SETTLE_DELAY,
                     status: snap.status,
                     started_at,
+                    worked_secs,
                 },
             );
         }
@@ -188,10 +235,12 @@ impl AgentMonitor {
                     NotificationTransition::Blocked
                 };
                 let hash = screen_tail_hash(&snap.screen_text);
-                let is_duplicate = self
-                    .last_notified
-                    .get(pane_id)
-                    .is_some_and(|prev| prev.transition == transition && prev.screen_hash == hash);
+                let is_duplicate = self.last_notified.get(pane_id).is_some_and(|prev| {
+                    prev.transition == transition
+                        && prev.screen_hash == hash
+                        && pending_alert.worked_secs < BLOCKED_REAL_WORK_SECS
+                        && now.saturating_duration_since(prev.at) < SAME_SCREEN_DEDUPE_WINDOW
+                });
                 if !is_duplicate {
                     self.last_notified.insert(
                         pane_id.clone(),
@@ -227,6 +276,7 @@ impl AgentMonitor {
                 PendingCompletion {
                     next_check: now + AGENT_READY_DELAY,
                     started_at,
+                    entered_settle_at: now,
                     worked_secs,
                     project: snap.project.clone(),
                     agent: snap.agent,
@@ -235,6 +285,7 @@ impl AgentMonitor {
         }
 
         // Check pending completion settle timer
+        let mut drop_stale_pending = false;
         if let Some(pending) = self.pending_completions.get_mut(pane_id) {
             if now >= pending.next_check {
                 let ready = agent_is_accepting_input(pending.agent, &snap.screen_text)
@@ -256,8 +307,11 @@ impl AgentMonitor {
                     };
                     let hash = screen_tail_hash(&snap.screen_text);
                     let prev = self.last_notified.get(pane_id).copied();
-                    let same_content =
-                        prev.is_some_and(|p| p.transition == transition && p.screen_hash == hash);
+                    let same_content = prev.is_some_and(|p| {
+                        p.transition == transition
+                            && p.screen_hash == hash
+                            && now.saturating_duration_since(p.at) < SAME_SCREEN_DEDUPE_WINDOW
+                    });
                     let rapid_complete_echo = transition == NotificationTransition::Complete
                         && prev.is_some_and(|p| {
                             p.transition == NotificationTransition::Complete
@@ -265,7 +319,7 @@ impl AgentMonitor {
                                 && pending.worked_secs < COMPLETE_ECHO_MIN_WORK_SECS
                         });
                     // Suppress sub-1.5s working blips for `Complete` (never a real finished turn),
-                    // identical screen redraws, and rapid trailing echoes after a completion.
+                    // identical screen redraws within the dedupe window, and rapid trailing echoes.
                     let enough_work = transition != NotificationTransition::Complete
                         || pending.worked_secs >= MIN_COMPLETE_WORK_SECS;
                     let should_emit = enough_work && !same_content && !rapid_complete_echo;
@@ -293,10 +347,17 @@ impl AgentMonitor {
                             self.active_notifications.insert(pane_id.clone());
                         }
                     }
+                } else if now.saturating_duration_since(pending.entered_settle_at)
+                    >= MAX_PENDING_COMPLETE_WAIT
+                {
+                    drop_stale_pending = true;
                 } else {
                     pending.next_check = now + AGENT_READY_RECHECK;
                 }
             }
+        }
+        if drop_stale_pending {
+            self.pending_completions.remove(pane_id);
         }
 
         effects
@@ -673,5 +734,118 @@ mod tests {
             t0 + Duration::from_millis(7700),
         );
         assert!(repeat.is_empty(), "same blocked prompt must not ring twice");
+    }
+
+    #[test]
+    fn repeated_blocked_prompt_after_real_work_notifies_again() {
+        let mut m = AgentMonitor::new();
+        let t0 = Instant::now();
+        let prompt = "Do you want to run `cargo test`?\n❯ 1. Yes\n  2. No";
+
+        m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), false, t0);
+        m.evaluate_pane(
+            &snap(AgentStatus::Blocked, prompt),
+            false,
+            t0 + Duration::from_secs(2),
+        );
+        let first = m.evaluate_pane(
+            &snap(AgentStatus::Blocked, prompt),
+            false,
+            t0 + Duration::from_millis(2700),
+        );
+        assert_eq!(first.len(), 1);
+
+        // User approves, agent works for 4s, then genuinely asks for the same tool again
+        m.evaluate_pane(
+            &snap(AgentStatus::Working, "esc to cancel"),
+            false,
+            t0 + Duration::from_secs(4),
+        );
+        m.evaluate_pane(
+            &snap(AgentStatus::Blocked, prompt),
+            false,
+            t0 + Duration::from_secs(8),
+        );
+        let second = m.evaluate_pane(
+            &snap(AgentStatus::Blocked, prompt),
+            false,
+            t0 + Duration::from_millis(8700),
+        );
+        assert_eq!(second.len(), 1);
+        assert!(matches!(
+            second[0],
+            MonitorEffect::Notify(ref ev) if ev.transition == NotificationTransition::Blocked
+        ));
+    }
+
+    #[test]
+    fn blocked_to_failed_direct_dismisses_old_and_notifies_failure() {
+        let mut m = AgentMonitor::new();
+        let t0 = Instant::now();
+        let prompt = "Do you want to run `cargo test`?\n❯ 1. Yes\n  2. No";
+
+        m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), false, t0);
+        m.evaluate_pane(
+            &snap(AgentStatus::Blocked, prompt),
+            false,
+            t0 + Duration::from_secs(2),
+        );
+        let blocked = m.evaluate_pane(
+            &snap(AgentStatus::Blocked, prompt),
+            false,
+            t0 + Duration::from_millis(2700),
+        );
+        assert_eq!(blocked.len(), 1);
+
+        // Transitions directly to Failed between poll ticks -> dismisses Blocked banner
+        let direct = m.evaluate_pane(
+            &snap(AgentStatus::Failed, "error: build failed\n❯ "),
+            false,
+            t0 + Duration::from_secs(4),
+        );
+        assert_eq!(direct.len(), 1);
+        assert!(matches!(direct[0], MonitorEffect::Dismiss(ref id) if id == "p"));
+
+        // After settle delay -> emits Failed notification
+        let failed = m.evaluate_pane(
+            &snap(AgentStatus::Failed, "error: build failed\n❯ "),
+            false,
+            t0 + Duration::from_millis(4700),
+        );
+        assert_eq!(failed.len(), 1);
+        assert!(matches!(
+            failed[0],
+            MonitorEffect::Notify(ref ev) if ev.transition == NotificationTransition::Failed
+        ));
+    }
+
+    #[test]
+    fn pending_completion_expires_if_prompt_never_becomes_ready() {
+        let mut m = AgentMonitor::new();
+        let t0 = Instant::now();
+        m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), false, t0);
+        m.evaluate_pane(
+            &snap(AgentStatus::Done, "Fullscreen TUI without prompt"),
+            false,
+            t0 + Duration::from_secs(3),
+        );
+        // After MAX_PENDING_COMPLETE_WAIT (12s) with no ready prompt, pending entry is dropped.
+        assert!(
+            m.evaluate_pane(
+                &snap(AgentStatus::Done, "Fullscreen TUI without prompt"),
+                false,
+                t0 + Duration::from_secs(16),
+            )
+            .is_empty()
+        );
+        // Later prompt appearance must NOT fire a stale completion.
+        assert!(
+            m.evaluate_pane(
+                &snap(AgentStatus::Done, "Later output\n❯ "),
+                false,
+                t0 + Duration::from_secs(20),
+            )
+            .is_empty()
+        );
     }
 }
