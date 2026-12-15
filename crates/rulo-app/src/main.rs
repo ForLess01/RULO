@@ -58,7 +58,7 @@ use rulo_core::{
     TerminalInputMode, Theme, WorkspaceView, parse_hex_color,
 };
 use rulo_notify::{
-    AVAILABLE_SOUND_PRESETS, NotifyCallbackEvent, RuloNotifier, open_macos_notification_settings,
+    AVAILABLE_SOUND_PRESETS, NotifyCallbackEvent, RuloNotifier, open_notification_settings,
     play_sound_configured,
 };
 use std::collections::HashSet;
@@ -291,16 +291,7 @@ impl RuloApp {
     }
 
     fn should_notify(&self, transition: NotificationTransition) -> bool {
-        if !self.config.notifications_enabled {
-            return false;
-        }
-        match transition {
-            NotificationTransition::Complete => self.config.notify_on_complete,
-            NotificationTransition::Blocked => self.config.notify_on_blocked,
-            NotificationTransition::Failed => self.config.notify_on_failed,
-            NotificationTransition::RateLimited => self.config.notify_on_rate_limit,
-            NotificationTransition::Test => true,
-        }
+        self.config.should_notify(transition)
     }
 
     fn show_toast(&mut self, msg: impl Into<String>) {
@@ -616,7 +607,7 @@ fn main() {
     if std::env::args().any(|a| a == "--daemon") {
         let detached_notify: Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync> = Arc::new(|ev| {
             let cfg = AppConfig::load();
-            if cfg.notifications_enabled && cfg.sound_enabled {
+            if cfg.should_notify(ev.transition) && cfg.sound_enabled {
                 let custom = cfg.sound_for_agent(ev.agent.id()).to_string();
                 play_sound_configured(
                     ev.agent,

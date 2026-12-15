@@ -776,6 +776,20 @@ impl AppConfig {
             .to_string();
     }
 
+    /// Returns whether a notification transition is enabled by the current config.
+    pub fn should_notify(&self, transition: rulo_agents::NotificationTransition) -> bool {
+        if !self.notifications_enabled {
+            return false;
+        }
+        match transition {
+            rulo_agents::NotificationTransition::Complete => self.notify_on_complete,
+            rulo_agents::NotificationTransition::Blocked => self.notify_on_blocked,
+            rulo_agents::NotificationTransition::Failed => self.notify_on_failed,
+            rulo_agents::NotificationTransition::RateLimited => self.notify_on_rate_limit,
+            rulo_agents::NotificationTransition::Test => true,
+        }
+    }
+
     /// Returns the configured sound preset for an agent id (`"default"` if not overridden).
     pub fn sound_for_agent(&self, agent_id: &str) -> &str {
         self.agent_sounds
@@ -1007,6 +1021,29 @@ keybind = super+alt+digit_2=select_agent:2
         assert_eq!(cfg.theme, "rulo-dark");
         let cfg = AppConfig::parse_ghostty_config("theme = Neon_City\n");
         assert_eq!(cfg.theme, "neon-city");
+    }
+
+    #[test]
+    fn should_notify_honors_master_switch_and_per_transition_flags() {
+        use rulo_agents::NotificationTransition::*;
+        let mut cfg = AppConfig::default();
+        assert!(cfg.should_notify(Complete));
+        assert!(cfg.should_notify(Blocked));
+        assert!(cfg.should_notify(Failed));
+        assert!(cfg.should_notify(RateLimited));
+        assert!(cfg.should_notify(Test));
+
+        cfg.notify_on_complete = false;
+        cfg.notify_on_rate_limit = false;
+        assert!(!cfg.should_notify(Complete));
+        assert!(cfg.should_notify(Blocked));
+        assert!(cfg.should_notify(Failed));
+        assert!(!cfg.should_notify(RateLimited));
+
+        cfg.notifications_enabled = false;
+        assert!(!cfg.should_notify(Blocked));
+        assert!(!cfg.should_notify(Failed));
+        assert!(!cfg.should_notify(Test));
     }
 
     #[test]

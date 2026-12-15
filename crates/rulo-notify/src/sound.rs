@@ -65,13 +65,13 @@ pub(crate) fn should_interrupt(playing: Option<SoundSeverity>, incoming: SoundSe
 struct ActiveSound {
     severity: SoundSeverity,
     child: Option<Child>,
-    /// A repeat thread of the current generation is still running.
-    repeating: bool,
+    /// Playback thread of the current generation is still running.
+    active: bool,
 }
 
 impl ActiveSound {
     fn is_playing(&mut self) -> bool {
-        if self.repeating {
+        if self.active {
             return true;
         }
         match self.child.as_mut() {
@@ -87,7 +87,9 @@ impl ActiveSound {
                 let _ = c.wait();
             }
         }
-        self.repeating = false;
+        #[cfg(target_os = "windows")]
+        stop_windows_wav();
+        self.active = false;
     }
 }
 
@@ -370,17 +372,31 @@ fn spawn_sound_player(path: &std::path::Path, vol: f32) -> Option<Child> {
         {
             return Some(child);
         }
-        if let Ok(child) = Command::new("aplay")
-            .arg("-q")
-            .arg(path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            return Some(child);
+        let is_wav = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+        if is_wav {
+            if let Ok(child) = Command::new("aplay")
+                .arg("-q")
+                .arg(path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                return Some(child);
+            }
         }
+        let ff_vol = (vol * 100.0).round() as u32;
         return Command::new("ffplay")
-            .args(["-nodisp", "-autoexit", "-loglevel", "quiet"])
+            .args([
+                "-nodisp",
+                "-autoexit",
+                "-loglevel",
+                "quiet",
+                "-volume",
+                &ff_vol.to_string(),
+            ])
             .arg(path)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -408,6 +424,14 @@ fn play_windows_wav(path: &std::path::Path, sync_play: bool) -> bool {
         .collect();
     let flags = SND_FILENAME | SND_NODEFAULT | if sync_play { SND_SYNC } else { SND_ASYNC };
     unsafe { PlaySoundW(wide.as_ptr(), std::ptr::null_mut(), flags) != 0 }
+}
+
+#[cfg(target_os = "windows")]
+fn stop_windows_wav() {
+    use windows_sys::Win32::Media::Audio::PlaySoundW;
+    unsafe {
+        PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0);
+    }
 }
 
 pub fn play_sound_async(agent: AgentKind, transition: NotificationTransition, volume: f32) {
@@ -445,19 +469,18 @@ pub fn play_sound_configured(
         *guard = Some(ActiveSound {
             severity,
             child: None,
-            repeating: cfg!(not(target_os = "windows")) && count > 1,
+            active: true,
         });
         new_gen
     };
 
     #[cfg(target_os = "windows")]
     {
-        if count == 1 {
-            let _ = play_windows_wav(&path, false);
-            return;
-        }
-        let _ = thread::Builder::new()
-            .name("rulo-sound-repeat".to_string())
+        // Note: Win32 PlaySoundW plays at system volume (no per-clip gain); muting at
+        // volume <= 0.001 is already handled above, and running on a worker thread keeps
+        // severity arbitration accurate for both single and repeated chimes.
+        let spawned = thread::Builder::new()
+            .name("rulo-sound-play".to_string())
             .spawn(move || {
                 for i in 0..count {
                     if SOUND_GEN.load(Ordering::SeqCst) != my_gen {
@@ -470,27 +493,36 @@ pub fn play_sound_configured(
                         thread::sleep(Duration::from_millis(260));
                     }
                 }
+                let mut guard = active_sound().lock();
+                if SOUND_GEN.load(Ordering::SeqCst) == my_gen {
+                    if let Some(a) = guard.as_mut() {
+                        a.active = false;
+                    }
+                }
             });
+        if spawned.is_err() {
+            let mut guard = active_sound().lock();
+            if SOUND_GEN.load(Ordering::SeqCst) == my_gen {
+                if let Some(a) = guard.as_mut() {
+                    a.active = false;
+                }
+            }
+        }
         return;
     }
 
     #[cfg(not(target_os = "windows"))]
     {
-        if count == 1 {
-            if let Some(child) = spawn_sound_player(&path, vol) {
-                if let Some(a) = active_sound().lock().as_mut() {
-                    a.child = Some(child);
-                }
-            } else {
-                tracing::warn!("failed to play sound {:?}", path);
-            }
-            return;
-        }
-
-        let _ = thread::Builder::new()
-            .name("rulo-sound-repeat".to_string())
+        // Always spawn + reap on a background thread (even for count == 1) so callers
+        // never block on fork/exec, superseded generations cannot clobber a newer child,
+        // and completed afplay/pw-play processes are always reaped (no zombies).
+        let spawned = thread::Builder::new()
+            .name("rulo-sound-play".to_string())
             .spawn(move || {
                 'repeat: for i in 0..count {
+                    if SOUND_GEN.load(Ordering::SeqCst) != my_gen {
+                        break;
+                    }
                     let Some(child) = spawn_sound_player(&path, vol) else {
                         tracing::warn!("failed to play sound {:?}", path);
                         break;
@@ -522,6 +554,9 @@ pub fn play_sound_configured(
                             .and_then(|a| a.child.as_mut())
                             .is_some_and(|c| c.try_wait().ok().flatten().is_none());
                         if !running {
+                            if let Some(a) = guard.as_mut() {
+                                a.child = None;
+                            }
                             break;
                         }
                     }
@@ -530,12 +565,21 @@ pub fn play_sound_configured(
                     }
                 }
                 let mut guard = active_sound().lock();
-                if SOUND_GEN.load(Ordering::SeqCst) == my_gen {
-                    if let Some(a) = guard.as_mut() {
-                        a.repeating = false;
-                    }
+                if SOUND_GEN.load(Ordering::SeqCst) == my_gen
+                    && let Some(a) = guard.as_mut()
+                {
+                    a.active = false;
+                    a.child = None;
                 }
             });
+        if spawned.is_err() {
+            let mut guard = active_sound().lock();
+            if SOUND_GEN.load(Ordering::SeqCst) == my_gen
+                && let Some(a) = guard.as_mut()
+            {
+                a.active = false;
+            }
+        }
     }
 }
 

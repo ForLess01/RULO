@@ -1,5 +1,7 @@
 use crate::sound::play_sound_configured;
-use crate::{NotifyCallbackEvent, PlanStore, category_signature, prune_categories};
+use crate::{
+    NotifyCallbackEvent, PlanStore, category_signature, prune_categories, resolve_plan_callback,
+};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject};
@@ -57,7 +59,7 @@ fn shared_state() -> &'static SharedNotifyState {
 }
 
 /// Opens macOS System Settings directly to the Notifications pane.
-pub fn open_macos_notification_settings() -> bool {
+pub fn open_notification_settings() -> bool {
     Command::new("/usr/bin/open")
         .arg("x-apple.systempreferences:com.apple.Notifications-Settings.extension")
         .stdin(Stdio::null())
@@ -128,11 +130,22 @@ fn extract_pane_id_from_response(response: &UNNotificationResponse) -> String {
     stripped.split(':').next().unwrap_or(stripped).to_string()
 }
 
+fn remove_delivered_id(pane_id: &str, request_id: &str) {
+    let mut map = shared_state().delivered_ids_by_pane.lock();
+    if let Some(ids) = map.get_mut(pane_id) {
+        ids.retain(|id| id != request_id);
+        if ids.is_empty() {
+            map.remove(pane_id);
+        }
+    }
+}
+
 fn handle_notification_response(response: &UNNotificationResponse) {
     let action_id = response.actionIdentifier().to_string();
     let pane_id = extract_pane_id_from_response(response);
 
     let request_id = response.notification().request().identifier().to_string();
+    remove_delivered_id(&pane_id, &request_id);
 
     let dismiss_id = unsafe { UNNotificationDismissActionIdentifier.to_string() };
     if action_id == dismiss_id {
@@ -161,33 +174,17 @@ fn handle_notification_response(response: &UNNotificationResponse) {
         entry.map(|e| e.plan)
     };
 
-    if action_id == REPLY_ACTION_ID {
-        if let Some(text_resp) = response.downcast_ref::<UNTextInputNotificationResponse>() {
-            let reply_text = text_resp.userText().to_string();
-            let (prefix_keys, is_blocked) = match &plan {
-                Some(p) => (p.reply_prefix_keys.clone(), p.kind.is_blocked_kind()),
-                None => (Vec::new(), false),
-            };
-            if !reply_text.trim().is_empty() {
-                cb(NotifyCallbackEvent::QuickReply {
-                    pane_id,
-                    text: reply_text,
-                    prefix_keys,
-                    is_blocked_plan: is_blocked,
-                });
-            }
-        }
-        return;
-    }
+    let reply_text = if action_id == REPLY_ACTION_ID {
+        response
+            .downcast_ref::<UNTextInputNotificationResponse>()
+            .map(|text_resp| text_resp.userText().to_string())
+    } else {
+        None
+    };
 
-    if let Some(plan) = plan {
-        if let Some(action) = plan.actions.into_iter().find(|a| a.id == action_id) {
-            cb(NotifyCallbackEvent::ExecuteAction {
-                pane_id,
-                action,
-                is_blocked_plan: plan.kind.is_blocked_kind(),
-            });
-        }
+    if let Some(ev) = resolve_plan_callback(pane_id, &action_id, REPLY_ACTION_ID, reply_text, plan)
+    {
+        cb(ev);
     }
 }
 
@@ -248,13 +245,11 @@ impl RuloNotifier {
         });
         center.requestAuthorizationWithOptions_completionHandler(opts, &auth_block);
 
-        let notifier = Self {
+        Self {
             bundled: true,
             _delegate: Some(delegate),
             categories: Mutex::new(CategoryRegistry::default()),
-        };
-        notifier.refresh_authorization_status();
-        notifier
+        }
     }
 
     pub fn refresh_authorization_status(&self) {
@@ -368,15 +363,25 @@ impl RuloNotifier {
             apply_agent_communication_intent(&content, event)
                 .unwrap_or_else(|| Retained::into_super(content));
 
-        // Unique per-notification ID so multiple alerts stack & group cleanly by agent
-        {
+        // Unique per-notification ID so multiple alerts stack & group cleanly by agent.
+        // Evict overflow IDs from Notification Center as well so they never linger orphaned.
+        let evicted: Vec<String> = {
             let mut map = shared_state().delivered_ids_by_pane.lock();
             let entry = map.entry(event.pane_id.clone()).or_default();
             entry.push(req_id_str.clone());
             if entry.len() > 16 {
                 let overflow = entry.len() - 16;
-                entry.drain(0..overflow);
+                entry.drain(0..overflow).collect()
+            } else {
+                Vec::new()
             }
+        };
+        if !evicted.is_empty() {
+            let ns_ids: Vec<Retained<NSString>> =
+                evicted.iter().map(|s| NSString::from_str(s)).collect();
+            let refs: Vec<&NSString> = ns_ids.iter().map(|s| &**s).collect();
+            let ids = NSArray::from_slice(&refs);
+            center.removeDeliveredNotificationsWithIdentifiers(&ids);
         }
 
         let req_id = NSString::from_str(&req_id_str);
@@ -429,9 +434,9 @@ impl RuloNotifier {
         if let Some(ref placeholder) = plan.reply_placeholder {
             let reply_act = UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
                 &NSString::from_str(REPLY_ACTION_ID),
-                &NSString::from_str("Responder"),
+                &NSString::from_str("Reply"),
                 UNNotificationActionOptions::empty(),
-                &NSString::from_str("Enviar"),
+                &NSString::from_str("Send"),
                 &NSString::from_str(placeholder),
             );
             // Upcast UNTextInputNotificationAction -> UNNotificationAction
@@ -520,15 +525,25 @@ fn agent_icon_png_path(agent: AgentKind) -> Option<PathBuf> {
     if path.is_file() { Some(path) } else { None }
 }
 
+fn agent_icon_png_bytes(agent: AgentKind) -> Option<Arc<[u8]>> {
+    static CACHE: OnceLock<Mutex<HashMap<AgentKind, Option<Arc<[u8]>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().get(&agent) {
+        return hit.clone();
+    }
+    let loaded = agent_icon_png_path(agent)
+        .and_then(|p| std::fs::read(&p).ok())
+        .filter(|b| !b.is_empty())
+        .map(Arc::<[u8]>::from);
+    cache.lock().insert(agent, loaded.clone());
+    loaded
+}
+
 fn apply_agent_communication_intent(
     content: &UNMutableNotificationContent,
     event: &AgentNotificationEvent,
 ) -> Option<Retained<UNNotificationContent>> {
-    let png_path = agent_icon_png_path(event.agent)?;
-    let png_bytes = std::fs::read(&png_path).ok()?;
-    if png_bytes.is_empty() {
-        return None;
-    }
+    let png_bytes = agent_icon_png_bytes(event.agent)?;
 
     let handle_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INPersonHandle\0").ok()?)?;
     let image_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INImage\0").ok()?)?;
@@ -613,7 +628,3 @@ fn apply_agent_communication_intent(
         updated
     }
 }
-
-// Keep unused import lint quiet when NonNull is needed by future extensions
-#[allow(dead_code)]
-fn _keep_nonnull(_: Option<NonNull<u8>>) {}

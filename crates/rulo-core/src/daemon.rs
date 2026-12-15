@@ -82,6 +82,8 @@ struct PendingBroadcast {
     msg: DaemonMessage,
 }
 
+type DetachedNotifyCallback = Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync>;
+
 struct DaemonState {
     workspace: Workspace,
     monitor: AgentMonitor,
@@ -103,7 +105,9 @@ struct DaemonState {
     daemon_cpu_percent: f32,
     daemon_last_cpu_ns: u64,
     daemon_last_res_sample: Instant,
-    on_detached_notify: Option<Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync>>,
+    on_detached_notify: Option<DetachedNotifyCallback>,
+    /// Detached notifications queued under `DaemonState` lock and dispatched after release.
+    pending_detached: Vec<AgentNotificationEvent>,
     /// Hidden `claude remote-control` services, one per enabled project. Not part of the
     /// workspace: they have no tab and no session.
     remote_control: RemoteControlManager,
@@ -313,18 +317,31 @@ impl DaemonState {
             .any(|c| !self.remote_clients.contains(&c.id))
     }
 
-    /// Sends an agent notification to the GUI, or fires it on the Mac directly when no GUI
-    /// is attached: terminal clients do not show notifications.
+    /// Sends an agent notification to the GUI, or queues it for detached delivery when no GUI
+    /// is attached (terminal clients do not show notifications). Detached callbacks always run
+    /// after releasing the `DaemonState` lock so config I/O and sound spawns never stall IPC.
     fn deliver_notify(&mut self, ev: AgentNotificationEvent) {
         if self.gui_attached() {
             self.queue_broadcast(DaemonMessage::Notify(ev));
-        } else if let Some(ref cb) = self.on_detached_notify {
-            cb(&ev);
+        } else if self.on_detached_notify.is_some() {
+            self.pending_detached.push(ev);
         }
     }
 
     fn take_pending(&mut self) -> Vec<PendingBroadcast> {
         std::mem::take(&mut self.pending)
+    }
+
+    fn take_detached_notifications(
+        &mut self,
+    ) -> (Option<DetachedNotifyCallback>, Vec<AgentNotificationEvent>) {
+        if self.pending_detached.is_empty() {
+            return (None, Vec::new());
+        }
+        (
+            self.on_detached_notify.clone(),
+            std::mem::take(&mut self.pending_detached),
+        )
     }
 
     /// Removes panes whose shell has exited through the regular close path, so clients get
@@ -475,6 +492,17 @@ fn write_locked(stream: &mut IpcStream, msg: &DaemonMessage) -> std::io::Result<
     res
 }
 
+/// Dispatches detached notifications after the `DaemonState` mutex has been released.
+fn flush_detached_notifications(
+    detached: (Option<DetachedNotifyCallback>, Vec<AgentNotificationEvent>),
+) {
+    if let (Some(cb), events) = detached {
+        for ev in &events {
+            cb(ev);
+        }
+    }
+}
+
 /// Writes queued broadcasts to client sockets. Must be called WITHOUT the `DaemonState` lock
 /// held; clients whose write fails are dropped from the state afterwards.
 fn flush_pending(state: &Arc<Mutex<DaemonState>>, pending: Vec<PendingBroadcast>) {
@@ -536,7 +564,7 @@ fn deliver_state_broadcast(state: &Arc<Mutex<DaemonState>>, deliveries: Vec<Stat
 
 pub fn run_daemon_at(
     socket_path: &Path,
-    on_detached_notify: Option<Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync>>,
+    on_detached_notify: Option<DetachedNotifyCallback>,
 ) -> Result<(), String> {
     if let Some(parent) = socket_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("failed to create state dir: {e}"))?;
@@ -583,6 +611,7 @@ pub fn run_daemon_at(
         daemon_last_cpu_ns: 0,
         daemon_last_res_sample: Instant::now() - Duration::from_secs(10),
         on_detached_notify,
+        pending_detached: Vec::new(),
         remote_control: RemoteControlManager::new(socket_path.parent().map(store_path_beside)),
     }));
     state.lock().remote_control.restore(Instant::now());
@@ -652,7 +681,7 @@ pub fn run_daemon_at(
                         break;
                     }
 
-                    let (pending, deliveries) = {
+                    let (pending, detached, deliveries) = {
                         let mut st = state.lock();
                         if let Some(codex_q) = disk_codex_q {
                             st.quotas.apply_disk_codex_quota(now, codex_q);
@@ -729,9 +758,14 @@ pub fn run_daemon_at(
                         } else {
                             Duration::from_millis(1500)
                         };
-                        (st.take_pending(), state_deliveries)
+                        (
+                            st.take_pending(),
+                            st.take_detached_notifications(),
+                            state_deliveries,
+                        )
                     };
                     flush_pending(&state, pending);
+                    flush_detached_notifications(detached);
                     deliver_state_broadcast(&state, deliveries);
                 }
             })
@@ -785,7 +819,7 @@ pub fn run_daemon_at(
 }
 
 pub fn run_default_daemon(
-    on_detached_notify: Option<Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync>>,
+    on_detached_notify: Option<DetachedNotifyCallback>,
 ) -> Result<(), String> {
     let _ = fs::create_dir_all(default_state_dir());
     let sock = default_socket_path();
@@ -1301,6 +1335,7 @@ mod tests {
             daemon_last_cpu_ns: 0,
             daemon_last_res_sample: Instant::now(),
             on_detached_notify: None,
+            pending_detached: Vec::new(),
             remote_control: RemoteControlManager::with_launcher(
                 None,
                 Arc::new(|_, _| "sleep 30".to_string()),
@@ -1356,6 +1391,43 @@ mod tests {
             DaemonMessage::Dismiss(id) => assert_eq!(id, "pane-1"),
             _ => panic!("unexpected message"),
         }
+    }
+
+    #[test]
+    fn detached_notify_is_queued_and_never_invoked_under_state_lock() {
+        let mut st = test_state();
+        let called = Arc::new(AtomicU64::new(0));
+        let called_cb = Arc::clone(&called);
+        st.on_detached_notify = Some(Arc::new(move |_| {
+            called_cb.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        let ev = AgentNotificationEvent {
+            pane_id: "pane-1".into(),
+            agent: AgentKind::Claude,
+            transition: rulo_agents::NotificationTransition::Complete,
+            title: "Claude Code".into(),
+            subtitle: "Done".into(),
+            body: "Ready".into(),
+            plan: rulo_agents::PromptPlan::non_interactive(),
+            duration_secs: Some(3.0),
+            sound_only: false,
+        };
+        st.deliver_notify(ev);
+        assert_eq!(
+            called.load(Ordering::SeqCst),
+            0,
+            "callback must not run while DaemonState lock is held"
+        );
+        let (cb, events) = st.take_detached_notifications();
+        assert_eq!(events.len(), 1);
+        assert!(st.take_detached_notifications().1.is_empty());
+        if let Some(cb) = cb {
+            for e in &events {
+                cb(e);
+            }
+        }
+        assert_eq!(called.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1509,6 +1581,8 @@ mod tests {
         st.remote_clients.insert(2);
 
         st.deliver_notify(sample_notification());
+        assert_eq!(fired.load(Ordering::SeqCst), 0);
+        flush_detached_notifications(st.take_detached_notifications());
         assert_eq!(fired.load(Ordering::SeqCst), 1);
         assert!(st.take_pending().is_empty());
     }
@@ -1524,6 +1598,7 @@ mod tests {
         st.remote_clients.insert(2);
 
         st.deliver_notify(sample_notification());
+        flush_detached_notifications(st.take_detached_notifications());
         assert_eq!(fired.load(Ordering::SeqCst), 0);
         assert_eq!(st.take_pending().len(), 1);
     }
@@ -1534,6 +1609,8 @@ mod tests {
         let fired = counting_notify(&mut st);
 
         st.deliver_notify(sample_notification());
+        assert_eq!(fired.load(Ordering::SeqCst), 0);
+        flush_detached_notifications(st.take_detached_notifications());
         assert_eq!(fired.load(Ordering::SeqCst), 1);
     }
 

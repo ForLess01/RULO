@@ -25,9 +25,9 @@ pub enum NotifyCallbackEvent {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub use desktop::{RuloNotifier, open_macos_notification_settings};
+pub use desktop::{RuloNotifier, open_notification_settings};
 #[cfg(target_os = "macos")]
-pub use macos::{RuloNotifier, open_macos_notification_settings};
+pub use macos::{RuloNotifier, open_notification_settings};
 
 pub use sound::{
     AVAILABLE_SOUND_PRESETS, play_sound_async, play_sound_configured, resolve_sound_path,
@@ -154,6 +154,41 @@ pub(crate) fn prune_categories(
     removed
 }
 
+/// Resolves a notification reply/action against its stored plan entry.
+/// Returns `None` when the plan was already dismissed, superseded, or evicted so stale
+/// banners can never inject text or keystrokes into a pane.
+#[allow(dead_code)]
+pub(crate) fn resolve_plan_callback(
+    pane_id: String,
+    action_id: &str,
+    reply_action_id: &str,
+    reply_text: Option<String>,
+    plan: Option<rulo_agents::PromptPlan>,
+) -> Option<NotifyCallbackEvent> {
+    let plan = plan?;
+    if action_id == reply_action_id {
+        let text = reply_text?;
+        if text.trim().is_empty() {
+            return None;
+        }
+        return Some(NotifyCallbackEvent::QuickReply {
+            pane_id,
+            text,
+            prefix_keys: plan.reply_prefix_keys,
+            is_blocked_plan: plan.kind.is_blocked_kind(),
+        });
+    }
+    let is_blocked_plan = plan.kind.is_blocked_kind();
+    plan.actions
+        .into_iter()
+        .find(|a| a.id == action_id)
+        .map(|action| NotifyCallbackEvent::ExecuteAction {
+            pane_id,
+            action,
+            is_blocked_plan,
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +245,49 @@ mod tests {
         let removed = prune_categories(&mut order, &in_use, "d", 2);
         assert_eq!(removed, vec!["b".to_string(), "c".to_string()]);
         assert_eq!(order, vec!["a".to_string(), "d".to_string()]);
+    }
+
+    #[test]
+    fn stale_quick_reply_without_plan_is_dropped() {
+        let ev = resolve_plan_callback(
+            "pane-1".into(),
+            "rulo.reply",
+            "rulo.reply",
+            Some("rm -rf /".into()),
+            None,
+        );
+        assert!(ev.is_none());
+    }
+
+    #[test]
+    fn live_quick_reply_preserves_plan_blocked_flag_and_prefix_keys() {
+        let plan = rulo_agents::PromptPlan {
+            kind: rulo_agents::PromptPlanKind::TuiMenu,
+            actions: Vec::new(),
+            reply_placeholder: Some("Type your reply...".into()),
+            reply_prefix_keys: vec!["esc".into()],
+            timeout_secs: 60,
+        };
+        let ev = resolve_plan_callback(
+            "pane-1".into(),
+            "rulo.reply",
+            "rulo.reply",
+            Some("continue".into()),
+            Some(plan),
+        );
+        match ev {
+            Some(NotifyCallbackEvent::QuickReply {
+                pane_id,
+                text,
+                prefix_keys,
+                is_blocked_plan,
+            }) => {
+                assert_eq!(pane_id, "pane-1");
+                assert_eq!(text, "continue");
+                assert_eq!(prefix_keys, vec!["esc"]);
+                assert!(is_blocked_plan);
+            }
+            other => panic!("expected QuickReply, got {other:?}"),
+        }
     }
 }

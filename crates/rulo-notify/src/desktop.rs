@@ -8,10 +8,11 @@ use rulo_agents::{AgentNotificationEvent, NotificationAction, NotificationTransi
 use std::collections::HashMap;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 /// Opens the OS notification settings panel on Linux or Windows 11.
-pub fn open_macos_notification_settings() -> bool {
+pub fn open_notification_settings() -> bool {
     #[cfg(target_os = "windows")]
     {
         Command::new("cmd")
@@ -50,11 +51,31 @@ pub fn open_macos_notification_settings() -> bool {
 
 /// Upper bound for how long a blocked-agent notification (and its waiter thread) lives.
 const BLOCKED_TIMEOUT_MS: u32 = 10 * 60 * 1000;
+/// Cap concurrent `wait_for_action` threads so a burst of notifications never exhausts OS threads.
+const MAX_ACTIVE_WAITERS: usize = 32;
+
+struct WaiterGuard {
+    active_waiters: Arc<AtomicUsize>,
+    active_ids: Arc<Mutex<HashMap<String, u64>>>,
+    pane_id: String,
+    my_gen: u64,
+}
+
+impl Drop for WaiterGuard {
+    fn drop(&mut self) {
+        self.active_waiters.fetch_sub(1, Ordering::AcqRel);
+        let mut map = self.active_ids.lock();
+        if map.get(&self.pane_id).copied() == Some(self.my_gen) {
+            map.remove(&self.pane_id);
+        }
+    }
+}
 
 pub struct RuloNotifier {
     callback: Arc<dyn Fn(NotifyCallbackEvent) + Send + Sync>,
     active_ids: Arc<Mutex<HashMap<String, u64>>>,
     next_gen: Arc<Mutex<u64>>,
+    active_waiters: Arc<AtomicUsize>,
 }
 
 impl RuloNotifier {
@@ -63,6 +84,7 @@ impl RuloNotifier {
             callback,
             active_ids: Arc::new(Mutex::new(HashMap::new())),
             next_gen: Arc::new(Mutex::new(1)),
+            active_waiters: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -134,10 +156,23 @@ impl RuloNotifier {
         let pane_id = event.pane_id.clone();
         let callback = Arc::clone(&self.callback);
         let active_ids = Arc::clone(&self.active_ids);
+        let active_waiters = Arc::clone(&self.active_waiters);
+        let prev_waiters = active_waiters.fetch_add(1, Ordering::AcqRel);
+        if prev_waiters >= MAX_ACTIVE_WAITERS {
+            active_waiters.fetch_sub(1, Ordering::AcqRel);
+            tracing::debug!("skipping notification waiter thread: cap reached");
+            return;
+        }
 
-        let _ = thread::Builder::new()
+        let spawn_res = thread::Builder::new()
             .name("rulo-notify-dispatch".to_string())
             .spawn(move || {
+                let _guard = WaiterGuard {
+                    active_waiters,
+                    active_ids: Arc::clone(&active_ids),
+                    pane_id: pane_id.clone(),
+                    my_gen,
+                };
                 let mut notif = Notification::new();
                 notif
                     .appname("RULO")
@@ -190,6 +225,9 @@ impl RuloNotifier {
                     }
                 }
             });
+        if spawn_res.is_err() {
+            self.active_waiters.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 
     /// Forgets the pane so a still-visible notification is ignored when acted on.

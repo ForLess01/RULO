@@ -1,5 +1,7 @@
 use crate::*;
 
+const TEST_NOTIFICATION_PANE_ID: &str = "__rulo_test__";
+
 impl RuloApp {
     pub(crate) fn handle_daemon_message(
         &mut self,
@@ -78,6 +80,27 @@ impl RuloApp {
 
     pub(crate) fn handle_notify_callback(&mut self, event: NotifyCallbackEvent) {
         match event {
+            NotifyCallbackEvent::FocusPane { pane_id } if pane_id == TEST_NOTIFICATION_PANE_ID => {
+                self.notifier.dismiss_pane(&pane_id);
+                activate_app();
+                if let Some(ref w) = self.window {
+                    w.focus_window();
+                }
+                self.show_toast("Test notification clicked");
+            }
+            NotifyCallbackEvent::ExecuteAction {
+                pane_id, action, ..
+            } if pane_id == TEST_NOTIFICATION_PANE_ID => {
+                self.notifier.dismiss_pane(&pane_id);
+                self.show_toast(format!("Test action received: {}", action.label));
+            }
+            NotifyCallbackEvent::QuickReply { pane_id, text, .. }
+                if pane_id == TEST_NOTIFICATION_PANE_ID =>
+            {
+                self.notifier.dismiss_pane(&pane_id);
+                let preview: String = text.trim().chars().take(36).collect();
+                self.show_toast(format!("Test reply received: {preview}"));
+            }
             NotifyCallbackEvent::FocusPane { pane_id } => {
                 self.client.send(ClientRequest::FocusPane {
                     pane_id: pane_id.clone(),
@@ -163,11 +186,12 @@ impl RuloApp {
 
     pub(crate) fn send_test_notification(&mut self) {
         self.notifier.refresh_authorization_status();
-        if self.notifier.is_permission_denied() {
-            open_macos_notification_settings();
+        if !self.notifier.is_bundled() {
+            self.show_toast("Sound only — launch dist/RULO.app for macOS banners");
+        } else if self.notifier.is_permission_denied() {
+            open_notification_settings();
             self.show_toast("Enable RULO in System Settings → Notifications");
         }
-        let pane_id = self.view.focused_pane_id().unwrap_or("pane-1").to_string();
         let (agent, project) = self
             .view
             .focused_session()
@@ -181,20 +205,21 @@ impl RuloApp {
             })
             .unwrap_or((AgentKind::Claude, "RULO".to_string()));
 
+        // Use a dedicated synthetic pane id so clicking test buttons or sending a test
+        // quick-reply never injects keystrokes into a real terminal or blocked agent.
         let event = AgentNotificationEvent {
-            pane_id,
+            pane_id: TEST_NOTIFICATION_PANE_ID.to_string(),
             agent,
             transition: NotificationTransition::Test,
-            title: format!("{} · {} · RULO Nativo", agent.display_name(), project),
-            subtitle: "🧪 Notificación interactiva nativa activa".to_string(),
-            body: "Click para enfocar la sesión, o usá los botones / Responder directo al PTY."
-                .to_string(),
+            title: format!("{} · {} · Test", agent.display_name(), project),
+            subtitle: "🧪 Interactive native notification active".to_string(),
+            body: "Click to focus RULO, or try the action buttons and Quick Reply.".to_string(),
             plan: PromptPlan {
                 kind: PromptPlanKind::TuiMenu,
                 actions: vec![
                     NotificationAction {
                         id: "opt_1".to_string(),
-                        label: "1. Sí".to_string(),
+                        label: "1. Yes".to_string(),
                         mode: ActionMode::Keys,
                         keys: vec!["enter".to_string()],
                         text: String::new(),
@@ -207,7 +232,7 @@ impl RuloApp {
                         text: String::new(),
                     },
                 ],
-                reply_placeholder: Some("Escribe una respuesta al PTY...".to_string()),
+                reply_placeholder: Some("Type a test reply...".to_string()),
                 reply_prefix_keys: Vec::new(),
                 timeout_secs: 180,
             },
