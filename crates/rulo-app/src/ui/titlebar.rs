@@ -788,7 +788,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         (
             bell_rect,
             IconId::Bell,
-            HitTarget::NotifyTestBtn,
+            HitTarget::NotifyToggleBtn,
             if config.notifications_enabled {
                 1.0
             } else {

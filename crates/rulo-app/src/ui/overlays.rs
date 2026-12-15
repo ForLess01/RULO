@@ -12,6 +12,7 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
     let settings_tab = f.inp.settings_tab;
     let capturing_shortcut = f.inp.capturing_shortcut;
     let settings_scroll = f.inp.settings_scroll;
+    let notifications_bundled = f.inp.notifications_bundled;
     let toast = f.inp.toast;
     let dl = &mut *f.inp.dl;
     let atlas = &mut *f.inp.atlas;
@@ -204,6 +205,7 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
             settings_tab,
             capturing_shortcut,
             settings_scroll,
+            notifications_bundled,
             theme,
             atlas,
             icons,

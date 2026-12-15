@@ -145,6 +145,7 @@ pub enum HitTarget {
     RemoteCard,
     /// Footer indicator: opens the list of active services.
     RemoteGlobal,
+    NotifyToggleBtn,
     NotifyTestBtn,
     Pane(String),
     /// Header strip of a pane in a split tab: clicking it only focuses that pane.
@@ -441,7 +442,7 @@ mod titlebar;
 mod warp_dock;
 
 pub(crate) use panes::effective_pane_padding;
-pub(crate) use settings::appearance_max_scroll;
+pub(crate) use settings::{appearance_max_scroll, notifications_max_scroll};
 use settings::{draw_folder_tab_content, draw_settings_modal};
 use warp_dock::draw_warp_command_dock;
 
@@ -462,6 +463,7 @@ pub struct UiFrameInput<'a> {
     pub settings_tab: SettingsTab,
     pub capturing_shortcut: Option<&'a str>,
     pub settings_scroll: f32,
+    pub notifications_bundled: bool,
     pub selection: Option<(&'a str, (usize, usize), (usize, usize))>,
     pub hover_preview: Option<HoverPreviewView<'a>>,
     pub hovered_url: Option<(&'a str, usize, usize, usize)>,

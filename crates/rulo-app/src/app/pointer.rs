@@ -506,7 +506,7 @@ impl RuloApp {
                 return;
             }
             HitTarget::SettingsToggleFailed => {
-                let next = !(self.config.notify_on_failed && self.config.notify_on_rate_limit);
+                let next = !(self.config.notify_on_failed || self.config.notify_on_rate_limit);
                 self.config.notify_on_failed = next;
                 self.config.notify_on_rate_limit = next;
                 self.apply_config_and_save();
@@ -646,6 +646,16 @@ impl RuloApp {
                 self.remote_ui.global_open = !self.remote_ui.global_open;
             }
             HitTarget::RemoteCard => {}
+            HitTarget::NotifyToggleBtn => {
+                self.config.notifications_enabled = !self.config.notifications_enabled;
+                self.apply_config_and_save();
+                self.show_toast(if self.config.notifications_enabled {
+                    "Notifications enabled"
+                } else {
+                    "Notifications muted"
+                });
+                return;
+            }
             HitTarget::NotifyTestBtn => {
                 self.send_test_notification();
             }
@@ -1132,16 +1142,23 @@ impl RuloApp {
         if self.settings_open {
             if matches!(
                 self.settings_tab,
-                SettingsTab::Shortcuts | SettingsTab::Appearance
+                SettingsTab::Shortcuts | SettingsTab::Appearance | SettingsTab::Notifications
             ) {
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
                     MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32),
                 };
-                let max = if self.settings_tab == SettingsTab::Appearance {
-                    crate::ui::appearance_max_scroll()
-                } else {
-                    420.0
+                let max = match self.settings_tab {
+                    SettingsTab::Appearance => crate::ui::appearance_max_scroll(),
+                    SettingsTab::Notifications => {
+                        let win_h = self
+                            .window
+                            .as_ref()
+                            .map(|w| w.inner_size().height as f32 / w.scale_factor() as f32)
+                            .unwrap_or(840.0);
+                        crate::ui::notifications_max_scroll(win_h, self.notifier.is_bundled())
+                    }
+                    _ => 420.0,
                 };
                 self.settings_scroll = (self.settings_scroll + dy).clamp(0.0, max);
                 self.request_redraw();

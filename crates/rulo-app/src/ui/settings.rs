@@ -8,6 +8,7 @@ pub(super) fn draw_settings_modal(
     tab: SettingsTab,
     capturing_shortcut: Option<&str>,
     settings_scroll: f32,
+    notifications_bundled: bool,
     theme: &Theme,
     atlas: &mut GlyphAtlas,
     icons: &IconAtlas,
@@ -727,6 +728,11 @@ pub(super) fn draw_settings_modal(
             );
         }
         SettingsTab::Notifications => {
+            let scroll = settings_scroll.clamp(
+                0.0,
+                notifications_max_scroll(height, notifications_bundled),
+            );
+            let mut y = y - scroll;
             draw_settings_section_header(
                 dl,
                 atlas,
@@ -840,41 +846,43 @@ pub(super) fn draw_settings_modal(
                 ),
                 (
                     "Error/Limit",
-                    config.notify_on_failed,
+                    config.notify_on_failed || config.notify_on_rate_limit,
                     HitTarget::SettingsToggleFailed,
                 ),
             ] {
                 let pw = 80.0;
                 let pr = Rect::new(px, y, pw, 26.0);
-                dl.rounded_rect(
-                    pr,
-                    6.0,
-                    if enabled {
-                        theme.accent_orange.with_alpha(0.22)
-                    } else {
-                        theme.pill_bg
-                    },
-                    if enabled {
-                        theme.accent_orange.with_alpha(0.75)
-                    } else {
-                        theme.border
-                    },
-                    1.0,
-                    None,
-                );
-                dl.text_centered_in(
-                    atlas,
-                    pr,
-                    label,
-                    FontFace::UiTiny,
-                    if enabled {
-                        theme.text_primary
-                    } else {
-                        theme.text_muted
-                    },
-                    Some(pr),
-                );
-                hits.push(HitRegion { rect: pr, target });
+                if let Some(vis) = intersect_rect(pr, body_clip) {
+                    dl.rounded_rect(
+                        pr,
+                        6.0,
+                        if enabled {
+                            theme.accent_orange.with_alpha(0.22)
+                        } else {
+                            theme.pill_bg
+                        },
+                        if enabled {
+                            theme.accent_orange.with_alpha(0.75)
+                        } else {
+                            theme.border
+                        },
+                        1.0,
+                        Some(body_clip),
+                    );
+                    dl.text_centered_in(
+                        atlas,
+                        pr,
+                        label,
+                        FontFace::UiTiny,
+                        if enabled {
+                            theme.text_primary
+                        } else {
+                            theme.text_muted
+                        },
+                        Some(vis),
+                    );
+                    hits.push(HitRegion { rect: vis, target });
+                }
                 px += pw + 6.0;
             }
             y += 40.0;
@@ -897,7 +905,6 @@ pub(super) fn draw_settings_modal(
                 AgentKind::Codex,
                 AgentKind::OpenCode,
                 AgentKind::Gemini,
-                AgentKind::Shell,
             ];
             let col_gap = 10.0f32;
             let col_w = ((right_edge - left_x) - col_gap) * 0.5;
@@ -908,9 +915,9 @@ pub(super) fn draw_settings_modal(
                 let rx = left_x + col as f32 * (col_w + col_gap);
                 let ry = y + row as f32 * (card_row_h + 7.0);
                 let item_r = Rect::new(rx, ry, col_w, card_row_h);
-                if item_r.y + item_r.h > footer_y - 4.0 {
+                let Some(item_vis) = intersect_rect(item_r, body_clip) else {
                     continue;
-                }
+                };
                 dl.rounded_rect(
                     item_r,
                     7.0,
@@ -927,7 +934,7 @@ pub(super) fn draw_settings_modal(
                     14.5,
                     *agent,
                     1.0,
-                    Some(item_r),
+                    Some(item_vis),
                 );
                 let short_name = match agent {
                     AgentKind::Agy => "Antigravity",
@@ -944,44 +951,46 @@ pub(super) fn draw_settings_modal(
                     short_name,
                     FontFace::UiSmall,
                     theme.text_primary,
-                    Some(item_r),
+                    Some(item_vis),
                 );
 
                 // Preview ▶ button
                 let play_r = Rect::new(item_r.x + item_r.w - 28.0, item_r.y + 5.0, 23.0, 24.0);
-                let play_hover = play_r.contains(mx, my);
-                dl.rounded_rect(
-                    play_r,
-                    5.0,
-                    if play_hover {
-                        theme.accent_orange.with_alpha(0.24)
-                    } else {
-                        theme.pill_bg
-                    },
-                    if play_hover {
-                        theme.accent_orange.with_alpha(0.70)
-                    } else {
-                        theme.border
-                    },
-                    1.0,
-                    Some(item_r),
-                );
-                dl.glyph_centered_in(
-                    atlas,
-                    play_r,
-                    NF_PLAY,
-                    FontFace::UiTiny,
-                    if play_hover {
-                        theme.accent_orange
-                    } else {
-                        theme.text_secondary
-                    },
-                    Some(play_r),
-                );
-                hits.push(HitRegion {
-                    rect: play_r,
-                    target: HitTarget::SettingsPreviewAgentSound(*agent),
-                });
+                if let Some(play_vis) = intersect_rect(play_r, item_vis) {
+                    let play_hover = play_vis.contains(mx, my);
+                    dl.rounded_rect(
+                        play_r,
+                        5.0,
+                        if play_hover {
+                            theme.accent_orange.with_alpha(0.24)
+                        } else {
+                            theme.pill_bg
+                        },
+                        if play_hover {
+                            theme.accent_orange.with_alpha(0.70)
+                        } else {
+                            theme.border
+                        },
+                        1.0,
+                        Some(item_vis),
+                    );
+                    dl.glyph_centered_in(
+                        atlas,
+                        play_r,
+                        NF_PLAY,
+                        FontFace::UiTiny,
+                        if play_hover {
+                            theme.accent_orange
+                        } else {
+                            theme.text_secondary
+                        },
+                        Some(play_vis),
+                    );
+                    hits.push(HitRegion {
+                        rect: play_vis,
+                        target: HitTarget::SettingsPreviewAgentSound(*agent),
+                    });
+                }
 
                 // Sound preset cycle pill
                 let preset = config.sound_for_agent(agent.id());
@@ -994,42 +1003,67 @@ pub(super) fn draw_settings_modal(
                 };
                 let pill_w = 88.0f32;
                 let pill_r = Rect::new(play_r.x - pill_w - 5.0, item_r.y + 5.0, pill_w, 24.0);
-                let pill_hover = pill_r.contains(mx, my);
-                let is_custom = !preset.eq_ignore_ascii_case("default");
-                dl.rounded_rect(
-                    pill_r,
-                    5.0,
-                    if pill_hover {
-                        theme.pill_active_bg
-                    } else if is_custom {
-                        theme.accent_orange.with_alpha(0.14)
-                    } else {
-                        theme.pill_bg
-                    },
-                    if is_custom {
-                        theme.accent_orange.with_alpha(0.55)
-                    } else {
-                        theme.border
-                    },
-                    1.0,
-                    Some(item_r),
-                );
-                dl.text_centered_in(
+                if let Some(pill_vis) = intersect_rect(pill_r, item_vis) {
+                    let pill_hover = pill_vis.contains(mx, my);
+                    let is_custom = !preset.eq_ignore_ascii_case("default");
+                    dl.rounded_rect(
+                        pill_r,
+                        5.0,
+                        if pill_hover {
+                            theme.pill_active_bg
+                        } else if is_custom {
+                            theme.accent_orange.with_alpha(0.14)
+                        } else {
+                            theme.pill_bg
+                        },
+                        if is_custom {
+                            theme.accent_orange.with_alpha(0.55)
+                        } else {
+                            theme.border
+                        },
+                        1.0,
+                        Some(item_vis),
+                    );
+                    dl.text_centered_in(
+                        atlas,
+                        pill_r,
+                        preset_label,
+                        FontFace::UiTiny,
+                        if is_custom || pill_hover {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        },
+                        Some(pill_vis),
+                    );
+                    hits.push(HitRegion {
+                        rect: pill_vis,
+                        target: HitTarget::SettingsCycleAgentSound(*agent),
+                    });
+                }
+            }
+            let agent_rows = agents.len().div_ceil(2) as f32;
+            y += agent_rows * (card_row_h + 7.0) + 6.0;
+            dl.text_vcentered(
+                atlas,
+                left_x,
+                y,
+                "Urgent alerts (Approval, Error, Limit) keep distinct sounds unless Muted.",
+                FontFace::UiTiny,
+                theme.text_muted,
+                Some(body_clip),
+            );
+            if !notifications_bundled {
+                y += 16.0;
+                dl.text_vcentered(
                     atlas,
-                    pill_r,
-                    preset_label,
+                    left_x,
+                    y,
+                    "Unbundled mode: sounds play, but macOS banners require dist/RULO.app.",
                     FontFace::UiTiny,
-                    if is_custom || pill_hover {
-                        theme.text_primary
-                    } else {
-                        theme.text_secondary
-                    },
-                    Some(pill_r),
+                    theme.accent_orange.with_alpha(0.85),
+                    Some(body_clip),
                 );
-                hits.push(HitRegion {
-                    rect: pill_r,
-                    target: HitTarget::SettingsCycleAgentSound(*agent),
-                });
             }
         }
         SettingsTab::Shortcuts => {
@@ -1306,6 +1340,22 @@ pub(crate) fn appearance_max_scroll() -> f32 {
     (appearance_content_h() - SETTINGS_BODY_H).max(0.0)
 }
 
+/// Height of the Notifications tab content from first header through the footnote(s).
+fn notifications_content_h(notifications_bundled: bool) -> f32 {
+    let agent_rows = 5usize.div_ceil(2) as f32;
+    18.0 + 34.0 + 34.0 + 34.0 + 36.0 + 40.0 + 16.0
+        + agent_rows * (34.0 + 7.0)
+        + 6.0
+        + 18.0
+        + if notifications_bundled { 0.0 } else { 16.0 }
+}
+
+pub(crate) fn notifications_max_scroll(window_height: f32, notifications_bundled: bool) -> f32 {
+    let card_h = 544.0f32.min(window_height - 44.0);
+    let visible_h = (card_h - 48.0 - 98.0).max(1.0);
+    (notifications_content_h(notifications_bundled) - visible_h).max(0.0)
+}
+
 fn draw_settings_section_header(
     dl: &mut DrawList,
     atlas: &mut GlyphAtlas,
@@ -1392,17 +1442,20 @@ fn draw_stepper_row(
     let inc = Rect::new(right_edge - 28.0, y, 28.0, row_h);
 
     for (r, sym, target) in [(dec, '−', dec_target), (inc, '+', inc_target)] {
+        let Some(vis) = intersect_rect(r, clip) else {
+            continue;
+        };
         dl.rounded_rect(
             r,
             6.0,
-            if r.contains(mx, my) {
+            if vis.contains(mx, my) {
                 theme.pill_active_bg
             } else {
                 theme.pill_bg
             },
             theme.border,
             1.0,
-            None,
+            Some(clip),
         );
         dl.glyph_centered_in(
             atlas,
@@ -1410,18 +1463,20 @@ fn draw_stepper_row(
             sym,
             FontFace::UiMedium,
             theme.text_primary,
-            Some(r),
+            Some(vis),
         );
-        hits.push(HitRegion { rect: r, target });
+        hits.push(HitRegion { rect: vis, target });
     }
-    dl.text_centered_in(
-        atlas,
-        val_r,
-        value,
-        FontFace::UiSmall,
-        theme.text_secondary,
-        Some(val_r),
-    );
+    if let Some(val_vis) = intersect_rect(val_r, clip) {
+        dl.text_centered_in(
+            atlas,
+            val_r,
+            value,
+            FontFace::UiSmall,
+            theme.text_secondary,
+            Some(val_vis),
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1444,9 +1499,12 @@ fn draw_toggle_row(
     let row_cy = y + 14.0;
     draw_settings_row_label(dl, atlas, theme, clip, left_x, row_cy, icon, label);
     let pill = Rect::new(right_edge - 44.0, row_cy - 11.0, 44.0, 22.0);
+    let Some(vis) = intersect_rect(pill, clip) else {
+        return;
+    };
     let bg = if enabled {
         theme.accent_orange
-    } else if pill.contains(mx, my) {
+    } else if vis.contains(mx, my) {
         theme.pill_active_bg
     } else {
         theme.toggle_off_bg
@@ -1457,15 +1515,15 @@ fn draw_toggle_row(
         bg,
         theme.border,
         if enabled { 0.0 } else { 1.0 },
-        None,
+        Some(clip),
     );
     let knob_x = if enabled {
         pill.x + pill.w - 11.0
     } else {
         pill.x + 11.0
     };
-    dl.circle(knob_x, row_cy, 8.0, theme.toggle_knob, None);
-    hits.push(HitRegion { rect: pill, target });
+    dl.circle(knob_x, row_cy, 8.0, theme.toggle_knob, Some(clip));
+    hits.push(HitRegion { rect: vis, target });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1835,5 +1893,14 @@ mod tests {
         for hex in ACCENT_PRESETS {
             assert!(rulo_core::parse_hex_color(hex).is_some(), "{hex}");
         }
+    }
+
+    #[test]
+    fn notifications_scroll_unlocks_on_compact_windows() {
+        assert_eq!(notifications_max_scroll(840.0, true), 0.0);
+        assert!(notifications_max_scroll(480.0, true) > 0.0);
+        assert!(
+            notifications_max_scroll(480.0, false) > notifications_max_scroll(480.0, true)
+        );
     }
 }
