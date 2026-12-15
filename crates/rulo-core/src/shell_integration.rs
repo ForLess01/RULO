@@ -474,28 +474,68 @@ pub fn prepare_zsh_integration_dir(state_dir: &Path) -> Result<PathBuf, String> 
 mod tests {
     use super::*;
 
+    fn abs_uri_path(rel: &str) -> String {
+        #[cfg(windows)]
+        {
+            format!("/C:/{rel}")
+        }
+        #[cfg(not(windows))]
+        {
+            format!("/{rel}")
+        }
+    }
+
+    fn abs_expected_path(rel: &str) -> PathBuf {
+        #[cfg(windows)]
+        {
+            PathBuf::from(format!("C:/{rel}"))
+        }
+        #[cfg(not(windows))]
+        {
+            PathBuf::from(format!("/{rel}"))
+        }
+    }
+
     #[test]
     fn osc7_parses_local_bel_and_st_and_percent_encoding() {
         let mut scanner = OscScanner::with_hostname(Some("MacBook.local".into()));
         let mut events = Vec::new();
 
-        scanner.feed(
-            b"hello\x1b]7;file://MacBook.local/Users/dev/My%20Project/caf%C3%A9/\x07world",
-            &mut events,
+        let seq1 = format!(
+            "hello\x1b]7;file://MacBook.local{}/\x07world",
+            abs_uri_path("Users/dev/My%20Project/caf%C3%A9")
         );
-        scanner.feed(b"\x1b]7;file:///tmp/work\x1b\\", &mut events);
-        scanner.feed(b"\x1b]7;file://localhost/var/log\x07", &mut events);
+        let seq2 = format!("\x1b]7;file://{}\x1b\\", abs_uri_path("tmp/work"));
+        let seq3 = format!("\x1b]7;file://localhost{}\x07", abs_uri_path("var/log"));
         // Short hostname matches MacBook.local on macOS.
-        scanner.feed(b"\x1b]7;file://macbook/Users/dev\x07", &mut events);
+        let seq4 = format!("\x1b]7;file://macbook{}\x07", abs_uri_path("Users/dev"));
+
+        scanner.feed(seq1.as_bytes(), &mut events);
+        scanner.feed(seq2.as_bytes(), &mut events);
+        scanner.feed(seq3.as_bytes(), &mut events);
+        scanner.feed(seq4.as_bytes(), &mut events);
 
         assert_eq!(
             events,
             vec![
-                OscEvent::Cwd(PathBuf::from("/Users/dev/My Project/café")),
-                OscEvent::Cwd(PathBuf::from("/tmp/work")),
-                OscEvent::Cwd(PathBuf::from("/var/log")),
-                OscEvent::Cwd(PathBuf::from("/Users/dev")),
+                OscEvent::Cwd(abs_expected_path("Users/dev/My Project/café")),
+                OscEvent::Cwd(abs_expected_path("tmp/work")),
+                OscEvent::Cwd(abs_expected_path("var/log")),
+                OscEvent::Cwd(abs_expected_path("Users/dev")),
             ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn osc7_windows_preserves_drive_root_and_rejects_driveless_paths() {
+        assert_eq!(
+            parse_osc7_uri("file:///C:/", Some("WORKSTATION")),
+            Some(PathBuf::from("C:/"))
+        );
+        assert_eq!(
+            parse_osc7_uri("file:///tmp/work", Some("WORKSTATION")),
+            None
         );
     }
 
@@ -524,10 +564,11 @@ mod tests {
         let mut scanner = OscScanner::with_hostname(Some("host".into()));
         let mut events = Vec::new();
 
+        let split_prefix = format!("host{}", abs_uri_path("tmp/sp"));
         // UTF-8 bytes containing 0x9C/0x9D continuation bytes must not confuse the scanner.
         scanner.feed("● español ✳ \x1b".as_bytes(), &mut events);
         scanner.feed(b"]7;file://", &mut events);
-        scanner.feed(b"host/tmp/sp", &mut events);
+        scanner.feed(split_prefix.as_bytes(), &mut events);
         scanner.feed(b"lit\x1b", &mut events);
         scanner.feed(
             b"\\\x1b]133;A\x07\x1b]133;C\x07\x1b]133;D;42\x07",
@@ -537,7 +578,7 @@ mod tests {
         assert_eq!(
             events,
             vec![
-                OscEvent::Cwd(PathBuf::from("/tmp/split")),
+                OscEvent::Cwd(abs_expected_path("tmp/split")),
                 OscEvent::Prompt(ShellPromptState::Prompt),
                 OscEvent::Prompt(ShellPromptState::Running),
                 OscEvent::Prompt(ShellPromptState::CommandDone(Some(42))),
@@ -550,11 +591,12 @@ mod tests {
         let mut scanner = OscScanner::with_hostname(Some("host".into()));
         let mut events = Vec::new();
 
+        let recovered = format!("\x07\x1b]7;file://host{}\x07", abs_uri_path("recovered"));
         scanner.feed(b"\x1b]7;file://host/", &mut events);
         scanner.feed(&vec![b'a'; MAX_OSC_BYTES + 128], &mut events);
-        scanner.feed(b"\x07\x1b]7;file://host/recovered\x07", &mut events);
+        scanner.feed(recovered.as_bytes(), &mut events);
 
-        assert_eq!(events, vec![OscEvent::Cwd(PathBuf::from("/recovered"))]);
+        assert_eq!(events, vec![OscEvent::Cwd(abs_expected_path("recovered"))]);
     }
 
     #[test]
