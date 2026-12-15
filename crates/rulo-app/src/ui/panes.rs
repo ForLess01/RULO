@@ -139,9 +139,13 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
             let is_ai_agent = session_opt.map(|s| s.agent.is_ai_agent()).unwrap_or(false);
             let compact_opt = view.visible_panes.get(pane_id);
             let is_alt_screen = compact_opt.map(|c| c.is_alt_screen()).unwrap_or(false);
-            // Warp Command Dock automatically yields full viewport to alt-screen TUIs & AI agent TUIs!
+            let yields_to_tui = compact_opt
+                .map(|c| warp_dock_yields_to(c.mode()))
+                .unwrap_or(false);
+            // Warp Command Dock yields the viewport and keyboard to TUIs (alt-screen or inline
+            // pickers) and AI agent TUIs.
             let warp_active = config.input_mode == TerminalInputMode::Warp
-                && !is_alt_screen
+                && !yields_to_tui
                 && !is_ai_agent
                 && prect.h >= 120.0;
 
@@ -977,9 +981,40 @@ fn draw_pane_header(
     animating
 }
 
+/// Whether the Warp Command Dock must step aside so keys reach the foreground program raw.
+///
+/// Alt-screen TUIs are the obvious case. Inline interactive prompts (inquirer, clack, gum)
+/// stay on the primary screen but hide the cursor while they own the keyboard; a shell
+/// prompt never does.
+fn warp_dock_yields_to(mode: alacritty_terminal::term::TermMode) -> bool {
+    use alacritty_terminal::term::TermMode;
+    mode.contains(TermMode::ALT_SCREEN) || !mode.contains(TermMode::SHOW_CURSOR)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alacritty_terminal::term::TermMode;
+
+    #[test]
+    fn warp_dock_stays_for_a_shell_prompt_with_a_visible_cursor() {
+        assert!(!warp_dock_yields_to(TermMode::default()));
+    }
+
+    #[test]
+    fn warp_dock_yields_to_alt_screen_tuis() {
+        assert!(warp_dock_yields_to(
+            TermMode::default() | TermMode::ALT_SCREEN
+        ));
+    }
+
+    #[test]
+    fn warp_dock_yields_to_inline_prompts_that_hide_the_cursor() {
+        // Inline pickers (inquirer, clack, gum) hide the cursor and need raw arrow keys.
+        assert!(warp_dock_yields_to(
+            TermMode::default() - TermMode::SHOW_CURSOR
+        ));
+    }
 
     #[test]
     fn split_pane_gets_a_header_strip_above_its_terminal_body() {
