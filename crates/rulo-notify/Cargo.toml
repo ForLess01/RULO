@@ -34,6 +34,7 @@ objc2-user-notifications = { workspace = true, features = [
     "block2",
     "UNNotification",
     "UNNotificationAction",
+    "UNNotificationAttachment",
     "UNNotificationCategory",
     "UNNotificationContent",
     "UNNotificationRequest",

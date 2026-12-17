@@ -6,6 +6,32 @@ pub mod sound;
 
 use rulo_agents::NotificationAction;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NotificationAuthStatus {
+    #[default]
+    Unknown,
+    /// Running outside a macOS `.app` bundle (audio works, banners require `dist/RULO.app`).
+    Unbundled,
+    /// System has not asked the user for notification permission yet.
+    NotDetermined,
+    /// Authorized and banners/alerts are enabled.
+    Authorized,
+    /// Authorized in macOS, but alert style is set to None or alerts are disabled.
+    BannersDisabled,
+    /// Explicitly denied or rejected by macOS (`usernoted`).
+    Denied,
+}
+
+impl NotificationAuthStatus {
+    pub fn blocks_banners(self) -> bool {
+        matches!(self, Self::Denied | Self::BannersDisabled | Self::Unbundled)
+    }
+
+    pub fn needs_system_settings(self) -> bool {
+        matches!(self, Self::Denied | Self::BannersDisabled)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum NotifyCallbackEvent {
     FocusPane {
@@ -22,6 +48,8 @@ pub enum NotifyCallbackEvent {
         prefix_keys: Vec<String>,
         is_blocked_plan: bool,
     },
+    /// Emitted when async macOS `UNUserNotificationCenter` settings/auth state changes.
+    AuthStatusChanged(NotificationAuthStatus),
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -289,5 +317,19 @@ mod tests {
             }
             other => panic!("expected QuickReply, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn notification_auth_status_flags_system_settings_and_banner_blocks() {
+        use NotificationAuthStatus::*;
+        assert!(!Unknown.blocks_banners());
+        assert!(!NotDetermined.blocks_banners());
+        assert!(!Authorized.blocks_banners());
+        assert!(Unbundled.blocks_banners());
+        assert!(!Unbundled.needs_system_settings());
+        assert!(Denied.blocks_banners());
+        assert!(Denied.needs_system_settings());
+        assert!(BannersDisabled.blocks_banners());
+        assert!(BannersDisabled.needs_system_settings());
     }
 }

@@ -317,6 +317,9 @@ impl RuloApp {
                 self.settings_tab = t;
                 self.capturing_shortcut = None;
                 self.settings_scroll = 0.0;
+                if t == SettingsTab::Notifications {
+                    self.notifier.refresh_authorization_status();
+                }
             }
             HitTarget::SettingsCycleFont => {
                 self.config.cycle_font_family();
@@ -421,6 +424,15 @@ impl RuloApp {
             HitTarget::SettingsToggleNotify => {
                 self.config.notifications_enabled = !self.config.notifications_enabled;
                 self.apply_config_and_save();
+                if self.config.notifications_enabled {
+                    self.notifier.request_authorization();
+                }
+                return;
+            }
+            HitTarget::SettingsOpenMacNotifications => {
+                if open_notification_settings() {
+                    self.show_toast("Enable RULO in System Settings → Notifications");
+                }
                 return;
             }
             HitTarget::SettingsToggleSound => {
@@ -649,6 +661,9 @@ impl RuloApp {
             HitTarget::NotifyToggleBtn => {
                 self.config.notifications_enabled = !self.config.notifications_enabled;
                 self.apply_config_and_save();
+                if self.config.notifications_enabled {
+                    self.notifier.request_authorization();
+                }
                 self.show_toast(if self.config.notifications_enabled {
                     "Notifications enabled"
                 } else {
@@ -1156,7 +1171,7 @@ impl RuloApp {
                             .as_ref()
                             .map(|w| w.inner_size().height as f32 / w.scale_factor() as f32)
                             .unwrap_or(840.0);
-                        crate::ui::notifications_max_scroll(win_h, self.notifier.is_bundled())
+                        crate::ui::notifications_max_scroll(win_h, self.notifier.auth_status())
                     }
                     _ => 420.0,
                 };

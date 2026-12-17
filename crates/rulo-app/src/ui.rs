@@ -187,6 +187,7 @@ pub enum HitTarget {
     SettingsRightClick(RightClickAction),
     // Notifications Settings
     SettingsToggleNotify,
+    SettingsOpenMacNotifications,
     SettingsToggleSound,
     SettingsVolDec,
     SettingsVolInc,
@@ -463,7 +464,7 @@ pub struct UiFrameInput<'a> {
     pub settings_tab: SettingsTab,
     pub capturing_shortcut: Option<&'a str>,
     pub settings_scroll: f32,
-    pub notifications_bundled: bool,
+    pub notification_auth: rulo_notify::NotificationAuthStatus,
     pub selection: Option<(&'a str, (usize, usize), (usize, usize))>,
     pub hover_preview: Option<HoverPreviewView<'a>>,
     pub hovered_url: Option<(&'a str, usize, usize, usize)>,

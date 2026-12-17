@@ -1,43 +1,94 @@
 use crate::sound::play_sound_configured;
 use crate::{
-    NotifyCallbackEvent, PlanStore, category_signature, prune_categories, resolve_plan_callback,
+    NotificationAuthStatus, NotifyCallbackEvent, PlanStore, category_signature, prune_categories,
+    resolve_plan_callback,
 };
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Bool, ProtocolObject};
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{AnyThread, MainThreadMarker, define_class, msg_send};
 use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
 use objc2_foundation::{
-    NSArray, NSBundle, NSData, NSDictionary, NSError, NSObject, NSObjectProtocol, NSSet, NSString,
+    NSArray, NSBundle, NSDictionary, NSError, NSObject, NSObjectProtocol, NSSet, NSString, NSURL,
 };
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
-    UNNotificationAction, UNNotificationActionOptions, UNNotificationCategory,
-    UNNotificationCategoryOptions, UNNotificationContent, UNNotificationDefaultActionIdentifier,
-    UNNotificationDismissActionIdentifier, UNNotificationPresentationOptions,
-    UNNotificationRequest, UNNotificationResponse, UNNotificationSettings,
-    UNTextInputNotificationAction, UNTextInputNotificationResponse, UNUserNotificationCenter,
-    UNUserNotificationCenterDelegate,
+    UNAlertStyle, UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent,
+    UNNotification, UNNotificationAction, UNNotificationActionOptions, UNNotificationAttachment,
+    UNNotificationCategory, UNNotificationCategoryOptions, UNNotificationContent,
+    UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier,
+    UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse,
+    UNNotificationSetting, UNNotificationSettings, UNTextInputNotificationAction,
+    UNTextInputNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 use parking_lot::Mutex;
 use rulo_agents::{AgentKind, AgentNotificationEvent, NotificationTransition, PromptPlan};
 use std::collections::HashMap;
-use std::ffi::CStr;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::ptr::{NonNull, null, null_mut};
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-
-#[link(name = "Intents", kind = "framework")]
-unsafe extern "C" {}
 
 const REPLY_ACTION_ID: &str = "rulo.reply";
 const MAX_TRACKED_PLANS: usize = 64;
 const MAX_CATEGORIES: usize = 48;
 const AUTH_UNKNOWN: u8 = 0;
-const AUTH_DENIED: u8 = 1;
-const AUTH_AUTHORIZED: u8 = 2;
+const AUTH_UNBUNDLED: u8 = 1;
+const AUTH_NOT_DETERMINED: u8 = 2;
+const AUTH_AUTHORIZED: u8 = 3;
+const AUTH_BANNERS_DISABLED: u8 = 4;
+const AUTH_DENIED: u8 = 5;
+
+fn auth_to_u8(status: NotificationAuthStatus) -> u8 {
+    match status {
+        NotificationAuthStatus::Unknown => AUTH_UNKNOWN,
+        NotificationAuthStatus::Unbundled => AUTH_UNBUNDLED,
+        NotificationAuthStatus::NotDetermined => AUTH_NOT_DETERMINED,
+        NotificationAuthStatus::Authorized => AUTH_AUTHORIZED,
+        NotificationAuthStatus::BannersDisabled => AUTH_BANNERS_DISABLED,
+        NotificationAuthStatus::Denied => AUTH_DENIED,
+    }
+}
+
+fn auth_from_u8(raw: u8) -> NotificationAuthStatus {
+    match raw {
+        AUTH_UNBUNDLED => NotificationAuthStatus::Unbundled,
+        AUTH_NOT_DETERMINED => NotificationAuthStatus::NotDetermined,
+        AUTH_AUTHORIZED => NotificationAuthStatus::Authorized,
+        AUTH_BANNERS_DISABLED => NotificationAuthStatus::BannersDisabled,
+        AUTH_DENIED => NotificationAuthStatus::Denied,
+        _ => NotificationAuthStatus::Unknown,
+    }
+}
+
+fn classify_un_settings(settings: &UNNotificationSettings) -> NotificationAuthStatus {
+    let status = settings.authorizationStatus();
+    if status == UNAuthorizationStatus::Denied {
+        return NotificationAuthStatus::Denied;
+    }
+    if status == UNAuthorizationStatus::NotDetermined {
+        return NotificationAuthStatus::NotDetermined;
+    }
+    if status == UNAuthorizationStatus::Authorized || status == UNAuthorizationStatus::Provisional {
+        if settings.alertSetting() == UNNotificationSetting::Disabled
+            || settings.alertStyle() == UNAlertStyle::None
+        {
+            return NotificationAuthStatus::BannersDisabled;
+        }
+        return NotificationAuthStatus::Authorized;
+    }
+    NotificationAuthStatus::Unknown
+}
+
+fn store_auth_status(next: NotificationAuthStatus) {
+    let encoded = auth_to_u8(next);
+    let prev = shared_state().auth_state.swap(encoded, Ordering::Relaxed);
+    if prev != encoded {
+        if let Some(cb) = shared_state().callback.lock().clone() {
+            cb(NotifyCallbackEvent::AuthStatusChanged(next));
+        }
+    }
+}
 
 struct SharedNotifyState {
     plans_by_request: Mutex<PlanStore<PromptPlan>>,
@@ -206,6 +257,9 @@ impl RuloNotifier {
 
         let bundled = NSBundle::mainBundle().bundleIdentifier().is_some();
         if !bundled {
+            shared_state()
+                .auth_state
+                .store(AUTH_UNBUNDLED, Ordering::Relaxed);
             tracing::info!(
                 "RULO launched outside .app bundle — native UNUserNotificationCenter inactive (build with scripts/bundle-macos.sh for full banners)"
             );
@@ -216,34 +270,13 @@ impl RuloNotifier {
             };
         }
 
+        // Register the delegate before `applicationDidFinishLaunching` finishes so cold-launch
+        // banner clicks are routed; defer `requestAuthorization` until `request_authorization()`
+        // is called once the main window exists and the app is active.
         let center = UNUserNotificationCenter::currentNotificationCenter();
         let delegate = RuloNotificationDelegate::new();
         let proto = ProtocolObject::from_ref(&*delegate);
         center.setDelegate(Some(proto));
-
-        let opts = UNAuthorizationOptions::Alert
-            | UNAuthorizationOptions::Sound
-            | UNAuthorizationOptions::Badge;
-        let auth_block = RcBlock::new(|granted: objc2::runtime::Bool, err: *mut NSError| {
-            if !err.is_null() {
-                let err_ref = unsafe { &*err };
-                tracing::warn!("UNUserNotificationCenter auth error: {:?}", err_ref);
-            } else {
-                tracing::info!(
-                    "UNUserNotificationCenter authorization granted={}",
-                    granted.as_bool()
-                );
-            }
-            shared_state().auth_state.store(
-                if granted.as_bool() {
-                    AUTH_AUTHORIZED
-                } else {
-                    AUTH_DENIED
-                },
-                Ordering::Relaxed,
-            );
-        });
-        center.requestAuthorizationWithOptions_completionHandler(opts, &auth_block);
 
         Self {
             bundled: true,
@@ -252,29 +285,71 @@ impl RuloNotifier {
         }
     }
 
+    /// Queries macOS notification settings and prompts for authorization only when the status is
+    /// still `NotDetermined`, avoiding redundant `UNErrorDomain Code=1` errors on already-denied
+    /// apps. Should be called once the main window is created and the app has finished launching.
+    pub fn request_authorization(&self) {
+        if !self.bundled {
+            return;
+        }
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        let settings_block = RcBlock::new(|settings: NonNull<UNNotificationSettings>| {
+            let mapped = classify_un_settings(unsafe { settings.as_ref() });
+            store_auth_status(mapped);
+            if mapped != NotificationAuthStatus::NotDetermined {
+                tracing::info!("UNUserNotificationCenter current status={:?}", mapped);
+                return;
+            }
+            let opts = UNAuthorizationOptions::Alert
+                | UNAuthorizationOptions::Sound
+                | UNAuthorizationOptions::Badge;
+            let auth_block = RcBlock::new(|granted: objc2::runtime::Bool, err: *mut NSError| {
+                if !err.is_null() {
+                    let err_ref = unsafe { &*err };
+                    tracing::warn!("UNUserNotificationCenter auth error: {:?}", err_ref);
+                } else {
+                    tracing::info!(
+                        "UNUserNotificationCenter authorization granted={}",
+                        granted.as_bool()
+                    );
+                }
+                if granted.as_bool() {
+                    let recheck = RcBlock::new(|settings: NonNull<UNNotificationSettings>| {
+                        store_auth_status(classify_un_settings(unsafe { settings.as_ref() }));
+                    });
+                    UNUserNotificationCenter::currentNotificationCenter()
+                        .getNotificationSettingsWithCompletionHandler(&recheck);
+                } else {
+                    store_auth_status(NotificationAuthStatus::Denied);
+                }
+            });
+            UNUserNotificationCenter::currentNotificationCenter()
+                .requestAuthorizationWithOptions_completionHandler(opts, &auth_block);
+        });
+        center.getNotificationSettingsWithCompletionHandler(&settings_block);
+    }
+
     pub fn refresh_authorization_status(&self) {
         if !self.bundled {
             return;
         }
         let center = UNUserNotificationCenter::currentNotificationCenter();
         let settings_block = RcBlock::new(|settings: NonNull<UNNotificationSettings>| {
-            let status = unsafe { settings.as_ref().authorizationStatus() };
-            let mapped = if status == UNAuthorizationStatus::Denied {
-                AUTH_DENIED
-            } else if status == UNAuthorizationStatus::Authorized
-                || status == UNAuthorizationStatus::Provisional
-            {
-                AUTH_AUTHORIZED
-            } else {
-                AUTH_UNKNOWN
-            };
-            shared_state().auth_state.store(mapped, Ordering::Relaxed);
+            let mapped = classify_un_settings(unsafe { settings.as_ref() });
+            store_auth_status(mapped);
         });
         center.getNotificationSettingsWithCompletionHandler(&settings_block);
     }
 
+    pub fn auth_status(&self) -> NotificationAuthStatus {
+        if !self.bundled {
+            return NotificationAuthStatus::Unbundled;
+        }
+        auth_from_u8(shared_state().auth_state.load(Ordering::Relaxed))
+    }
+
     pub fn is_permission_denied(&self) -> bool {
-        self.bundled && shared_state().auth_state.load(Ordering::Relaxed) == AUTH_DENIED
+        self.auth_status().needs_system_settings()
     }
 
     pub fn is_bundled(&self) -> bool {
@@ -356,12 +431,14 @@ impl RuloNotifier {
         let untyped: Retained<NSDictionary> = unsafe { Retained::cast_unchecked(user_info) };
         unsafe { content.setUserInfo(&untyped) };
 
-        // Upgrade to a macOS Communication Notification (INSendMessageIntent) so the
-        // agent's official logo (Antigravity, Claude, Codex, OpenCode, Gemini) renders
-        // as the primary avatar on the left with RULO's mini-badge, grouped per agent!
-        let final_content: Retained<UNNotificationContent> =
-            apply_agent_communication_intent(&content, event)
-                .unwrap_or_else(|| Retained::into_super(content));
+        // Attach the agent's official logo PNG as a native UNNotificationAttachment thumbnail
+        // (works on all macOS bundles without restricted Communication Notification entitlements,
+        // and never overwrites `content.title` with just the sender name).
+        if let Some(attachment) = create_agent_icon_attachment(event.agent, seq) {
+            let atts = NSArray::from_slice(&[&*attachment]);
+            content.setAttachments(&atts);
+        }
+        let final_content: Retained<UNNotificationContent> = Retained::into_super(content);
 
         // Unique per-notification ID so multiple alerts stack & group cleanly by agent.
         // Evict overflow IDs from Notification Center as well so they never linger orphaned.
@@ -539,92 +616,41 @@ fn agent_icon_png_bytes(agent: AgentKind) -> Option<Arc<[u8]>> {
     loaded
 }
 
-fn apply_agent_communication_intent(
-    content: &UNMutableNotificationContent,
-    event: &AgentNotificationEvent,
-) -> Option<Retained<UNNotificationContent>> {
-    let png_bytes = agent_icon_png_bytes(event.agent)?;
+fn create_agent_icon_attachment(
+    agent: AgentKind,
+    seq: u64,
+) -> Option<Retained<UNNotificationAttachment>> {
+    let png_bytes = agent_icon_png_bytes(agent)?;
+    // UNNotificationAttachment moves the source file into Notification Center's managed
+    // attachment store, so stage a fresh copy per request in the OS temp directory.
+    let tmp_path = std::env::temp_dir().join(format!(
+        "rulo-agent-icon-{}-{}-{seq}.png",
+        std::process::id(),
+        agent.id()
+    ));
+    if let Err(err) = std::fs::write(&tmp_path, &*png_bytes) {
+        tracing::warn!(
+            "failed to stage agent icon attachment {:?}: {err}",
+            tmp_path
+        );
+        return None;
+    }
 
-    let handle_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INPersonHandle\0").ok()?)?;
-    let image_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INImage\0").ok()?)?;
-    let person_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INPerson\0").ok()?)?;
-    let intent_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INSendMessageIntent\0").ok()?)?;
-    let interaction_cls = AnyClass::get(CStr::from_bytes_with_nul(b"INInteraction\0").ok()?)?;
-
-    let agent_key = format!("rulo:{}", event.agent.id());
-    let handle_val = NSString::from_str(&agent_key);
-    let display_name = NSString::from_str(event.agent.display_name());
-    let custom_id = NSString::from_str(&agent_key);
-    let body_ns = NSString::from_str(&event.body);
-    let conv_id = NSString::from_str(&agent_key);
-    let service_name = NSString::from_str("RULO");
-    let png_data = NSData::with_bytes(&png_bytes);
-
-    unsafe {
-        let handle_alloc: *mut AnyObject = msg_send![handle_cls, alloc];
-        let handle_ptr: *mut AnyObject =
-            msg_send![handle_alloc, initWithValue: &*handle_val, type: 0isize];
-        let handle = Retained::from_raw(handle_ptr)?;
-
-        let image: Option<Retained<AnyObject>> =
-            msg_send![image_cls, imageWithImageData: &*png_data];
-        let image = image?;
-
-        let person_alloc: *mut AnyObject = msg_send![person_cls, alloc];
-        let sender_ptr: *mut AnyObject = msg_send![
-            person_alloc,
-            initWithPersonHandle: &*handle,
-            nameComponents: null::<AnyObject>(),
-            displayName: &*display_name,
-            image: &*image,
-            contactIdentifier: null::<AnyObject>(),
-            customIdentifier: &*custom_id,
-            isMe: Bool::NO,
-            suggestionType: 0isize
-        ];
-        let sender = Retained::from_raw(sender_ptr)?;
-
-        let intent_alloc: *mut AnyObject = msg_send![intent_cls, alloc];
-        let intent_ptr: *mut AnyObject = msg_send![
-            intent_alloc,
-            initWithRecipients: null::<AnyObject>(),
-            outgoingMessageType: 0isize,
-            content: &*body_ns,
-            speakableGroupName: null::<AnyObject>(),
-            conversationIdentifier: &*conv_id,
-            serviceName: &*service_name,
-            sender: &*sender,
-            attachments: null::<AnyObject>()
-        ];
-        let intent = Retained::from_raw(intent_ptr)?;
-
-        let inter_alloc: *mut AnyObject = msg_send![interaction_cls, alloc];
-        let inter_ptr: *mut AnyObject = msg_send![
-            inter_alloc,
-            initWithIntent: &*intent,
-            response: null::<AnyObject>()
-        ];
-        if let Some(interaction) = Retained::from_raw(inter_ptr) {
-            // INInteractionDirectionIncoming = 2
-            let _: () = msg_send![&*interaction, setDirection: 2isize];
-            let _: () =
-                msg_send![&*interaction, donateInteractionWithCompletion: null::<AnyObject>()];
-        }
-
-        let mut err: *mut NSError = null_mut();
-        let updated: Option<Retained<UNNotificationContent>> = msg_send![
-            content,
-            contentByUpdatingWithProvider: &*intent,
-            error: &mut err
-        ];
-        if !err.is_null() {
-            let err_ref = &*err;
+    let id = NSString::from_str(&format!("rulo.agent.{}.{seq}", agent.id()));
+    let path_str = tmp_path.to_string_lossy();
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path_str));
+    match unsafe {
+        UNNotificationAttachment::attachmentWithIdentifier_URL_options_error(&id, &url, None)
+    } {
+        Ok(att) => Some(att),
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp_path);
             tracing::warn!(
-                "Communication Notification intent update failed (falling back to standard): {:?}",
-                err_ref
+                "failed to create UNNotificationAttachment for {}: {:?}",
+                agent.id(),
+                err
             );
-            return None;
+            None
         }
-        updated
     }
 }

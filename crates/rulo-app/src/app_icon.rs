@@ -1,11 +1,11 @@
 //! App-icon variants (colour and style versions of the original RULO artwork).
 //!
-//! On macOS a variant is applied in two places, like Warp does:
-//! - the running app's Dock tile (`NSApplication.applicationIconImage`), immediately;
-//! - the app bundle's custom Finder icon (`NSWorkspace setIcon:forFile:`), so Finder, Spotlight
-//!   and the Dock keep showing it while RULO is closed. "classic" removes the custom icon.
-//!
-//! The bundle icon is only rewritten when it does not already match, off the main thread.
+//! On macOS a variant is applied directly to the running app's Dock tile
+//! (`NSApplication.applicationIconImage`) in memory. We intentionally avoid mutating the
+//! signed `.app` bundle on disk (`NSWorkspace setIcon:forFile:` writes `Icon\r` and
+//! `com.apple.FinderInfo`, which invalidates `codesign --verify` and causes macOS
+//! `usernoted`/TCC to distrust notification permissions). Any legacy `Icon\r` left over
+//! from an older build is cleared once on startup so the bundle signature stays intact.
 
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{Options, Tree};
@@ -98,64 +98,26 @@ fn rasterize_scaled(svg: &str, size: u32, fill_fraction: f32) -> Option<Pixmap> 
 
 /// Finder stores a folder's custom icon in this file at the bundle root.
 const CUSTOM_ICON_FILE: &str = "Icon\r";
-/// Records which variant (and padding version) was last written to the bundle, under state dir.
-const APPLIED_MARKER_FILE: &str = "app-icon-applied";
-/// Bumped whenever the rasterized bundle icon layout changes (v2 = macOS 824/1024 safe-area inset).
-const MARKER_PREFIX: &str = "v2:";
 
-fn format_marker(variant_name: &str) -> String {
-    format!("{MARKER_PREFIX}{variant_name}")
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BundleIconAction {
-    /// Write the variant as the bundle's custom icon.
-    Set,
-    /// Remove the custom icon so the bundle shows its original artwork again.
-    Clear,
-    /// The bundle already shows the requested icon.
-    Keep,
-}
-
-/// Decides how to bring the bundle icon to `desired`. `applied` is the variant last written to
-/// this bundle; it is only trusted while the bundle still has a custom icon (reinstalling the
-/// app replaces the bundle and drops it).
-pub fn bundle_icon_action(
-    desired: &str,
-    has_custom_icon: bool,
-    applied: Option<&str>,
-) -> BundleIconAction {
-    let desired = variant_by_name(desired).name;
-    if desired == rulo_core::DEFAULT_APP_ICON {
-        return if has_custom_icon {
-            BundleIconAction::Clear
-        } else {
-            BundleIconAction::Keep
-        };
-    }
-    if has_custom_icon && applied == Some(format_marker(desired).as_str()) {
-        BundleIconAction::Keep
-    } else {
-        BundleIconAction::Set
-    }
-}
-
-/// Applies `name` to the running app's Dock tile and to the app bundle's Finder icon (macOS
-/// only; no-op elsewhere).
+/// Applies `name` to the running app's Dock tile in memory (macOS only; no-op elsewhere) and
+/// clears any legacy `Icon\r` file on the `.app` bundle so the code signature remains sealed
+/// for macOS `UNUserNotificationCenter`.
 pub fn apply_app_icon(name: &str) {
     apply_dock_icon(name);
     #[cfg(target_os = "macos")]
     {
         let Some(bundle) = running_app_bundle() else {
-            return; // Not running from a .app (e.g. `cargo run`): nothing to update.
+            return;
         };
-        let marker = rulo_core::ipc::default_state_dir().join(APPLIED_MARKER_FILE);
-        let name = name.to_string();
-        let spawned = std::thread::Builder::new()
-            .name("rulo-app-icon".to_string())
-            .spawn(move || sync_bundle_icon(&bundle, &name, &marker));
-        if let Err(err) = spawned {
-            tracing::warn!("failed to spawn app icon thread: {err}");
+        if bundle.join(CUSTOM_ICON_FILE).exists() {
+            let spawned = std::thread::Builder::new()
+                .name("rulo-app-icon-clean".to_string())
+                .spawn(move || {
+                    let _ = clear_legacy_bundle_icon(&bundle);
+                });
+            if let Err(err) = spawned {
+                tracing::warn!("failed to spawn app icon cleanup thread: {err}");
+            }
         }
     }
 }
@@ -168,50 +130,22 @@ fn running_app_bundle() -> Option<std::path::PathBuf> {
     path.ends_with(".app").then(|| path.into())
 }
 
-/// Brings the bundle's Finder icon to `name`, writing only when it differs. Returns the action
-/// taken (`Keep` also when writing failed).
+/// Removes a legacy custom Finder icon (`Icon\r` + FinderInfo) from `bundle` if present,
+/// restoring a clean signed `.app` bundle without touching sealed contents.
 #[cfg(target_os = "macos")]
-pub fn sync_bundle_icon(
-    bundle: &std::path::Path,
-    name: &str,
-    marker: &std::path::Path,
-) -> BundleIconAction {
-    use objc2::AnyThread;
-    use objc2_app_kit::{NSImage, NSWorkspace, NSWorkspaceIconCreationOptions};
-    use objc2_foundation::{NSData, NSString};
+pub fn clear_legacy_bundle_icon(bundle: &std::path::Path) -> bool {
+    if !bundle.join(CUSTOM_ICON_FILE).exists() {
+        return false;
+    }
+    use objc2_app_kit::{NSWorkspace, NSWorkspaceIconCreationOptions};
+    use objc2_foundation::NSString;
 
-    let has_custom = bundle.join(CUSTOM_ICON_FILE).exists();
-    let applied = std::fs::read_to_string(marker).ok();
-    let action = bundle_icon_action(name, has_custom, applied.as_deref().map(str::trim));
-    let variant = variant_by_name(name);
-    let image = match action {
-        BundleIconAction::Keep => return action,
-        BundleIconAction::Clear => None,
-        BundleIconAction::Set => {
-            let Some(png) = rasterize_for_dock(variant.svg, 1024).and_then(|p| p.encode_png().ok())
-            else {
-                tracing::warn!("failed to rasterize app icon {}", variant.name);
-                return BundleIconAction::Keep;
-            };
-            let data = NSData::with_bytes(&png);
-            NSImage::initWithData(NSImage::alloc(), &data)
-        }
-    };
     let path = NSString::from_str(&bundle.to_string_lossy());
-    let ok = NSWorkspace::sharedWorkspace().setIcon_forFile_options(
-        image.as_deref(),
+    NSWorkspace::sharedWorkspace().setIcon_forFile_options(
+        None,
         &path,
         NSWorkspaceIconCreationOptions(0),
-    );
-    if !ok {
-        tracing::warn!("could not update the app icon of {}", bundle.display());
-        return BundleIconAction::Keep;
-    }
-    if let Some(dir) = marker.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(marker, format_marker(variant.name));
-    action
+    )
 }
 
 /// Sets the Dock icon of the running app (macOS only; no-op elsewhere). "classic" restores the
@@ -349,58 +283,37 @@ mod tests {
         }
     }
 
-    #[test]
-    fn bundle_icon_is_only_rewritten_when_it_does_not_match() {
-        use BundleIconAction::*;
-        // Classic: remove a custom icon if there is one, otherwise nothing to do.
-        assert_eq!(bundle_icon_action("classic", true, Some("v2:neon")), Clear);
-        assert_eq!(bundle_icon_action("classic", false, None), Keep);
-        assert_eq!(bundle_icon_action("bogus", true, None), Clear);
-        // A variant already on the bundle at the current marker version is kept.
-        assert_eq!(bundle_icon_action("ocean", true, Some("v2:ocean")), Keep);
-        assert_eq!(bundle_icon_action("OCEAN", true, Some("v2:ocean")), Keep);
-        // Unversioned legacy markers (oversized v1 icons) are upgraded automatically.
-        assert_eq!(bundle_icon_action("ocean", true, Some("ocean")), Set);
-        // A different variant, a missing custom icon (app reinstalled) or no record is written.
-        assert_eq!(bundle_icon_action("ocean", true, Some("v2:neon")), Set);
-        assert_eq!(bundle_icon_action("ocean", false, Some("v2:ocean")), Set);
-        assert_eq!(bundle_icon_action("ocean", true, None), Set);
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
-    fn bundle_icon_follows_the_setting_and_classic_restores_the_original() {
+    fn legacy_bundle_icon_cleanup_removes_stale_custom_icon_and_is_noop_when_clean() {
+        use objc2::AnyThread;
+        use objc2_app_kit::{NSImage, NSWorkspace, NSWorkspaceIconCreationOptions};
+        use objc2_foundation::{NSData, NSString};
+
         let dir = std::env::temp_dir().join(format!("rulo-icon-test-{}", std::process::id()));
         let bundle = dir.join("RULO.app");
         std::fs::create_dir_all(bundle.join("Contents")).unwrap();
-        let marker = dir.join("state").join(APPLIED_MARKER_FILE);
         let custom = bundle.join(CUSTOM_ICON_FILE);
 
-        assert_eq!(
-            sync_bundle_icon(&bundle, "ocean", &marker),
-            BundleIconAction::Set
-        );
-        assert!(custom.exists(), "custom icon file should be written");
-        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "v2:ocean");
-        assert_eq!(
-            sync_bundle_icon(&bundle, "ocean", &marker),
-            BundleIconAction::Keep
-        );
-        assert_eq!(
-            sync_bundle_icon(&bundle, "neon", &marker),
-            BundleIconAction::Set
-        );
-        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "v2:neon");
+        assert!(!clear_legacy_bundle_icon(&bundle));
 
-        assert_eq!(
-            sync_bundle_icon(&bundle, "classic", &marker),
-            BundleIconAction::Clear
-        );
-        assert!(!custom.exists(), "classic should remove the custom icon");
-        assert_eq!(
-            sync_bundle_icon(&bundle, "classic", &marker),
-            BundleIconAction::Keep
-        );
+        // Simulate a legacy custom Finder icon written by an older RULO version.
+        let png = rasterize_for_dock(VARIANTS[1].svg, 128)
+            .and_then(|p| p.encode_png().ok())
+            .unwrap();
+        let data = NSData::with_bytes(&png);
+        let img = NSImage::initWithData(NSImage::alloc(), &data);
+        let path = NSString::from_str(&bundle.to_string_lossy());
+        assert!(NSWorkspace::sharedWorkspace().setIcon_forFile_options(
+            img.as_deref(),
+            &path,
+            NSWorkspaceIconCreationOptions(0),
+        ));
+        assert!(custom.exists());
+
+        assert!(clear_legacy_bundle_icon(&bundle));
+        assert!(!custom.exists(), "stale Icon\\r must be removed");
+        assert!(!clear_legacy_bundle_icon(&bundle));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

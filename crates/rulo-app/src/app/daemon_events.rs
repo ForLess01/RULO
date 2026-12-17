@@ -181,16 +181,30 @@ impl RuloApp {
                 }
                 self.notifier.dismiss_pane(&pane_id);
             }
+            NotifyCallbackEvent::AuthStatusChanged(_) => {
+                self.request_redraw();
+            }
         }
     }
 
     pub(crate) fn send_test_notification(&mut self) {
         self.notifier.refresh_authorization_status();
-        if !self.notifier.is_bundled() {
-            self.show_toast("Sound only — launch dist/RULO.app for macOS banners");
-        } else if self.notifier.is_permission_denied() {
-            open_notification_settings();
-            self.show_toast("Enable RULO in System Settings → Notifications");
+        match self.notifier.auth_status() {
+            NotificationAuthStatus::Unbundled => {
+                self.show_toast("Sound only — launch dist/RULO.app for macOS banners");
+            }
+            NotificationAuthStatus::Denied => {
+                open_notification_settings();
+                self.show_toast("Enable RULO in System Settings → Notifications");
+            }
+            NotificationAuthStatus::BannersDisabled => {
+                open_notification_settings();
+                self.show_toast("Set RULO alert style to Banners in System Settings");
+            }
+            NotificationAuthStatus::NotDetermined => {
+                self.notifier.request_authorization();
+            }
+            NotificationAuthStatus::Unknown | NotificationAuthStatus::Authorized => {}
         }
         let (agent, project) = self
             .view

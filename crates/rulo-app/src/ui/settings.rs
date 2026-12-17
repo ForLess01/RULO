@@ -8,7 +8,7 @@ pub(super) fn draw_settings_modal(
     tab: SettingsTab,
     capturing_shortcut: Option<&str>,
     settings_scroll: f32,
-    notifications_bundled: bool,
+    notification_auth: rulo_notify::NotificationAuthStatus,
     theme: &Theme,
     atlas: &mut GlyphAtlas,
     icons: &IconAtlas,
@@ -729,8 +729,94 @@ pub(super) fn draw_settings_modal(
         }
         SettingsTab::Notifications => {
             let scroll =
-                settings_scroll.clamp(0.0, notifications_max_scroll(height, notifications_bundled));
+                settings_scroll.clamp(0.0, notifications_max_scroll(height, notification_auth));
             let mut y = y - scroll;
+
+            if notification_auth.needs_system_settings() {
+                let alert_h = 46.0;
+                let alert_rect = Rect::new(left_x, y, right_edge - left_x, alert_h);
+                if alert_rect.y + alert_rect.h > body_clip.y
+                    && alert_rect.y < body_clip.y + body_clip.h
+                {
+                    dl.rounded_rect(
+                        alert_rect,
+                        8.0,
+                        theme.status_waiting.with_alpha(0.11),
+                        theme.status_waiting.with_alpha(0.45),
+                        1.0,
+                        Some(body_clip),
+                    );
+                    let (headline, hint) = match notification_auth {
+                        rulo_notify::NotificationAuthStatus::BannersDisabled => (
+                            "macOS banner style is set to None",
+                            "Switch RULO to Banners or Alerts in System Settings",
+                        ),
+                        _ => (
+                            "macOS is blocking RULO notifications",
+                            "Enable Allow Notifications for RULO in System Settings",
+                        ),
+                    };
+                    let btn_label = "Open Settings";
+                    let btn_w = (atlas.measure_text(FontFace::UiTiny, btn_label) + 18.0).max(90.0);
+                    let btn_h = 24.0;
+                    let btn_rect = Rect::new(
+                        alert_rect.x + alert_rect.w - btn_w - 10.0,
+                        alert_rect.y + (alert_h - btn_h) * 0.5,
+                        btn_w,
+                        btn_h,
+                    );
+                    let text_max_w = (btn_rect.x - alert_rect.x - 20.0).max(80.0);
+                    dl.text_vcentered_truncated(
+                        atlas,
+                        alert_rect.x + 12.0,
+                        alert_rect.y + 15.0,
+                        text_max_w,
+                        headline,
+                        FontFace::UiSmall,
+                        theme.status_waiting,
+                        Some(body_clip),
+                    );
+                    dl.text_vcentered_truncated(
+                        atlas,
+                        alert_rect.x + 12.0,
+                        alert_rect.y + 32.0,
+                        text_max_w,
+                        hint,
+                        FontFace::UiTiny,
+                        theme.text_secondary,
+                        Some(body_clip),
+                    );
+                    let btn_hover = btn_rect.contains(mx, my) && body_clip.contains(mx, my);
+                    dl.rounded_rect(
+                        btn_rect,
+                        6.0,
+                        if btn_hover {
+                            theme.status_waiting.with_alpha(0.28)
+                        } else {
+                            theme.status_waiting.with_alpha(0.18)
+                        },
+                        theme.status_waiting.with_alpha(0.65),
+                        1.0,
+                        Some(body_clip),
+                    );
+                    dl.text_centered_in(
+                        atlas,
+                        btn_rect,
+                        btn_label,
+                        FontFace::UiTiny,
+                        theme.text_primary,
+                        Some(body_clip),
+                    );
+                    push_hit_clipped(
+                        hits,
+                        btn_rect,
+                        body_clip,
+                        HitTarget::SettingsOpenMacNotifications,
+                    );
+                }
+                y += alert_h + 12.0;
+            }
+
             draw_settings_section_header(
                 dl,
                 atlas,
@@ -1051,7 +1137,7 @@ pub(super) fn draw_settings_modal(
                 theme.text_muted,
                 Some(body_clip),
             );
-            if !notifications_bundled {
+            if notification_auth == rulo_notify::NotificationAuthStatus::Unbundled {
                 y += 16.0;
                 dl.text_vcentered(
                     atlas,
@@ -1339,9 +1425,21 @@ pub(crate) fn appearance_max_scroll() -> f32 {
 }
 
 /// Height of the Notifications tab content from first header through the footnote(s).
-fn notifications_content_h(notifications_bundled: bool) -> f32 {
+fn notifications_content_h(notification_auth: rulo_notify::NotificationAuthStatus) -> f32 {
     let agent_rows = 5usize.div_ceil(2) as f32;
-    18.0 + 34.0
+    let perm_banner_h = if notification_auth.needs_system_settings() {
+        46.0 + 12.0
+    } else {
+        0.0
+    };
+    let unbundled_note_h = if notification_auth == rulo_notify::NotificationAuthStatus::Unbundled {
+        16.0
+    } else {
+        0.0
+    };
+    perm_banner_h
+        + 18.0
+        + 34.0
         + 34.0
         + 34.0
         + 36.0
@@ -1350,13 +1448,16 @@ fn notifications_content_h(notifications_bundled: bool) -> f32 {
         + agent_rows * (34.0 + 7.0)
         + 6.0
         + 18.0
-        + if notifications_bundled { 0.0 } else { 16.0 }
+        + unbundled_note_h
 }
 
-pub(crate) fn notifications_max_scroll(window_height: f32, notifications_bundled: bool) -> f32 {
+pub(crate) fn notifications_max_scroll(
+    window_height: f32,
+    notification_auth: rulo_notify::NotificationAuthStatus,
+) -> f32 {
     let card_h = 544.0f32.min(window_height - 44.0);
     let visible_h = (card_h - 48.0 - 98.0).max(1.0);
-    (notifications_content_h(notifications_bundled) - visible_h).max(0.0)
+    (notifications_content_h(notification_auth) - visible_h).max(0.0)
 }
 
 fn draw_settings_section_header(
@@ -1900,8 +2001,15 @@ mod tests {
 
     #[test]
     fn notifications_scroll_unlocks_on_compact_windows() {
-        assert_eq!(notifications_max_scroll(840.0, true), 0.0);
-        assert!(notifications_max_scroll(480.0, true) > 0.0);
-        assert!(notifications_max_scroll(480.0, false) > notifications_max_scroll(480.0, true));
+        use rulo_notify::NotificationAuthStatus::*;
+        assert_eq!(notifications_max_scroll(840.0, Authorized), 0.0);
+        assert!(notifications_max_scroll(480.0, Authorized) > 0.0);
+        assert!(
+            notifications_max_scroll(480.0, Unbundled)
+                > notifications_max_scroll(480.0, Authorized)
+        );
+        assert!(
+            notifications_max_scroll(480.0, Denied) > notifications_max_scroll(480.0, Unbundled)
+        );
     }
 }

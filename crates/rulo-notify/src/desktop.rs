@@ -88,7 +88,13 @@ impl RuloNotifier {
         }
     }
 
+    pub fn request_authorization(&self) {}
+
     pub fn refresh_authorization_status(&self) {}
+
+    pub fn auth_status(&self) -> crate::NotificationAuthStatus {
+        crate::NotificationAuthStatus::Authorized
+    }
 
     pub fn is_permission_denied(&self) -> bool {
         false

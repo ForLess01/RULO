@@ -59,7 +59,7 @@ impl RuloApp {
             settings_tab: self.settings_tab,
             capturing_shortcut: self.capturing_shortcut.as_deref(),
             settings_scroll: self.settings_scroll,
-            notifications_bundled: self.notifier.is_bundled(),
+            notification_auth: self.notifier.auth_status(),
             selection: sel_ref,
             hover_preview: preview_ref,
             hovered_url: hovered_url_ref,

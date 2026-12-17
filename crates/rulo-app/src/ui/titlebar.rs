@@ -455,6 +455,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     let view = f.inp.view;
     let chrome = f.inp.chrome;
     let config = f.inp.config;
+    let notification_auth = f.inp.notification_auth;
     let theme = f.inp.theme;
     let icons = f.inp.icons;
     let width = f.inp.width;
@@ -816,6 +817,34 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             if hover { 1.0 } else { alpha * 0.85 },
             None,
         );
+        if matches!(target, HitTarget::NotifyToggleBtn)
+            && config.notifications_enabled
+            && notification_auth.needs_system_settings()
+        {
+            let dx = rect.x + rect.w - 5.5;
+            let dy = rect.y + 5.5;
+            dl.circle(dx, dy, 4.0, theme.topbar_bg, None);
+            dl.circle(dx, dy, 2.7, theme.status_waiting, None);
+            if hover {
+                let l1 = match notification_auth {
+                    rulo_notify::NotificationAuthStatus::BannersDisabled => {
+                        "macOS banner style is set to None"
+                    }
+                    _ => "macOS is blocking RULO notifications",
+                };
+                let l2 = "Open Settings → Notifications to allow banners";
+                let tw = atlas
+                    .measure_text(FontFace::UiSmall, l1)
+                    .max(atlas.measure_text(FontFace::UiTiny, l2))
+                    + 22.0;
+                let tx = (rect.x + rect.w - tw).max(8.0);
+                deferred_tooltip = Some((
+                    Rect::new(tx, TOPBAR_H + 6.0, tw, 44.0),
+                    l1.to_string(),
+                    l2.to_string(),
+                ));
+            }
+        }
         hits.push(HitRegion { rect, target });
     }
 

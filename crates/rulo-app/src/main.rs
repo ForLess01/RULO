@@ -58,8 +58,8 @@ use rulo_core::{
     TerminalInputMode, Theme, WorkspaceView, parse_hex_color,
 };
 use rulo_notify::{
-    AVAILABLE_SOUND_PRESETS, NotifyCallbackEvent, RuloNotifier, open_notification_settings,
-    play_sound_configured,
+    AVAILABLE_SOUND_PRESETS, NotificationAuthStatus, NotifyCallbackEvent, RuloNotifier,
+    open_notification_settings, play_sound_configured,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -357,6 +357,9 @@ impl ApplicationHandler<AppEvent> for RuloApp {
         window.set_ime_allowed(true);
         self.window = Some(window);
         self.renderer = Some(renderer);
+        // Request/check macOS notification authorization AFTER the main window exists so
+        // macOS can present its native permission sheet cleanly on first launch.
+        self.notifier.request_authorization();
         self.sync_monitor_refresh();
         self.request_redraw();
     }
