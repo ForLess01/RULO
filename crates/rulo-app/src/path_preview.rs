@@ -1209,6 +1209,7 @@ mod tests {
             display_offset: 0,
             title: String::new(),
             term_mode: 0,
+            semantic_colors: false,
         }
     }
 

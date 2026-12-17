@@ -65,6 +65,9 @@ struct ClientWriter {
     /// Sequence number of the newest state frame written to this client. Only read or
     /// written while holding `stream`, so delivery order per client is total.
     sent_seq: AtomicU64,
+    /// Client accepts semantic color tags (`alpha == 0`) in `CompactPaneSnapshot` and resolves
+    /// them against its own active theme (or SGR default/ANSI codes in `rulo mirror`).
+    semantic_colors: AtomicBool,
 }
 
 /// A state frame prepared under the `DaemonState` lock and written outside it.
@@ -273,12 +276,16 @@ impl DaemonState {
         }
     }
 
-    fn build_full_view(&self) -> WorkspaceView {
+    fn build_full_view(&self, semantic_colors: bool) -> WorkspaceView {
         let mut view = self.build_base_view();
         for pid in view.pane_gens.keys() {
             if let Some(s) = self.workspace.session(pid) {
-                view.visible_panes
-                    .insert(pid.clone(), s.pane.snapshot_compact(&self.theme));
+                let snap = if semantic_colors {
+                    s.pane.snapshot_compact_semantic()
+                } else {
+                    s.pane.snapshot_compact(&self.theme)
+                };
+                view.visible_panes.insert(pid.clone(), snap);
             }
         }
         view
@@ -381,7 +388,7 @@ impl DaemonState {
                 .any(|c| c.last_sent_gens.lock().get(pid).copied() != Some(pane_gen));
             if needed {
                 if let Some(s) = self.workspace.session(pid) {
-                    fresh_snaps.insert(pid.clone(), s.pane.snapshot_compact(&self.theme));
+                    fresh_snaps.insert(pid.clone(), s.pane.snapshot_compact_semantic());
                 }
             }
         }
@@ -389,11 +396,17 @@ impl DaemonState {
         // Fast path for the common single-GUI-client case: move base_view & snapshots with ZERO cloning!
         if self.clients.len() == 1 {
             let client = Arc::clone(&self.clients[0]);
+            let wants_semantic = client.semantic_colors.load(Ordering::Acquire);
             let mut view = base_view;
             let sent_gens = client.last_sent_gens.lock();
             for (pid, snap) in fresh_snaps {
                 if sent_gens.get(&pid).copied() != view.pane_gens.get(&pid).copied() {
-                    view.visible_panes.insert(pid, snap);
+                    let delivered = if wants_semantic {
+                        snap
+                    } else {
+                        snap.resolve_legacy(&self.theme)
+                    };
+                    view.visible_panes.insert(pid, delivered);
                 }
             }
             drop(sent_gens);
@@ -408,12 +421,18 @@ impl DaemonState {
 
         let mut deliveries = Vec::with_capacity(self.clients.len());
         for client in &self.clients {
+            let wants_semantic = client.semantic_colors.load(Ordering::Acquire);
             let mut view = base_view.clone();
             let sent_gens = client.last_sent_gens.lock();
             for (pid, &pane_gen) in &base_view.pane_gens {
                 if sent_gens.get(pid).copied() != Some(pane_gen) {
                     if let Some(snap) = fresh_snaps.get(pid) {
-                        view.visible_panes.insert(pid.clone(), snap.clone());
+                        let delivered = if wants_semantic {
+                            snap.clone()
+                        } else {
+                            snap.resolve_legacy(&self.theme)
+                        };
+                        view.visible_panes.insert(pid.clone(), delivered);
                     }
                 }
             }
@@ -794,6 +813,7 @@ pub fn run_daemon_at(
                         stream: Mutex::new(write_clone),
                         last_sent_gens: Mutex::new(HashMap::new()),
                         sent_seq: AtomicU64::new(0),
+                        semantic_colors: AtomicBool::new(false),
                     }));
                     id
                 };
@@ -868,6 +888,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                 protocol_version,
                 remote,
                 resume,
+                semantic_colors,
             } => {
                 if protocol_mismatch(protocol_version) {
                     tracing::warn!(
@@ -901,7 +922,12 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                         // The newest client imposes its size (its ResizePane requests follow).
                         st.mark_client_active(client_id);
                     }
-                    let full_view = st.build_full_view();
+                    if let Some(client) = st.clients.iter().find(|c| c.id == client_id) {
+                        client
+                            .semantic_colors
+                            .store(semantic_colors, Ordering::Release);
+                    }
+                    let full_view = st.build_full_view(semantic_colors);
                     if let Some(client) = st.clients.iter().find(|c| c.id == client_id) {
                         *client.last_sent_gens.lock() = full_view.pane_gens.clone();
                     }
@@ -1295,6 +1321,7 @@ mod tests {
             stream: Mutex::new(IpcStream::from(daemon_side)),
             last_sent_gens: Mutex::new(HashMap::new()),
             sent_seq: AtomicU64::new(0),
+            semantic_colors: AtomicBool::new(true),
         };
         // The GUI never reads, so a large frame fills the socket buffer and times out.
         let big = DaemonMessage::Selection {
@@ -1354,6 +1381,7 @@ mod tests {
             stream: Mutex::new(IpcStream::from(daemon_side)),
             last_sent_gens: Mutex::new(HashMap::new()),
             sent_seq: AtomicU64::new(0),
+            semantic_colors: AtomicBool::new(true),
         });
         (client, gui_side)
     }
@@ -1512,6 +1540,7 @@ mod tests {
                 protocol_version: IPC_PROTOCOL_VERSION + 7,
                 remote: false,
                 resume: false,
+                semantic_colors: true,
             },
         )
         .unwrap();
@@ -1789,5 +1818,49 @@ mod tests {
         assert!(!counts_as_activity(&ClientRequest::ToggleRemoteControl {
             root: std::path::PathBuf::from("/p"),
         }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_delivers_semantic_snapshots_to_new_clients_and_concrete_to_legacy() {
+        let mut st = test_state();
+        st.workspace
+            .spawn_tab(std::env::temp_dir(), None, 40, 10)
+            .expect("spawn tab");
+        let (semantic_client, _rx_sem) = client_pair(1);
+        semantic_client
+            .semantic_colors
+            .store(true, Ordering::Release);
+        let (legacy_client, _rx_leg) = client_pair(2);
+        legacy_client
+            .semantic_colors
+            .store(false, Ordering::Release);
+        st.clients.push(semantic_client);
+        st.clients.push(legacy_client);
+
+        let deliveries = st.prepare_state_broadcast();
+        assert_eq!(deliveries.len(), 2);
+
+        let sem_view = match &deliveries[0].msg {
+            DaemonMessage::State(v) => v,
+            other => panic!("expected State, got {other:?}"),
+        };
+        let leg_view = match &deliveries[1].msg {
+            DaemonMessage::State(v) => v,
+            other => panic!("expected State, got {other:?}"),
+        };
+
+        let sem_snap = sem_view.visible_panes.values().next().expect("pane snap");
+        let leg_snap = leg_view.visible_panes.values().next().expect("pane snap");
+        assert!(sem_snap.semantic_colors);
+        assert!(!leg_snap.semantic_colors);
+        assert_eq!(
+            sem_snap.cells.last().unwrap().2,
+            crate::ipc::CELL_COLOR_DEFAULT_BG
+        );
+        assert_eq!(
+            leg_snap.cells.last().unwrap().2,
+            crate::ipc::pack_rgba(Theme::default().terminal_bg)
+        );
     }
 }

@@ -1174,8 +1174,9 @@ impl TerminalPane {
     }
 
     /// Captures a compact IPC-ready snapshot directly from the terminal grid in a single pass,
-    /// avoiding the intermediate `Vec<RenderCell>` allocation on every streamed frame.
-    pub fn snapshot_compact(&self, theme: &Theme) -> crate::ipc::CompactPaneSnapshot {
+    /// encoding theme-dependent colors (default fg/bg, cursor, ANSI 0..15) as semantic tags so
+    /// every client resolves them locally against its own active theme.
+    pub fn snapshot_compact_semantic(&self) -> crate::ipc::CompactPaneSnapshot {
         let term = self.term.lock();
         let grid = term.grid();
         let cols = grid.columns();
@@ -1197,13 +1198,13 @@ impl TerminalPane {
             for col in 0..cols {
                 let cell = &grid[Point::new(grid_line, Column(col))];
                 let flags = cell.flags;
-                let mut fg = theme.resolve_color(cell.fg, true);
-                let mut bg = theme.resolve_color(cell.bg, false);
+                let mut fg = crate::ipc::pack_terminal_color(cell.fg);
+                let mut bg = crate::ipc::pack_terminal_color(cell.bg);
                 if flags.contains(Flags::INVERSE) {
                     std::mem::swap(&mut fg, &mut bg);
                 }
                 if flags.contains(Flags::DIM) {
-                    fg = Rgba::new(fg.r * 0.65, fg.g * 0.65, fg.b * 0.65, fg.a);
+                    fg = crate::ipc::dim_packed_color(fg);
                 }
                 if flags.contains(Flags::HIDDEN) {
                     fg = bg;
@@ -1227,12 +1228,7 @@ impl TerminalPane {
                 if flags.contains(Flags::WIDE_CHAR_SPACER) {
                     packed_flags |= 1 << 5;
                 }
-                cells.push(crate::ipc::CompactCell(
-                    cell.c,
-                    crate::ipc::pack_rgba(fg),
-                    crate::ipc::pack_rgba(bg),
-                    packed_flags,
-                ));
+                cells.push(crate::ipc::CompactCell(cell.c, fg, bg, packed_flags));
             }
         }
 
@@ -1252,7 +1248,13 @@ impl TerminalPane {
             display_offset,
             title: self.title.lock().clone(),
             term_mode,
+            semantic_colors: true,
         }
+    }
+
+    /// Captures a compact IPC-ready snapshot with concrete colors pre-resolved against `theme`.
+    pub fn snapshot_compact(&self, theme: &Theme) -> crate::ipc::CompactPaneSnapshot {
+        self.snapshot_compact_semantic().resolve_legacy(theme)
     }
 }
 

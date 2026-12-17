@@ -196,6 +196,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                 let snap_rows = compact.rows;
                 let snap_cols = compact.cols;
                 if snap_rows > 0 && snap_cols > 0 && compact.cells.len() >= snap_rows * snap_cols {
+                    let semantic_colors = compact.semantic_colors;
                     let default_bg_packed = rulo_core::ipc::pack_rgba(theme.terminal_bg);
                     let origin_x = output_rect.x + pad_x;
                     // In Warp mode, keep non-alt-screen output (both Shell above the Command Dock AND
@@ -233,7 +234,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                         let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
 
                         let mut bg_run_start = 0usize;
-                        let mut bg_run_color: u32 = default_bg_packed;
+                        let mut bg_run_color: Option<u32> = None;
                         let mut ul_run_start = 0usize;
                         let mut ul_run_color: u32 = 0;
                         let mut ul_active = false;
@@ -244,9 +245,17 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                                 continue;
                             }
 
-                            let bg = cell.2;
+                            let bg = if rulo_core::ipc::is_default_cell_bg(
+                                cell.2,
+                                semantic_colors,
+                                default_bg_packed,
+                            ) {
+                                None
+                            } else {
+                                Some(cell.2)
+                            };
                             if bg != bg_run_color {
-                                if bg_run_color != default_bg_packed && c > bg_run_start {
+                                if let Some(run_col) = bg_run_color.filter(|_| c > bg_run_start) {
                                     dl.rect(
                                         Rect::new(
                                             origin_x + bg_run_start as f32 * cell_w,
@@ -254,7 +263,11 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                                             (c - bg_run_start) as f32 * cell_w,
                                             cell_h,
                                         ),
-                                        rulo_core::ipc::unpack_rgba(bg_run_color),
+                                        rulo_core::ipc::resolve_cell_color(
+                                            run_col,
+                                            semantic_colors,
+                                            theme,
+                                        ),
                                         Some(output_rect),
                                     );
                                 }
@@ -277,7 +290,11 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                                             (c - ul_run_start) as f32 * cell_w,
                                             1.0,
                                         ),
-                                        rulo_core::ipc::unpack_rgba(ul_run_color),
+                                        rulo_core::ipc::resolve_cell_color(
+                                            ul_run_color,
+                                            semantic_colors,
+                                            theme,
+                                        ),
                                         Some(output_rect),
                                     );
                                     ul_run_start = c;
@@ -291,14 +308,18 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                                         (c - ul_run_start) as f32 * cell_w,
                                         1.0,
                                     ),
-                                    rulo_core::ipc::unpack_rgba(ul_run_color),
+                                    rulo_core::ipc::resolve_cell_color(
+                                        ul_run_color,
+                                        semantic_colors,
+                                        theme,
+                                    ),
                                     Some(output_rect),
                                 );
                                 ul_active = false;
                             }
                         }
 
-                        if bg_run_color != default_bg_packed && snap_cols > bg_run_start {
+                        if let Some(run_col) = bg_run_color.filter(|_| snap_cols > bg_run_start) {
                             dl.rect(
                                 Rect::new(
                                     origin_x + bg_run_start as f32 * cell_w,
@@ -306,7 +327,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                                     (snap_cols - bg_run_start) as f32 * cell_w,
                                     cell_h,
                                 ),
-                                rulo_core::ipc::unpack_rgba(bg_run_color),
+                                rulo_core::ipc::resolve_cell_color(run_col, semantic_colors, theme),
                                 Some(output_rect),
                             );
                         }
@@ -318,7 +339,11 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                                     (snap_cols - ul_run_start) as f32 * cell_w,
                                     1.0,
                                 ),
-                                rulo_core::ipc::unpack_rgba(ul_run_color),
+                                rulo_core::ipc::resolve_cell_color(
+                                    ul_run_color,
+                                    semantic_colors,
+                                    theme,
+                                ),
                                 Some(output_rect),
                             );
                         }
@@ -471,7 +496,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                             let fg = if cursor_on_row && c == compact.cursor_col {
                                 theme.cursor_fg
                             } else {
-                                rulo_core::ipc::unpack_rgba(cell.1)
+                                rulo_core::ipc::resolve_cell_color(cell.1, semantic_colors, theme)
                             };
                             dl.cell_char(atlas, cx, cy, ch, face, fg, output_rect);
                         }

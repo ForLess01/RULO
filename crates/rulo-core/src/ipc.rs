@@ -1,9 +1,10 @@
 use crate::terminal::{CellFlags, RenderCell, TerminalRenderSnapshot};
-use crate::theme::Rgba;
+use crate::theme::{Rgba, Theme};
 use crate::workspace::{
     NavDirection, Rect, SessionFilter, SessionGroup, SplitDirection, SplitNode,
 };
 use alacritty_terminal::term::TermMode;
+use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use rulo_agents::{AgentKind, AgentNotificationEvent, AgentQuota, AgentStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -27,6 +28,188 @@ pub fn unpack_rgba(v: u32) -> Rgba {
         b: ((v >> 8) & 0xFF) as f32 / 255.0,
         a: (v & 0xFF) as f32 / 255.0,
     }
+}
+
+/// Packed semantic color tags (alpha byte == `0x00`) stored in `CompactCell` when
+/// `CompactPaneSnapshot::semantic_colors` is `true`. Concrete terminal colors (TrueColor and
+/// xterm 16..255) always pack alpha `0xFF`, so semantic tags never collide with real RGB colors.
+pub const CELL_COLOR_DEFAULT_BG: u32 = 0x0000_0000;
+pub const CELL_COLOR_DEFAULT_FG: u32 = 0x0000_0100;
+pub const CELL_COLOR_CURSOR: u32 = 0x0000_0200;
+const CELL_COLOR_ANSI_BASE: u32 = 16;
+const CELL_COLOR_DIM_BIT: u32 = 1 << 16;
+
+/// Theme-relative terminal color decoded from a semantic `CompactCell` color slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SemanticCellColor {
+    DefaultBg,
+    DefaultFg,
+    Cursor,
+    Ansi(u8),
+}
+
+#[inline]
+pub const fn pack_ansi_color(idx: u8) -> u32 {
+    (CELL_COLOR_ANSI_BASE + (idx & 0x0F) as u32) << 8
+}
+
+#[inline]
+pub const fn is_semantic_color(packed: u32) -> bool {
+    (packed & 0xFF) == 0
+}
+
+#[inline]
+pub const fn decode_semantic_color(packed: u32) -> Option<(SemanticCellColor, bool)> {
+    if !is_semantic_color(packed) {
+        return None;
+    }
+    let dim = (packed & CELL_COLOR_DIM_BIT) != 0;
+    let tag = (packed >> 8) & 0xFF;
+    let kind = match tag {
+        0 => SemanticCellColor::DefaultBg,
+        1 => SemanticCellColor::DefaultFg,
+        2 => SemanticCellColor::Cursor,
+        16..=31 => SemanticCellColor::Ansi((tag - 16) as u8),
+        _ => return None,
+    };
+    Some((kind, dim))
+}
+
+/// Packs an `alacritty_terminal` color into a `CompactCell` `u32`: theme-dependent colors
+/// (default fg/bg, cursor, ANSI 0..15) become semantic tags (`alpha == 0x00`), while fixed
+/// TrueColor and 256-palette indices `16..=255` become concrete `0xRRGGBBFF`.
+pub fn pack_terminal_color(color: Color) -> u32 {
+    match color {
+        Color::Spec(rgb) => pack_rgba(Rgba::new(
+            rgb.r as f32 / 255.0,
+            rgb.g as f32 / 255.0,
+            rgb.b as f32 / 255.0,
+            1.0,
+        )),
+        Color::Indexed(idx) if idx < 16 => pack_ansi_color(idx),
+        Color::Indexed(idx) => pack_rgba(Theme::resolve_indexed_256(idx)),
+        Color::Named(named) => match named {
+            NamedColor::Black | NamedColor::DimBlack => pack_ansi_color(0),
+            NamedColor::Red | NamedColor::DimRed => pack_ansi_color(1),
+            NamedColor::Green | NamedColor::DimGreen => pack_ansi_color(2),
+            NamedColor::Yellow | NamedColor::DimYellow => pack_ansi_color(3),
+            NamedColor::Blue | NamedColor::DimBlue => pack_ansi_color(4),
+            NamedColor::Magenta | NamedColor::DimMagenta => pack_ansi_color(5),
+            NamedColor::Cyan | NamedColor::DimCyan => pack_ansi_color(6),
+            NamedColor::White | NamedColor::DimWhite => pack_ansi_color(7),
+            NamedColor::BrightBlack => pack_ansi_color(8),
+            NamedColor::BrightRed => pack_ansi_color(9),
+            NamedColor::BrightGreen => pack_ansi_color(10),
+            NamedColor::BrightYellow => pack_ansi_color(11),
+            NamedColor::BrightBlue => pack_ansi_color(12),
+            NamedColor::BrightMagenta => pack_ansi_color(13),
+            NamedColor::BrightCyan => pack_ansi_color(14),
+            NamedColor::BrightWhite => pack_ansi_color(15),
+            NamedColor::Foreground | NamedColor::BrightForeground | NamedColor::DimForeground => {
+                CELL_COLOR_DEFAULT_FG
+            }
+            NamedColor::Background => CELL_COLOR_DEFAULT_BG,
+            NamedColor::Cursor => CELL_COLOR_CURSOR,
+        },
+    }
+}
+
+/// Applies the SGR `DIM` attribute to a packed `CompactCell` color: semantic colors carry the
+/// dim bit so each theme blends them cleanly toward its own background, while concrete RGB
+/// colors are attenuated immediately.
+pub fn dim_packed_color(packed: u32) -> u32 {
+    if is_semantic_color(packed) {
+        packed | CELL_COLOR_DIM_BIT
+    } else {
+        let c = unpack_rgba(packed);
+        pack_rgba(Rgba::new(c.r * 0.65, c.g * 0.65, c.b * 0.65, c.a))
+    }
+}
+
+struct LegacyDefaultPalette {
+    terminal_bg: u32,
+    terminal_fg: u32,
+    dim_fg: u32,
+    cursor_bg: u32,
+    ansi: [u32; 16],
+}
+
+fn legacy_default_palette() -> &'static LegacyDefaultPalette {
+    static PALETTE: std::sync::OnceLock<LegacyDefaultPalette> = std::sync::OnceLock::new();
+    PALETTE.get_or_init(|| {
+        let d = Theme::default();
+        let dim_fg = Rgba::new(
+            d.terminal_fg.r * 0.65,
+            d.terminal_fg.g * 0.65,
+            d.terminal_fg.b * 0.65,
+            d.terminal_fg.a,
+        );
+        LegacyDefaultPalette {
+            terminal_bg: pack_rgba(d.terminal_bg),
+            terminal_fg: pack_rgba(d.terminal_fg),
+            dim_fg: pack_rgba(dim_fg),
+            cursor_bg: pack_rgba(d.cursor_bg),
+            ansi: std::array::from_fn(|i| pack_rgba(d.ansi[i])),
+        }
+    })
+}
+
+/// Whether a packed cell background represents the terminal's default background (no explicit
+/// cell-background quad should be painted, and Warp bottom-anchoring treats blank cells on this
+/// row as empty).
+#[inline]
+pub fn is_default_cell_bg(packed: u32, semantic_colors: bool, theme_bg_packed: u32) -> bool {
+    if semantic_colors {
+        packed == CELL_COLOR_DEFAULT_BG
+    } else {
+        packed == theme_bg_packed || packed == legacy_default_palette().terminal_bg
+    }
+}
+
+/// Resolves a packed `CompactCell` foreground or background color against `theme`.
+///
+/// When `semantic_colors` is `true`, semantic tags (`alpha == 0`) resolve directly from `theme`.
+/// When `false` (a snapshot from an older running daemon that always baked `Theme::default()`),
+/// the stock default fg/bg/dim/cursor/ANSI-16 colors are remapped onto `theme` so non-default
+/// themes and light themes render accurately without requiring a daemon restart.
+#[inline]
+pub fn resolve_cell_color(packed: u32, semantic_colors: bool, theme: &Theme) -> Rgba {
+    if semantic_colors {
+        if let Some((kind, dim)) = decode_semantic_color(packed) {
+            let base = match kind {
+                SemanticCellColor::DefaultBg => theme.terminal_bg,
+                SemanticCellColor::DefaultFg => theme.terminal_fg,
+                SemanticCellColor::Cursor => theme.cursor_bg,
+                SemanticCellColor::Ansi(idx) => theme.ansi[(idx & 0x0F) as usize],
+            };
+            return if dim {
+                base.mix(theme.terminal_bg, 0.35)
+            } else {
+                base
+            };
+        }
+        return unpack_rgba(packed);
+    }
+
+    let legacy = legacy_default_palette();
+    if packed == legacy.terminal_bg {
+        return theme.terminal_bg;
+    }
+    if packed == legacy.terminal_fg {
+        return theme.terminal_fg;
+    }
+    if packed == legacy.dim_fg {
+        return theme.terminal_fg.mix(theme.terminal_bg, 0.35);
+    }
+    if packed == legacy.cursor_bg {
+        return theme.cursor_bg;
+    }
+    for (i, &c) in legacy.ansi.iter().enumerate() {
+        if packed == c {
+            return theme.ansi[i];
+        }
+    }
+    unpack_rgba(packed)
 }
 
 pub fn pack_flags(f: CellFlags) -> u8 {
@@ -169,6 +352,11 @@ pub struct CompactPaneSnapshot {
     pub title: String,
     #[serde(default)]
     pub term_mode: u32,
+    /// When `true`, `CompactCell` fg/bg carry semantic theme tags (`alpha == 0`) for default
+    /// fg/bg, cursor, and ANSI 0..15 so each client resolves them against its own active theme.
+    /// Absent in frames from older daemons (`false`), which baked `Theme::default()` RGBA values.
+    #[serde(default)]
+    pub semantic_colors: bool,
 }
 
 impl CompactPaneSnapshot {
@@ -184,6 +372,7 @@ impl CompactPaneSnapshot {
             display_offset: s.display_offset,
             title: s.title.clone(),
             term_mode: s.term_mode,
+            semantic_colors: false,
         }
     }
 
@@ -195,11 +384,57 @@ impl CompactPaneSnapshot {
             && self.cells.len() == self.cols * self.rows
     }
 
+    /// Resolves semantic color tags into concrete RGBA values using `theme` for legacy clients
+    /// that attached without advertising `semantic_colors`.
+    pub fn resolve_legacy(&self, theme: &Theme) -> Self {
+        if !self.semantic_colors {
+            return self.clone();
+        }
+        let cells = self
+            .cells
+            .iter()
+            .map(|&CompactCell(ch, fg, bg, flags)| {
+                CompactCell(
+                    ch,
+                    pack_rgba(resolve_cell_color(fg, true, theme)),
+                    pack_rgba(resolve_cell_color(bg, true, theme)),
+                    flags,
+                )
+            })
+            .collect();
+        Self {
+            cols: self.cols,
+            rows: self.rows,
+            cells,
+            cursor_col: self.cursor_col,
+            cursor_row: self.cursor_row,
+            cursor_visible: self.cursor_visible,
+            cursor_shape: self.cursor_shape,
+            display_offset: self.display_offset,
+            title: self.title.clone(),
+            term_mode: self.term_mode,
+            semantic_colors: false,
+        }
+    }
+
     pub fn to_snapshot(&self) -> TerminalRenderSnapshot {
+        self.to_snapshot_with_theme(&Theme::default())
+    }
+
+    pub fn to_snapshot_with_theme(&self, theme: &Theme) -> TerminalRenderSnapshot {
         TerminalRenderSnapshot {
             cols: self.cols,
             rows: self.rows,
-            cells: self.cells.iter().map(|c| c.to_cell()).collect(),
+            cells: self
+                .cells
+                .iter()
+                .map(|c| RenderCell {
+                    ch: c.0,
+                    fg: resolve_cell_color(c.1, self.semantic_colors, theme),
+                    bg: resolve_cell_color(c.2, self.semantic_colors, theme),
+                    flags: unpack_flags(c.3),
+                })
+                .collect(),
             cursor_col: self.cursor_col,
             cursor_row: self.cursor_row,
             cursor_visible: self.cursor_visible,
@@ -829,6 +1064,10 @@ pub enum ClientRequest {
         /// client does not take the pane sizes from the client that was active.
         #[serde(default)]
         resume: bool,
+        /// Client understands semantic theme color tags (`alpha == 0`) in `CompactPaneSnapshot`
+        /// and resolves them locally against its own active theme (or SGR codes in `rulo mirror`).
+        #[serde(default)]
+        semantic_colors: bool,
     },
     SpawnTab {
         cwd: Option<PathBuf>,
@@ -1508,5 +1747,157 @@ mod tests {
         value.as_object_mut().unwrap().remove("remote_controls");
         let view: WorkspaceView = serde_json::from_value(value).unwrap();
         assert!(view.remote_controls.is_empty());
+    }
+
+    #[test]
+    fn semantic_colors_resolve_per_theme_and_distinguish_truecolor() {
+        use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+
+        let midnight = crate::themes::theme_by_name("midnight");
+        let daylight = crate::themes::theme_by_name("daylight");
+        let stock = Theme::default();
+
+        let def_bg = pack_terminal_color(Color::Named(NamedColor::Background));
+        let def_fg = pack_terminal_color(Color::Named(NamedColor::Foreground));
+        let ansi_red = pack_terminal_color(Color::Named(NamedColor::Red));
+        let explicit_dark_bg = pack_terminal_color(Color::Spec(Rgb {
+            r: 0x0B,
+            g: 0x0B,
+            b: 0x0E,
+        }));
+
+        assert_eq!(def_bg, CELL_COLOR_DEFAULT_BG);
+        assert_eq!(def_fg, CELL_COLOR_DEFAULT_FG);
+        assert!(is_default_cell_bg(
+            def_bg,
+            true,
+            pack_rgba(midnight.terminal_bg)
+        ));
+        assert!(is_default_cell_bg(
+            def_bg,
+            true,
+            pack_rgba(daylight.terminal_bg)
+        ));
+        // Explicit TrueColor #0B0B0E is NOT the default background even on rulo-dark.
+        assert!(!is_default_cell_bg(
+            explicit_dark_bg,
+            true,
+            pack_rgba(stock.terminal_bg)
+        ));
+        // Inverted default fg used as bg is NOT the default background.
+        assert!(!is_default_cell_bg(
+            def_fg,
+            true,
+            pack_rgba(midnight.terminal_bg)
+        ));
+
+        assert_eq!(
+            resolve_cell_color(def_bg, true, &midnight),
+            midnight.terminal_bg
+        );
+        assert_eq!(
+            resolve_cell_color(def_fg, true, &midnight),
+            midnight.terminal_fg
+        );
+        assert_eq!(
+            resolve_cell_color(ansi_red, true, &midnight),
+            midnight.ansi[1]
+        );
+        assert_eq!(
+            resolve_cell_color(def_fg, true, &daylight),
+            daylight.terminal_fg
+        );
+        assert_eq!(
+            resolve_cell_color(ansi_red, true, &daylight),
+            daylight.ansi[1]
+        );
+
+        // Dimmed semantic fg blends toward the theme background on both dark and light themes.
+        let dim_fg = dim_packed_color(def_fg);
+        let light_dim = resolve_cell_color(dim_fg, true, &daylight);
+        assert!(
+            light_dim.r > daylight.terminal_fg.r && light_dim.r < daylight.terminal_bg.r,
+            "dim text on light theme should soften toward white, got {light_dim:?}"
+        );
+    }
+
+    #[test]
+    fn legacy_snapshots_remap_stock_default_colors_onto_active_theme() {
+        let midnight = crate::themes::theme_by_name("midnight");
+        let daylight = crate::themes::theme_by_name("daylight");
+        let stock = Theme::default();
+
+        let stock_bg = pack_rgba(stock.terminal_bg);
+        let stock_fg = pack_rgba(stock.terminal_fg);
+        let stock_red = pack_rgba(stock.ansi[1]);
+
+        // An older daemon bakes Theme::default().terminal_bg (#0B0B0E) into blank cells.
+        assert!(is_default_cell_bg(
+            stock_bg,
+            false,
+            pack_rgba(midnight.terminal_bg)
+        ));
+        assert!(is_default_cell_bg(
+            stock_bg,
+            false,
+            pack_rgba(daylight.terminal_bg)
+        ));
+        assert_eq!(
+            resolve_cell_color(stock_fg, false, &daylight),
+            daylight.terminal_fg
+        );
+        assert_eq!(
+            resolve_cell_color(stock_red, false, &midnight),
+            midnight.ansi[1]
+        );
+    }
+
+    #[test]
+    fn semantic_color_wire_fields_remain_backward_compatible_with_v7() {
+        // Legacy Attach payload without `semantic_colors` decodes cleanly as false.
+        let old_attach = serde_json::json!({
+            "Attach": {
+                "initial_cwd": "/tmp",
+                "protocol_version": IPC_PROTOCOL_VERSION,
+                "remote": false,
+                "resume": false
+            }
+        });
+        let parsed: ClientRequest = serde_json::from_value(old_attach).unwrap();
+        assert!(matches!(
+            parsed,
+            ClientRequest::Attach {
+                semantic_colors: false,
+                ..
+            }
+        ));
+
+        // Semantic snapshot resolves down to concrete RGBA for legacy clients.
+        let snap = CompactPaneSnapshot {
+            cols: 2,
+            rows: 1,
+            cells: vec![
+                CompactCell('A', CELL_COLOR_DEFAULT_FG, CELL_COLOR_DEFAULT_BG, 0),
+                CompactCell(' ', CELL_COLOR_DEFAULT_FG, CELL_COLOR_DEFAULT_BG, 0),
+            ],
+            cursor_col: 1,
+            cursor_row: 0,
+            cursor_visible: true,
+            cursor_shape: Default::default(),
+            display_offset: 0,
+            title: String::new(),
+            term_mode: 0,
+            semantic_colors: true,
+        };
+        let legacy = snap.resolve_legacy(&Theme::default());
+        assert!(!legacy.semantic_colors);
+        assert_eq!(legacy.cells[0].1, pack_rgba(Theme::default().terminal_fg));
+        assert_eq!(legacy.cells[0].2, pack_rgba(Theme::default().terminal_bg));
+
+        // Legacy CompactPaneSnapshot JSON omitting `semantic_colors` decodes as false.
+        let mut val = serde_json::to_value(&legacy).unwrap();
+        val.as_object_mut().unwrap().remove("semantic_colors");
+        let back: CompactPaneSnapshot = serde_json::from_value(val).unwrap();
+        assert!(!back.semantic_colors);
     }
 }

@@ -56,6 +56,7 @@ fn attach(
             protocol_version: IPC_PROTOCOL_VERSION,
             remote,
             resume,
+            semantic_colors: true,
         },
     )
 }

@@ -663,12 +663,13 @@ fn last_non_empty_row(compact: &CompactPaneSnapshot, default_bg_packed: u32) -> 
     if cols == 0 || rows == 0 {
         return 0;
     }
+    let semantic_colors = compact.semantic_colors;
     for r in (0..rows).rev() {
         let slice = &compact.cells[r * cols..(r + 1) * cols];
-        if slice
-            .iter()
-            .any(|c| (c.0 != ' ' && c.0 != '\0') || c.2 != default_bg_packed)
-        {
+        if slice.iter().any(|c| {
+            (c.0 != ' ' && c.0 != '\0')
+                || !rulo_core::ipc::is_default_cell_bg(c.2, semantic_colors, default_bg_packed)
+        }) {
             return r.max(compact.cursor_row.min(rows - 1));
         }
     }
@@ -852,5 +853,72 @@ mod hit_tests {
     #[test]
     fn no_clip_sentinel_is_not_a_real_clip() {
         assert!(crate::renderer::NO_CLIP[2] < 0.0);
+    }
+
+    #[test]
+    fn warp_last_non_empty_row_stays_anchored_on_non_default_themes() {
+        let midnight = rulo_core::themes::theme_by_name("midnight");
+        let midnight_bg = rulo_core::ipc::pack_rgba(midnight.terminal_bg);
+        let stock_bg = rulo_core::ipc::pack_rgba(Theme::default().terminal_bg);
+        let stock_fg = rulo_core::ipc::pack_rgba(Theme::default().terminal_fg);
+
+        // 1. Semantic snapshot from updated daemon: empty cells carry CELL_COLOR_DEFAULT_BG.
+        let mut sem_cells = vec![
+            rulo_core::CompactCell(
+                ' ',
+                rulo_core::CELL_COLOR_DEFAULT_FG,
+                rulo_core::CELL_COLOR_DEFAULT_BG,
+                0,
+            );
+            20 * 10
+        ];
+        sem_cells[2 * 10] = rulo_core::CompactCell(
+            '>',
+            rulo_core::CELL_COLOR_DEFAULT_FG,
+            rulo_core::CELL_COLOR_DEFAULT_BG,
+            0,
+        );
+        let sem_snap = CompactPaneSnapshot {
+            cols: 10,
+            rows: 20,
+            cells: sem_cells,
+            cursor_col: 1,
+            cursor_row: 2,
+            cursor_visible: true,
+            cursor_shape: Default::default(),
+            display_offset: 0,
+            title: String::new(),
+            term_mode: 0,
+            semantic_colors: true,
+        };
+        assert_eq!(last_non_empty_row(&sem_snap, midnight_bg), 2);
+
+        // 2. Legacy snapshot from an older running daemon baking Theme::default() (#0B0B0E).
+        let mut leg_cells = vec![rulo_core::CompactCell(' ', stock_fg, stock_bg, 0); 20 * 10];
+        leg_cells[2 * 10] = rulo_core::CompactCell('>', stock_fg, stock_bg, 0);
+        let leg_snap = CompactPaneSnapshot {
+            cols: 10,
+            rows: 20,
+            cells: leg_cells,
+            cursor_col: 1,
+            cursor_row: 2,
+            cursor_visible: true,
+            cursor_shape: Default::default(),
+            display_offset: 0,
+            title: String::new(),
+            term_mode: 0,
+            semantic_colors: false,
+        };
+        assert_eq!(last_non_empty_row(&leg_snap, midnight_bg), 2);
+
+        // 3. Explicit non-default background (e.g. inverted or colored cell) still counts.
+        let mut colored = sem_snap;
+        colored.cells[7 * 10] = rulo_core::CompactCell(
+            ' ',
+            rulo_core::CELL_COLOR_DEFAULT_BG,
+            rulo_core::CELL_COLOR_DEFAULT_FG,
+            0,
+        );
+        assert_eq!(last_non_empty_row(&colored, midnight_bg), 7);
     }
 }

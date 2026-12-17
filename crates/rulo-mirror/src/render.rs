@@ -10,9 +10,14 @@ use crate::overlay::{
 };
 use alacritty_terminal::term::TermMode;
 use rulo_agents::{AgentKind, AgentStatus};
-use rulo_core::ipc::{CompactPaneSnapshot, WorkspaceView, unpack_flags};
+use rulo_core::ipc::{
+    CompactPaneSnapshot, SemanticCellColor, WorkspaceView, decode_semantic_color, pack_rgba,
+    resolve_cell_color, unpack_flags,
+};
 use rulo_core::terminal::CursorShapeKind;
+use rulo_core::theme::Theme;
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 use unicode_width::UnicodeWidthChar;
 
 /// Alternate screen, hidden cursor, no autowrap (writing the last cell must never scroll),
@@ -390,11 +395,11 @@ fn push_sgr_delta(line: &mut String, prev: Option<(u32, u32, u8)>, fg: u32, bg: 
     }
     if fg != p_fg {
         sep(line);
-        push_color_code(line, fg, "38", "39");
+        push_color_code(line, fg, true);
     }
     if bg != p_bg {
         sep(line);
-        push_color_code(line, bg, "48", "49");
+        push_color_code(line, bg, false);
     }
     line.push('m');
 }
@@ -415,22 +420,56 @@ fn push_sgr_full(line: &mut String, fg: u32, bg: u32, attrs: u8) {
         line.push_str(";4");
     }
     line.push(';');
-    push_color_code(line, fg, "38", "39");
+    push_color_code(line, fg, true);
     line.push(';');
-    push_color_code(line, bg, "48", "49");
+    push_color_code(line, bg, false);
     line.push('m');
 }
 
-fn push_color_code(line: &mut String, rgba: u32, truecolor: &str, default: &str) {
-    if rgba & 0xFF == 0 {
+fn push_color_code(line: &mut String, packed: u32, is_fg: bool) {
+    let (truecolor, default) = if is_fg { ("38", "39") } else { ("48", "49") };
+    if let Some((kind, _dim)) = decode_semantic_color(packed) {
+        match (kind, is_fg) {
+            (SemanticCellColor::DefaultFg, true) | (SemanticCellColor::DefaultBg, false) => {
+                line.push_str(default);
+                return;
+            }
+            (SemanticCellColor::Ansi(idx), true) => {
+                let code = if idx < 8 { 30 + idx } else { 90 + (idx - 8) };
+                let _ = write!(line, "{code}");
+                return;
+            }
+            (SemanticCellColor::Ansi(idx), false) => {
+                let code = if idx < 8 { 40 + idx } else { 100 + (idx - 8) };
+                let _ = write!(line, "{code}");
+                return;
+            }
+            // Inverted default bg-as-fg, default fg-as-bg, or cursor color: resolve against the
+            // stock theme so reverse-video highlights stay legible on the host terminal.
+            _ => {
+                static STOCK: OnceLock<Theme> = OnceLock::new();
+                let theme = STOCK.get_or_init(Theme::default);
+                let resolved = pack_rgba(resolve_cell_color(packed, true, theme));
+                let _ = write!(
+                    line,
+                    "{truecolor};2;{};{};{}",
+                    (resolved >> 24) & 0xFF,
+                    (resolved >> 16) & 0xFF,
+                    (resolved >> 8) & 0xFF
+                );
+                return;
+            }
+        }
+    }
+    if packed & 0xFF == 0 {
         line.push_str(default);
     } else {
         let _ = write!(
             line,
             "{truecolor};2;{};{};{}",
-            (rgba >> 24) & 0xFF,
-            (rgba >> 16) & 0xFF,
-            (rgba >> 8) & 0xFF
+            (packed >> 24) & 0xFF,
+            (packed >> 16) & 0xFF,
+            (packed >> 8) & 0xFF
         );
     }
 }
@@ -1294,5 +1333,37 @@ mod tests {
             !delta.contains("48;2;"),
             "unchanged bg should not be resent: {delta:?}"
         );
+    }
+
+    #[test]
+    fn semantic_colors_emit_compact_sgr_defaults_and_ansi_codes() {
+        let mut line = String::new();
+        push_sgr_full(
+            &mut line,
+            rulo_core::CELL_COLOR_DEFAULT_FG,
+            rulo_core::CELL_COLOR_DEFAULT_BG,
+            0,
+        );
+        assert_eq!(line, "\x1b[0;39;49m");
+
+        line.clear();
+        push_sgr_full(
+            &mut line,
+            rulo_core::pack_ansi_color(1),
+            rulo_core::pack_ansi_color(12),
+            0,
+        );
+        assert_eq!(line, "\x1b[0;31;104m");
+
+        // Inverted default fg/bg emits concrete RGB rather than collapsing to 39/49.
+        line.clear();
+        push_sgr_full(
+            &mut line,
+            rulo_core::CELL_COLOR_DEFAULT_BG,
+            rulo_core::CELL_COLOR_DEFAULT_FG,
+            0,
+        );
+        assert!(line.contains("38;2;"), "{line:?}");
+        assert!(line.contains("48;2;"), "{line:?}");
     }
 }

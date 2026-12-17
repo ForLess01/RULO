@@ -294,12 +294,11 @@ impl Theme {
         }
     }
 
-    fn resolve_indexed(&self, idx: u8) -> Rgba {
-        if idx < 16 {
-            return self.ansi[idx as usize];
-        }
+    /// Resolves xterm 256-color palette indices `16..=255` (the 6x6x6 RGB cube and 24-step
+    /// grayscale ramp), which are theme-independent fixed colors.
+    pub fn resolve_indexed_256(idx: u8) -> Rgba {
         if idx < 232 {
-            let v = idx - 16;
+            let v = idx.saturating_sub(16);
             let r = v / 36;
             let g = (v % 36) / 6;
             let b = v % 6;
@@ -314,6 +313,13 @@ impl Theme {
         }
         let gray = (8.0 + 10.0 * (idx - 232) as f32) / 255.0;
         Rgba::new(gray, gray, gray, 1.0)
+    }
+
+    fn resolve_indexed(&self, idx: u8) -> Rgba {
+        if idx < 16 {
+            return self.ansi[idx as usize];
+        }
+        Self::resolve_indexed_256(idx)
     }
 }
 
