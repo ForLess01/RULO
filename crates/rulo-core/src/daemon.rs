@@ -585,9 +585,12 @@ fn deliver_state_broadcast(state: &Arc<Mutex<DaemonState>>, deliveries: Vec<Stat
     drop_dead_clients(state, &dead_ids);
 }
 
+/// Runs a daemon on `socket_path`. `poll_quotas` starts the live provider quota polling, which
+/// launches the external `codexbar` CLI; tests pass `false`.
 pub fn run_daemon_at(
     socket_path: &Path,
     on_detached_notify: Option<DetachedNotifyCallback>,
+    poll_quotas: bool,
 ) -> Result<(), String> {
     if let Some(parent) = socket_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("failed to create state dir: {e}"))?;
@@ -614,10 +617,15 @@ pub fn run_daemon_at(
         wake_sig.notify();
     });
 
+    let mut quotas = QuotaTracker::new();
+    if poll_quotas {
+        quotas.start();
+    }
+
     let state = Arc::new(Mutex::new(DaemonState {
         workspace: Workspace::new(wake),
         monitor: AgentMonitor::new(),
-        quotas: QuotaTracker::new(),
+        quotas,
         theme: Theme::default(),
         clients: Vec::new(),
         pending: Vec::new(),
@@ -847,7 +855,7 @@ pub fn run_default_daemon(
 ) -> Result<(), String> {
     let _ = fs::create_dir_all(default_state_dir());
     let sock = default_socket_path();
-    run_daemon_at(&sock, on_detached_notify)
+    run_daemon_at(&sock, on_detached_notify, true)
 }
 
 /// A client may attach with protocol version 0 (unknown, accepted); any other value must
@@ -1527,7 +1535,7 @@ mod tests {
         let _ = fs::remove_file(&sock);
         let sock_srv = sock.clone();
         thread::spawn(move || {
-            let _ = run_daemon_at(&sock_srv, None);
+            let _ = run_daemon_at(&sock_srv, None, false);
         });
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut stream = loop {

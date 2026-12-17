@@ -608,7 +608,7 @@ mod tests {
         let _ = fs::remove_file(&sock);
         let sock_srv = sock.clone();
         thread::spawn(move || {
-            let _ = run_daemon_at(&sock_srv, None);
+            let _ = run_daemon_at(&sock_srv, None, false);
         });
 
         // The Mac GUI attaches and lays the pane out at 120 columns.
@@ -703,7 +703,7 @@ mod tests {
 
         let sock_srv = sock.clone();
         thread::spawn(move || {
-            let _ = run_daemon_at(&sock_srv, None);
+            let _ = run_daemon_at(&sock_srv, None, false);
         });
 
         // Wait for listener

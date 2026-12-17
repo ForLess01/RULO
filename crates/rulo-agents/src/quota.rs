@@ -136,15 +136,19 @@ impl Default for QuotaTracker {
 }
 
 impl QuotaTracker {
+    /// Creates an empty tracker without side effects. Call [`Self::start`] to collect live data.
     pub fn new() -> Self {
-        let quotas = Arc::new(Mutex::new(HashMap::new()));
-        let mut tracker = Self {
-            quotas: Arc::clone(&quotas),
+        Self {
+            quotas: Arc::new(Mutex::new(HashMap::new())),
             last_disk_poll: None,
-        };
-        tracker.poll_disk_sources(Instant::now());
-        spawn_codexbar_poller(quotas);
-        tracker
+        }
+    }
+
+    /// Reads local CLI telemetry once and starts the background `codexbar` poller, which runs
+    /// until the process exits. Call it once per tracker, from the real daemon only.
+    pub fn start(&mut self) {
+        self.poll_disk_sources(Instant::now());
+        spawn_codexbar_poller(Arc::clone(&self.quotas));
     }
 
     pub fn get(&self, agent: AgentKind) -> AgentQuota {
@@ -1002,6 +1006,18 @@ mod tests {
         let w = w.unwrap();
         assert_eq!(w.used_percent, 40.0);
         assert_eq!(w.resets_at, Some(4_102_444_800));
+    }
+
+    #[test]
+    fn a_new_tracker_reads_no_files_and_starts_no_poller() {
+        let t = QuotaTracker::new();
+        assert!(t.last_disk_poll.is_none(), "new() must not read disk");
+        assert!(t.quotas.lock().is_empty());
+        assert_eq!(
+            Arc::strong_count(&t.quotas),
+            1,
+            "no poller thread may hold the quotas"
+        );
     }
 
     #[test]
