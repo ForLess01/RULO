@@ -45,8 +45,9 @@ impl RuloApp {
                     self.show_toast("Copied");
                 }
             }
-            DaemonMessage::Notify(event) => {
+            DaemonMessage::Notify(mut event) => {
                 if self.should_notify(event.transition) {
+                    self.enrich_notification_from_view(&mut event);
                     let custom_sound = self.config.sound_for_agent(event.agent.id()).to_string();
                     if event.sound_only {
                         if self.config.sound_enabled {
@@ -187,6 +188,59 @@ impl RuloApp {
         }
     }
 
+    /// Ensures notifications always carry project + chat/branch context even when
+    /// connected to an older daemon build that sent a thinner title/subtitle.
+    fn enrich_notification_from_view(&self, event: &mut AgentNotificationEvent) {
+        let Some(session) = self.view.session(&event.pane_id) else {
+            return;
+        };
+        let project = session.project.trim();
+        if !project.is_empty() && project != "~" && !event.title.contains(project) {
+            event.title = format!("{} · {}", event.agent.display_name(), project);
+        }
+
+        let agent_lower = event.agent.display_name().to_ascii_lowercase();
+        let proj_lower = project.to_ascii_lowercase();
+        let chat_ctx = {
+            let t = session.title.trim();
+            let t_lower = t.to_ascii_lowercase();
+            if !t.is_empty()
+                && t_lower != proj_lower
+                && t_lower != agent_lower
+                && t_lower != event.agent.id()
+            {
+                Some(t)
+            } else {
+                session
+                    .git_branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|b| !b.is_empty())
+            }
+        };
+        if let Some(ctx) = chat_ctx {
+            if !event.subtitle.contains(ctx) {
+                let short: String = if ctx.chars().count() > 30 {
+                    format!("{}…", ctx.chars().take(29).collect::<String>())
+                } else {
+                    ctx.to_string()
+                };
+                if event.subtitle.is_empty() {
+                    event.subtitle = short;
+                } else {
+                    event.subtitle = format!("{} · {short}", event.subtitle);
+                }
+            }
+        }
+        if event.transition == NotificationTransition::Complete
+            && session.background_tasks > 0
+            && !session.background_detail.is_empty()
+            && !event.subtitle.contains(&session.background_detail)
+        {
+            event.subtitle = format!("{} · {} running", event.subtitle, session.background_detail);
+        }
+    }
+
     pub(crate) fn send_test_notification(&mut self) {
         self.notifier.refresh_authorization_status();
         match self.notifier.auth_status() {
@@ -206,7 +260,7 @@ impl RuloApp {
             }
             NotificationAuthStatus::Unknown | NotificationAuthStatus::Authorized => {}
         }
-        let (agent, project) = self
+        let (agent, project, chat_title, git_branch) = self
             .view
             .focused_session()
             .map(|s| {
@@ -215,9 +269,21 @@ impl RuloApp {
                 } else {
                     AgentKind::Claude
                 };
-                (a, s.project.clone())
+                (a, s.project.clone(), s.title.clone(), s.git_branch.clone())
             })
-            .unwrap_or((AgentKind::Claude, "RULO".to_string()));
+            .unwrap_or((AgentKind::Claude, "RULO".to_string(), String::new(), None));
+
+        let subtitle = rulo_agents::format_rich_subtitle(
+            NotificationTransition::Test,
+            agent,
+            None,
+            None,
+            None,
+            Some(&chat_title),
+            Some(&project),
+            git_branch.as_deref(),
+            None,
+        );
 
         // Use a dedicated synthetic pane id so clicking test buttons or sending a test
         // quick-reply never injects keystrokes into a real terminal or blocked agent.
@@ -225,9 +291,13 @@ impl RuloApp {
             pane_id: TEST_NOTIFICATION_PANE_ID.to_string(),
             agent,
             transition: NotificationTransition::Test,
-            title: format!("{} · {} · Test", agent.display_name(), project),
-            subtitle: "🧪 Interactive native notification active".to_string(),
-            body: "Click to focus RULO, or try the action buttons and Quick Reply.".to_string(),
+            title: format!("{} · {}", agent.display_name(), project),
+            subtitle,
+            body: format!(
+                "{} preview for {}.\nClick to focus RULO, or try Quick Reply and action buttons.",
+                agent.display_name(),
+                project
+            ),
             plan: PromptPlan {
                 kind: PromptPlanKind::TuiMenu,
                 actions: vec![

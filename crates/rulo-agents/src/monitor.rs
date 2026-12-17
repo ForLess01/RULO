@@ -1,7 +1,7 @@
 use crate::detector::{
     agent_is_accepting_input, build_prompt_plan, detect_terminal_failure,
-    detect_terminal_rate_limit, extract_smart_preview, format_subtitle, format_title, last_n_lines,
-    strip_prompt_footer_chrome,
+    detect_terminal_rate_limit, extract_smart_preview, format_rich_subtitle, format_title,
+    last_n_lines, strip_prompt_footer_chrome,
 };
 use crate::types::{
     AgentKind, AgentNotificationEvent, AgentStatus, NotificationTransition, PaneAgentSnapshot,
@@ -338,7 +338,7 @@ impl AgentMonitor {
                                 transition,
                                 pending.agent,
                                 Some(&pending.project),
-                                duration,
+                                None,
                             );
                         }
                         event.sound_only = is_actively_viewed;
@@ -390,8 +390,20 @@ impl AgentMonitor {
             question.as_deref(),
             snap.agent,
         );
-        let title = format_title(transition, snap.agent, Some(&snap.project), duration);
-        let subtitle = format_subtitle(transition, question.as_deref(), Some(&plan));
+        // Keep Title clean and scannable (`Agent · Project`) so macOS never truncates
+        // the project name, and place duration + chat/branch + background info in Subtitle.
+        let title = format_title(transition, snap.agent, Some(&snap.project), None);
+        let subtitle = format_rich_subtitle(
+            transition,
+            snap.agent,
+            question.as_deref(),
+            Some(&plan),
+            duration,
+            Some(&snap.title),
+            Some(&snap.project),
+            snap.git_branch.as_deref(),
+            (!snap.background_detail.is_empty()).then_some(snap.background_detail.as_str()),
+        );
         let body = preview.unwrap_or_else(|| match transition {
             NotificationTransition::Blocked => {
                 "The agent is waiting for input or approval.".to_string()
@@ -433,7 +445,9 @@ mod tests {
             status: AgentStatus::Working,
             project: "RULO".to_string(),
             screen_text: "Running cargo build...\nesc to cancel".to_string(),
-            title: "Claude Code".to_string(),
+            title: "Fix notifications".to_string(),
+            git_branch: Some("main".to_string()),
+            background_detail: String::new(),
         };
         assert!(monitor.evaluate_pane(&working, false, t0).is_empty());
 
@@ -484,6 +498,8 @@ mod tests {
             project: "RULO".to_string(),
             screen_text: "Working...".to_string(),
             title: "Claude Code".to_string(),
+            git_branch: None,
+            background_detail: String::new(),
         };
         monitor.evaluate_pane(&working, true, t0);
 
@@ -517,6 +533,8 @@ mod tests {
             project: "RULO".to_string(),
             screen_text: screen.to_string(),
             title: "Claude Code".to_string(),
+            git_branch: None,
+            background_detail: String::new(),
         }
     }
 

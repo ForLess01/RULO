@@ -196,6 +196,8 @@ pub struct PaneAgentSnapshot {
     pub project: String,
     pub screen_text: String,
     pub title: String,
+    pub git_branch: Option<String>,
+    pub background_detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

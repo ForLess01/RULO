@@ -1120,6 +1120,8 @@ impl Workspace {
                     project: s.project.clone(),
                     screen_text: s.cached_screen_text.clone(),
                     title: s.title.clone(),
+                    git_branch: s.git_branch.clone(),
+                    background_detail: s.background_detail.clone(),
                 });
                 continue;
             }
@@ -1331,6 +1333,8 @@ impl Workspace {
                 project: s.project.clone(),
                 screen_text: s.cached_screen_text.clone(),
                 title: s.title.clone(),
+                git_branch: s.git_branch.clone(),
+                background_detail: s.background_detail.clone(),
             });
         }
         self.regroup_tabs_by_project();

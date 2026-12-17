@@ -810,7 +810,8 @@ pub fn extract_live_status_line(
         AgentStatus::Blocked => {
             let (preview, question) =
                 extract_smart_preview(screen_text, NotificationTransition::Blocked, agent);
-            if let Some(q) = question.or(preview) {
+            let first_line = preview.and_then(|p| p.lines().next().map(str::to_string));
+            if let Some(q) = question.or(first_line) {
                 let clean = strip_box_and_block_art(&q);
                 if !clean.is_empty() && !is_banner_or_chrome_line(&clean) {
                     return truncate_chars(&clean, 36);
@@ -1126,41 +1127,204 @@ fn extract_short_filename(line: &str) -> Option<String> {
     None
 }
 
+fn cooking_elapsed_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^[✻✽✶✳✢✦✧·•*\-–—\s]*(?:[a-z]+(?:ed|ing)|thought)\s+for\s+\d+(?:h|m|s|ms)\b",
+        )
+        .expect("valid regex")
+    })
+}
+
+fn is_preview_noise_line(trimmed: &str) -> bool {
+    if trimmed.is_empty() {
+        return true;
+    }
+    let alnum_count = trimmed.chars().filter(|c| c.is_alphanumeric()).count();
+    if alnum_count < 3 {
+        return true;
+    }
+    if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("type a message")
+        || lower.starts_with("send a message")
+        || lower.starts_with("ask a follow-up")
+        || lower.starts_with("write a message")
+        || lower.starts_with("enter to send")
+        || lower.starts_with("press enter")
+        || lower.starts_with("bypass permissions")
+        || lower.starts_with("auto-accept")
+        || lower.starts_with("plan mode")
+        || lower.starts_with("default mode")
+        || lower.starts_with("edits on")
+        || lower.contains("ctrl+t")
+        || lower.contains("ctrl+o")
+        || lower.contains("ctrl+r")
+        || lower.contains("ctrl+b")
+        || lower.contains("shift+tab")
+        || lower.contains("? for ")
+        || lower.contains("↓ to view")
+        || lower.contains("↓ to manage")
+        || lower.contains("tab to ")
+        || lower.contains("tokens")
+            && (lower.contains("ctx") || lower.contains("context") || lower.contains('$'))
+        || (lower.contains("% left") || lower.contains("% context")) && trimmed.len() <= 80
+        || (lower.contains("background task") || lower.contains("local agent"))
+            && lower.contains('·')
+            && trimmed.len() <= 72
+    {
+        return true;
+    }
+    // Skip short elapsed-time status lines such as `✽ Baked for 1m 23s` or `Thought for 8s`
+    if trimmed.len() <= 56 && cooking_elapsed_re().is_match(trimmed) {
+        return true;
+    }
+    false
+}
+
+fn clean_preview_line(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches(|c: char| "●•◦❯›>✻✽✶✳✢✦✧ ".contains(c))
+        .trim()
+        .to_string()
+}
+
+fn join_preview_lines(lines: &[String], max_chars: usize) -> Option<String> {
+    let mut out = String::new();
+    for line in lines {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            if out.chars().count() + 1 + t.chars().count() > max_chars {
+                let remaining = max_chars.saturating_sub(out.chars().count() + 1);
+                if remaining >= 18 {
+                    out.push('\n');
+                    out.push_str(&truncate_chars(t, remaining));
+                }
+                break;
+            }
+            out.push('\n');
+        }
+        if out.is_empty() && t.chars().count() > max_chars {
+            out.push_str(&truncate_chars(t, max_chars));
+            break;
+        }
+        out.push_str(t);
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+
 pub fn extract_smart_preview(
     screen_text: &str,
-    _transition: NotificationTransition,
+    transition: NotificationTransition,
     _agent: AgentKind,
 ) -> (Option<String>, Option<String>) {
-    let lines = strip_prompt_footer_chrome(screen_text);
-    if lines.is_empty() {
+    let raw_lines = strip_prompt_footer_chrome(screen_text);
+    if raw_lines.is_empty() {
         return (None, None);
     }
 
+    let start = raw_lines.len().saturating_sub(28);
     let mut question: Option<String> = None;
-    let mut paragraphs: Vec<String> = Vec::new();
-    let start = lines.len().saturating_sub(14);
-    for line in &lines[start..] {
-        let trimmed = line
-            .trim()
-            .trim_start_matches(|c: char| "●•◦❯›> ".contains(c))
-            .trim();
-        if trimmed.is_empty() {
+    let mut question_idx: Option<usize> = None;
+    let mut entries: Vec<String> = Vec::new();
+
+    for raw in &raw_lines[start..] {
+        // On Blocked screens, skip numbered menu options (`1. Yes`, `2. No`, ...) because
+        // those are already rendered as interactive buttons; keep the tool/command + question.
+        if transition == NotificationTransition::Blocked && numbered_option_re().is_match(raw) {
             continue;
         }
-        if trimmed.ends_with('?') && trimmed.len() >= 6 {
-            question = Some(truncate_chars(trimmed, 140));
+        let trimmed = clean_preview_line(raw);
+        if is_preview_noise_line(&trimmed) {
+            continue;
         }
-        paragraphs.push(trimmed.to_string());
+        // Avoid repeating consecutive identical lines from TUI redraw frames
+        if entries.last().is_some_and(|prev| prev == &trimmed) {
+            continue;
+        }
+        if trimmed.ends_with('?') && trimmed.chars().count() >= 6 {
+            question = Some(truncate_chars(&trimmed, 140));
+            question_idx = Some(entries.len());
+        }
+        entries.push(trimmed);
     }
 
-    let preview = if let Some(ref q) = question {
-        Some(q.clone())
-    } else {
-        paragraphs
-            .iter()
-            .rev()
-            .find(|p| p.len() >= 6)
-            .map(|p| truncate_chars(p, 180))
+    if entries.is_empty() {
+        return (None, question);
+    }
+
+    let preview = match transition {
+        NotificationTransition::Blocked => {
+            if let Some(q_idx) = question_idx {
+                let mut picked = Vec::new();
+                if q_idx > 0 {
+                    // Include up to 2 preceding context lines (e.g. tool name / command)
+                    let ctx_start = q_idx.saturating_sub(2);
+                    for line in &entries[ctx_start..q_idx] {
+                        if line.chars().count() >= 4 {
+                            picked.push(truncate_chars(line, 110));
+                        }
+                    }
+                }
+                picked.push(truncate_chars(&entries[q_idx], 130));
+                join_preview_lines(&picked, 240)
+            } else {
+                let tail_start = entries.len().saturating_sub(3);
+                join_preview_lines(&entries[tail_start..], 240)
+            }
+        }
+        NotificationTransition::Failed => {
+            if let Some(err_idx) = entries
+                .iter()
+                .rposition(|l| !resolved_prose_re().is_match(l) && failure_re().is_match(l))
+            {
+                let mut picked = Vec::new();
+                if err_idx > 0 && entries[err_idx - 1].chars().count() >= 6 {
+                    picked.push(truncate_chars(&entries[err_idx - 1], 100));
+                }
+                picked.push(truncate_chars(&entries[err_idx], 150));
+                if err_idx + 1 < entries.len() && entries[err_idx + 1].chars().count() >= 6 {
+                    picked.push(truncate_chars(&entries[err_idx + 1], 90));
+                }
+                join_preview_lines(&picked, 240)
+            } else {
+                let tail_start = entries.len().saturating_sub(3);
+                join_preview_lines(&entries[tail_start..], 240)
+            }
+        }
+        NotificationTransition::RateLimited => {
+            if let Some(rl_idx) = entries
+                .iter()
+                .rposition(|l| !resolved_prose_re().is_match(l) && rate_limit_re().is_match(l))
+            {
+                let mut picked = vec![truncate_chars(&entries[rl_idx], 150)];
+                if rl_idx + 1 < entries.len() && entries[rl_idx + 1].chars().count() >= 6 {
+                    picked.push(truncate_chars(&entries[rl_idx + 1], 90));
+                }
+                join_preview_lines(&picked, 240)
+            } else {
+                let tail_start = entries.len().saturating_sub(2);
+                join_preview_lines(&entries[tail_start..], 240)
+            }
+        }
+        NotificationTransition::Complete | NotificationTransition::Test => {
+            let meaningful: Vec<String> = entries
+                .into_iter()
+                .filter(|l| l.chars().count() >= 6)
+                .collect();
+            if meaningful.is_empty() {
+                question.clone()
+            } else {
+                let tail_start = meaningful.len().saturating_sub(3);
+                join_preview_lines(&meaningful[tail_start..], 240)
+            }
+        }
     };
 
     (preview, question)
@@ -1391,16 +1555,19 @@ pub fn format_title(
     duration: Option<f64>,
 ) -> String {
     let duration_str = duration.filter(|d| *d >= 1.0).map(format_duration);
+    let clean_project = project
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != "~");
 
     if transition == NotificationTransition::Test {
-        return match project {
-            Some(p) if !p.is_empty() => format!("{} · {} · Test", agent.display_name(), p),
-            _ => format!("{} · Test", agent.display_name()),
+        return match clean_project {
+            Some(p) => format!("{} · {} · Test", agent.display_name(), p),
+            None => format!("{} · Test", agent.display_name()),
         };
     }
 
     let mut parts = vec![agent.display_name().to_string()];
-    if let Some(p) = project.filter(|p| !p.is_empty()) {
+    if let Some(p) = clean_project {
         parts.push(p.to_string());
     }
     if matches!(
@@ -1421,8 +1588,8 @@ pub fn format_subtitle(
 ) -> String {
     match transition {
         NotificationTransition::RateLimited => "⏳ Rate limit reached".to_string(),
-        NotificationTransition::Failed => "❌ Execution error".to_string(),
-        NotificationTransition::Test => "🧪 Native notification test".to_string(),
+        NotificationTransition::Failed => "❌ Execution failed".to_string(),
+        NotificationTransition::Test => "🧪 Notification preview".to_string(),
         NotificationTransition::Blocked => {
             if let Some(p) = plan {
                 match p.kind {
@@ -1432,7 +1599,7 @@ pub fn format_subtitle(
                     _ => {}
                 }
             }
-            "✋ Attention required".to_string()
+            "✋ Waiting for input".to_string()
         }
         NotificationTransition::Complete => {
             if question.is_some() {
@@ -1442,6 +1609,64 @@ pub fn format_subtitle(
             }
         }
     }
+}
+
+/// Builds a rich, scannable subtitle carrying status + elapsed duration + chat/branch context
+/// (and active background subagent/task summary when the main chat finishes early).
+#[allow(clippy::too_many_arguments)]
+pub fn format_rich_subtitle(
+    transition: NotificationTransition,
+    agent: AgentKind,
+    question: Option<&str>,
+    plan: Option<&PromptPlan>,
+    duration: Option<f64>,
+    session_title: Option<&str>,
+    project: Option<&str>,
+    git_branch: Option<&str>,
+    background_detail: Option<&str>,
+) -> String {
+    let duration_str = duration.filter(|d| *d >= 1.0).map(format_duration);
+    let base = match transition {
+        NotificationTransition::Complete => match (question.is_some(), duration_str.as_deref()) {
+            (true, Some(d)) => format!("❓ Input requested · {d}"),
+            (true, None) => "❓ Input requested".to_string(),
+            (false, Some(d)) => format!("✅ Done in {d}"),
+            (false, None) => "✅ Task complete".to_string(),
+        },
+        NotificationTransition::Failed => match duration_str.as_deref() {
+            Some(d) => format!("❌ Failed in {d}"),
+            None => "❌ Execution failed".to_string(),
+        },
+        _ => format_subtitle(transition, question, plan),
+    };
+
+    let mut parts = vec![base];
+
+    let project_norm = project.map(|p| p.trim().to_ascii_lowercase());
+    let agent_norm = agent.display_name().to_ascii_lowercase();
+    let distinct_chat = session_title
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .filter(|t| {
+            let lower = t.to_ascii_lowercase();
+            project_norm.as_deref() != Some(lower.as_str())
+                && lower != agent_norm
+                && lower != agent.id()
+        });
+
+    if let Some(chat) = distinct_chat {
+        parts.push(truncate_chars(chat, 32));
+    } else if let Some(branch) = git_branch.map(str::trim).filter(|b| !b.is_empty()) {
+        parts.push(truncate_chars(branch, 28));
+    }
+
+    if transition == NotificationTransition::Complete {
+        if let Some(bg) = background_detail.map(str::trim).filter(|b| !b.is_empty()) {
+            parts.push(format!("{bg} running"));
+        }
+    }
+
+    parts.join(" · ")
 }
 
 pub fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -2070,5 +2295,87 @@ Done, the fix is in place.
             detect_background_activity(AgentKind::Claude, completed, 0).count,
             0
         );
+    }
+
+    #[test]
+    fn smart_preview_skips_tui_noise_and_builds_rich_multiline_context() {
+        // Complete: ignores Claude's "Baked for ..." elapsed line and captures multi-line answer
+        let claude_done = "Updated the auth middleware to refresh expired JWTs.\nAdded 4 integration tests covering token rotation.\n✽ Baked for 1m 23s\n❯ \n? for shortcuts · 14.2k tokens · ctx 38%";
+        let (preview, question) = extract_smart_preview(
+            claude_done,
+            NotificationTransition::Complete,
+            AgentKind::Claude,
+        );
+        assert!(question.is_none());
+        let body = preview.expect("expected preview");
+        assert!(body.contains("Updated the auth middleware"), "body={body}");
+        assert!(body.contains("Added 4 integration tests"), "body={body}");
+        assert!(
+            !body.contains("Baked for"),
+            "should strip elapsed line: {body}"
+        );
+        assert!(
+            !body.contains("14.2k tokens"),
+            "should strip token bar: {body}"
+        );
+
+        // Blocked: skips `1. Yes / 2. No` options and keeps the command + question
+        let blocked = "Bash(cargo test --workspace)\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No";
+        let (preview, question) =
+            extract_smart_preview(blocked, NotificationTransition::Blocked, AgentKind::Claude);
+        assert_eq!(question.as_deref(), Some("Do you want to proceed?"));
+        let body = preview.expect("expected blocked preview");
+        assert!(body.contains("Bash(cargo test --workspace)"), "body={body}");
+        assert!(body.contains("Do you want to proceed?"), "body={body}");
+        assert!(
+            !body.contains("1. Yes"),
+            "should strip menu choices: {body}"
+        );
+
+        // Failed: prioritizes the actual error line
+        let failed = "Compiling rulo-app v0.1.0\nerror[E0425]: cannot find value `foo` in this scope\nFinished check with 1 error";
+        let (preview, _) =
+            extract_smart_preview(failed, NotificationTransition::Failed, AgentKind::Codex);
+        let body = preview.expect("expected failed preview");
+        assert!(body.contains("cannot find value `foo`"), "body={body}");
+    }
+
+    #[test]
+    fn rich_subtitle_combines_duration_chat_or_branch_and_background_activity() {
+        let sub = format_rich_subtitle(
+            NotificationTransition::Complete,
+            AgentKind::Agy,
+            None,
+            None,
+            Some(42.0),
+            Some("Fix notifications"),
+            Some("RULO"),
+            Some("main"),
+            Some("2 subagents"),
+        );
+        assert_eq!(
+            sub,
+            "✅ Done in 42s · Fix notifications · 2 subagents running"
+        );
+
+        // When chat title equals project name, falls back to git branch instead of repeating project
+        let sub_branch = format_rich_subtitle(
+            NotificationTransition::Blocked,
+            AgentKind::OpenCode,
+            Some("Proceed?"),
+            Some(&PromptPlan {
+                kind: PromptPlanKind::TuiMenu,
+                actions: Vec::new(),
+                reply_placeholder: None,
+                reply_prefix_keys: Vec::new(),
+                timeout_secs: 60,
+            }),
+            None,
+            Some("RULO"),
+            Some("RULO"),
+            Some("feat/notify"),
+            None,
+        );
+        assert_eq!(sub_branch, "🔐 Approval required · feat/notify");
     }
 }
