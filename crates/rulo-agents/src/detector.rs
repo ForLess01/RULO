@@ -1,6 +1,6 @@
 use crate::types::{
-    ActionMode, AgentKind, AgentStatus, NotificationAction, NotificationTransition, PromptPlan,
-    PromptPlanKind,
+    ActionMode, AgentKind, AgentStatus, BackgroundActivity, NotificationAction,
+    NotificationTransition, PromptPlan, PromptPlanKind,
 };
 use regex::Regex;
 use std::collections::HashSet;
@@ -559,6 +559,243 @@ pub fn infer_agent_status(
     }
 
     previous
+}
+
+fn bg_subagent_count_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:\b(\d+)\s+(?:local\s+|active\s+|running\s+|background\s+)?(sub-?agents?|agents?|workers?)\b|\brunning\s+(\d+)\s+(?:local\s+|background\s+)?(sub-?agents?|agents?|workers?)\b)",
+        )
+        .expect("valid regex")
+    })
+}
+
+fn bg_task_count_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:\b(\d+)\s+(?:running\s+)?background\s+(tasks?|shells?|bashes?|terminals?|jobs?|commands?|processes?)\b|\b(\d+)\s+(?:running\s+)(tasks?|shells?|terminals?|jobs?|commands?)\b|\b(\d+)\s+(tasks?|shells?|bashes?|terminals?)\s+(?:running|in\s+(?:the\s+)?background)\b|\brunning\s+(\d+)\s+(?:background\s+)?(tasks?|shells?|terminals?|commands?)\b|\b(\d+)\s+running\s+in\s+(?:the\s+)?background\b)",
+        )
+        .expect("valid regex")
+    })
+}
+
+fn bg_done_or_zero_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:no\s+(?:background|running|active)\s+(?:tasks?|agents?|sub-?agents?|shells?)|(?:all\s+)?(?:background\s+tasks?|sub-?agents?|agents?)\s+(?:completed|finished|done|stopped))\b",
+        )
+        .expect("valid regex")
+    })
+}
+
+fn is_prompt_input_line(line: &str) -> bool {
+    let s = line.trim_start_matches(|c: char| c.is_whitespace() || c == '│' || c == '┃');
+    s.starts_with('❯') || s.starts_with('>') || s.starts_with('›')
+}
+
+/// Whether a line in the bottom tail looks like TUI status/footer chrome (rather than chat prose)
+/// so mentions of "2 background tasks" in an agent's written answer never false-positive.
+fn is_background_chrome_line(line: &str, at_or_below_prompt: bool) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.len() > 140 {
+        return false;
+    }
+    if at_or_below_prompt {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("↓ to ")
+        || lower.contains("ctrl+")
+        || lower.contains("shift+tab")
+        || lower.contains("esc to")
+        || lower.contains("in background")
+        || lower.contains("in the background")
+    {
+        return true;
+    }
+    let first = trimmed.chars().next().unwrap_or(' ');
+    let has_status_glyph = is_braille_spinner(first)
+        || matches!(
+            first,
+            '✻' | '✶'
+                | '✽'
+                | '✢'
+                | '✳'
+                | '●'
+                | '○'
+                | '◦'
+                | '•'
+                | '▸'
+                | '▹'
+                | '⚙'
+                | '⚡'
+                | '│'
+                | '┃'
+                | '─'
+                | '╭'
+                | '╰'
+                | '└'
+                | '├'
+                | '⟳'
+                | '⏳'
+        );
+    if has_status_glyph && trimmed.len() <= 110 {
+        return true;
+    }
+    // Compact status chip line (no sentence period at end) with separator or trailing running marker
+    trimmed.len() <= 84
+        && !trimmed.ends_with('.')
+        && (trimmed.contains('·')
+            || trimmed.contains('|')
+            || lower.ends_with("running")
+            || lower.contains("(running)")
+            || lower.contains("local agent")
+            || lower.contains("background task")
+            || lower.contains("background shell")
+            || lower.contains("background terminal"))
+}
+
+/// Detects active background subagents, background CLI tasks/shells, and OS background child
+/// processes running under a pane (even when the main chat prompt is already `Ready`).
+pub fn detect_background_activity(
+    agent: AgentKind,
+    screen_text: &str,
+    os_bg_procs: u16,
+) -> BackgroundActivity {
+    let mut subagents: u16 = 0;
+    let mut screen_bg_tasks: u16 = 0;
+    let mut bg_noun: Option<&'static str> = None;
+
+    if agent.is_ai_agent() {
+        let tail = last_n_lines(screen_text, 14);
+        let last_prompt_idx = tail.iter().rposition(|l| is_prompt_input_line(l));
+
+        for (idx, line) in tail.iter().enumerate() {
+            let at_or_below_prompt = last_prompt_idx.is_some_and(|p| idx >= p);
+            if !is_background_chrome_line(line, at_or_below_prompt) {
+                continue;
+            }
+            if bg_done_or_zero_re().is_match(line) {
+                continue;
+            }
+            let lower = line.to_ascii_lowercase();
+
+            for cap in bg_subagent_count_re().captures_iter(line) {
+                let (num_str, noun) = if let (Some(n), Some(k)) = (cap.get(1), cap.get(2)) {
+                    (n.as_str(), k.as_str())
+                } else if let (Some(n), Some(k)) = (cap.get(3), cap.get(4)) {
+                    (n.as_str(), k.as_str())
+                } else {
+                    continue;
+                };
+                let full_match = cap.get(0).map(|m| m.as_str()).unwrap_or("");
+                let full_lower = full_match.to_ascii_lowercase();
+                let noun_lower = noun.to_ascii_lowercase();
+                // Bare "2 agents" requires explicit running/chrome context (`local`, `running`,
+                // `↓`, `·`, `ctrl+`, spinner) so generic labels never false-positive.
+                let explicit_subagent = noun_lower.contains("sub")
+                    || noun_lower.contains("worker")
+                    || full_lower.contains("local")
+                    || full_lower.contains("running")
+                    || full_lower.contains("active")
+                    || full_lower.contains("background")
+                    || lower.contains("↓ to")
+                    || lower.contains("running")
+                    || lower.contains("ctrl+");
+                if !explicit_subagent {
+                    continue;
+                }
+                if let Ok(n) = num_str.parse::<u16>()
+                    && n > 0
+                {
+                    subagents = subagents.max(n);
+                }
+            }
+            if subagents == 0
+                && (lower.contains("subagent running")
+                    || lower.contains("sub-agent running")
+                    || lower.contains("running subagent")
+                    || lower.contains("running sub-agent"))
+            {
+                subagents = 1;
+            }
+
+            for cap in bg_task_count_re().captures_iter(line) {
+                let (num_str, noun_opt) = if let (Some(n), Some(k)) = (cap.get(1), cap.get(2)) {
+                    (n.as_str(), Some(k.as_str()))
+                } else if let (Some(n), Some(k)) = (cap.get(3), cap.get(4)) {
+                    (n.as_str(), Some(k.as_str()))
+                } else if let (Some(n), Some(k)) = (cap.get(5), cap.get(6)) {
+                    (n.as_str(), Some(k.as_str()))
+                } else if let (Some(n), Some(k)) = (cap.get(7), cap.get(8)) {
+                    (n.as_str(), Some(k.as_str()))
+                } else if let Some(n) = cap.get(9) {
+                    (n.as_str(), None)
+                } else {
+                    continue;
+                };
+                if let Ok(n) = num_str.parse::<u16>()
+                    && n > 0
+                {
+                    screen_bg_tasks = screen_bg_tasks.max(n);
+                    if bg_noun.is_none() {
+                        bg_noun = Some(match noun_opt.map(|s| s.to_ascii_lowercase()).as_deref() {
+                            Some(k) if k.starts_with("shell") || k.starts_with("bash") => "shell",
+                            Some(k) if k.starts_with("term") => "term",
+                            Some(k) if k.starts_with("proc") => "proc",
+                            _ => "task",
+                        });
+                    }
+                }
+            }
+            if screen_bg_tasks == 0
+                && (lower.contains("running in background")
+                    || lower.contains("running in the background"))
+            {
+                screen_bg_tasks = 1;
+                if bg_noun.is_none() {
+                    bg_noun = Some("task");
+                }
+            }
+        }
+    }
+
+    // Background OS processes overlap with CLI-reported background shell/command tasks, while
+    // in-process subagents are distinct: take max(screen_bg_tasks, os_bg_procs) + subagents.
+    let bg_tasks = screen_bg_tasks.max(os_bg_procs);
+    let total = subagents.saturating_add(bg_tasks);
+    if total == 0 {
+        return BackgroundActivity::default();
+    }
+
+    let detail = if subagents > 0 && bg_tasks > 0 {
+        format!("{subagents} sub · {bg_tasks} bg")
+    } else if subagents > 0 {
+        if subagents == 1 {
+            "1 subagent".to_string()
+        } else {
+            format!("{subagents} subagents")
+        }
+    } else if screen_bg_tasks > 0 {
+        let noun = bg_noun.unwrap_or("task");
+        if bg_tasks == 1 {
+            format!("1 bg {noun}")
+        } else {
+            format!("{bg_tasks} bg {noun}s")
+        }
+    } else if bg_tasks == 1 {
+        "1 bg proc".to_string()
+    } else {
+        format!("{bg_tasks} bg procs")
+    };
+
+    BackgroundActivity {
+        count: total,
+        detail,
+    }
 }
 
 pub fn extract_live_status_line(
@@ -1771,5 +2008,67 @@ Done, the fix is in place.
             "Ready"
         );
         assert_eq!(AgentStatus::Done.label(), "Ready");
+    }
+
+    #[test]
+    fn detects_background_subagents_tasks_and_os_procs_without_prose_false_positives() {
+        // Claude Code footer: background tasks while main chat is Ready
+        let claude_tasks = "All edits applied.\n❯ \n2 background tasks · ↓ to view";
+        let bg = detect_background_activity(AgentKind::Claude, claude_tasks, 0);
+        assert_eq!(bg.count, 2);
+        assert_eq!(bg.detail, "2 bg tasks");
+
+        // Claude Code local subagents in footer
+        let claude_agents = "Done with main step.\n❯ \n2 local agents · ↓ to manage";
+        let bg = detect_background_activity(AgentKind::Claude, claude_agents, 0);
+        assert_eq!(bg.count, 2);
+        assert_eq!(bg.detail, "2 subagents");
+
+        // Avoid double-counting when both CLI footer and OS report the same background task
+        let claude_overlap = "Started build.\n❯ \n1 background task · ↓ to view";
+        let bg = detect_background_activity(AgentKind::Claude, claude_overlap, 1);
+        assert_eq!(bg.count, 1);
+        assert_eq!(bg.detail, "1 bg task");
+
+        // Subagents + OS background process combine cleanly
+        let agy_both = "Main reply ready.\n> \n1 subagent running · shift+tab";
+        let bg = detect_background_activity(AgentKind::Agy, agy_both, 1);
+        assert_eq!(bg.count, 2);
+        assert_eq!(bg.detail, "1 sub · 1 bg");
+
+        // Codex background terminal
+        let codex_bg = "Server started.\n› \n1 background terminal";
+        let bg = detect_background_activity(AgentKind::Codex, codex_bg, 0);
+        assert_eq!(bg.count, 1);
+        assert_eq!(bg.detail, "1 bg term");
+
+        // Pure OS background processes (even with clean idle prompt or shell)
+        let bg = detect_background_activity(AgentKind::Claude, "❯ ", 2);
+        assert_eq!(bg.count, 2);
+        assert_eq!(bg.detail, "2 bg procs");
+        let bg_shell = detect_background_activity(AgentKind::Shell, "% ", 1);
+        assert_eq!(bg_shell.count, 1);
+        assert_eq!(bg_shell.detail, "1 bg proc");
+
+        // Prose mentioning background tasks or subagents above the prompt must NEVER trigger
+        let prose = "We spawned 2 background tasks and 3 subagents earlier in the discussion.\n❯ \n? for shortcuts";
+        assert_eq!(
+            detect_background_activity(AgentKind::Claude, prose, 0).count,
+            0
+        );
+
+        // OpenCode static shortcut bar ("tab agents") must NEVER trigger
+        let opencode_idle = "Ready.\n> \ntab agents · ctrl+p commands";
+        assert_eq!(
+            detect_background_activity(AgentKind::OpenCode, opencode_idle, 0).count,
+            0
+        );
+
+        // Zero / completed summaries must NEVER trigger
+        let completed = "❯ \n0 background tasks · all background tasks completed";
+        assert_eq!(
+            detect_background_activity(AgentKind::Claude, completed, 0).count,
+            0
+        );
     }
 }

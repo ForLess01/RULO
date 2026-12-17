@@ -2,8 +2,8 @@ use crate::git::GitStatsCache;
 use crate::process::compute_cpu_percent;
 use crate::terminal::TerminalPane;
 use rulo_agents::{
-    AgentKind, AgentStatus, PaneAgentSnapshot, detect_agent_kind, extract_live_status_line,
-    infer_agent_status,
+    AgentKind, AgentStatus, PaneAgentSnapshot, detect_agent_kind, detect_background_activity,
+    extract_live_status_line, infer_agent_status,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -355,6 +355,12 @@ pub struct SessionMeta {
     pub agent: AgentKind,
     pub status: AgentStatus,
     pub status_detail: String,
+    /// Number of active background subagents, CLI tasks, or OS child process groups still running.
+    pub background_tasks: u16,
+    /// Compact label describing active background work (e.g. `"2 subagents"`, `"1 bg task"`).
+    pub background_detail: String,
+    /// Last sampled count of distinct OS background process groups from `inspect_and_sample`.
+    pub last_os_bg_procs: u16,
     pub created_at: Instant,
     pub last_activity: Instant,
     pub last_screen_hash: u64,
@@ -491,6 +497,9 @@ impl Workspace {
             } else {
                 "zsh".to_string()
             },
+            background_tasks: 0,
+            background_detail: String::new(),
+            last_os_bg_procs: 0,
             created_at: now,
             last_activity: now,
             last_screen_hash: 0,
@@ -572,6 +581,9 @@ impl Workspace {
             } else {
                 "zsh".to_string()
             },
+            background_tasks: 0,
+            background_detail: String::new(),
+            last_os_bg_procs: 0,
             created_at: now,
             last_activity: now,
             last_screen_hash: 0,
@@ -1047,6 +1059,7 @@ impl Workspace {
         self.sessions.iter().any(|s| {
             !s.archived
                 && (s.status == AgentStatus::Working
+                    || s.background_tasks > 0
                     || s.pane.dirty_gen() != s.last_inspected_gen
                     || now.saturating_duration_since(s.last_screen_change) <= settle
                     || s.pane.is_recently_active(settle))
@@ -1168,6 +1181,7 @@ impl Workspace {
             }
 
             if let Some(ref proc_info) = proc_info_opt {
+                s.last_os_bg_procs = proc_info.background_processes;
                 if !applied_osc7
                     && let Some(ref live_cwd) = proc_info.cwd
                     && live_cwd != &s.cwd
@@ -1277,6 +1291,9 @@ impl Workspace {
             let new_status = infer_agent_status(s.agent, screen, recently_active, s.status);
             s.status = new_status;
             s.status_detail = extract_live_status_line(s.agent, new_status, screen);
+            let bg = detect_background_activity(s.agent, screen, s.last_os_bg_procs);
+            s.background_tasks = bg.count;
+            s.background_detail = bg.detail;
 
             // Preserve the session/project name! Only adopt an OSC title if it's a real
             // descriptive conversation title (NOT a generic shell/agent/user@host string).

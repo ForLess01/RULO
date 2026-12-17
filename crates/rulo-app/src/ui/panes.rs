@@ -811,19 +811,23 @@ fn draw_pane_header(
     anim_time_secs: f32,
     reduce_motion: bool,
 ) -> bool {
-    let (agent, title, status, detail) = session
+    let (agent, title, status, detail, bg_tasks, bg_detail) = session
         .map(|s| {
             (
                 s.agent,
                 s.display_title().to_string(),
                 s.status,
                 s.status_detail.clone(),
+                s.background_tasks,
+                s.background_detail.clone(),
             )
         })
         .unwrap_or((
             AgentKind::Shell,
             "Shell".to_string(),
             AgentStatus::Idle,
+            String::new(),
+            0,
             String::new(),
         ));
     let cy = header.y + header.h * 0.5 + 0.5;
@@ -982,6 +986,60 @@ fn draw_pane_header(
             Some(header),
         );
         right -= dw + 8.0;
+    }
+
+    if status != AgentStatus::Working && bg_tasks > 0 && header.w >= 210.0 {
+        const BG_SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        let sp_char = if reduce_motion {
+            '◦'
+        } else {
+            animating = true;
+            BG_SPINNER[(anim_time_secs * 10.0) as usize % BG_SPINNER.len()]
+        };
+        let mut sp_buf = [0u8; 4];
+        let sp_str = sp_char.encode_utf8(&mut sp_buf);
+        let label = if bg_detail.is_empty() {
+            format!("{bg_tasks} bg")
+        } else {
+            bg_detail
+        };
+        let sp_w = atlas.measure_text(FontFace::UiTiny, sp_str).max(7.5);
+        let lw = atlas.measure_text(FontFace::UiTiny, &label).min(90.0);
+        let pill_w = (sp_w + 3.0 + lw + 10.0).ceil();
+        let pill_h = 14.5;
+        let pill_x = right - pill_w;
+        if pill_x > icon_x + 70.0 {
+            let pill = Rect::new(pill_x, cy - pill_h * 0.5, pill_w, pill_h);
+            let bg_accent = theme.link_blue;
+            dl.rounded_rect(
+                pill,
+                4.5,
+                bg_accent.with_alpha(0.14),
+                bg_accent.with_alpha(0.36),
+                1.0,
+                Some(header),
+            );
+            dl.text_vcentered(
+                atlas,
+                pill.x + 5.0,
+                cy,
+                sp_str,
+                FontFace::UiTiny,
+                bg_accent,
+                Some(header),
+            );
+            dl.text_vcentered_truncated(
+                atlas,
+                pill.x + 5.0 + sp_w + 3.0,
+                cy,
+                lw,
+                &label,
+                FontFace::UiTiny,
+                bg_accent.mix(theme.text_primary, 0.28),
+                Some(header),
+            );
+            right = pill_x - 8.0;
+        }
     }
 
     let title_x = icon_x + 12.0;

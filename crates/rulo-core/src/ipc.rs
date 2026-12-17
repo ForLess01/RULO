@@ -501,6 +501,12 @@ pub struct SessionView {
     pub rss_bytes: u64,
     #[serde(default)]
     pub cpu_percent: f32,
+    /// Number of active background subagents, CLI tasks, or OS background processes still running.
+    #[serde(default)]
+    pub background_tasks: u16,
+    /// Compact label describing active background work (e.g. `"2 subagents"`, `"1 bg task"`).
+    #[serde(default)]
+    pub background_detail: String,
 }
 
 impl SessionView {
@@ -1328,6 +1334,8 @@ mod tests {
             git_deleted: 0,
             rss_bytes: 0,
             cpu_percent: 0.0,
+            background_tasks: 0,
+            background_detail: String::new(),
         }
     }
 

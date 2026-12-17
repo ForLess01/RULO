@@ -1135,7 +1135,22 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         } else {
                             format_duration(s.elapsed_secs)
                         };
-                        let l1 = format!("{}  ·  {}", s.agent.display_name(), s.status_detail);
+                        let bg_suffix = if s.background_tasks > 0 {
+                            let label = if s.background_detail.is_empty() {
+                                format!("{} bg", s.background_tasks)
+                            } else {
+                                s.background_detail.clone()
+                            };
+                            format!("  ·  {label} running")
+                        } else {
+                            String::new()
+                        };
+                        let l1 = format!(
+                            "{}  ·  {}{}",
+                            s.agent.display_name(),
+                            s.status_detail,
+                            bg_suffix
+                        );
                         let l2 = format!(
                             "{NF_CPU} {}   {NF_RAM} {}   ·  {}",
                             format_cpu_detail(s.cpu_percent),
@@ -1209,7 +1224,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 );
 
                 // Line 2: TUI Nerd Font / animated Braille spinner + semantic status on left,
-                //         quiet git branch on right when space allows
+                //         live background subagent/process pill when active, and quiet git branch on right
                 let sub_color = match s.status {
                     AgentStatus::Done => theme.status_done.with_alpha(0.82),
                     AgentStatus::Blocked => theme.status_waiting,
@@ -1217,29 +1232,8 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     AgentStatus::Working => theme.accent_orange.with_alpha(0.95),
                     AgentStatus::Idle => theme.text_dim,
                 };
-                let mut bot_right_reserved = 8.0;
-                if let Some(ref branch) = s.git_branch {
-                    if !branch.is_empty() && row_rect.w >= 160.0 {
-                        let max_branch_w = (row_rect.w * 0.36).clamp(36.0, 78.0);
-                        let bw = atlas
-                            .measure_text(FontFace::UiTiny, branch)
-                            .min(max_branch_w);
-                        dl.text_vcentered_truncated(
-                            atlas,
-                            row_rect.x + row_rect.w - bw - 8.0,
-                            bot_line_cy,
-                            max_branch_w,
-                            branch,
-                            FontFace::UiTiny,
-                            theme.text_dim,
-                            Some(list_rect),
-                        );
-                        bot_right_reserved = bw + 16.0;
-                    }
-                }
-
-                // TUI / Nerd Font status glyph (animated 12fps Braille spinner when Working!)
                 const TUI_SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+                let has_bg_badge = s.background_tasks > 0 && s.status != AgentStatus::Working;
                 let status_glyph: char = match s.status {
                     AgentStatus::Working => {
                         filter_anim_interval_ms =
@@ -1256,6 +1250,71 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 let mut glyph_buf = [0u8; 4];
                 let glyph_str = status_glyph.encode_utf8(&mut glyph_buf);
                 let glyph_w = atlas.measure_text(FontFace::UiTiny, glyph_str).max(9.0);
+                let status_text_x = text_left + glyph_w + 4.5;
+                let row_right = row_rect.x + row_rect.w - 8.0;
+
+                // Measure live background badge up front so it gets priority over the static git branch
+                let bg_pill_info = if has_bg_badge {
+                    filter_anim_interval_ms =
+                        Some(filter_anim_interval_ms.map_or(85, |cur| cur.min(85)));
+                    let frame = (anim_time_secs * 10.0) as usize % TUI_SPINNER.len();
+                    let mut sp_buf = [0u8; 4];
+                    let sp_str = TUI_SPINNER[frame].encode_utf8(&mut sp_buf).to_string();
+                    let sp_w = atlas.measure_text(FontFace::UiTiny, &sp_str).max(7.5);
+                    let short_bg = format!("{} bg", s.background_tasks);
+                    let full_bg = if s.background_detail.is_empty() {
+                        short_bg.as_str()
+                    } else {
+                        s.background_detail.as_str()
+                    };
+                    let status_w = atlas
+                        .measure_text(FontFace::UiTiny, &s.status_detail)
+                        .min(72.0);
+                    let pill_x = status_text_x + status_w + 6.0;
+                    let avail = (row_right - pill_x).max(0.0);
+                    let full_w =
+                        (sp_w + 3.0 + atlas.measure_text(FontFace::UiTiny, full_bg) + 10.0).ceil();
+                    let short_w =
+                        (sp_w + 3.0 + atlas.measure_text(FontFace::UiTiny, &short_bg) + 10.0)
+                            .ceil();
+                    if avail >= full_w {
+                        Some((pill_x, full_w, sp_str, sp_w, full_bg.to_string()))
+                    } else if avail >= short_w {
+                        Some((pill_x, short_w, sp_str, sp_w, short_bg))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                let mut bot_right_reserved = 8.0;
+                if let Some(ref branch) = s.git_branch {
+                    if !branch.is_empty() && row_rect.w >= 160.0 {
+                        let max_branch_w = (row_rect.w * 0.36).clamp(36.0, 78.0);
+                        let bw = atlas
+                            .measure_text(FontFace::UiTiny, branch)
+                            .min(max_branch_w);
+                        let branch_x = row_right - bw;
+                        let fits_after_bg = bg_pill_info
+                            .as_ref()
+                            .is_none_or(|(px, pw, _, _, _)| branch_x >= px + pw + 6.0);
+                        if fits_after_bg {
+                            dl.text_vcentered_truncated(
+                                atlas,
+                                branch_x,
+                                bot_line_cy,
+                                max_branch_w,
+                                branch,
+                                FontFace::UiTiny,
+                                theme.text_dim,
+                                Some(list_rect),
+                            );
+                            bot_right_reserved = bw + 16.0;
+                        }
+                    }
+                }
+
                 dl.text_vcentered(
                     atlas,
                     text_left,
@@ -1265,9 +1324,11 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     sub_color,
                     Some(list_rect),
                 );
-                let status_text_x = text_left + glyph_w + 4.5;
-                let status_max_w =
-                    (row_rect.x + row_rect.w - bot_right_reserved - status_text_x).max(20.0);
+                let status_right_limit = bg_pill_info
+                    .as_ref()
+                    .map(|(px, _, _, _, _)| px - 6.0)
+                    .unwrap_or(row_rect.x + row_rect.w - bot_right_reserved);
+                let status_max_w = (status_right_limit - status_text_x).max(20.0);
                 dl.text_vcentered_truncated(
                     atlas,
                     status_text_x,
@@ -1278,6 +1339,38 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     sub_color,
                     Some(list_rect),
                 );
+
+                if let Some((pill_x, pill_w, sp_str, sp_w, label)) = bg_pill_info {
+                    let pill_h = 14.5;
+                    let pill = Rect::new(pill_x, bot_line_cy - pill_h * 0.5, pill_w, pill_h);
+                    let bg_accent = theme.link_blue;
+                    dl.rounded_rect(
+                        pill,
+                        4.5,
+                        bg_accent.with_alpha(0.14),
+                        bg_accent.with_alpha(0.38),
+                        1.0,
+                        Some(list_rect),
+                    );
+                    dl.text_vcentered(
+                        atlas,
+                        pill.x + 5.0,
+                        bot_line_cy,
+                        &sp_str,
+                        FontFace::UiTiny,
+                        bg_accent,
+                        Some(list_rect),
+                    );
+                    dl.text_vcentered(
+                        atlas,
+                        pill.x + 5.0 + sp_w + 3.0,
+                        bot_line_cy,
+                        &label,
+                        FontFace::UiTiny,
+                        bg_accent.mix(theme.text_primary, 0.28),
+                        Some(list_rect),
+                    );
+                }
 
                 push_hit_clipped(
                     &mut hits,

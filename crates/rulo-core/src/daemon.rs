@@ -167,6 +167,8 @@ impl DaemonState {
             (s.agent as u8).hash(&mut h);
             (s.status as u8).hash(&mut h);
             s.status_detail.hash(&mut h);
+            s.background_tasks.hash(&mut h);
+            s.background_detail.hash(&mut h);
             s.archived.hash(&mut h);
             s.git_branch.hash(&mut h);
             s.git_added.hash(&mut h);
@@ -232,6 +234,8 @@ impl DaemonState {
                 git_deleted: s.git_deleted,
                 rss_bytes: s.rss_bytes,
                 cpu_percent: s.cpu_percent,
+                background_tasks: s.background_tasks,
+                background_detail: s.background_detail.clone(),
             })
             .collect();
 

@@ -407,16 +407,22 @@ fn draw_rail_list(f: &mut Frame<'_>, st: &mut RailState) {
                     theme.rail_tile_bg
                 };
 
-                if s.status == AgentStatus::Working {
-                    // Drive smooth ~30fps GPU comet sweep while minimized AI chat is actively working
+                if s.status == AgentStatus::Working || s.background_tasks > 0 {
+                    // Drive smooth ~30fps GPU comet sweep while minimized AI chat is working,
+                    // or a cool sky-blue orbital sweep when Ready with background subagents/tasks.
                     filter_anim_interval_ms =
                         Some(filter_anim_interval_ms.map_or(33, |cur| cur.min(33)));
                     let staggered_phase = (load_phase + tile_seq as f32 * 0.27).rem_euclid(1.0);
+                    let sweep_col = if s.status == AgentStatus::Working {
+                        brand
+                    } else {
+                        theme.link_blue
+                    };
                     dl.squircle_loading(
                         tile,
                         base_fill,
-                        brand,
-                        if is_selected { 2.0 } else { 1.75 },
+                        sweep_col,
+                        if is_selected { 2.0 } else { 1.65 },
                         staggered_phase,
                         Some(list_rect),
                     );
@@ -524,11 +530,21 @@ fn draw_rail_list(f: &mut Frame<'_>, st: &mut RailState) {
                     } else {
                         format!("{}  ·  {}", s.agent.display_name(), s.display_title())
                     };
+                    let status_part = if s.background_tasks > 0 {
+                        let bg = if s.background_detail.is_empty() {
+                            format!("{} bg", s.background_tasks)
+                        } else {
+                            s.background_detail.clone()
+                        };
+                        format!("{} ({bg})", s.status_detail)
+                    } else {
+                        s.status_detail.clone()
+                    };
                     let l2 = format!(
                         "{NF_CPU} {}   {NF_RAM} {}   ·  {}",
                         format_cpu_detail(s.cpu_percent),
                         format_mem_detail(s.rss_bytes),
-                        s.status_detail,
+                        status_part,
                     );
                     let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
                     let w2 = atlas.measure_text(FontFace::UiTiny, &l2);

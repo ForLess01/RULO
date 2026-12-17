@@ -17,6 +17,45 @@ pub struct LiveProcessInfo {
     pub process_name: String,
     /// Current working directory of the foreground/shell process, if available.
     pub cwd: Option<PathBuf>,
+    /// Number of distinct non-infrastructure background process groups still running under the
+    /// pane's process tree (e.g. background builds/servers/tasks whose PGID differs from the
+    /// foreground job and shell).
+    pub background_processes: u16,
+}
+
+/// Returns `true` for long-lived helper/MCP/VCS daemons that sit quietly inside a pane's
+/// process tree and must never be reported as unfinished background work.
+pub(crate) fn is_background_infra_process(cmdline: &str) -> bool {
+    let lower = cmdline.to_ascii_lowercase();
+    [
+        "fsmonitor--daemon",
+        "gitstatusd",
+        "watchman",
+        "caffeinate",
+        "crashpad_handler",
+        "ssh-agent",
+        "gpg-agent",
+        "scdaemon",
+        "dirmngr",
+        "keyboxd",
+        "git-credential-",
+        "language-server",
+        "rust-analyzer",
+        "typescript-language-server",
+        "pyright",
+        "clangd",
+        "gopls",
+        "modelcontextprotocol",
+        "mcp_entry",
+        "sidecars/",
+        " mcp ",
+        "-mcp",
+        "_mcp",
+        "/mcp",
+        "engram mcp",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 #[cfg(target_os = "macos")]
@@ -355,6 +394,35 @@ mod macos_proc {
             }
         }
 
+        // Count distinct background process groups (`pgid != fg && pgid != shell`) excluding
+        // long-lived helper/MCP/fsmonitor daemons. Foreground MCP servers share `fg`'s PGID and
+        // are naturally ignored without false positives.
+        let mut bg_pgids: HashSet<i32> = HashSet::new();
+        let mut infra_pgids: HashSet<i32> = HashSet::new();
+        for &pid in &seen {
+            if pid <= 0 || pid == fg || pid == shell {
+                continue;
+            }
+            let pgid = unsafe { libc::getpgid(pid) };
+            if pgid <= 0 || pgid == fg || pgid == shell {
+                continue;
+            }
+            let mut full = pid_path(pid).unwrap_or_default();
+            if let Some(args) = pid_procargs(pid) {
+                if !full.is_empty() {
+                    full.push(' ');
+                }
+                full.push_str(&args);
+            }
+            if super::is_background_infra_process(&full) {
+                infra_pgids.insert(pgid);
+            } else {
+                bg_pgids.insert(pgid);
+            }
+        }
+        bg_pgids.retain(|g| !infra_pgids.contains(g));
+        let background_processes = bg_pgids.len().min(u16::MAX as usize) as u16;
+
         let cwd = pid_cwd(fg).or_else(|| pid_cwd(shell));
 
         let usage = if sample_resources {
@@ -374,6 +442,7 @@ mod macos_proc {
                 command_line: cmd_parts.join(" | "),
                 process_name: primary_name,
                 cwd,
+                background_processes,
             },
             usage,
         )
@@ -520,11 +589,15 @@ mod linux_proc {
         shell_pid: Option<u32>,
         sample_resources: bool,
     ) -> (LiveProcessInfo, Option<ResourceUsage>) {
+        let shell = shell_pid.map(|p| p as i32).unwrap_or(0);
+        let fg = fg_pgid.filter(|&p| p > 0).unwrap_or(shell);
         let pids = collect_tree(fg_pgid, shell_pid);
         let mut cmdlines = Vec::new();
         let mut primary_name = String::new();
         let mut cwd = None;
         let mut total = ResourceUsage::default();
+        let mut bg_pgids: HashSet<i32> = HashSet::new();
+        let mut infra_pgids: HashSet<i32> = HashSet::new();
 
         for (i, &pid) in pids.iter().enumerate() {
             if sample_resources {
@@ -540,16 +613,30 @@ mod linux_proc {
             if cwd.is_none() {
                 cwd = pid_cwd(pid);
             }
-            if let Some(cl) = pid_cmdline(pid) {
+            let cl_opt = pid_cmdline(pid);
+            if pid > 0 && pid != fg && pid != shell {
+                let pgid = unsafe { libc::getpgid(pid) };
+                if pgid > 0 && pgid != fg && pgid != shell {
+                    let text = cl_opt.as_deref().unwrap_or("");
+                    if super::is_background_infra_process(text) {
+                        infra_pgids.insert(pgid);
+                    } else {
+                        bg_pgids.insert(pgid);
+                    }
+                }
+            }
+            if let Some(cl) = cl_opt {
                 cmdlines.push(cl);
             }
         }
+        bg_pgids.retain(|g| !infra_pgids.contains(g));
 
         (
             LiveProcessInfo {
                 command_line: cmdlines.join(" | "),
                 process_name: primary_name,
                 cwd,
+                background_processes: bg_pgids.len().min(u16::MAX as usize) as u16,
             },
             if sample_resources { Some(total) } else { None },
         )
@@ -819,6 +906,7 @@ mod windows_proc {
                 command_line: names.join(" | "),
                 process_name: fg_name,
                 cwd: None,
+                background_processes: 0,
             },
             if sample_resources { Some(total) } else { None },
         )
@@ -1183,5 +1271,28 @@ mod tests {
             "expected pipe-delimited process segments, got: {:?}",
             info.command_line
         );
+    }
+
+    #[test]
+    fn background_infra_filter_excludes_mcp_and_fsmonitor_but_keeps_real_jobs() {
+        assert!(is_background_infra_process(
+            "/bin/sh -c git fsmonitor--daemon run"
+        ));
+        assert!(is_background_infra_process(
+            "/opt/homebrew/bin/engram mcp --tools=agent"
+        ));
+        assert!(is_background_infra_process(
+            "node sidecars/citations_viewer/dist/mcp_entry.cjs"
+        ));
+        assert!(is_background_infra_process("npm exec context7-mcp"));
+        assert!(is_background_infra_process("caffeinate -i -t 300"));
+        assert!(is_background_infra_process("rust-analyzer"));
+
+        assert!(!is_background_infra_process(
+            "/bin/zsh -c uv run pytest -p no:warnings"
+        ));
+        assert!(!is_background_infra_process("cargo test --workspace"));
+        assert!(!is_background_infra_process("npm run dev"));
+        assert!(!is_background_infra_process("python3 server.py"));
     }
 }

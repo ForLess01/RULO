@@ -49,6 +49,8 @@ pub fn session(pane: &str, agent: AgentKind, status: AgentStatus) -> SessionView
         git_deleted: 0,
         rss_bytes: 0,
         cpu_percent: 0.0,
+        background_tasks: 0,
+        background_detail: String::new(),
     }
 }
 

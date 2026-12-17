@@ -110,6 +110,16 @@ impl AgentStatus {
     }
 }
 
+/// Active background work (subagents, background tasks/shells, or OS child processes)
+/// running under a session even when the main chat prompt is already `Ready`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundActivity {
+    /// Total active background subagents/tasks/processes (`0` = none).
+    pub count: u16,
+    /// Compact summary label (e.g. `"2 subagents"`, `"1 bg task"`, `"1 bg proc"`).
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationTransition {
