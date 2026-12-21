@@ -1236,7 +1236,7 @@ fn draw_preview_image_body(
     );
 }
 
-fn draw_preview_scrollbar(
+pub(super) fn draw_preview_scrollbar(
     dl: &mut DrawList,
     theme: &Theme,
     rect: Rect,

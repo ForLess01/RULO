@@ -1397,18 +1397,16 @@ impl RuloApp {
                     MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
                     MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32),
                 };
-                let max = match self.settings_tab {
-                    SettingsTab::Appearance => crate::ui::appearance_max_scroll(),
-                    SettingsTab::Notifications => {
-                        let win_h = self
-                            .window
-                            .as_ref()
-                            .map(|w| w.inner_size().height as f32 / w.scale_factor() as f32)
-                            .unwrap_or(840.0);
-                        crate::ui::notifications_max_scroll(win_h, self.notifier.auth_status())
-                    }
-                    _ => 420.0,
-                };
+                let win_h = self
+                    .window
+                    .as_ref()
+                    .map(|w| w.inner_size().height as f32 / w.scale_factor() as f32)
+                    .unwrap_or(840.0);
+                let max = crate::ui::settings_max_scroll(
+                    self.settings_tab,
+                    win_h,
+                    self.notifier.auth_status(),
+                );
                 self.settings_scroll = (self.settings_scroll + dy).clamp(0.0, max);
                 self.request_redraw();
             }

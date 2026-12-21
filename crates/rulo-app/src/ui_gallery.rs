@@ -32,6 +32,7 @@ struct Scene {
     size: (f32, f32),
     mouse: (f32, f32),
     settings: Option<SettingsTab>,
+    scroll: f32,
     toast: Option<&'static str>,
 }
 
@@ -53,7 +54,7 @@ fn snapshot(lines: &[(&str, u32)], cols: usize, rows: usize) -> CompactPaneSnaps
         cursor_shape: Default::default(),
         display_offset: 0,
         title: String::new(),
-        term_mode: 0,
+        term_mode: alacritty_terminal::term::TermMode::default().bits(),
         semantic_colors: true,
         hyperlinks: Vec::new(),
         blocks: Vec::new(),
@@ -248,6 +249,7 @@ fn scene(split: bool) -> Scene {
         size: (1280.0, 800.0),
         mouse: (-10.0, -10.0),
         settings: None,
+        scroll: 0.0,
         toast: None,
     }
 }
@@ -275,7 +277,7 @@ fn build(
         settings_open: scene.settings.is_some(),
         settings_tab: scene.settings.unwrap_or(SettingsTab::General),
         capturing_shortcut: None,
-        settings_scroll: 0.0,
+        settings_scroll: scene.scroll,
         notification_auth: rulo_notify::NotificationAuthStatus::Authorized,
         selection: None,
         hover_preview: None,
@@ -324,6 +326,11 @@ fn scenes() -> Vec<(&'static str, Scene)> {
         out.push((name, s));
     }
     let mut s = scene(false);
+    s.settings = Some(SettingsTab::Appearance);
+    s.size = (720.0, 480.0);
+    s.scroll = 1000.0;
+    out.push(("settings-small-end", s));
+    let mut s = scene(false);
     s.mouse = (120.0, 190.0);
     out.push(("hover-row", s));
     let mut s = scene(false);
@@ -334,6 +341,15 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.view.active_tab = 3;
     s.size = (820.0, 560.0);
     out.push(("tab-overflow", s));
+    let mut s = scene(false);
+    s.config.theme = "midnight".into();
+    s.config.accent_color = "#E07A3D".into();
+    s.config.input_mode = TerminalInputMode::Warp;
+    s.chrome.sidebar_width = 276.0;
+    s.view.active_tab = 2;
+    s.view.visible_panes.clear();
+    s.view.visible_panes.insert("p3".into(), shell_screen());
+    out.push(("midnight-warp", s));
     let mut s = scene(false);
     s.view = WorkspaceView::default();
     out.push(("empty", s));
@@ -483,4 +499,57 @@ fn a_narrow_window_keeps_the_new_tab_button_and_the_active_tab() {
         .expect("new-tab button");
     assert!(plus.rect.x + plus.rect.w <= s.size.0);
     assert!(out.tab_rects.iter().any(|(idx, _)| *idx == 5));
+}
+
+fn frame(s: &Scene) -> (DrawList, UiFrameOutput, IconAtlas) {
+    let mut atlas = GlyphAtlas::new(SCALE, &s.config.font_family, s.config.font_size);
+    let icons = IconAtlas::build();
+    let mut dl = DrawList::new();
+    let out = build(s, &mut dl, &mut atlas, &icons, 1.0);
+    (dl, out, icons)
+}
+
+#[test]
+fn every_settings_tab_scrolls_exactly_to_its_last_control() {
+    use crate::ui::HitTarget;
+    let last_icon = crate::app_icon::VARIANTS.last().expect("app icons").name;
+    let is_last = |tab: SettingsTab, t: &HitTarget| match tab {
+        SettingsTab::Appearance => matches!(t, HitTarget::SettingsAppIcon(n) if n == last_icon),
+        SettingsTab::Notifications => {
+            matches!(t, HitTarget::SettingsCycleAgentSound(AgentKind::Gemini))
+        }
+        _ => matches!(t, HitTarget::SettingsStartRebind(a) if a == "reload_config"),
+    };
+    for size in [(720.0, 480.0), (1280.0, 800.0)] {
+        for tab in [
+            SettingsTab::Appearance,
+            SettingsTab::Notifications,
+            SettingsTab::Shortcuts,
+        ] {
+            let mut s = scene(false);
+            s.size = size;
+            s.settings = Some(tab);
+            s.scroll = crate::ui::settings_max_scroll(
+                tab,
+                size.1,
+                rulo_notify::NotificationAuthStatus::Authorized,
+            );
+            let last_rect = |s: &Scene| {
+                frame(s)
+                    .1
+                    .hit_regions
+                    .iter()
+                    .find(|h| is_last(tab, &h.target))
+                    .map(|h| h.rect)
+            };
+            let end = last_rect(&s).unwrap_or_else(|| panic!("{tab:?} at {size:?}: unreachable"));
+            // Scrolling further must change nothing, so there is no dead travel on the way back.
+            s.scroll += 500.0;
+            assert_eq!(last_rect(&s), Some(end), "{tab:?} at {size:?}");
+            if s.scroll > 500.0 {
+                s.scroll -= 520.0;
+                assert_ne!(last_rect(&s), Some(end), "{tab:?} at {size:?}: dead travel");
+            }
+        }
+    }
 }

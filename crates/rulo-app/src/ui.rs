@@ -467,7 +467,7 @@ mod titlebar;
 mod warp_dock;
 
 pub(crate) use panes::{draw_silk_wave, effective_pane_padding};
-pub(crate) use settings::{appearance_max_scroll, notifications_max_scroll};
+pub(crate) use settings::settings_max_scroll;
 use settings::{draw_folder_tab_content, draw_settings_modal};
 use warp_dock::{
     DeferredWarpPopover, WarpDockInput, WarpDockMetrics, draw_warp_command_dock,
