@@ -430,6 +430,7 @@ pub struct UiFrameOutput {
     pub preview_popover_rect: Option<Rect>,
 }
 
+pub use panes::PaneCellCache;
 pub use remote_control::{RemoteUiState, keeps_global_list_open};
 
 mod compact_rail;
@@ -477,6 +478,7 @@ pub struct UiFrameInput<'a> {
     pub app_metrics: AppResourceMetrics,
     pub warp_prompts: &'a WarpPromptStore,
     pub ime_preedit: Option<&'a str>,
+    pub pane_cell_cache: &'a mut PaneCellCache,
 }
 
 /// Per-frame state shared by the section builders (`titlebar`, `sidebar`, `panes`, `overlays`).
@@ -555,16 +557,22 @@ pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
     panes::draw_panes(&mut f);
     overlays::draw_overlays(&mut f);
 
-    // Keep frames coming at the display's native refresh rate while an orbital arc eases
-    // or a live split/tab orbital animation is active.
-    let smooth_anim = f.inp.arc_anim.is_animating(f.inp.anim_time_secs) || f.needs_smooth_anim;
+    // Finite interactive transitions (orbital arc easing) run at native display Hz;
+    // continuous ambient indicators (silk-waves, breathing split borders, remote signal waves)
+    // run at ~30 Hz (33 ms) so idle/working AI chats don't spin full-frame 120 Hz redraws.
+    let smooth_anim = f.inp.arc_anim.is_animating(f.inp.anim_time_secs);
+    let filter_anim_interval_ms = if f.needs_smooth_anim {
+        Some(f.filter_anim_interval_ms.map_or(33, |cur| cur.min(33)))
+    } else {
+        f.filter_anim_interval_ms
+    };
     UiFrameOutput {
         hit_regions: f.hits,
         sidebar_list_rect: f.sidebar_list_rect,
         action_row_rects: f.action_row_rects,
         tab_rects: f.tab_slots,
         session_row_rects: f.session_row_rects,
-        filter_anim_interval_ms: f.filter_anim_interval_ms,
+        filter_anim_interval_ms,
         smooth_anim,
         main_rect: f.main_rect,
         pane_rects: f.pane_rects,

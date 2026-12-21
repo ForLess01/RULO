@@ -72,6 +72,7 @@ impl RuloApp {
             app_metrics: self.app_metrics,
             warp_prompts: &self.warp_prompts,
             ime_preedit: Some(self.ime.preedit()).filter(|p| !p.is_empty()),
+            pane_cell_cache: &mut self.pane_cell_cache,
         });
         self.hit_regions = frame.hit_regions;
         self.sidebar_list_rect = frame.sidebar_list_rect;
@@ -176,9 +177,12 @@ impl RuloApp {
         let dt = self.frame_pacer.dt_secs(now);
 
         // Smoothly fade native macOS traffic lights in on top-left corner hover, and back out at rest.
+        // Skip the AppKit FFI hit-test completely when traffic lights are already hidden and the
+        // cursor is outside the topbar zone.
         let mut animate_traffic_lights = false;
         if cfg!(target_os = "macos")
             && !self.window_occluded
+            && (self.traffic_lights_alpha > 0.01 || self.mouse_pos.1 <= ui::TOPBAR_H + 14.0)
             && let Some(ref w) = self.window
         {
             let in_zone =
@@ -239,8 +243,9 @@ impl RuloApp {
             }
         }
 
-        // Drive smooth display-rate animation (up to 120Hz ProMotion) when compact rail has
-        // a Working AI chat, the action row is easing, or orbital arcs are tweening.
+        // Finite interactive transitions (action-row hover easing, traffic-light fade, orbital
+        // arc easing) run at display Hz; continuous ambient indicators (compact rail working
+        // wave, split/tab indicators, sidebar spinners) cap cleanly at <=30 Hz.
         let animate_compact_loader =
             !self.window_occluded
                 && self.window_focused
@@ -251,8 +256,7 @@ impl RuloApp {
                 });
         let smooth_ui_anim =
             !self.window_occluded && self.window_focused && !self.settings_open && self.smooth_anim;
-        if animate_compact_loader || animate_action_row || animate_traffic_lights || smooth_ui_anim
-        {
+        if animate_action_row || animate_traffic_lights || smooth_ui_anim {
             let (due, wake_at) = self.frame_pacer.pace(now, None);
             if due {
                 self.request_redraw();
@@ -262,7 +266,12 @@ impl RuloApp {
                 None => wake_at,
             });
         } else if !self.window_occluded && self.window_focused && !self.settings_open {
-            if let Some(interval_ms) = self.filter_anim_interval_ms {
+            let ambient_ms = if animate_compact_loader {
+                Some(self.filter_anim_interval_ms.map_or(33, |cur| cur.min(33)))
+            } else {
+                self.filter_anim_interval_ms
+            };
+            if let Some(interval_ms) = ambient_ms {
                 let (due, wake_at) = self
                     .frame_pacer
                     .pace(now, Some(Duration::from_millis(interval_ms)));
@@ -276,9 +285,9 @@ impl RuloApp {
             }
         }
 
-        // Low-frequency (2s) native GUI + Metal GPU telemetry sampling (zero wakeups when occluded/unfocused)
+        // Low-frequency (3s) native GUI + Metal GPU telemetry sampling (zero wakeups when occluded/unfocused)
         if !self.window_occluded && self.window_focused && self.chrome.sidebar_expanded {
-            let metrics_interval = Duration::from_secs(2);
+            let metrics_interval = Duration::from_secs(3);
             let next_sample = self.last_metrics_sample + metrics_interval;
             if now >= next_sample {
                 let elapsed = now
