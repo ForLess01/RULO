@@ -561,14 +561,13 @@ impl CommandBlockTracker {
             if row_start > row_end {
                 continue;
             }
-            let output_row_start = if b.abs_output_start >= viewport_top
-                && b.abs_output_start <= viewport_bot
-            {
-                let o = (b.abs_output_start - viewport_top) as usize;
-                (o >= row_start && o <= row_end).then_some(o)
-            } else {
-                None
-            };
+            let output_row_start =
+                if b.abs_output_start >= viewport_top && b.abs_output_start <= viewport_bot {
+                    let o = (b.abs_output_start - viewport_top) as usize;
+                    (o >= row_start && o <= row_end).then_some(o)
+                } else {
+                    None
+                };
             let duration_ms = if b.running {
                 Some(b.started_at.elapsed().as_millis() as u64)
             } else {
@@ -914,7 +913,8 @@ impl TerminalPane {
                                                 let mut cwd_guard = osc7_cwd.lock();
                                                 if cwd_guard.0.as_ref() != Some(&path) {
                                                     cwd_guard.0 = Some(path);
-                                                    cwd_guard.1 = cwd_guard.1.wrapping_add(1).max(1);
+                                                    cwd_guard.1 =
+                                                        cwd_guard.1.wrapping_add(1).max(1);
                                                 }
                                             }
                                             OscEvent::Prompt(st) => {

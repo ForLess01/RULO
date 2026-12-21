@@ -354,9 +354,7 @@ impl RuloApp {
                 HitTarget::PreviewCard
                 | HitTarget::WarpPaletteCard(_)
                 | HitTarget::TitlebarDrag
-                | HitTarget::AppMetrics => {
-                    CursorIcon::Default
-                }
+                | HitTarget::AppMetrics => CursorIcon::Default,
                 _ => CursorIcon::Pointer,
             };
             w.set_cursor(icon);

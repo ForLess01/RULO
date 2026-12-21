@@ -580,15 +580,17 @@ impl AppConfig {
                     "classic" | "top" | "direct" => cfg.input_mode = TerminalInputMode::Classic,
                     _ => {}
                 },
-                "warp-dock-style" | "command-bar-style" => match val.to_ascii_lowercase().as_str() {
-                    "floating" | "float" | "capsule" => {
-                        cfg.warp_dock_style = WarpDockStyle::Floating;
+                "warp-dock-style" | "command-bar-style" => {
+                    match val.to_ascii_lowercase().as_str() {
+                        "floating" | "float" | "capsule" => {
+                            cfg.warp_dock_style = WarpDockStyle::Floating;
+                        }
+                        "docked" | "flush" | "flat" | "pinned" => {
+                            cfg.warp_dock_style = WarpDockStyle::Docked;
+                        }
+                        _ => {}
                     }
-                    "docked" | "flush" | "flat" | "pinned" => {
-                        cfg.warp_dock_style = WarpDockStyle::Docked;
-                    }
-                    _ => {}
-                },
+                }
                 "right-click-action" => match val.to_ascii_lowercase().as_str() {
                     "menu" | "context-menu" => cfg.right_click_action = RightClickAction::Menu,
                     "paste" => cfg.right_click_action = RightClickAction::Paste,
