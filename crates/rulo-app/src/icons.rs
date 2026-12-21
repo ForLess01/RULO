@@ -53,6 +53,30 @@ pub enum IconId {
 }
 
 impl IconId {
+    /// Whether the glyph is a neutral grey or white drawn for dark surfaces, as opposed to a
+    /// brand or status colour.
+    pub fn is_neutral(self) -> bool {
+        !matches!(
+            self,
+            Self::Claude
+                | Self::Antigravity
+                | Self::Gemini
+                | Self::Bell
+                | Self::BlockSuccess
+                | Self::BlockError
+                | Self::ShieldAlert
+                | Self::Hourglass0
+                | Self::Hourglass1
+                | Self::Hourglass2
+                | Self::Hourglass3
+                | Self::Walk0
+                | Self::Walk1
+                | Self::Walk2
+                | Self::Walk3
+                | Self::AppIcon(_)
+        )
+    }
+
     pub fn hourglass_frame(frame: usize) -> Self {
         match frame % 4 {
             0 => Self::Hourglass0,

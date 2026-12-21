@@ -371,6 +371,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
         if let Err(err) = configure_macos_window(&window) {
             tracing::warn!("macOS chrome configuration error: {}", err);
         }
+        crate::platform::set_window_appearance(&window, self.theme.is_light());
 
         self.apply_app_icon();
         self.menu_keybinds = self.config.keybinds.clone();

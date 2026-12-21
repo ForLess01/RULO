@@ -393,7 +393,7 @@ fn draw_rail_list(f: &mut Frame<'_>, st: &mut RailState) {
                 let is_hover =
                     !settings_open && tile.contains(mx, my) && list_rect.contains(mx, my);
                 let [br, bg, bb] = s.agent.brand_rgb();
-                let brand = Rgba::new(br, bg, bb, 1.0);
+                let brand = theme.visible_mark(Rgba::new(br, bg, bb, 1.0));
                 let base_fill = if is_selected {
                     Rgba::new(
                         theme.row_selected_bg.r * 0.88 + br * 0.12,

@@ -84,14 +84,14 @@ fn draw_sidebar_actions(f: &mut Frame<'_>, st: &mut ExpandedState) {
         new_btn,
         8.0,
         if new_hover || new_t > 0.25 {
-            Rgba::new(1.0, 1.0, 1.0, 0.11)
+            theme.overlay(0.11)
         } else {
-            Rgba::new(1.0, 1.0, 1.0, 0.06)
+            theme.overlay(0.06)
         },
         if new_hover {
-            Rgba::new(1.0, 1.0, 1.0, 0.16)
+            theme.overlay(0.16)
         } else {
-            Rgba::new(1.0, 1.0, 1.0, 0.08)
+            theme.overlay(0.08)
         },
         1.0,
         None,
@@ -154,19 +154,19 @@ fn draw_sidebar_actions(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let search_border = if chrome.search_focused {
         theme.accent_orange.with_alpha(0.65)
     } else if search_hover {
-        Rgba::new(1.0, 1.0, 1.0, 0.16)
+        theme.overlay(0.16)
     } else {
-        Rgba::new(1.0, 1.0, 1.0, 0.08)
+        theme.overlay(0.08)
     };
     dl.rounded_rect(
         search_rect,
         8.0,
         if chrome.search_focused {
-            Rgba::new(0.0, 0.0, 0.0, 0.28)
+            theme.well(0.28)
         } else if search_hover {
-            Rgba::new(1.0, 1.0, 1.0, 0.10)
+            theme.overlay(0.10)
         } else {
-            Rgba::new(1.0, 1.0, 1.0, 0.06)
+            theme.overlay(0.06)
         },
         search_border,
         1.0,
@@ -326,8 +326,8 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     dl.rounded_rect(
         track_rect,
         8.5,
-        Rgba::new(0.0, 0.0, 0.0, 0.24),
-        Rgba::new(1.0, 1.0, 1.0, 0.06),
+        theme.well(0.24),
+        theme.overlay(0.06),
         1.0,
         None,
     );
@@ -412,9 +412,9 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
         let active = !chrome.archived_expanded && chrome.filter == filter_kind;
         let hover = !settings_open && rect.contains(mx, my);
         let bg = if active {
-            Rgba::new(1.0, 1.0, 1.0, 0.13)
+            theme.overlay(0.13)
         } else if hover {
-            Rgba::new(1.0, 1.0, 1.0, 0.06)
+            theme.overlay(0.06)
         } else {
             Rgba::TRANSPARENT
         };
@@ -424,7 +424,7 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 6.5,
                 bg,
                 if active {
-                    Rgba::new(1.0, 1.0, 1.0, 0.12)
+                    theme.overlay(0.12)
                 } else {
                     Rgba::TRANSPARENT
                 },
@@ -593,7 +593,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 dl.rounded_rect(
                     add_btn,
                     5.0,
-                    Rgba::new(1.0, 1.0, 1.0, 0.10),
+                    theme.overlay(0.10),
                     Rgba::TRANSPARENT,
                     0.0,
                     Some(list_rect),
@@ -624,12 +624,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     dl.rounded_rect(
                         all_btn,
                         5.0,
-                        Rgba::new(
-                            1.0,
-                            1.0,
-                            1.0,
-                            if chrome.show_all_tabs { 0.13 } else { 0.07 },
-                        ),
+                        theme.overlay(if chrome.show_all_tabs { 0.13 } else { 0.07 }),
                         Rgba::TRANSPARENT,
                         0.0,
                         Some(list_rect),
@@ -786,7 +781,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 dl.rounded_rect(
                     hdr_rect,
                     7.0,
-                    Rgba::new(1.0, 1.0, 1.0, 0.085),
+                    theme.overlay(0.085),
                     Rgba::TRANSPARENT,
                     0.0,
                     Some(list_rect),
@@ -795,7 +790,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 dl.rounded_rect(
                     hdr_rect,
                     7.0,
-                    Rgba::new(1.0, 1.0, 1.0, 0.05),
+                    theme.overlay(0.05),
                     Rgba::TRANSPARENT,
                     0.0,
                     Some(list_rect),
@@ -816,7 +811,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 dl.rounded_rect(
                     badge_rect,
                     5.0,
-                    Rgba::new(1.0, 1.0, 1.0, 0.10),
+                    theme.overlay(0.10),
                     Rgba::TRANSPARENT,
                     0.0,
                     Some(list_rect),
@@ -1031,7 +1026,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             if row_rect.y + row_rect.h >= list_rect.y && row_rect.y <= list_rect.y + list_rect.h {
                 let is_selected = s.pane_id == focused_pane;
                 let [br, bg_c, bb] = s.agent.brand_rgb();
-                let brand_col = Rgba::new(br, bg_c, bb, 1.0);
+                let brand_col = theme.visible_mark(Rgba::new(br, bg_c, bb, 1.0));
                 let is_hover =
                     !settings_open && row_rect.contains(mx, my) && list_rect.contains(mx, my);
 
@@ -1060,11 +1055,11 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
 
                 // Authentic Apple macOS sidebar list selection: frosted translucent pill, zero harsh borders
                 let row_bg = if is_dragged_row {
-                    Rgba::new(1.0, 1.0, 1.0, 0.15)
+                    theme.overlay(0.15)
                 } else if is_selected {
-                    Rgba::new(1.0, 1.0, 1.0, 0.11)
+                    theme.overlay(0.11)
                 } else if is_hover {
-                    Rgba::new(1.0, 1.0, 1.0, 0.055)
+                    theme.overlay(0.055)
                 } else {
                     Rgba::TRANSPARENT
                 };
@@ -1117,7 +1112,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         dl.rounded_rect(
                             archive_btn,
                             5.0,
-                            Rgba::new(1.0, 1.0, 1.0, 0.12),
+                            theme.overlay(0.12),
                             Rgba::TRANSPARENT,
                             0.0,
                             Some(list_rect),
@@ -1437,7 +1432,7 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let tb_cy = tb_y + toolbar_h * 0.5;
     dl.rect(
         Rect::new(0.0, tb_y, sidebar_w - 1.0, 1.0),
-        Rgba::new(1.0, 1.0, 1.0, 0.07),
+        theme.overlay(0.07),
         None,
     );
     let quick_agents = [
@@ -1521,7 +1516,7 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
         dl.rounded_rect(
             remote_rect,
             8.0,
-            Rgba::new(1.0, 1.0, 1.0, 0.09),
+            theme.overlay(0.09),
             Rgba::TRANSPARENT,
             0.0,
             None,
@@ -1618,12 +1613,12 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let arch_cy = arch_y + archived_h * 0.5;
     dl.rect(
         Rect::new(0.0, arch_y, sidebar_w - 1.0, 1.0),
-        Rgba::new(1.0, 1.0, 1.0, 0.06),
+        theme.overlay(0.06),
         None,
     );
     let arch_rect = Rect::new(0.0, arch_y + 1.0, sidebar_w - 1.0, archived_h - 1.0);
     if chrome.archived_expanded || (!settings_open && arch_rect.contains(mx, my)) {
-        dl.rect(arch_rect, Rgba::new(1.0, 1.0, 1.0, 0.06), None);
+        dl.rect(arch_rect, theme.overlay(0.06), None);
     }
     dl.icon_centered(
         icons,

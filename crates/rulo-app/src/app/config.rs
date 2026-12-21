@@ -34,12 +34,19 @@ impl RuloApp {
         self.applied_app_icon = Some(self.config.app_icon.clone());
     }
 
+    pub(crate) fn apply_window_appearance(&self) {
+        if let Some(ref window) = self.window {
+            crate::platform::set_window_appearance(window, self.theme.is_light());
+        }
+    }
+
     pub(crate) fn apply_config_and_save(&mut self) {
         self.apply_option_as_alt();
         self.config.clamp();
         self.chrome.sidebar_width = self.config.sidebar_width;
         self.keybinds = KeybindTable::from_config(&self.config.keybinds);
         self.theme = theme_from_config(&self.config);
+        self.apply_window_appearance();
         self.apply_app_icon();
         if let Some(ref mut r) = self.renderer {
             r.set_font(&self.config.font_family, self.config.font_size);
@@ -81,6 +88,7 @@ impl RuloApp {
         self.chrome.sidebar_width = self.config.sidebar_width;
         self.keybinds = KeybindTable::from_config(&self.config.keybinds);
         self.theme = theme_from_config(&self.config);
+        self.apply_window_appearance();
         if let Some(ref mut r) = self.renderer {
             r.set_font(&self.config.font_family, self.config.font_size);
         }

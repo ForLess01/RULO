@@ -466,7 +466,7 @@ pub fn draw_orbital(
 ) {
     let scale = arc_r / REF_ARC_R;
     let stroke = (REF_STROKE * scale).max(1.5);
-    let identity = arc_color(agent);
+    let identity = theme.visible_mark(arc_color(agent));
     let sides = [Side::Left, Side::Right];
 
     for (i, side) in sides.into_iter().enumerate() {
@@ -776,7 +776,7 @@ pub fn draw_quota_popover(
         1.0,
         None,
     );
-    let ident = arc_color(agent);
+    let ident = theme.visible_mark(arc_color(agent));
     let x0 = rect.x + POP_PAD;
     let inner_w = rect.w - POP_PAD * 2.0;
     let mut y = rect.y + POP_PAD * 0.5;

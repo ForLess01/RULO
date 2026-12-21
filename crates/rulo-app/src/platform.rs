@@ -4,12 +4,12 @@ use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication,
-    NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSPasteboard,
-    NSPasteboardTypeFileURL, NSPasteboardTypePDF, NSPasteboardTypePNG, NSPasteboardTypeString,
-    NSPasteboardTypeTIFF, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
-    NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton, NSWindowOrderingMode,
-    NSWindowStyleMask, NSWindowTitleVisibility,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSApplication, NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBitmapImageRep, NSColor,
+    NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePDF, NSPasteboardTypePNG,
+    NSPasteboardTypeString, NSPasteboardTypeTIFF, NSView, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowButton,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 #[cfg(target_os = "macos")]
 use objc2_foundation::{NSData, NSDictionary, NSURL};
@@ -40,6 +40,27 @@ pub fn ns_view_from_window(window: &Window) -> Result<Retained<NSView>, String> 
     }
 }
 
+/// Matches native chrome (macOS vibrancy and traffic lights, Windows title bar) to the theme.
+pub fn set_window_appearance(window: &Window, light: bool) {
+    #[cfg(target_os = "macos")]
+    if let Some(ns_window) = ns_view_from_window(window).ok().and_then(|v| v.window()) {
+        let name = unsafe {
+            if light {
+                NSAppearanceNameAqua
+            } else {
+                NSAppearanceNameDarkAqua
+            }
+        };
+        ns_window.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+    }
+    #[cfg(not(target_os = "macos"))]
+    window.set_theme(Some(if light {
+        winit::window::Theme::Light
+    } else {
+        winit::window::Theme::Dark
+    }));
+}
+
 /// Configures native OS window chrome (borderless transparent dark titlebar on macOS,
 /// immersive DWM dark frame + rounded corners on Windows 11, clean dark surface on Linux).
 pub fn configure_macos_window(window: &Window) -> Result<(), String> {
@@ -58,10 +79,6 @@ pub fn configure_macos_window(window: &Window) -> Result<(), String> {
         // Disable implicit AppKit titlebar dragging so dragging horizontal tabs in y=0..38
         // never hijacks the drag to move the whole window; empty titlebar space uses begin_window_drag().
         ns_window.setMovable(false);
-
-        if let Some(dark) = unsafe { NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua) } {
-            ns_window.setAppearance(Some(&dark));
-        }
 
         ns_window.setOpaque(false);
         ns_window.setBackgroundColor(Some(&NSColor::clearColor()));

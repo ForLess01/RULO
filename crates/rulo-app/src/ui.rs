@@ -547,6 +547,7 @@ struct Frame<'a> {
 
 pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
     input.dl.clear();
+    input.dl.light_surface = input.theme.is_light();
     let (mx, my) = input.mouse_pos;
     let sidebar_w = input.chrome.effective_sidebar_width(input.width);
     let mut f = Frame {

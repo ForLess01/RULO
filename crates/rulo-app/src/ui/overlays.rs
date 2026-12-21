@@ -44,7 +44,7 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
                 tip_rect.h + 2.0,
             ),
             11.0,
-            Rgba::new(0.0, 0.0, 0.0, 0.34),
+            theme.well(0.34),
             Rgba::TRANSPARENT,
             0.0,
             None,
@@ -52,8 +52,8 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
         dl.rounded_rect(
             tip_rect,
             9.5,
-            theme.tooltip_bg.with_alpha(0.94),
-            Rgba::new(1.0, 1.0, 1.0, 0.14),
+            theme.tooltip_bg.with_alpha(0.98),
+            theme.overlay(0.14),
             1.0,
             None,
         );
@@ -1286,7 +1286,9 @@ fn draw_toast(
     atlas: &mut GlyphAtlas,
 ) {
     let tw = atlas.measure_text(FontFace::UiSmall, msg);
-    let pw = (tw + 32.0).clamp(84.0, 260.0);
+    let check = "\u{f00c}";
+    let text_x = 12.0 + atlas.measure_text(FontFace::UiTiny, check) + 6.0;
+    let pw = (text_x + tw + 14.0).min(280.0);
     let ph = 28.0;
     let rect = Rect::new(
         (main_rect.x + main_rect.w - pw - 16.0).max(main_rect.x + 12.0),
@@ -1299,7 +1301,7 @@ fn draw_toast(
     dl.rounded_rect(
         Rect::new(rect.x - 1.0, rect.y + 4.0, rect.w + 2.0, rect.h + 2.0),
         15.0,
-        Rgba::new(0.0, 0.0, 0.0, 0.32),
+        theme.well(0.32),
         Rgba::TRANSPARENT,
         0.0,
         None,
@@ -1308,7 +1310,7 @@ fn draw_toast(
         rect,
         14.0,
         theme.overlay_item_bg.with_alpha(0.92),
-        Rgba::new(1.0, 1.0, 1.0, 0.15),
+        theme.overlay(0.15),
         1.0,
         None,
     );
@@ -1319,18 +1321,18 @@ fn draw_toast(
     );
     dl.text_vcentered(
         atlas,
-        rect.x + 11.0,
+        rect.x + 12.0,
         cy,
-        "\u{f00c}",
+        check,
         FontFace::UiTiny,
         theme.status_done,
         Some(rect),
     );
     dl.text_vcentered_truncated(
         atlas,
-        rect.x + 24.0,
+        rect.x + text_x,
         cy,
-        rect.w - 32.0,
+        rect.w - text_x - 12.0,
         msg,
         FontFace::UiSmall,
         theme.text_primary,

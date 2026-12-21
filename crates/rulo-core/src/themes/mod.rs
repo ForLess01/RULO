@@ -409,6 +409,19 @@ mod tests {
     }
 
     #[test]
+    fn overlays_contrast_with_the_surface_they_lift() {
+        for info in theme_infos() {
+            let t = theme_by_name(info.name);
+            assert_eq!(t.is_light(), info.light, "{}", info.name);
+            let o = t.overlay(0.11);
+            let lifted = t.sidebar_bg.mix(o, o.a);
+            assert!(contrast(lifted, t.sidebar_bg) > 1.1, "{}", info.name);
+            let white = Rgba::from_hex(0xFFFFFF);
+            assert!(contrast(t.visible_mark(white), t.window_bg) > 3.0);
+        }
+    }
+
+    #[test]
     fn every_theme_differs_from_the_default_and_has_distinct_ansi() {
         let d = Theme::default();
         for info in theme_infos().into_iter().skip(1) {
