@@ -163,6 +163,7 @@ struct RuloApp {
     pane_rects: Vec<(String, Rect)>,
     pane_output_layouts: Vec<(String, Rect, f32)>,
     warp_dock_layouts: Vec<WarpDockLayout>,
+    warp_palette_rect: Option<(String, Rect)>,
     search_ime_anchor: Option<(f32, f32, f32)>,
     warp_prompts: WarpPromptStore,
     /// Transient pointer, drag, hover and selection state (see `interaction.rs`).
@@ -247,6 +248,7 @@ impl RuloApp {
             pane_rects: Vec::new(),
             pane_output_layouts: Vec::new(),
             warp_dock_layouts: Vec::new(),
+            warp_palette_rect: None,
             search_ime_anchor: None,
             interaction: InteractionState::default(),
             warp_prompts: WarpPromptStore::new(),
@@ -555,6 +557,22 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     self.apply_config_and_save();
                 }
                 self.interaction.dragging_divider = None;
+
+                if let Some(pid) = self.interaction.selecting_warp_dock.take() {
+                    if self.config.copy_on_select {
+                        if let Some(sel) = self
+                            .warp_prompts
+                            .get(&pid)
+                            .and_then(|p| p.selected_text())
+                            .map(str::to_string)
+                        {
+                            if !sel.is_empty() && copy_to_clipboard(&sel) {
+                                self.show_toast("Copied");
+                            }
+                        }
+                    }
+                    self.request_redraw();
+                }
 
                 if self.interaction.selecting_pane {
                     self.interaction.selecting_pane = false;

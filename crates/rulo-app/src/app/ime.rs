@@ -64,7 +64,7 @@ impl RuloApp {
                 .extend(text.chars().filter(|c| !c.is_control()));
         } else if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
             if self.is_pane_warp_dock_active(&pid) {
-                self.warp_prompts.get_mut(&pid).insert_str(&text);
+                self.warp_prompts.insert_committed_text(&pid, &text);
             } else {
                 self.interaction.selection = None;
                 self.active_preview = None;

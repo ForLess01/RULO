@@ -99,6 +99,7 @@ impl RuloApp {
         self.pane_rects = frame.pane_rects;
         self.pane_output_layouts = frame.pane_output_layouts;
         self.warp_dock_layouts = frame.warp_dock_layouts;
+        self.warp_palette_rect = frame.warp_palette_rect;
         self.search_ime_anchor = frame.search_ime_anchor;
         if let Some(ref mut preview) = self.active_preview {
             preview.popover_rect = frame.preview_popover_rect;

@@ -24,7 +24,9 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
     let deferred_tooltip = std::mem::take(&mut f.deferred_tooltip);
     let deferred_quota_popover = std::mem::take(&mut f.deferred_quota_popover);
     let deferred_remote_popover = std::mem::take(&mut f.deferred_remote_popover);
+    let deferred_warp_popover = std::mem::take(&mut f.deferred_warp_popover);
     let remote_global_anchor = f.remote_global_anchor;
+    let warp_prompts = f.inp.warp_prompts;
 
     // Draggable sidebar right border hitbox (on top of panes & sidebar!)
     hits.push(HitRegion {
@@ -171,6 +173,32 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
         }
     }
 
+    // Floating Warp Command Dock Palette (Fuzzy History Search / Smart Tab Completions)
+    let mut warp_palette_rect = None;
+    if !settings_open {
+        if let Some(pop) = deferred_warp_popover {
+            if let Some(palette) = warp_prompts
+                .get(&pop.pane_id)
+                .and_then(|p| p.palette.as_ref())
+            {
+                let rect = draw_warp_palette_popover(
+                    dl,
+                    &mut hits,
+                    atlas,
+                    icons,
+                    theme,
+                    &pop.pane_id,
+                    pop.dock_rect,
+                    palette,
+                    width,
+                    sidebar_w,
+                    mouse_pos,
+                );
+                warp_palette_rect = Some((pop.pane_id, rect));
+            }
+        }
+    }
+
     // Hover File Preview Floating Popover (rendered cleanly over terminal panes!)
     let mut preview_popover_rect = None;
     if !settings_open {
@@ -219,6 +247,7 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
     }
 
     f.preview_popover_rect = preview_popover_rect;
+    f.warp_palette_rect = warp_palette_rect;
     f.hits = hits;
 }
 

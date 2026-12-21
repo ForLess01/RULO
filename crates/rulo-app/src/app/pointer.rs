@@ -281,6 +281,30 @@ impl RuloApp {
             self.request_redraw();
         }
 
+        // Close any open Warp Dock History/Completions palette when clicking outside the dock & palette.
+        let keeps_warp_palette = matches!(
+            target,
+            Some(
+                HitTarget::WarpPaletteCard(_)
+                    | HitTarget::WarpPaletteItem(_, _)
+                    | HitTarget::WarpDockHistoryBtn(_)
+            )
+        );
+        if !keeps_warp_palette {
+            if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
+                if self
+                    .warp_prompts
+                    .get(&pid)
+                    .is_some_and(|p| p.has_open_palette())
+                {
+                    self.warp_prompts
+                        .get_mut(&pid)
+                        .dismiss_palette_keep_text();
+                    self.request_redraw();
+                }
+            }
+        }
+
         let Some(target) = target else {
             return;
         };
@@ -887,14 +911,102 @@ impl RuloApp {
                     let cell_h = renderer.atlas.term_metrics.cell_h;
                     let vis_line = ((my - layout.text_origin_y) / cell_h).floor().max(0.0) as usize;
                     let col = ((mx - layout.text_origin_x) / cell_w).round().max(0.0) as usize;
-                    self.warp_prompts
-                        .get_mut(&pane_id)
-                        .set_cursor_from_visual_pos(
+                    let abs_line = layout.scroll_line + vis_line;
+                    let pos = (abs_line, col);
+                    let now = Instant::now();
+                    let click_count = match self.interaction.last_dock_click.as_ref() {
+                        Some((ts, prev_pid, prev_pos, count))
+                            if *prev_pid == pane_id
+                                && prev_pos.0 == pos.0
+                                && prev_pos.1.abs_diff(pos.1) <= 1
+                                && now.saturating_duration_since(*ts)
+                                    < Duration::from_millis(360) =>
+                        {
+                            (*count % 3) + 1
+                        }
+                        _ => 1,
+                    };
+                    self.interaction.last_dock_click =
+                        Some((now, pane_id.clone(), pos, click_count));
+
+                    let prompt = self.warp_prompts.get_mut(&pane_id);
+                    if click_count == 2 {
+                        prompt.select_word_at_visual_pos(layout.max_cols, abs_line, col);
+                        self.interaction.selecting_warp_dock = None;
+                    } else if click_count == 3 {
+                        prompt.select_line_at_visual_pos(layout.max_cols, abs_line);
+                        self.interaction.selecting_warp_dock = None;
+                    } else {
+                        let extend = self.modifiers.shift_key();
+                        prompt.set_cursor_from_visual_pos_ex(
                             layout.max_cols,
-                            layout.scroll_line + vis_line,
+                            abs_line,
                             col,
+                            extend,
                         );
+                        self.interaction.selecting_warp_dock = Some(pane_id);
+                    }
                 }
+            }
+            HitTarget::WarpDockCwd(pane_id) => {
+                self.focus_pane_optimistic(&pane_id);
+                if let Some(cwd) = self.view.session(&pane_id).map(|s| s.cwd.clone()) {
+                    if self.link_modifier_held() {
+                        if reveal_in_finder(&cwd) {
+                            self.show_toast("Revealed folder in Finder");
+                        }
+                    } else {
+                        let path_str = cwd.display().to_string();
+                        if copy_to_clipboard(&path_str) {
+                            self.show_toast("Copied path");
+                        }
+                    }
+                }
+            }
+            HitTarget::WarpDockGit(pane_id) => {
+                self.focus_pane_optimistic(&pane_id);
+                let branch = self
+                    .view
+                    .session(&pane_id)
+                    .and_then(|s| s.git_branch.clone());
+                let prompt = self.warp_prompts.get_mut(&pane_id);
+                if prompt.is_empty() {
+                    prompt.set_text("git status");
+                } else if let Some(b) = branch {
+                    if copy_to_clipboard(&b) {
+                        self.show_toast(format!("Copied branch {b}"));
+                    }
+                }
+            }
+            HitTarget::WarpDockHistoryBtn(pane_id) => {
+                self.interaction.selection = None;
+                self.active_preview = None;
+                self.focus_pane_optimistic(&pane_id);
+                self.warp_prompts.toggle_history_search(&pane_id);
+            }
+            HitTarget::WarpDockAcceptGhost(pane_id) => {
+                self.focus_pane_optimistic(&pane_id);
+                self.warp_prompts.accept_ghost(&pane_id);
+            }
+            HitTarget::WarpDockClear(pane_id) => {
+                self.focus_pane_optimistic(&pane_id);
+                self.warp_prompts.get_mut(&pane_id).clear();
+            }
+            HitTarget::WarpDockRun(pane_id) => {
+                self.interaction.selection = None;
+                self.active_preview = None;
+                self.focus_pane_optimistic(&pane_id);
+                if let Some(cmd) = self.warp_prompts.submit_current(&pane_id) {
+                    self.client.send(ClientRequest::SubmitText {
+                        pane_id,
+                        text: cmd,
+                    });
+                }
+            }
+            HitTarget::WarpPaletteCard(_) => {}
+            HitTarget::WarpPaletteItem(pane_id, idx) => {
+                self.focus_pane_optimistic(&pane_id);
+                self.warp_prompts.get_mut(&pane_id).accept_palette_item(idx);
             }
         }
         self.request_redraw();
@@ -1079,6 +1191,31 @@ impl RuloApp {
             return;
         }
 
+        if let Some(pid_clone) = self.interaction.selecting_warp_dock.clone() {
+            if let (Some(layout), Some(renderer)) = (
+                self.warp_dock_layouts
+                    .iter()
+                    .find(|l| l.pane_id == pid_clone)
+                    .cloned(),
+                self.renderer.as_ref(),
+            ) {
+                let cell_w = renderer.atlas.term_metrics.cell_w;
+                let cell_h = renderer.atlas.term_metrics.cell_h;
+                let vis_line = ((my - layout.text_origin_y) / cell_h).floor().max(0.0) as usize;
+                let col = ((mx - layout.text_origin_x) / cell_w).round().max(0.0) as usize;
+                self.warp_prompts
+                    .get_mut(&pid_clone)
+                    .set_cursor_from_visual_pos_ex(
+                        layout.max_cols,
+                        layout.scroll_line + vis_line,
+                        col,
+                        true,
+                    );
+                self.request_redraw();
+            }
+            return;
+        }
+
         if self.interaction.selecting_pane {
             if let Some(pid_clone) = self
                 .interaction
@@ -1211,6 +1348,25 @@ impl RuloApp {
             .clamp(12.0, 26.0);
 
         let (mx, my) = self.mouse_pos;
+        if let Some((ref pid, pop)) = self.warp_palette_rect {
+            if pop.contains(mx, my) {
+                let delta_lines: isize = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => (-y * 2.0).round() as isize,
+                    MouseScrollDelta::PixelDelta(pos) => {
+                        let logical = -pos.y / scale;
+                        (logical / 24.0).round() as isize
+                    }
+                };
+                if delta_lines != 0 {
+                    if let Some(palette) = self.warp_prompts.get_mut(pid).palette.as_mut() {
+                        if palette.scroll_by(delta_lines) {
+                            self.request_redraw();
+                        }
+                    }
+                }
+                return;
+            }
+        }
         if let Some(ref mut preview) = self.active_preview {
             if let Some(pop) = preview.popover_rect {
                 if pop.contains(mx, my) {
