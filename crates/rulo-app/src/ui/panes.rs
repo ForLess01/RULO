@@ -518,42 +518,48 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     }
 
                     if let Some(hp) = pane_hovered_path {
-                        if hp.row < snap_rows && hp.col_start < snap_cols {
-                            let cy = origin_y + hp.row as f32 * cell_h;
-                            let c0 = hp.col_start;
-                            let c1 = hp.col_end.min(snap_cols - 1);
-                            let w = (c1.saturating_sub(c0) + 1) as f32 * cell_w;
-                            let hx = origin_x + c0 as f32 * cell_w;
-                            dl.rect(
-                                Rect::new(hx, cy, w, cell_h),
-                                theme.accent_orange.with_alpha(0.11),
-                                Some(output_rect),
-                            );
-                            dl.rect(
-                                Rect::new(hx, cy + cell_h - 1.5, w, 1.5),
-                                theme.accent_orange.with_alpha(0.88),
-                                Some(output_rect),
-                            );
+                        for span in &hp.spans {
+                            if span.row < snap_rows && span.col_start < snap_cols {
+                                let cy = origin_y + span.row as f32 * cell_h;
+                                let c0 = span.col_start;
+                                let c1 = span.col_end.min(snap_cols - 1);
+                                let w = (c1.saturating_sub(c0) + 1) as f32 * cell_w;
+                                let hx = origin_x + c0 as f32 * cell_w;
+                                dl.rect(
+                                    Rect::new(hx, cy, w, cell_h),
+                                    theme.accent_orange.with_alpha(0.11),
+                                    Some(output_rect),
+                                );
+                                dl.rect(
+                                    Rect::new(hx, cy + cell_h - 1.5, w, 1.5),
+                                    theme.accent_orange.with_alpha(0.88),
+                                    Some(output_rect),
+                                );
+                            }
                         }
                     }
 
-                    if let Some((url_pid, u_row, u_c0, u_c1)) = hovered_url {
-                        if url_pid == pane_id && u_row < snap_rows && u_c0 < snap_cols {
-                            let cy = origin_y + u_row as f32 * cell_h;
-                            let c1 = u_c1.min(snap_cols - 1);
-                            let w = (c1.saturating_sub(u_c0) + 1) as f32 * cell_w;
-                            let hx = origin_x + u_c0 as f32 * cell_w;
+                    if let Some((url_pid, url_spans)) = hovered_url {
+                        if url_pid == pane_id {
                             let link_blue = theme.link_blue;
-                            dl.rect(
-                                Rect::new(hx, cy, w, cell_h),
-                                link_blue.with_alpha(0.12),
-                                Some(output_rect),
-                            );
-                            dl.rect(
-                                Rect::new(hx, cy + cell_h - 1.5, w, 1.5),
-                                link_blue.with_alpha(0.92),
-                                Some(output_rect),
-                            );
+                            for span in url_spans {
+                                if span.row < snap_rows && span.col_start < snap_cols {
+                                    let cy = origin_y + span.row as f32 * cell_h;
+                                    let c1 = span.col_end.min(snap_cols - 1);
+                                    let w = (c1.saturating_sub(span.col_start) + 1) as f32 * cell_w;
+                                    let hx = origin_x + span.col_start as f32 * cell_w;
+                                    dl.rect(
+                                        Rect::new(hx, cy, w, cell_h),
+                                        link_blue.with_alpha(0.12),
+                                        Some(output_rect),
+                                    );
+                                    dl.rect(
+                                        Rect::new(hx, cy + cell_h - 1.5, w, 1.5),
+                                        link_blue.with_alpha(0.92),
+                                        Some(output_rect),
+                                    );
+                                }
+                            }
                         }
                     }
 

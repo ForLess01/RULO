@@ -82,6 +82,8 @@ pub enum DrawBatchKind {
     /// Colour glyphs (emoji) from the RGBA colour atlas, drawn untinted.
     ColorGlyphs,
     Icons,
+    /// Dynamic RGBA preview image/PDF thumbnail uploaded for the active hover popover.
+    PreviewImage,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -96,6 +98,7 @@ pub struct DrawList {
     pub glyphs: Vec<GlyphInstance>,
     pub color_glyphs: Vec<GlyphInstance>,
     pub icons: Vec<GlyphInstance>,
+    pub preview_images: Vec<GlyphInstance>,
     pub ops: Vec<DrawOp>,
 }
 
@@ -106,6 +109,7 @@ impl DrawList {
             glyphs: Vec::with_capacity(4096),
             color_glyphs: Vec::new(),
             icons: Vec::with_capacity(64),
+            preview_images: Vec::new(),
             ops: Vec::with_capacity(24),
         }
     }
@@ -116,6 +120,7 @@ impl DrawList {
         self.glyphs.clear();
         self.color_glyphs.clear();
         self.icons.clear();
+        self.preview_images.clear();
         self.ops.clear();
     }
 
@@ -257,6 +262,34 @@ impl DrawList {
             kind: DrawBatchKind::Icons,
             start: idx,
             len: 1,
+        });
+    }
+
+    #[inline]
+    pub fn push_preview_image(&mut self, inst: GlyphInstance) {
+        let idx = self.preview_images.len();
+        self.preview_images.push(inst);
+        if let Some(last) = self.ops.last_mut() {
+            if last.kind == DrawBatchKind::PreviewImage && last.start + last.len == idx {
+                last.len += 1;
+                return;
+            }
+        }
+        self.ops.push(DrawOp {
+            kind: DrawBatchKind::PreviewImage,
+            start: idx,
+            len: 1,
+        });
+    }
+
+    /// Renders the currently uploaded dynamic preview image texture into `r`.
+    pub fn preview_image(&mut self, r: Rect, alpha: f32, clip: Option<Rect>) {
+        let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
+        self.push_preview_image(GlyphInstance {
+            rect: [r.x, r.y, r.w, r.h],
+            uv: [0.0, 0.0, 1.0, 1.0],
+            color: [1.0, 1.0, 1.0, alpha],
+            clip_rect: clip_arr,
         });
     }
 
@@ -495,6 +528,49 @@ impl DrawList {
         self.text_at_baseline(atlas, x, baseline, text, face, color, clip);
     }
 
+    /// Draws text optically vertically centered around `center_y`, stopping at `max_x`, and
+    /// returns `(next_x, truncated)` so syntax-colored token runs flow in a single pass.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_vcentered_advance(
+        &mut self,
+        atlas: &mut GlyphAtlas,
+        x: f32,
+        center_y: f32,
+        max_x: f32,
+        text: &str,
+        face: FontFace,
+        color: Rgba,
+        clip: Option<Rect>,
+    ) -> (f32, bool) {
+        let cap = atlas.cap_height(face);
+        let baseline = center_y + cap * 0.5;
+        let scale = atlas.scale;
+        let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
+        let mut pen_x = x;
+
+        for ch in text.chars() {
+            let g = atlas.get_or_rasterize(face, ch);
+            if pen_x + g.advance > max_x {
+                return (pen_x, true);
+            }
+            if g.width > 0.0 && g.height > 0.0 {
+                let gx = ((pen_x + g.bearing_x) * scale).round() / scale;
+                let gy = ((baseline - g.bearing_y) * scale).round() / scale;
+                self.push_text_glyph(
+                    g.is_color,
+                    GlyphInstance {
+                        rect: [gx, gy, g.width, g.height],
+                        uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
+                        color: color.to_array(),
+                        clip_rect: clip_arr,
+                    },
+                );
+            }
+            pen_x += g.advance;
+        }
+        (pen_x, false)
+    }
+
     /// Draws text optically centered both horizontally and vertically inside `rect`.
     pub fn text_centered_in(
         &mut self,
@@ -628,6 +704,8 @@ pub struct MetalRenderer {
     atlas_texture: Retained<ProtocolObject<dyn MTLTexture>>,
     color_atlas_texture: Retained<ProtocolObject<dyn MTLTexture>>,
     icon_texture: Retained<ProtocolObject<dyn MTLTexture>>,
+    preview_texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
+    preview_texture_key: u64,
     /// Reusable per-frame-in-flight GPU vertex ring buffers (eliminates per-frame MTLBuffer churn!)
     ring_buffers: [Option<Retained<ProtocolObject<dyn MTLBuffer>>>; FRAME_SLOTS],
     ring_caps: [usize; FRAME_SLOTS],
@@ -787,6 +865,8 @@ impl MetalRenderer {
             atlas_texture,
             color_atlas_texture,
             icon_texture,
+            preview_texture: None,
+            preview_texture_key: 0,
             ring_buffers: [None, None, None],
             ring_caps: [0, 0, 0],
             slot_cmd_bufs: [None, None, None],
@@ -831,6 +911,59 @@ impl MetalRenderer {
 
     pub fn logical_size(&self) -> (f32, f32) {
         self.logical_size
+    }
+
+    /// Uploads a premultiplied RGBA8 image for the active file preview popover (no-op if key matches).
+    pub fn set_preview_image(&mut self, key: u64, width: u32, height: u32, pixels: &[u8]) {
+        if key == 0 || width == 0 || height == 0 {
+            self.clear_preview_image();
+            return;
+        }
+        if self.preview_texture_key == key && self.preview_texture.is_some() {
+            return;
+        }
+        let expected = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
+        if pixels.len() < expected {
+            return;
+        }
+        let desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::RGBA8Unorm,
+                width as usize,
+                height as usize,
+                false,
+            )
+        };
+        desc.setUsage(MTLTextureUsage::ShaderRead);
+        if let Some(tex) = self.device.newTextureWithDescriptor(&desc) {
+            let region = MTLRegion {
+                origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                size: MTLSize {
+                    width: width as usize,
+                    height: height as usize,
+                    depth: 1,
+                },
+            };
+            unsafe {
+                let ptr = NonNull::new(pixels.as_ptr() as *mut std::ffi::c_void)
+                    .expect("preview image buffer non-null");
+                tex.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                    region,
+                    0,
+                    ptr,
+                    width as usize * 4,
+                );
+            }
+            self.preview_texture = Some(tex);
+            self.preview_texture_key = key;
+        }
+    }
+
+    pub fn clear_preview_image(&mut self) {
+        self.preview_texture = None;
+        self.preview_texture_key = 0;
     }
 
     fn harvest_gpu_timing(&mut self) {
@@ -997,12 +1130,14 @@ impl MetalRenderer {
         let glyphs_bytes = std::mem::size_of_val(draw_list.glyphs.as_slice());
         let color_glyphs_bytes = std::mem::size_of_val(draw_list.color_glyphs.as_slice());
         let icons_bytes = std::mem::size_of_val(draw_list.icons.as_slice());
+        let preview_bytes = std::mem::size_of_val(draw_list.preview_images.as_slice());
 
         let quads_off = 0usize;
         let glyphs_off = align16(quads_bytes);
         let color_glyphs_off = glyphs_off + align16(glyphs_bytes);
         let icons_off = color_glyphs_off + align16(color_glyphs_bytes);
-        let ring_needed = icons_off + align16(icons_bytes);
+        let preview_off = icons_off + align16(icons_bytes);
+        let ring_needed = preview_off + align16(preview_bytes);
 
         let slot = self.frame_slot % FRAME_SLOTS;
         self.frame_slot = self.frame_slot.wrapping_add(1);
@@ -1058,6 +1193,13 @@ impl MetalRenderer {
                         draw_list.icons.as_ptr() as *const u8,
                         base.add(icons_off),
                         icons_bytes,
+                    );
+                }
+                if preview_bytes > 0 {
+                    std::ptr::copy_nonoverlapping(
+                        draw_list.preview_images.as_ptr() as *const u8,
+                        base.add(preview_off),
+                        preview_bytes,
                     );
                 }
             }
@@ -1120,7 +1262,23 @@ impl MetalRenderer {
                                 );
                             }
                         }
+                        DrawBatchKind::PreviewImage => {
+                            let Some(ref tex) = self.preview_texture else {
+                                active_kind = None;
+                                continue;
+                            };
+                            encoder.setRenderPipelineState(&self.color_glyph_pipeline);
+                            unsafe {
+                                encoder.setFragmentTexture_atIndex(
+                                    Some(tex),
+                                    shaders::MSL_ATLAS_TEXTURE as usize,
+                                );
+                            }
+                        }
                     }
+                }
+                if op.kind == DrawBatchKind::PreviewImage && self.preview_texture.is_none() {
+                    continue;
                 }
                 let byte_offset = match op.kind {
                     DrawBatchKind::Quads => {
@@ -1134,6 +1292,9 @@ impl MetalRenderer {
                     }
                     DrawBatchKind::Icons => {
                         icons_off + op.start * std::mem::size_of::<GlyphInstance>()
+                    }
+                    DrawBatchKind::PreviewImage => {
+                        preview_off + op.start * std::mem::size_of::<GlyphInstance>()
                     }
                 };
                 unsafe {

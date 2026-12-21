@@ -1,7 +1,10 @@
 use crate::glyphs::{FontFace, GlyphAtlas};
 use crate::icons::{IconAtlas, IconId};
 use crate::orbital::{self, ArcAnimator, OrbitalModel, Side};
-use crate::path_preview::{DetectedPath, FilePreviewData};
+use crate::path_preview::{
+    CellSpan, DetectedPath, DirEntryKind, FilePreviewData, PREVIEW_DIR_VISIBLE_ROWS,
+    PREVIEW_VISIBLE_LINES, PathOpenAction, PreviewBody,
+};
 use crate::renderer::DrawList;
 use crate::warp_prompt::{CommandHistory, WarpPromptState, WarpPromptStore};
 use rulo_agents::{AgentKind, AgentStatus, format_duration};
@@ -203,6 +206,7 @@ pub enum HitTarget {
     SettingsResetShortcuts,
     // Hover File Preview Popover
     PreviewCard,
+    PreviewOpenFile,
     PreviewCopyContent,
     PreviewCopyPath,
     PreviewOpenFinder,
@@ -397,7 +401,8 @@ pub struct HitRegion {
 
 pub struct HoverPreviewView<'a> {
     pub detected: &'a DetectedPath,
-    pub data: &'a FilePreviewData,
+    /// Card contents and scroll offset; `None` during hover dwell or background load.
+    pub card: Option<(&'a FilePreviewData, usize)>,
     pub anchor_rect: Rect,
 }
 
@@ -468,7 +473,7 @@ pub struct UiFrameInput<'a> {
     pub notification_auth: rulo_notify::NotificationAuthStatus,
     pub selection: Option<(&'a str, (usize, usize), (usize, usize))>,
     pub hover_preview: Option<HoverPreviewView<'a>>,
-    pub hovered_url: Option<(&'a str, usize, usize, usize)>,
+    pub hovered_url: Option<(&'a str, &'a [CellSpan])>,
     pub toast: Option<&'a str>,
     pub anim_time_secs: f32,
     pub arc_anim: &'a mut ArcAnimator,

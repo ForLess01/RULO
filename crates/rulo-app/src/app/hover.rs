@@ -94,8 +94,11 @@ impl RuloApp {
         Some(Rect::new(x, y, (cols * cell_w).max(cell_w), cell_h))
     }
 
-    /// Updates the hovered filesystem-path preview card. Returns `true` if visual state changed.
+    /// Updates the hovered filesystem-path highlight and floating preview card.
+    /// Returns `true` if visual state changed.
     pub(crate) fn update_hover_preview(&mut self) -> bool {
+        const HOVER_DWELL: Duration = Duration::from_millis(160);
+
         if self.settings_open
             || self.interaction.dragging_sidebar
             || self.interaction.dragging_divider.is_some()
@@ -141,6 +144,9 @@ impl RuloApp {
                             preview.popover_rect,
                         ) {
                             preview.left_at = None;
+                        } else if preview.popover_rect.is_none() {
+                            self.active_preview = None;
+                            return true;
                         } else if preview.left_at.is_none() {
                             preview.left_at = Some(Instant::now());
                         }
@@ -158,30 +164,82 @@ impl RuloApp {
                         self.path_cache.detect_at(&pane_id, snap, row, col, &cwd)
                     {
                         if let Some(anchor_rect) = self.span_rect_for_path(&detected) {
-                            let is_same = self
-                                .active_preview
-                                .as_ref()
-                                .map(|p| p.detected == detected)
-                                .unwrap_or(false);
-                            if is_same {
+                            let same_target = self.active_preview.as_ref().is_some_and(|p| {
+                                p.detected.pane_id == detected.pane_id
+                                    && p.detected.resolved_path == detected.resolved_path
+                                    && p.detected.line_number == detected.line_number
+                                    && p.detected.end_line == detected.end_line
+                                    && p.detected.spans == detected.spans
+                            });
+                            if same_target {
                                 if let Some(ref mut p) = self.active_preview {
+                                    p.detected = detected;
                                     p.anchor_rect = anchor_rect;
                                     p.left_at = None;
                                 }
                                 return false;
+                            }
+
+                            let now = Instant::now();
+                            // If a preview card is already open, switching to another path is
+                            // instant; otherwise wait briefly so sweeping across a TUI chat
+                            // doesn't flash popovers over the text.
+                            let card_already_open = self
+                                .active_preview
+                                .as_ref()
+                                .is_some_and(|p| p.popover_rect.is_some());
+                            let show_after = if card_already_open {
+                                now
                             } else {
-                                let data = self
-                                    .path_cache
-                                    .load_preview(&detected.resolved_path, detected.line_number);
+                                now + HOVER_DWELL
+                            };
+
+                            if let Some(cached) = self.path_cache.cached_preview(
+                                &detected.resolved_path,
+                                detected.line_number,
+                                detected.end_line,
+                            ) {
+                                let scroll_offset = cached.initial_scroll;
+                                self.preview_request_seq = self.preview_request_seq.wrapping_add(1);
                                 self.active_preview = Some(ActivePathPreview {
                                     detected,
                                     anchor_rect,
                                     popover_rect: None,
-                                    data,
+                                    data: Some(cached),
+                                    scroll_offset,
+                                    show_after,
+                                    request_id: self.preview_request_seq,
                                     left_at: None,
                                 });
-                                return true;
+                            } else {
+                                self.preview_request_seq = self.preview_request_seq.wrapping_add(1);
+                                let request_id = self.preview_request_seq;
+                                let path = detected.resolved_path.clone();
+                                let line_number = detected.line_number;
+                                let end_line = detected.end_line;
+                                let proxy = self.proxy.clone();
+                                self.active_preview = Some(ActivePathPreview {
+                                    detected,
+                                    anchor_rect,
+                                    popover_rect: None,
+                                    data: None,
+                                    scroll_offset: 0,
+                                    show_after,
+                                    request_id,
+                                    left_at: None,
+                                });
+                                thread::spawn(move || {
+                                    let data = build_file_preview(&path, line_number, end_line);
+                                    let _ = proxy.send_event(AppEvent::PathPreviewLoaded {
+                                        request_id,
+                                        path,
+                                        line_number,
+                                        end_line,
+                                        data,
+                                    });
+                                });
                             }
+                            return true;
                         }
                     }
                 }
@@ -190,15 +248,38 @@ impl RuloApp {
             self.interaction.last_hover_cell = None;
         }
 
-        // Cursor is not directly on a path: keep open if inside bridge corridor, else start grace timer
+        // Cursor is not directly on a path: cancel immediately if the popover never opened yet,
+        // otherwise keep open inside the bridge corridor or start the leave grace timer.
         if let Some(ref mut preview) = self.active_preview {
             if point_keeps_preview_open(mx, my, preview.anchor_rect, preview.popover_rect) {
                 preview.left_at = None;
+            } else if preview.popover_rect.is_none() {
+                self.active_preview = None;
+                return true;
             } else if preview.left_at.is_none() {
                 preview.left_at = Some(Instant::now());
             }
         }
         false
+    }
+
+    pub(crate) fn finish_path_preview_loaded(
+        &mut self,
+        request_id: u64,
+        path: PathBuf,
+        line_number: Option<usize>,
+        end_line: Option<usize>,
+        data: FilePreviewData,
+    ) {
+        self.path_cache
+            .insert_preview(path, line_number, end_line, data.clone());
+        if let Some(ref mut preview) = self.active_preview {
+            if preview.request_id == request_id {
+                preview.scroll_offset = data.initial_scroll;
+                preview.data = Some(data);
+                self.request_redraw();
+            }
+        }
     }
 
     pub(crate) fn update_cursor_icon(&self) {
