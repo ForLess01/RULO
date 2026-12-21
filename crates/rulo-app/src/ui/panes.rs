@@ -12,6 +12,7 @@ struct PaneCacheKey {
     theme_sig: u64,
     cols: usize,
     rows: usize,
+    visible_rows: usize,
     origin_x: u32,
     origin_y: u32,
     cell_w: u32,
@@ -223,8 +224,14 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
 
             let prompt_state = warp_prompts.get(pane_id).unwrap_or(&empty_prompt);
             let (output_rect, dock_card_rect, dock_max_cols) = if warp_active {
-                let (out_r, card_r, max_cols) =
-                    WarpDockMetrics::layout(*prect, multi_pane, cell_w, cell_h, prompt_state);
+                let (out_r, card_r, max_cols) = WarpDockMetrics::layout(
+                    *prect,
+                    multi_pane,
+                    config.warp_dock_style,
+                    cell_w,
+                    cell_h,
+                    prompt_state,
+                );
                 (out_r, Some(card_r), max_cols)
             } else {
                 (*prect, None, 80usize)
@@ -247,6 +254,24 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                 if snap_rows > 0 && snap_cols > 0 && compact.cells.len() >= snap_rows * snap_cols {
                     let semantic_colors = compact.semantic_colors;
                     let default_bg_packed = rulo_core::ipc::pack_rgba(theme.terminal_bg);
+                    let visible_blocks = if warp_active {
+                        let resolved =
+                            warp_blocks.resolve_visible_blocks(pane_id, compact, session_opt);
+                        warp_blocks.set_visible_blocks(pane_id, resolved.clone());
+                        resolved
+                    } else {
+                        Vec::new()
+                    };
+                    // In Warp mode, suppress the trailing idle shell prompt (e.g. Starship's
+                    // `╭─ ... ─╮ / ╰─❯` waiting for the next command) because the Warp Command
+                    // Dock already serves as the active prompt. Executed blocks stay visible.
+                    let hidden_prompt_start = if warp_active && compact.display_offset == 0 {
+                        crate::warp_blocks::trailing_idle_prompt_start(compact, &visible_blocks)
+                    } else {
+                        None
+                    };
+                    let visible_row_limit = hidden_prompt_start.unwrap_or(snap_rows).min(snap_rows);
+
                     let origin_x = output_rect.x + pad_x;
                     // In Warp mode, keep non-alt-screen output (both Shell above the Command Dock AND
                     // inline AI TUIs like `agy`/`claude`) anchored to the bottom so content grows UPWARD
@@ -254,8 +279,13 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     let bottom_anchored =
                         config.input_mode == TerminalInputMode::Warp && !is_alt_screen;
                     let origin_y = if bottom_anchored && compact.display_offset == 0 {
-                        let used_rows =
-                            (last_non_empty_row(compact, default_bg_packed) + 1).min(snap_rows);
+                        let used_rows = if hidden_prompt_start.is_some() {
+                            last_non_empty_row_before(compact, default_bg_packed, visible_row_limit)
+                                .map(|r| (r + 1).min(visible_row_limit))
+                                .unwrap_or(0)
+                        } else {
+                            (last_non_empty_row(compact, default_bg_packed) + 1).min(snap_rows)
+                        };
                         let avail_h = (output_rect.h - pad_y * 2.0).max(cell_h);
                         let used_h = (used_rows as f32 * cell_h).min(avail_h);
                         (output_rect.y + output_rect.h - pad_y - used_h).max(output_rect.y + pad_y)
@@ -300,6 +330,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                         theme_sig: theme_terminal_sig(theme),
                         cols: snap_cols,
                         rows: snap_rows,
+                        visible_rows: visible_row_limit,
                         origin_x: origin_x.to_bits(),
                         origin_y: origin_y.to_bits(),
                         cell_w: cell_w.to_bits(),
@@ -317,14 +348,6 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                         .get(pane_id)
                         .is_some_and(|e| e.key == cache_key);
 
-                    let visible_blocks = if warp_active {
-                        let resolved =
-                            warp_blocks.resolve_visible_blocks(pane_id, compact, session_opt);
-                        warp_blocks.set_visible_blocks(pane_id, resolved.clone());
-                        resolved
-                    } else {
-                        Vec::new()
-                    };
                     let selected_block_ref = warp_blocks
                         .selected
                         .as_ref()
@@ -358,7 +381,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                         }
                     } else {
                         let bg_start = dl.quads.len();
-                        for r in 0..snap_rows {
+                        for r in 0..visible_row_limit {
                             let cy = origin_y + r as f32 * cell_h;
                             let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
 
@@ -627,7 +650,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     } else {
                         let glyphs_start = dl.glyphs.len();
                         let color_start = dl.color_glyphs.len();
-                        for r in 0..snap_rows {
+                        for r in 0..visible_row_limit {
                             let cy = origin_y + r as f32 * cell_h;
                             let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
                             let cursor_on_row = cursor_invert.is_some_and(|(cr, _)| cr == r);
@@ -703,6 +726,8 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                             (mx, my),
                             settings_open,
                             selected_block_ref,
+                            anim_time_secs,
+                            reduce_motion,
                         );
                     }
 
@@ -759,6 +784,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     WarpDockInput {
                         pane_id,
                         dock_rect,
+                        style: config.warp_dock_style,
                         max_cols: dock_max_cols,
                         focused: dock_focused,
                         mouse_pos: (mx, my),
@@ -883,7 +909,7 @@ fn silk_wave_bar_height(bar_idx: usize, anim_time_secs: f32, reduce_motion: bool
     3.2 + 6.4 * wave
 }
 
-fn draw_silk_wave(
+pub(crate) fn draw_silk_wave(
     dl: &mut DrawList,
     left_x: f32,
     cy: f32,

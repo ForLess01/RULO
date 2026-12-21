@@ -32,6 +32,26 @@ impl Default for TerminalInputMode {
     }
 }
 
+/// Presentation style of the bottom Warp Command Dock (`warp-dock-style`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WarpDockStyle {
+    /// Flush edge-to-edge bottom command bar seamlessly docked to the pane (default).
+    #[default]
+    Docked,
+    /// Elevated rounded capsule floating with inset margin and drop shadow.
+    Floating,
+}
+
+impl WarpDockStyle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Docked => "docked",
+            Self::Floating => "floating",
+        }
+    }
+}
+
 /// Which macOS Option key acts as Alt/Meta (Ghostty's `macos-option-as-alt`).
 /// `False` keeps Option composing characters, which international layouts need
 /// to type `@`, `[`, `{`, `#`, ...
@@ -125,6 +145,8 @@ pub struct AppConfig {
 
     // Terminal Input Mode (Classic direct PTY vs Warp-style bottom command bar)
     pub input_mode: TerminalInputMode,
+    /// Warp Command Dock presentation: `docked` (default, flush) or `floating` (capsule).
+    pub warp_dock_style: WarpDockStyle,
     pub macos_option_as_alt: MacosOptionAsAlt,
     /// Right-click behaviour in terminal panes: `menu` (default), `paste` or `select`.
     pub right_click_action: RightClickAction,
@@ -164,6 +186,7 @@ impl Default for AppConfig {
             notify_on_rate_limit: true,
             quota_ring_mode: QuotaRingMode::Remaining,
             input_mode: TerminalInputMode::Classic,
+            warp_dock_style: WarpDockStyle::Docked,
             macos_option_as_alt: MacosOptionAsAlt::False,
             right_click_action: RightClickAction::Menu,
             shell_integration: true,
@@ -557,6 +580,15 @@ impl AppConfig {
                     "classic" | "top" | "direct" => cfg.input_mode = TerminalInputMode::Classic,
                     _ => {}
                 },
+                "warp-dock-style" | "command-bar-style" => match val.to_ascii_lowercase().as_str() {
+                    "floating" | "float" | "capsule" => {
+                        cfg.warp_dock_style = WarpDockStyle::Floating;
+                    }
+                    "docked" | "flush" | "flat" | "pinned" => {
+                        cfg.warp_dock_style = WarpDockStyle::Docked;
+                    }
+                    _ => {}
+                },
                 "right-click-action" => match val.to_ascii_lowercase().as_str() {
                     "menu" | "context-menu" => cfg.right_click_action = RightClickAction::Menu,
                     "paste" => cfg.right_click_action = RightClickAction::Paste,
@@ -697,6 +729,11 @@ impl AppConfig {
                 TerminalInputMode::Classic => "classic",
                 TerminalInputMode::Warp => "warp",
             }
+        ));
+        out.push_str("# Command Bar presentation: docked (flush, default) | floating.\n");
+        out.push_str(&format!(
+            "warp-dock-style = {}\n",
+            self.warp_dock_style.as_str()
         ));
         out.push_str("# Right-click in a pane: menu | paste | select (select word + copy).\n");
         out.push_str(
@@ -1092,9 +1129,11 @@ keybind = super+alt+digit_2=select_agent:2
     #[test]
     fn input_mode_and_option_as_alt_still_parse_next_to_right_click_action() {
         let cfg = AppConfig::parse_ghostty_config(
-            "input-mode = warp\nmacos-option-as-alt = left\nright-click-action = paste\n",
+            "input-mode = warp\nwarp-dock-style = floating\nmacos-option-as-alt = left\nright-click-action = paste\n",
         );
         assert_eq!(cfg.input_mode, TerminalInputMode::Warp);
+        assert_eq!(cfg.warp_dock_style, WarpDockStyle::Floating);
+        assert_eq!(AppConfig::default().warp_dock_style, WarpDockStyle::Docked);
         assert_eq!(cfg.macos_option_as_alt, MacosOptionAsAlt::Left);
         assert_eq!(cfg.right_click_action, RightClickAction::Paste);
     }

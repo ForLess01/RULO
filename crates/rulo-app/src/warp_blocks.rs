@@ -231,10 +231,85 @@ struct PromptHit {
 }
 
 fn is_box_top_prompt(trimmed_start: &str) -> bool {
-    let Some(first) = trimmed_start.chars().next() else {
+    let trimmed = trimmed_start.trim();
+    let Some(first) = trimmed.chars().next() else {
         return false;
     };
-    matches!(first, '╭' | '┌' | '┏' | '╔') && trimmed_start.chars().count() >= 4
+    let last = trimmed.chars().last().unwrap_or(first);
+    (matches!(first, '╭' | '┌' | '┏' | '╔') || matches!(last, '╮' | '┐' | '┓' | '╗'))
+        && trimmed.chars().count() >= 4
+}
+
+/// Returns the first row of a trailing idle shell prompt (e.g. Starship's 2-line `╭─...╮` +
+/// `╰─❯` or a bare `❯` / `➜` / `~ %` waiting for the user's next command), so Warp mode can
+/// hide it from the terminal canvas — because the Warp Command Dock already owns the active
+/// prompt! Returns `None` when a command is running or output occupies the bottom row.
+pub fn trailing_idle_prompt_start(
+    compact: &CompactPaneSnapshot,
+    blocks: &[CompactCommandBlock],
+) -> Option<usize> {
+    if compact.is_alt_screen() || compact.rows == 0 || compact.cols == 0 {
+        return None;
+    }
+    if blocks.last().is_some_and(|b| b.running) {
+        return None;
+    }
+    let lines: Vec<String> = (0..compact.rows).map(|r| row_text(compact, r)).collect();
+    let last_non_empty = lines.iter().rposition(|l| !l.trim().is_empty())?;
+
+    // Never hide rows that belong to a completed execution block.
+    let min_allowed = blocks.last().map(|b| b.row_end + 1).unwrap_or(0);
+    if last_non_empty < min_allowed {
+        return None;
+    }
+
+    // The bottom-most non-empty row must be an empty/idle prompt line with nothing typed after it.
+    let is_idle_prompt_line = match parse_prompt_command_line(&lines[last_non_empty]) {
+        Some(cmd) => cmd.is_empty(),
+        None => {
+            // Also recognize bare trailing `>` / `▶` / `▸` only when the live cursor sits on it.
+            let t = lines[last_non_empty].trim();
+            compact.cursor_row == last_non_empty && matches!(t, ">" | "▶" | "▸" | "$" | "%" | "#")
+        }
+    };
+    if !is_idle_prompt_line {
+        return None;
+    }
+
+    let mut start = last_non_empty;
+    // Walk up at most 2 rows to absorb Starship/P10k multi-line prompt headers (e.g. `╭─ ... ─╮`)
+    // without ever touching the previous execution block.
+    for _ in 0..2 {
+        if start <= min_allowed {
+            break;
+        }
+        let prev = start - 1;
+        let prev_trimmed = lines[prev].trim();
+        if prev_trimmed.is_empty() {
+            break;
+        }
+        if is_box_top_prompt(prev_trimmed) || looks_like_prompt_meta_header(prev_trimmed) {
+            start = prev;
+        } else {
+            break;
+        }
+    }
+    Some(start)
+}
+
+fn looks_like_prompt_meta_header(trimmed: &str) -> bool {
+    let first = trimmed.chars().next().unwrap_or(' ');
+    if matches!(first, '│' | '┃' | '├' | '╠') {
+        return true;
+    }
+    // Common 2-line prompts without box-drawing (e.g. `~/Developer/RULO on main` above `❯`)
+    let has_path = trimmed.contains("~/") || trimmed.contains("…/") || trimmed.contains(".../");
+    let has_prompt_sep = trimmed.contains(" ─ ")
+        || trimmed.contains(" - ")
+        || trimmed.contains(" on ")
+        || trimmed.contains(" in ")
+        || trimmed.contains('\u{f418}');
+    has_path && has_prompt_sep
 }
 
 fn parse_prompt_command_line(line: &str) -> Option<String> {
@@ -601,7 +676,8 @@ pub fn draw_warp_blocks_underlay(
 }
 
 /// Draws each block's top-right status badge and interactive hover/selected action toolbar
-/// (`Copy`, `Edit`, `Re-run`) cleanly ABOVE the terminal glyphs.
+/// (`Copy`, `Edit`, `Run`) cleanly ABOVE the terminal glyphs, using RULO's bespoke SVG icons
+/// and native silk-wave indicator.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_warp_blocks_overlay(
     dl: &mut DrawList,
@@ -618,6 +694,8 @@ pub fn draw_warp_blocks_overlay(
     mouse_pos: (f32, f32),
     settings_open: bool,
     selected_block: Option<(&str, u64)>,
+    anim_time_secs: f32,
+    reduce_motion: bool,
 ) {
     if blocks.is_empty() {
         return;
@@ -638,7 +716,7 @@ pub fn draw_warp_blocks_overlay(
         let is_hovered = interactive && card.contains(mx, my);
         let tone = block_status_tone(block, theme);
 
-        let pill_h = 20.0f32;
+        let pill_h = 22.0f32;
         let bar_y = (card.y + 3.0).round();
         let bar_cy = bar_y + pill_h * 0.5;
         let mut right_x = card.x + card.w - 7.0;
@@ -646,7 +724,7 @@ pub fn draw_warp_blocks_overlay(
         let pill_surface = if is_light {
             theme.card_bg.with_alpha(0.96)
         } else {
-            theme.dock_bg.mix(theme.card_bg, 0.6).with_alpha(0.95)
+            theme.dock_bg.mix(theme.card_bg, 0.6).with_alpha(0.96)
         };
         let pill_border = if is_light {
             Rgba::new(0.0, 0.0, 0.0, 0.14)
@@ -654,57 +732,89 @@ pub fn draw_warp_blocks_overlay(
             Rgba::new(1.0, 1.0, 1.0, 0.14)
         };
 
-        // Hover / Selected interactive action buttons (right-to-left: Re-run, Edit, Copy)
+        // Hover / Selected interactive action buttons (right-to-left: Run, Edit, Copy)
         if (is_hovered || is_selected) && card.w >= 220.0 {
             let has_cmd = !block.command.is_empty();
+            let compact_btns = card.w < 340.0;
 
             if has_cmd {
-                // Re-run button (`↻`)
-                let rw = 24.0f32;
+                // Re-run button (native RULO circular arrow SVG + optional "Run")
+                let rlabel = "Run";
+                let rw = if compact_btns {
+                    24.0
+                } else {
+                    (atlas.measure_text(FontFace::UiTiny, rlabel) + 25.0).ceil()
+                };
                 let rrect = Rect::new(right_x - rw, bar_y, rw, pill_h);
                 let rh = interactive && rrect.contains(mx, my);
                 dl.rounded_rect(
                     rrect,
-                    5.5,
+                    6.0,
                     if rh {
                         theme.accent_orange.with_alpha(0.24)
                     } else {
                         pill_surface
                     },
                     if rh {
-                        theme.accent_orange.with_alpha(0.62)
+                        theme.accent_orange.with_alpha(0.66)
                     } else {
                         pill_border
                     },
                     1.0,
                     Some(output_rect),
                 );
-                dl.text_centered_in(
-                    atlas,
-                    rrect,
-                    "↻",
-                    FontFace::UiSmall,
-                    if rh {
-                        theme.text_primary
-                    } else {
-                        theme.text_secondary
-                    },
-                    Some(rrect),
-                );
+                if compact_btns {
+                    dl.icon_centered(
+                        icons,
+                        rrect.x + rrect.w * 0.5,
+                        bar_cy,
+                        11.5,
+                        IconId::Rerun,
+                        if rh { 0.98 } else { 0.80 },
+                        Some(rrect),
+                    );
+                } else {
+                    dl.icon_centered(
+                        icons,
+                        rrect.x + 11.0,
+                        bar_cy,
+                        11.0,
+                        IconId::Rerun,
+                        if rh { 0.98 } else { 0.82 },
+                        Some(rrect),
+                    );
+                    dl.text_vcentered(
+                        atlas,
+                        rrect.x + 20.0,
+                        bar_cy,
+                        rlabel,
+                        FontFace::UiTiny,
+                        if rh {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        },
+                        Some(rrect),
+                    );
+                }
                 hits.push(HitRegion {
                     rect: rrect,
                     target: HitTarget::BlockRerun(pane_id.to_string(), block.id),
                 });
                 right_x = rrect.x - 4.0;
 
-                // Load into Dock (`Edit`) button
+                // Load into Dock (`Edit` button with bespoke pencil SVG)
                 let elabel = "Edit";
-                let ew = (atlas.measure_text(FontFace::UiTiny, elabel) + 12.0).ceil();
+                let ew = if compact_btns {
+                    24.0
+                } else {
+                    (atlas.measure_text(FontFace::UiTiny, elabel) + 25.0).ceil()
+                };
                 let erect = Rect::new(right_x - ew, bar_y, ew, pill_h);
                 let eh = interactive && erect.contains(mx, my);
                 dl.rounded_rect(
                     erect,
-                    5.5,
+                    6.0,
                     if eh { theme.pill_active_bg } else { pill_surface },
                     if eh {
                         theme.accent_orange.with_alpha(0.45)
@@ -714,18 +824,40 @@ pub fn draw_warp_blocks_overlay(
                     1.0,
                     Some(output_rect),
                 );
-                dl.text_centered_in(
-                    atlas,
-                    erect,
-                    elabel,
-                    FontFace::UiTiny,
-                    if eh {
-                        theme.text_primary
-                    } else {
-                        theme.text_secondary
-                    },
-                    Some(erect),
-                );
+                if compact_btns {
+                    dl.icon_centered(
+                        icons,
+                        erect.x + erect.w * 0.5,
+                        bar_cy,
+                        11.0,
+                        IconId::BlockEdit,
+                        if eh { 0.98 } else { 0.78 },
+                        Some(erect),
+                    );
+                } else {
+                    dl.icon_centered(
+                        icons,
+                        erect.x + 11.0,
+                        bar_cy,
+                        10.5,
+                        IconId::BlockEdit,
+                        if eh { 0.98 } else { 0.80 },
+                        Some(erect),
+                    );
+                    dl.text_vcentered(
+                        atlas,
+                        erect.x + 20.0,
+                        bar_cy,
+                        elabel,
+                        FontFace::UiTiny,
+                        if eh {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        },
+                        Some(erect),
+                    );
+                }
                 hits.push(HitRegion {
                     rect: erect,
                     target: HitTarget::BlockEdit(pane_id.to_string(), block.id),
@@ -733,14 +865,18 @@ pub fn draw_warp_blocks_overlay(
                 right_x = erect.x - 4.0;
             }
 
-            // Copy Output button
+            // Copy Output button (native RULO Copy SVG)
             let clabel = "Copy";
-            let cw = (atlas.measure_text(FontFace::UiTiny, clabel) + 24.0).ceil();
+            let cw = if compact_btns {
+                24.0
+            } else {
+                (atlas.measure_text(FontFace::UiTiny, clabel) + 25.0).ceil()
+            };
             let crect = Rect::new(right_x - cw, bar_y, cw, pill_h);
             let ch = interactive && crect.contains(mx, my);
             dl.rounded_rect(
                 crect,
-                5.5,
+                6.0,
                 if ch { theme.pill_active_bg } else { pill_surface },
                 if ch {
                     theme.accent_orange.with_alpha(0.45)
@@ -750,28 +886,40 @@ pub fn draw_warp_blocks_overlay(
                 1.0,
                 Some(output_rect),
             );
-            dl.icon_centered(
-                icons,
-                crect.x + 10.5,
-                bar_cy,
-                10.5,
-                IconId::Copy,
-                if ch { 0.96 } else { 0.78 },
-                Some(crect),
-            );
-            dl.text_vcentered(
-                atlas,
-                crect.x + 19.0,
-                bar_cy,
-                clabel,
-                FontFace::UiTiny,
-                if ch {
-                    theme.text_primary
-                } else {
-                    theme.text_secondary
-                },
-                Some(crect),
-            );
+            if compact_btns {
+                dl.icon_centered(
+                    icons,
+                    crect.x + crect.w * 0.5,
+                    bar_cy,
+                    11.0,
+                    IconId::Copy,
+                    if ch { 0.98 } else { 0.78 },
+                    Some(crect),
+                );
+            } else {
+                dl.icon_centered(
+                    icons,
+                    crect.x + 11.0,
+                    bar_cy,
+                    10.5,
+                    IconId::Copy,
+                    if ch { 0.98 } else { 0.80 },
+                    Some(crect),
+                );
+                dl.text_vcentered(
+                    atlas,
+                    crect.x + 20.0,
+                    bar_cy,
+                    clabel,
+                    FontFace::UiTiny,
+                    if ch {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    },
+                    Some(crect),
+                );
+            }
             hits.push(HitRegion {
                 rect: crect,
                 target: HitTarget::BlockCopyOutput(pane_id.to_string(), block.id),
@@ -779,51 +927,144 @@ pub fn draw_warp_blocks_overlay(
             right_x = crect.x - 5.0;
         }
 
-        // Compact status + duration pill (clickable to toggle block selection)
-        let status_label = if block.running {
-            match block.duration_ms {
-                Some(ms) if ms >= 500 => format!("● {}", format_block_duration(ms)),
-                _ => "● running".to_string(),
-            }
-        } else if let Some(code) = block.exit_code {
-            let sym = if code == 0 {
-                "✓".to_string()
-            } else {
-                format!("✕ {code}")
+        // Status + duration badge using native RULO icons (silk-wave for running, bespoke SVGs for exit)
+        if block.running {
+            let dur_label = match block.duration_ms {
+                Some(ms) if ms >= 500 => format_block_duration(ms),
+                _ => "Running".to_string(),
             };
-            match block.duration_ms {
-                Some(ms) => format!("{sym} · {}", format_block_duration(ms)),
-                None => sym,
-            }
-        } else if is_hovered || is_selected {
-            "Block".to_string()
-        } else {
-            String::new()
-        };
-
-        if !status_label.is_empty() {
-            let sw = (atlas.measure_text(FontFace::UiTiny, &status_label) + 12.0).ceil();
+            let tw = atlas.measure_text(FontFace::UiTiny, &dur_label);
+            let sw = (14.0 + 14.0 + tw).ceil();
             let srect = Rect::new(right_x - sw, bar_y, sw, pill_h);
-            if srect.x > card.x + 120.0 {
+            if srect.x > card.x + 100.0 {
                 let sh = interactive && srect.contains(mx, my);
                 dl.rounded_rect(
                     srect,
-                    5.5,
+                    6.0,
                     if is_selected || sh {
                         tone.with_alpha(0.20)
                     } else {
                         pill_surface
                     },
-                    tone.with_alpha(if is_selected || sh { 0.58 } else { 0.30 }),
+                    tone.with_alpha(if is_selected || sh { 0.60 } else { 0.36 }),
                     1.0,
                     Some(output_rect),
                 );
-                dl.text_centered_in(
-                    atlas,
+                crate::ui::draw_silk_wave(
+                    dl,
+                    srect.x + 7.5,
+                    bar_cy,
+                    tone,
+                    anim_time_secs,
+                    reduce_motion,
                     srect,
-                    &status_label,
+                );
+                dl.text_vcentered(
+                    atlas,
+                    srect.x + 21.0,
+                    bar_cy,
+                    &dur_label,
                     FontFace::UiTiny,
-                    tone.mix(theme.text_primary, 0.22),
+                    tone.mix(theme.text_primary, 0.28),
+                    Some(srect),
+                );
+                hits.push(HitRegion {
+                    rect: srect,
+                    target: HitTarget::BlockSelect(pane_id.to_string(), block.id),
+                });
+            }
+        } else if let Some(code) = block.exit_code {
+            let icon_id = if code == 0 {
+                IconId::BlockSuccess
+            } else {
+                IconId::BlockError
+            };
+            let detail = match (code, block.duration_ms) {
+                (0, Some(ms)) => format_block_duration(ms),
+                (0, None) => String::new(),
+                (c, Some(ms)) => format!("{c} · {}", format_block_duration(ms)),
+                (c, None) => format!("{c}"),
+            };
+            let has_text = !detail.is_empty();
+            let sw = if has_text {
+                (atlas.measure_text(FontFace::UiTiny, &detail) + 25.0).ceil()
+            } else {
+                23.0
+            };
+            let srect = Rect::new(right_x - sw, bar_y, sw, pill_h);
+            if srect.x > card.x + 100.0 {
+                let sh = interactive && srect.contains(mx, my);
+                dl.rounded_rect(
+                    srect,
+                    6.0,
+                    if is_selected || sh {
+                        tone.with_alpha(0.18)
+                    } else {
+                        pill_surface
+                    },
+                    tone.with_alpha(if is_selected || sh { 0.56 } else { 0.30 }),
+                    1.0,
+                    Some(output_rect),
+                );
+                if has_text {
+                    dl.icon_centered(
+                        icons,
+                        srect.x + 10.5,
+                        bar_cy,
+                        11.5,
+                        icon_id,
+                        0.96,
+                        Some(srect),
+                    );
+                    dl.text_vcentered(
+                        atlas,
+                        srect.x + 19.5,
+                        bar_cy,
+                        &detail,
+                        FontFace::UiTiny,
+                        tone.mix(theme.text_primary, 0.25),
+                        Some(srect),
+                    );
+                } else {
+                    dl.icon_centered(
+                        icons,
+                        srect.x + srect.w * 0.5,
+                        bar_cy,
+                        12.0,
+                        icon_id,
+                        0.95,
+                        Some(srect),
+                    );
+                }
+                hits.push(HitRegion {
+                    rect: srect,
+                    target: HitTarget::BlockSelect(pane_id.to_string(), block.id),
+                });
+            }
+        } else if is_hovered || is_selected {
+            let sw = 23.0f32;
+            let srect = Rect::new(right_x - sw, bar_y, sw, pill_h);
+            if srect.x > card.x + 100.0 {
+                let sh = interactive && srect.contains(mx, my);
+                dl.rounded_rect(
+                    srect,
+                    6.0,
+                    if is_selected || sh {
+                        tone.with_alpha(0.18)
+                    } else {
+                        pill_surface
+                    },
+                    tone.with_alpha(if is_selected || sh { 0.52 } else { 0.28 }),
+                    1.0,
+                    Some(output_rect),
+                );
+                dl.icon_centered(
+                    icons,
+                    srect.x + srect.w * 0.5,
+                    bar_cy,
+                    11.5,
+                    IconId::Shell,
+                    0.85,
                     Some(srect),
                 );
                 hits.push(HitRegion {
@@ -938,5 +1179,43 @@ mod tests {
         let blocks = store.resolve_visible_blocks("p1", &snap, None);
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].exit_code, Some(1));
+    }
+
+    #[test]
+    fn hides_trailing_idle_starship_prompt_on_fresh_tab_and_after_blocks() {
+        // Fresh tab: only the idle 2-line Starship prompt is present -> hide from row 0.
+        let fresh = make_snap(
+            &[
+                "╭─ rendoaltar ─ …/RULO ─ main 7 ⇡7 ─ v1.96.0 ─ 17:04 ─╮",
+                "╰─❯ ",
+                "",
+                "",
+            ],
+            70,
+        );
+        let store = WarpBlockStore::default();
+        let fresh_blocks = store.resolve_visible_blocks("p1", &fresh, None);
+        assert!(fresh_blocks.is_empty());
+        assert_eq!(trailing_idle_prompt_start(&fresh, &fresh_blocks), Some(0));
+
+        // After 1 completed block: keep block rows 0..=2, hide trailing idle prompt rows 3..=4.
+        let after_one = make_snap(
+            &[
+                "╭─ rendoaltar ─ …/RULO ─ main ─╮",
+                "╰─❯ ls",
+                "Cargo.toml  crates  docs",
+                "╭─ rendoaltar ─ …/RULO ─ main ─╮",
+                "╰─❯ ",
+            ],
+            60,
+        );
+        let blocks = store.resolve_visible_blocks("p1", &after_one, None);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(trailing_idle_prompt_start(&after_one, &blocks), Some(3));
+
+        // While a block is actively running: never hide output rows.
+        let mut running = blocks;
+        running[0].running = true;
+        assert_eq!(trailing_idle_prompt_start(&after_one, &running), None);
     }
 }

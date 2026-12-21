@@ -381,6 +381,16 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
+            HitTarget::SettingsDockDocked => {
+                self.config.warp_dock_style = rulo_core::WarpDockStyle::Docked;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsDockFloating => {
+                self.config.warp_dock_style = rulo_core::WarpDockStyle::Floating;
+                self.apply_config_and_save();
+                return;
+            }
             HitTarget::SettingsTheme(name) => {
                 self.config.theme = name;
                 self.apply_config_and_save();

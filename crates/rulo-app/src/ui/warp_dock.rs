@@ -10,22 +10,32 @@ use std::path::Path;
 pub(super) struct WarpDockMetrics;
 
 impl WarpDockMetrics {
-    pub const RADIUS: f32 = 12.0;
-    pub const PAD_X: f32 = 13.0;
+    pub const FLOATING_RADIUS: f32 = 12.0;
+    pub const PAD_X: f32 = 14.0;
     pub const HEADER_H: f32 = 28.0;
     pub const EDITOR_TOP_PAD: f32 = 8.0;
-    pub const EDITOR_BOT_PAD: f32 = 10.0;
+    pub const EDITOR_BOT_PAD: f32 = 11.0;
     pub const GUTTER_W: f32 = 20.0;
 
     /// Computes `(output_rect, dock_card_rect, max_cols)` for a pane in Warp input mode.
     pub fn layout(
         prect: Rect,
         multi_pane: bool,
+        style: WarpDockStyle,
         cell_w: f32,
         cell_h: f32,
         prompt: &WarpPromptState,
     ) -> (Rect, Rect, usize) {
-        let inset = if multi_pane { 6.0f32 } else { 10.0f32 };
+        let inset = match style {
+            WarpDockStyle::Docked => 0.0f32,
+            WarpDockStyle::Floating => {
+                if multi_pane {
+                    6.0f32
+                } else {
+                    10.0f32
+                }
+            }
+        };
         let card_w = (prect.w - inset * 2.0).max(80.0);
         let text_area_w = (card_w - Self::PAD_X * 2.0 - Self::GUTTER_W).max(cell_w * 8.0);
         let max_cols = (text_area_w / cell_w).floor().max(8.0) as usize;
@@ -58,6 +68,7 @@ impl WarpDockMetrics {
 pub(super) struct WarpDockInput<'a> {
     pub pane_id: &'a str,
     pub dock_rect: Rect,
+    pub style: WarpDockStyle,
     pub max_cols: usize,
     pub focused: bool,
     pub mouse_pos: (f32, f32),
@@ -141,6 +152,7 @@ pub(super) fn draw_warp_command_dock(
     let (mx, my) = inp.mouse_pos;
     let interactive = !inp.settings_open;
     let is_light = crate::syntax::is_light_surface(theme.terminal_bg);
+    let is_floating = inp.style == WarpDockStyle::Floating;
 
     let history_mode = inp.prompt.is_history_search_open();
     let risk = if history_mode {
@@ -157,110 +169,140 @@ pub(super) fn draw_warp_command_dock(
     });
     let primary_accent = risk_accent.unwrap_or(theme.accent_orange);
 
-    // 1. Floating machined-glass elevation shadow + adaptive surface capsule
-    dl.rounded_rect(
-        Rect::new(
-            dock_rect.x - 2.0,
-            dock_rect.y + 4.0,
-            dock_rect.w + 4.0,
-            dock_rect.h + 3.0,
-        ),
-        WarpDockMetrics::RADIUS + 2.0,
-        Rgba::new(0.0, 0.0, 0.0, if is_light { 0.08 } else { 0.26 }),
-        Rgba::TRANSPARENT,
-        0.0,
-        None,
-    );
-
+    // 1. Composer surface: flush edge-to-edge (Docked, default) or elevated capsule (Floating)
     let dock_fill = if is_light {
         if focused {
             theme.card_bg.with_alpha(0.98)
         } else {
-            theme.dock_bg.with_alpha(0.92)
+            theme.dock_bg.with_alpha(0.94)
         }
-    } else if focused {
-        theme.dock_bg.mix(theme.card_bg, 0.62).with_alpha(0.96)
-    } else {
-        theme.dock_bg.with_alpha(0.86)
-    };
-
-    let dock_rim = if let Some(rc) = risk_accent {
-        rc.with_alpha(if focused { 0.62 } else { 0.30 })
-    } else if history_mode {
-        theme.accent_orange.with_alpha(0.66)
-    } else if focused {
-        if is_light {
-            theme
-                .accent_orange
-                .mix(Rgba::new(0.0, 0.0, 0.0, 1.0), 0.55)
-                .with_alpha(0.24)
+    } else if is_floating {
+        if focused {
+            theme.dock_bg.mix(theme.card_bg, 0.62).with_alpha(0.96)
         } else {
-            theme
-                .accent_orange
-                .mix(Rgba::new(1.0, 1.0, 1.0, 1.0), 0.62)
-                .with_alpha(0.22)
+            theme.dock_bg.with_alpha(0.86)
         }
-    } else if is_light {
-        Rgba::new(0.0, 0.0, 0.0, 0.10)
+    } else if focused {
+        theme.dock_bg.mix(theme.topbar_bg, 0.55)
     } else {
-        Rgba::new(1.0, 1.0, 1.0, 0.075)
+        theme.dock_bg.mix(theme.terminal_bg, 0.35)
     };
 
-    dl.rounded_rect(
-        dock_rect,
-        WarpDockMetrics::RADIUS,
-        dock_fill,
-        dock_rim,
-        1.0,
-        None,
-    );
+    if is_floating {
+        dl.rounded_rect(
+            Rect::new(
+                dock_rect.x - 2.0,
+                dock_rect.y + 4.0,
+                dock_rect.w + 4.0,
+                dock_rect.h + 3.0,
+            ),
+            WarpDockMetrics::FLOATING_RADIUS + 2.0,
+            Rgba::new(0.0, 0.0, 0.0, if is_light { 0.08 } else { 0.26 }),
+            Rgba::TRANSPARENT,
+            0.0,
+            None,
+        );
 
-    // Crisp 1px top specular highlight
-    if focused {
-        let spec_col = if let Some(rc) = risk_accent {
-            rc.with_alpha(0.45)
+        let dock_rim = if let Some(rc) = risk_accent {
+            rc.with_alpha(if focused { 0.62 } else { 0.30 })
         } else if history_mode {
-            theme.accent_orange.with_alpha(0.45)
+            theme.accent_orange.with_alpha(0.66)
+        } else if focused {
+            if is_light {
+                theme
+                    .accent_orange
+                    .mix(Rgba::new(0.0, 0.0, 0.0, 1.0), 0.55)
+                    .with_alpha(0.24)
+            } else {
+                theme
+                    .accent_orange
+                    .mix(Rgba::new(1.0, 1.0, 1.0, 1.0), 0.62)
+                    .with_alpha(0.22)
+            }
         } else if is_light {
-            Rgba::new(1.0, 1.0, 1.0, 0.72)
+            Rgba::new(0.0, 0.0, 0.0, 0.10)
         } else {
-            Rgba::new(1.0, 1.0, 1.0, 0.16)
+            Rgba::new(1.0, 1.0, 1.0, 0.075)
+        };
+
+        dl.rounded_rect(
+            dock_rect,
+            WarpDockMetrics::FLOATING_RADIUS,
+            dock_fill,
+            dock_rim,
+            1.0,
+            None,
+        );
+
+        if focused {
+            let spec_col = if let Some(rc) = risk_accent {
+                rc.with_alpha(0.45)
+            } else if history_mode {
+                theme.accent_orange.with_alpha(0.45)
+            } else if is_light {
+                Rgba::new(1.0, 1.0, 1.0, 0.72)
+            } else {
+                Rgba::new(1.0, 1.0, 1.0, 0.16)
+            };
+            dl.rect(
+                Rect::new(
+                    dock_rect.x + WarpDockMetrics::FLOATING_RADIUS,
+                    dock_rect.y + 0.5,
+                    (dock_rect.w - WarpDockMetrics::FLOATING_RADIUS * 2.0).max(0.0),
+                    1.0,
+                ),
+                spec_col,
+                Some(dock_rect),
+            );
+        }
+    } else {
+        // Docked (non-floating): seamless full-width panel anchored flush to the bottom edge.
+        dl.rect(dock_rect, dock_fill, Some(dock_rect));
+        let top_border = if let Some(rc) = risk_accent {
+            rc.with_alpha(if focused { 0.68 } else { 0.32 })
+        } else if history_mode {
+            theme.accent_orange.with_alpha(0.72)
+        } else if focused {
+            if is_light {
+                Rgba::new(0.0, 0.0, 0.0, 0.14)
+            } else {
+                Rgba::new(1.0, 1.0, 1.0, 0.12)
+            }
+        } else if is_light {
+            Rgba::new(0.0, 0.0, 0.0, 0.08)
+        } else {
+            Rgba::new(1.0, 1.0, 1.0, 0.06)
         };
         dl.rect(
-            Rect::new(
-                dock_rect.x + WarpDockMetrics::RADIUS,
-                dock_rect.y + 0.5,
-                (dock_rect.w - WarpDockMetrics::RADIUS * 2.0).max(0.0),
-                1.0,
-            ),
-            spec_col,
+            Rect::new(dock_rect.x, dock_rect.y, dock_rect.w, 1.0),
+            top_border,
             Some(dock_rect),
         );
     }
 
-    // Register the base dock hit region FIRST so interactive header pills drawn on top win clicks.
+    // Register base dock hit region FIRST so interactive header controls drawn on top win clicks.
     hits.push(HitRegion {
         rect: dock_rect,
         target: HitTarget::WarpDock(inp.pane_id.to_string()),
     });
 
-    // 2. Top Context Telemetry Strip (borderless unified breadcrumb + interactive pills on hover)
-    let header_y = dock_rect.y;
+    // 2. Top Context Telemetry Strip (bespoke Lucide vector icons, zero generic AI dots)
+    let header_y = dock_rect.y + 1.0;
     let header_cy = header_y + WarpDockMetrics::HEADER_H * 0.5;
     let hover_pill_bg = if is_light {
         Rgba::new(0.0, 0.0, 0.0, 0.06)
     } else {
-        Rgba::new(1.0, 1.0, 1.0, 0.075)
+        Rgba::new(1.0, 1.0, 1.0, 0.07)
     };
     let keycap_bg = if is_light {
-        Rgba::new(0.0, 0.0, 0.0, 0.05)
+        Rgba::new(0.0, 0.0, 0.0, 0.045)
     } else {
-        Rgba::new(1.0, 1.0, 1.0, 0.06)
+        Rgba::new(1.0, 1.0, 1.0, 0.05)
     };
     let keycap_border = if is_light {
-        Rgba::new(0.0, 0.0, 0.0, 0.12)
+        Rgba::new(0.0, 0.0, 0.0, 0.11)
     } else {
-        Rgba::new(1.0, 1.0, 1.0, 0.12)
+        Rgba::new(1.0, 1.0, 1.0, 0.11)
     };
 
     let ghost = inp.prompt.ghost_suffix(inp.history);
@@ -268,17 +310,18 @@ pub(super) fn draw_warp_command_dock(
 
     // Right-to-left interactive action controls in the header strip
     let mut right_x = dock_rect.x + dock_rect.w - WarpDockMetrics::PAD_X;
-    let pill_h = 19.0f32;
+    let pill_h = 20.0f32;
     let pill_y = (header_cy - pill_h * 0.5).round();
 
     if !history_mode && !inp.prompt.is_empty() && dock_rect.w >= 240.0 {
-        // Run action pill (`⏎ Run` or compact `⏎`)
-        let run_label = if dock_rect.w >= 380.0 {
-            "⏎ Run"
+        // Run action pill (Lucide `corner-down-left` SVG + optional `Run`)
+        let compact = dock_rect.w < 380.0;
+        let run_label = "Run";
+        let rw = if compact {
+            24.0
         } else {
-            "⏎"
+            (atlas.measure_text(FontFace::UiTiny, run_label) + 25.0).ceil()
         };
-        let rw = (atlas.measure_text(FontFace::UiTiny, run_label) + 14.0).ceil();
         let run_rect = Rect::new(right_x - rw, pill_y, rw, pill_h);
         let hover = interactive && run_rect.contains(mx, my);
         let fill = primary_accent.with_alpha(if hover { 0.30 } else { 0.18 });
@@ -289,15 +332,44 @@ pub(super) fn draw_warp_command_dock(
             primary_accent.mix(theme.text_primary, 0.35)
         };
         dl.rounded_rect(run_rect, 5.5, fill, border, 1.0, Some(dock_rect));
-        dl.text_centered_in(atlas, run_rect, run_label, FontFace::UiTiny, fg, Some(run_rect));
+        if compact {
+            dl.icon_centered(
+                icons,
+                run_rect.x + run_rect.w * 0.5,
+                header_cy,
+                11.0,
+                IconId::ReturnKey,
+                if hover { 1.0 } else { 0.88 },
+                Some(run_rect),
+            );
+        } else {
+            dl.icon_centered(
+                icons,
+                run_rect.x + 11.0,
+                header_cy,
+                10.5,
+                IconId::ReturnKey,
+                if hover { 1.0 } else { 0.88 },
+                Some(run_rect),
+            );
+            dl.text_vcentered(
+                atlas,
+                run_rect.x + 20.0,
+                header_cy,
+                run_label,
+                FontFace::UiTiny,
+                fg,
+                Some(run_rect),
+            );
+        }
         hits.push(HitRegion {
             rect: run_rect,
             target: HitTarget::WarpDockRun(inp.pane_id.to_string()),
         });
-        right_x = run_rect.x - 6.0;
+        right_x = run_rect.x - 5.0;
 
-        // Clear button (`×`)
-        let clear_rect = Rect::new(right_x - 19.0, pill_y, 19.0, pill_h);
+        // Clear button (Lucide `x-close` SVG)
+        let clear_rect = Rect::new(right_x - 20.0, pill_y, 20.0, pill_h);
         let chover = interactive && clear_rect.contains(mx, my);
         if chover {
             dl.rounded_rect(
@@ -309,29 +381,26 @@ pub(super) fn draw_warp_command_dock(
                 Some(dock_rect),
             );
         }
-        dl.glyph_centered_in(
-            atlas,
-            clear_rect,
-            '×',
-            FontFace::UiSmall,
-            if chover {
-                theme.text_primary
-            } else {
-                theme.text_muted
-            },
+        dl.icon_centered(
+            icons,
+            clear_rect.x + clear_rect.w * 0.5,
+            header_cy,
+            10.5,
+            IconId::ClearX,
+            if chover { 0.96 } else { 0.62 },
             Some(clear_rect),
         );
         hits.push(HitRegion {
             rect: clear_rect,
             target: HitTarget::WarpDockClear(inp.pane_id.to_string()),
         });
-        right_x = clear_rect.x - 6.0;
+        right_x = clear_rect.x - 5.0;
     }
 
-    // Contextual right keycap: Tab ghost accept / line count / palette hint
+    // Contextual right keycap: Tab ghost accept / line count
     if !history_mode && ghost.is_some() && dock_rect.w >= 310.0 {
-        let label = "Tab ↹";
-        let tw = (atlas.measure_text(FontFace::UiTiny, label) + 12.0).ceil();
+        let label = "Tab";
+        let tw = (atlas.measure_text(FontFace::UiTiny, label) + 14.0).ceil();
         let tab_rect = Rect::new(right_x - tw, pill_y, tw, pill_h);
         let hover = interactive && tab_rect.contains(mx, my);
         dl.rounded_rect(
@@ -362,7 +431,7 @@ pub(super) fn draw_warp_command_dock(
             rect: tab_rect,
             target: HitTarget::WarpDockAcceptGhost(inp.pane_id.to_string()),
         });
-        right_x = tab_rect.x - 6.0;
+        right_x = tab_rect.x - 5.0;
     } else if !history_mode && lines.len() > 1 && dock_rect.w >= 340.0 {
         let label = format!("{}L · ⇧⏎", lines.len());
         let lw = atlas.measure_text(FontFace::UiTiny, &label);
@@ -378,25 +447,60 @@ pub(super) fn draw_warp_command_dock(
         right_x -= lw + 8.0;
     }
 
-    // History Search toggle pill (`⌃R`)
+    // History Search toggle pill (Lucide `history` clock-counterclockwise SVG + `^R`)
     if dock_rect.w >= 260.0 {
-        let hlabel = "⌃R";
-        let hw = (atlas.measure_text(FontFace::UiTiny, hlabel) + 12.0).ceil();
+        let show_key = dock_rect.w >= 340.0;
+        let hlabel = "^R";
+        let hw = if show_key {
+            (atlas.measure_text(FontFace::UiTiny, hlabel) + 25.0).ceil()
+        } else {
+            24.0
+        };
         let hist_rect = Rect::new(right_x - hw, pill_y, hw, pill_h);
         let hover = interactive && hist_rect.contains(mx, my);
-        let (fill, border, fg) = if history_mode {
+        let (fill, border, fg, icon_alpha) = if history_mode {
             (
-                theme.accent_orange.with_alpha(0.22),
-                theme.accent_orange.with_alpha(0.62),
+                theme.accent_orange.with_alpha(0.20),
+                theme.accent_orange.with_alpha(0.58),
                 theme.accent_orange.mix(theme.text_primary, 0.30),
+                0.98,
             )
         } else if hover {
-            (hover_pill_bg, keycap_border, theme.text_primary)
+            (hover_pill_bg, keycap_border, theme.text_primary, 0.94)
         } else {
-            (keycap_bg, keycap_border.with_alpha(0.65), theme.text_muted)
+            (keycap_bg, keycap_border.with_alpha(0.65), theme.text_muted, 0.72)
         };
         dl.rounded_rect(hist_rect, 5.5, fill, border, 1.0, Some(dock_rect));
-        dl.text_centered_in(atlas, hist_rect, hlabel, FontFace::UiTiny, fg, Some(hist_rect));
+        if show_key {
+            dl.icon_centered(
+                icons,
+                hist_rect.x + 10.5,
+                header_cy,
+                11.0,
+                IconId::History,
+                icon_alpha,
+                Some(hist_rect),
+            );
+            dl.text_vcentered(
+                atlas,
+                hist_rect.x + 19.5,
+                header_cy,
+                hlabel,
+                FontFace::UiTiny,
+                fg,
+                Some(hist_rect),
+            );
+        } else {
+            dl.icon_centered(
+                icons,
+                hist_rect.x + hist_rect.w * 0.5,
+                header_cy,
+                11.5,
+                IconId::History,
+                icon_alpha,
+                Some(hist_rect),
+            );
+        }
         hits.push(HitRegion {
             rect: hist_rect,
             target: HitTarget::WarpDockHistoryBtn(inp.pane_id.to_string()),
@@ -404,28 +508,26 @@ pub(super) fn draw_warp_command_dock(
         right_x = hist_rect.x - 8.0;
     }
 
-    // Left-to-right unified breadcrumb context strip
+    // Left-to-right unified breadcrumb context strip (Lucide User · Folder · GitBranch)
     let right_limit = right_x;
     let mut cur_x = dock_rect.x + WarpDockMetrics::PAD_X;
 
-    // Live state dot
-    let dot_col = if let Some(rc) = risk_accent {
-        rc
-    } else if history_mode {
-        theme.accent_orange
-    } else if focused {
-        theme.status_done
-    } else {
-        theme.text_dim
-    };
-    dl.circle(cur_x + 3.5, header_cy, 3.0, dot_col, Some(dock_rect));
-    cur_x += 12.0;
-
-    // Username (shown on comfortable widths, borderless and quiet)
+    // Username with refined Lucide User icon (no generic green AI circle dot!)
     let username = current_username();
     if !username.is_empty() && dock_rect.w >= 430.0 {
+        let icon_w = 11.0f32;
         let uw = atlas.measure_text(FontFace::UiTiny, username);
-        if cur_x + uw + 14.0 < right_limit {
+        if cur_x + icon_w + 5.0 + uw + 14.0 < right_limit {
+            dl.icon_centered(
+                icons,
+                cur_x + icon_w * 0.5,
+                header_cy,
+                icon_w,
+                IconId::User,
+                if focused { 0.76 } else { 0.48 },
+                Some(dock_rect),
+            );
+            cur_x += icon_w + 5.0;
             dl.text_vcentered(
                 atlas,
                 cur_x,
@@ -433,18 +535,18 @@ pub(super) fn draw_warp_command_dock(
                 username,
                 FontFace::UiTiny,
                 if focused {
-                    theme.status_done.mix(theme.text_secondary, 0.35)
+                    theme.text_secondary
                 } else {
                     theme.text_muted
                 },
                 Some(dock_rect),
             );
-            cur_x += uw + 6.0;
+            cur_x += uw + 7.0;
             dl.text_vcentered(
                 atlas,
                 cur_x,
                 header_cy,
-                "·",
+                "/",
                 FontFace::UiTiny,
                 theme.text_dim,
                 Some(dock_rect),
@@ -460,15 +562,13 @@ pub(super) fn draw_warp_command_dock(
             .filter(|b| !b.is_empty())
             .map(|b| (b, s.git_added, s.git_deleted))
     });
-    let git_icon_w = atlas
-        .get_or_rasterize(FontFace::UiSmall, NF_GIT_BRANCH)
-        .advance;
+    let git_icon_w = 11.5f32;
     let risk_reserve = risk
-        .map(|r| atlas.measure_text(FontFace::UiTiny, &format!("▲ {}", r.label())) + 20.0)
+        .map(|r| atlas.measure_text(FontFace::UiTiny, r.label()) + 28.0)
         .unwrap_or(0.0);
     let branch_reserve = branch_info
         .map(|(b, a, d)| {
-            let mut w = 14.0 + git_icon_w + 4.0 + atlas.measure_text(FontFace::UiTiny, b) + 12.0;
+            let mut w = 14.0 + git_icon_w + 5.0 + atlas.measure_text(FontFace::UiSmall, b) + 12.0;
             if a > 0 {
                 w += atlas.measure_text(FontFace::UiTiny, &format!("+{a}")) + 5.0;
             }
@@ -484,7 +584,7 @@ pub(super) fn draw_warp_command_dock(
         .session
         .map(|s| short_cwd_display(&s.cwd))
         .unwrap_or_else(|| "~".to_string());
-    let folder_w = 11.0f32;
+    let folder_w = 11.5f32;
     let cwd_text_natural = atlas.measure_text(FontFace::UiSmall, &cwd_label);
     let cwd_pad = 5.0f32;
     let cwd_chrome_w = cwd_pad * 2.0 + folder_w + 5.0;
@@ -512,7 +612,7 @@ pub(super) fn draw_warp_command_dock(
             header_cy,
             folder_w,
             IconId::Folder,
-            if hover || focused { 0.90 } else { 0.58 },
+            if hover || focused { 0.88 } else { 0.56 },
             Some(cwd_rect),
         );
         let tx = cwd_rect.x + cwd_pad + folder_w + 5.0;
@@ -542,7 +642,7 @@ pub(super) fn draw_warp_command_dock(
         cur_x = cwd_rect.x + cwd_rect.w + 4.0;
     }
 
-    // Interactive Git branch + inline diff counters
+    // Interactive Git branch (Lucide `git-branch` SVG) + inline diff counters
     if let Some((branch, added, deleted)) = branch_info {
         if cur_x + 36.0 < right_limit {
             dl.text_vcentered(
@@ -568,7 +668,7 @@ pub(super) fn draw_warp_command_dock(
                 .map(|s| atlas.measure_text(FontFace::UiTiny, s) + 5.0)
                 .unwrap_or(0.0);
             let pad = 5.0f32;
-            let chrome_w = pad * 2.0 + git_icon_w + 4.0 + add_w + del_w;
+            let chrome_w = pad * 2.0 + git_icon_w + 5.0 + add_w + del_w;
             let natural_w = (chrome_w + bw).ceil();
             let avail_w = (right_limit - cur_x - risk_reserve).max(0.0);
             let pill_w = natural_w.min(avail_w);
@@ -586,21 +686,16 @@ pub(super) fn draw_warp_command_dock(
                         Some(dock_rect),
                     );
                 }
-                let icon_x = git_rect.x + pad;
-                dl.text_vcentered(
-                    atlas,
-                    icon_x,
+                dl.icon_centered(
+                    icons,
+                    git_rect.x + pad + git_icon_w * 0.5,
                     header_cy,
-                    &NF_GIT_BRANCH.to_string(),
-                    FontFace::UiSmall,
-                    if hover {
-                        theme.accent_orange
-                    } else {
-                        theme.text_muted
-                    },
+                    git_icon_w,
+                    IconId::GitBranch,
+                    if hover { 0.96 } else if focused { 0.78 } else { 0.50 },
                     Some(git_rect),
                 );
-                let bx = icon_x + git_icon_w + 4.0;
+                let bx = git_rect.x + pad + git_icon_w + 5.0;
                 let b_budget = (pill_w - chrome_w).max(12.0).min(bw);
                 dl.text_vcentered_truncated(
                     atlas,
@@ -655,11 +750,11 @@ pub(super) fn draw_warp_command_dock(
         }
     }
 
-    // Dynamic Risk Guard badge (only shown when typing a privileged or destructive command)
+    // Dynamic Risk Guard badge (Lucide `shield-alert` SVG)
     if let Some(r) = risk {
         let rc = risk_accent.unwrap_or(theme.status_waiting);
-        let label = format!("▲ {}", r.label());
-        let rw = (atlas.measure_text(FontFace::UiTiny, &label) + 12.0).ceil();
+        let label = r.label();
+        let rw = (atlas.measure_text(FontFace::UiTiny, label) + 25.0).ceil();
         if cur_x + rw <= right_limit {
             let guard_rect = Rect::new(cur_x, pill_y + 1.0, rw, pill_h - 2.0);
             dl.rounded_rect(
@@ -670,23 +765,45 @@ pub(super) fn draw_warp_command_dock(
                 1.0,
                 Some(dock_rect),
             );
-            dl.text_centered_in(atlas, guard_rect, &label, FontFace::UiTiny, rc, Some(guard_rect));
+            dl.icon_centered(
+                icons,
+                guard_rect.x + 10.5,
+                header_cy,
+                11.0,
+                IconId::ShieldAlert,
+                0.96,
+                Some(guard_rect),
+            );
+            dl.text_vcentered(
+                atlas,
+                guard_rect.x + 19.5,
+                header_cy,
+                label,
+                FontFace::UiTiny,
+                rc,
+                Some(guard_rect),
+            );
         }
     }
 
-    // 3. Whisper inset hairline separating telemetry strip from command composer
-    let sep_y = dock_rect.y + WarpDockMetrics::HEADER_H;
+    // 3. Whisper hairline separating telemetry strip from command composer
+    let sep_y = dock_rect.y + 1.0 + WarpDockMetrics::HEADER_H;
+    let sep_inset = if is_floating {
+        WarpDockMetrics::PAD_X
+    } else {
+        0.0
+    };
     dl.rect(
         Rect::new(
-            dock_rect.x + WarpDockMetrics::PAD_X,
+            dock_rect.x + sep_inset,
             sep_y,
-            (dock_rect.w - WarpDockMetrics::PAD_X * 2.0).max(0.0),
+            (dock_rect.w - sep_inset * 2.0).max(0.0),
             1.0,
         ),
         if is_light {
-            Rgba::new(0.0, 0.0, 0.0, 0.07)
+            Rgba::new(0.0, 0.0, 0.0, 0.06)
         } else {
-            Rgba::new(1.0, 1.0, 1.0, if focused { 0.065 } else { 0.04 })
+            Rgba::new(1.0, 1.0, 1.0, if focused { 0.055 } else { 0.035 })
         },
         Some(dock_rect),
     );
@@ -705,14 +822,20 @@ pub(super) fn draw_warp_command_dock(
             .max(cell_h + 2.0),
     );
 
-    // Subtle left focus accent bar inside the editor band
+    // Subtle left focus rail inside the editor band
     if focused {
         let bar_h = (dock_rect.y + dock_rect.h - text_origin_y - WarpDockMetrics::EDITOR_BOT_PAD)
             .max(cell_h - 4.0);
+        let bar_x = if is_floating {
+            dock_rect.x + 4.0
+        } else {
+            dock_rect.x
+        };
+        let bar_r = if is_floating { 1.25 } else { 0.0 };
         dl.rounded_rect(
-            Rect::new(dock_rect.x + 4.0, text_origin_y + 2.0, 2.5, (bar_h - 2.0).max(8.0)),
-            1.25,
-            primary_accent.with_alpha(if history_mode || risk.is_some() { 0.90 } else { 0.72 }),
+            Rect::new(bar_x, text_origin_y + 2.0, 2.5, (bar_h - 2.0).max(8.0)),
+            bar_r,
+            primary_accent.with_alpha(if history_mode || risk.is_some() { 0.92 } else { 0.72 }),
             Rgba::TRANSPARENT,
             0.0,
             Some(dock_rect),
@@ -726,9 +849,9 @@ pub(super) fn draw_warp_command_dock(
             icons,
             gutter_x + 7.0,
             row_cy,
-            12.0,
-            IconId::Search,
-            0.95,
+            12.5,
+            IconId::History,
+            0.94,
             Some(dock_rect),
         );
 
@@ -839,27 +962,23 @@ pub(super) fn draw_warp_command_dock(
         0
     };
 
-    // Leading prompt chevron on first visual line (when line 0 is visible)
+    // Leading Lucide chevron-right vector icon on first visual line
     let first_row_cy = text_origin_y + cell_h * 0.5;
     if scroll_line == 0 {
-        dl.text_vcentered(
-            atlas,
-            gutter_x + 3.0,
+        dl.icon_centered(
+            icons,
+            gutter_x + 6.5,
             first_row_cy,
-            "❯",
-            FontFace::UiSmall,
-            if focused {
-                primary_accent
-            } else {
-                theme.text_dim
-            },
+            13.0,
+            IconId::PromptChevron,
+            if focused { 0.90 } else { 0.42 },
             Some(dock_rect),
         );
     }
 
     if inp.prompt.is_empty() {
         let placeholder = if dock_rect.w >= 460.0 {
-            "Type a command…   ⌃R history · Tab complete"
+            "Type a command…   ^R history · Tab complete"
         } else {
             "Type a command…"
         };
@@ -886,7 +1005,6 @@ pub(super) fn draw_warp_command_dock(
             let line = &lines[line_idx];
             let ly = text_origin_y + vis_i as f32 * cell_h;
 
-            // Subtle continuation indicator on lines 2..N
             if line_idx > 0 {
                 dl.text_vcentered(
                     atlas,
@@ -899,7 +1017,6 @@ pub(super) fn draw_warp_command_dock(
                 );
             }
 
-            // Selection highlight quad
             if let Some((sel_s, sel_e)) = sel {
                 if sel_e > line.byte_start && sel_s < line.byte_end {
                     let cs = sel_s.max(line.byte_start);
@@ -946,7 +1063,6 @@ pub(super) fn draw_warp_command_dock(
                 col_i += w_cells;
             }
 
-            // Dim ghost autosuggestion suffix right after the caret on the last line
             if line_idx + 1 == lines.len() {
                 if let Some(suffix) = ghost {
                     for ch in suffix.chars() {
@@ -1050,8 +1166,7 @@ pub(super) fn draw_warp_palette_popover(
     let min_x = sidebar_w + 8.0;
     let avail_w = (width - min_x - 10.0).max(260.0);
     let pop_w = dock_rect.w.clamp(280.0, 640.0).min(avail_w);
-    let pop_x = dock_rect
-        .x
+    let pop_x = (dock_rect.x + 8.0)
         .clamp(min_x, (width - pop_w - 10.0).max(min_x))
         .round();
     let pop_y = (dock_rect.y - pop_h - 8.0).max(TOPBAR_H + 8.0).round();
@@ -1098,41 +1213,29 @@ pub(super) fn draw_warp_palette_popover(
             "Command History",
             format!("{}", h.matches.len()),
             if card.w >= 430.0 {
-                "↑↓ Select · Tab Edit · ⏎ Run · Esc"
+                "↑↓ Select · Tab Edit · Enter Run · Esc"
             } else {
-                "↑↓ · Tab · ⏎"
+                "↑↓ · Tab · Enter"
             },
         ),
         DockPalette::Completions(c) => (
             "Completions",
             format!("{}", c.items.len()),
             if card.w >= 400.0 {
-                "↑↓ / Tab Cycle · ⏎ Accept · Esc"
+                "↑↓ / Tab Cycle · Enter Accept · Esc"
             } else {
-                "Tab · ⏎ · Esc"
+                "Tab · Enter · Esc"
             },
         ),
     };
 
     let mut lx = card.x + 12.0;
-    match palette {
-        DockPalette::HistorySearch(_) => {
-            dl.icon_centered(icons, lx + 6.0, header_cy, 11.5, IconId::Search, 0.85, Some(card));
-            lx += 18.0;
-        }
-        DockPalette::Completions(_) => {
-            dl.text_vcentered(
-                atlas,
-                lx,
-                header_cy,
-                &NF_TERMINAL.to_string(),
-                FontFace::UiSmall,
-                theme.accent_orange,
-                Some(card),
-            );
-            lx += 16.0;
-        }
-    }
+    let header_icon = match palette {
+        DockPalette::HistorySearch(_) => IconId::History,
+        DockPalette::Completions(_) => IconId::Shell,
+    };
+    dl.icon_centered(icons, lx + 6.0, header_cy, 12.0, header_icon, 0.86, Some(card));
+    lx += 19.0;
     dl.text_vcentered(
         atlas,
         lx,
@@ -1236,10 +1339,9 @@ pub(super) fn draw_warp_palette_popover(
 
                 let row_cy = ry + row_h * 0.5;
                 let text_x = row_rect.x + 12.0;
-                let action_reserve = if is_sel || is_hover { 22.0 } else { 8.0 };
+                let action_reserve = if is_sel || is_hover { 24.0 } else { 8.0 };
                 let max_x = row_rect.x + row_rect.w - action_reserve;
 
-                // Render single-line preview with fuzzy-matched characters highlighted in accent
                 let match_set: HashSet<usize> = m.match_chars.iter().copied().collect();
                 let mut pen_x = text_x;
                 let ellip_w = atlas.measure_text(FontFace::TermRegular, "…");
@@ -1287,17 +1389,13 @@ pub(super) fn draw_warp_palette_popover(
                 }
 
                 if is_sel || is_hover {
-                    dl.text_vcentered(
-                        atlas,
-                        row_rect.x + row_rect.w - 16.0,
+                    dl.icon_centered(
+                        icons,
+                        row_rect.x + row_rect.w - 12.0,
                         row_cy,
-                        "⏎",
-                        FontFace::UiTiny,
-                        if is_sel {
-                            theme.accent_orange
-                        } else {
-                            theme.text_muted
-                        },
+                        11.0,
+                        IconId::ReturnKey,
+                        if is_sel { 0.90 } else { 0.58 },
                         Some(row_rect),
                     );
                 }
@@ -1389,7 +1487,6 @@ pub(super) fn draw_warp_palette_popover(
         }
     }
 
-    // Proportional scrollbar when more rows exist than fit in the window
     if has_scrollbar {
         let track_y = list_top + 2.0;
         let track_h = (visible_rows as f32 * row_h - 4.0).max(16.0);

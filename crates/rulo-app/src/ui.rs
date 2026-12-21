@@ -10,7 +10,7 @@ use crate::warp_prompt::{CommandHistory, WarpPromptState, WarpPromptStore};
 use rulo_agents::{AgentKind, AgentStatus, format_duration};
 use rulo_core::{
     AppConfig, CompactPaneSnapshot, Rect, Rgba, RightClickAction, SessionFilter, SessionView,
-    SplitDirection, TerminalInputMode, Theme, WorkspaceView,
+    SplitDirection, TerminalInputMode, Theme, WarpDockStyle, WorkspaceView,
 };
 use std::collections::HashSet;
 
@@ -184,6 +184,8 @@ pub enum HitTarget {
     SettingsSidebarInc,
     SettingsInputClassic,
     SettingsInputWarp,
+    SettingsDockDocked,
+    SettingsDockFloating,
     // Appearance Settings
     SettingsTheme(String),
     /// Accent override as `#RRGGBB`, or empty to follow the theme.
@@ -462,7 +464,7 @@ mod sidebar;
 mod titlebar;
 mod warp_dock;
 
-pub(crate) use panes::effective_pane_padding;
+pub(crate) use panes::{draw_silk_wave, effective_pane_padding};
 pub(crate) use settings::{appearance_max_scroll, notifications_max_scroll};
 use settings::{draw_folder_tab_content, draw_settings_modal};
 use warp_dock::{
@@ -693,13 +695,17 @@ fn format_cpu_detail(pct: f32) -> String {
     }
 }
 
-/// Scans a terminal snapshot bottom-up to find the last row containing any visible glyph,
-/// non-default background cell, or active cursor row, so Warp-mode output anchors cleanly at the bottom.
-fn last_non_empty_row(compact: &CompactPaneSnapshot, default_bg_packed: u32) -> usize {
+/// Scans a terminal snapshot bottom-up up to `row_limit` to find the last row containing any
+/// visible glyph or non-default background cell, returning `None` when no visible rows exist.
+fn last_non_empty_row_before(
+    compact: &CompactPaneSnapshot,
+    default_bg_packed: u32,
+    row_limit: usize,
+) -> Option<usize> {
     let cols = compact.cols;
-    let rows = compact.rows;
+    let rows = compact.rows.min(row_limit);
     if cols == 0 || rows == 0 {
-        return 0;
+        return None;
     }
     let semantic_colors = compact.semantic_colors;
     for r in (0..rows).rev() {
@@ -708,10 +714,24 @@ fn last_non_empty_row(compact: &CompactPaneSnapshot, default_bg_packed: u32) -> 
             (c.0 != ' ' && c.0 != '\0')
                 || !rulo_core::ipc::is_default_cell_bg(c.2, semantic_colors, default_bg_packed)
         }) {
-            return r.max(compact.cursor_row.min(rows - 1));
+            return Some(r);
         }
     }
-    compact.cursor_row.min(rows - 1)
+    None
+}
+
+/// Scans a terminal snapshot bottom-up to find the last row containing any visible glyph,
+/// non-default background cell, or active cursor row, so Warp-mode output anchors cleanly at the bottom.
+fn last_non_empty_row(compact: &CompactPaneSnapshot, default_bg_packed: u32) -> usize {
+    let rows = compact.rows;
+    if compact.cols == 0 || rows == 0 {
+        return 0;
+    }
+    let cur = compact.cursor_row.min(rows - 1);
+    match last_non_empty_row_before(compact, default_bg_packed, rows) {
+        Some(r) => r.max(cur),
+        None => cur,
+    }
 }
 
 fn short_cwd_display(cwd: &std::path::Path) -> String {
