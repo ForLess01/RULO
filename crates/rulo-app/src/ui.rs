@@ -5,7 +5,7 @@ use crate::path_preview::{
     CellSpan, DetectedPath, DirEntryKind, FilePreviewData, PREVIEW_DIR_VISIBLE_ROWS,
     PREVIEW_VISIBLE_LINES, PathOpenAction, PreviewBody,
 };
-use crate::renderer::DrawList;
+use crate::renderer::{DrawList, truncated_text};
 use crate::warp_prompt::{CommandHistory, WarpPromptState, WarpPromptStore};
 use rulo_agents::{AgentKind, AgentStatus, format_duration};
 use rulo_core::{

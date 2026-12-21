@@ -1182,7 +1182,7 @@ fn draw_pane_header(
             FontFace::UiTiny,
             theme
                 .text_dim
-                .with_alpha(if is_focused { 0.72 } else { 0.48 }),
+                .with_alpha(if is_focused { 1.0 } else { 0.75 }),
             Some(header),
         );
         right -= dw + 8.0;

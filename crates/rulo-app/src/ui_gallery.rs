@@ -330,6 +330,11 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.size = (820.0, 560.0);
     out.push(("narrow", s));
     let mut s = scene(false);
+    s.chrome.show_all_tabs = true;
+    s.view.active_tab = 3;
+    s.size = (820.0, 560.0);
+    out.push(("tab-overflow", s));
+    let mut s = scene(false);
     s.view = WorkspaceView::default();
     out.push(("empty", s));
     let mut s = scene(true);
@@ -446,4 +451,27 @@ fn an_unchanged_view_builds_an_identical_draw_list() {
     build(&s, &mut a, &mut atlas, &icons, 1.0);
     build(&s, &mut b, &mut atlas, &icons, 7.3);
     assert!(a.same_as(&b));
+}
+
+#[test]
+fn a_narrow_window_keeps_the_new_tab_button_and_the_active_tab() {
+    let mut s = scene(false);
+    s.size = (820.0, 560.0);
+    s.chrome.show_all_tabs = true;
+    s.view.active_tab = 5;
+    let mut atlas = GlyphAtlas::new(SCALE, &s.config.font_family, s.config.font_size);
+    let out = build(
+        &s,
+        &mut DrawList::new(),
+        &mut atlas,
+        &IconAtlas::build(),
+        1.0,
+    );
+    let plus = out
+        .hit_regions
+        .iter()
+        .find(|h| matches!(h.target, crate::ui::HitTarget::NewTabBtn))
+        .expect("new-tab button");
+    assert!(plus.rect.x + plus.rect.w <= s.size.0);
+    assert!(out.tab_rects.iter().any(|(idx, _)| *idx == 5));
 }
