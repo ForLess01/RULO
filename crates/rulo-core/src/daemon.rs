@@ -116,6 +116,18 @@ struct DaemonState {
     remote_control: RemoteControlManager,
 }
 
+/// Shortest gap between PTY-driven state broadcasts: one 60 Hz frame. Each broadcast snapshots
+/// and serializes whole panes, and the GUI cannot show more states than it draws frames.
+const MIN_BROADCAST_GAP: Duration = Duration::from_millis(16);
+
+/// How long to coalesce further output before broadcasting again; `None` once the gap has
+/// passed, so the first update after a quiet moment (a typed key's echo) goes out at once.
+fn broadcast_cooldown(since_last: Duration) -> Option<Duration> {
+    MIN_BROADCAST_GAP
+        .checked_sub(since_last)
+        .filter(|rest| !rest.is_zero())
+}
+
 fn elapsed_display_bucket(secs: f64) -> u64 {
     let s = secs.max(0.0) as u64;
     if s < 60 {
@@ -648,7 +660,7 @@ pub fn run_daemon_at(
     state.lock().remote_control.restore(Instant::now());
 
     // 1. Event-driven PTY wake broadcaster: ZERO idle wakeups (Condvar), instant first frame after
-    //    idle (0ms interactive typing latency), and ~6ms burst coalescing during heavy output.
+    //    idle (0ms interactive typing latency), and one broadcast per 16ms during heavy output.
     {
         let state = Arc::clone(&state);
         let wake_signal = Arc::clone(&wake_signal);
@@ -658,8 +670,8 @@ pub fn run_daemon_at(
             .spawn(move || {
                 let mut last_broadcast = Instant::now() - Duration::from_secs(1);
                 while wake_signal.wait(&shutdown) {
-                    if last_broadcast.elapsed() < Duration::from_millis(16) {
-                        thread::sleep(Duration::from_millis(6));
+                    if let Some(rest) = broadcast_cooldown(last_broadcast.elapsed()) {
+                        thread::sleep(rest);
                     }
                     wake_signal.clear();
                     let deliveries = {
@@ -1322,6 +1334,19 @@ mod tests {
     use crate::remote_control::RestartPolicy;
     use std::io::Read;
     use std::os::unix::net::UnixStream;
+
+    #[test]
+    fn sustained_output_broadcasts_at_most_once_per_frame() {
+        let ms = Duration::from_millis;
+        assert_eq!(broadcast_cooldown(ms(0)), Some(ms(16)));
+        assert_eq!(broadcast_cooldown(ms(10)), Some(ms(6)));
+    }
+
+    #[test]
+    fn first_output_after_a_quiet_moment_is_broadcast_immediately() {
+        assert_eq!(broadcast_cooldown(Duration::from_millis(16)), None);
+        assert_eq!(broadcast_cooldown(Duration::from_secs(5)), None);
+    }
 
     #[test]
     fn stalled_client_is_disconnected_so_it_sees_eof() {
