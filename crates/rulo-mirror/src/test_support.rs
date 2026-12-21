@@ -29,6 +29,7 @@ pub fn snapshot(lines: &[&str], cols: usize) -> CompactPaneSnapshot {
         title: String::new(),
         term_mode: 0,
         semantic_colors: false,
+        hyperlinks: Vec::new(),
     }
 }
 

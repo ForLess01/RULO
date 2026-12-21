@@ -212,6 +212,8 @@ pub fn resolve_cell_color(packed: u32, semantic_colors: bool, theme: &Theme) -> 
     unpack_rgba(packed)
 }
 
+pub const CELL_FLAG_WRAPLINE: u8 = 1 << 6;
+
 pub fn pack_flags(f: CellFlags) -> u8 {
     let mut b = 0u8;
     if f.bold {
@@ -232,6 +234,9 @@ pub fn pack_flags(f: CellFlags) -> u8 {
     if f.wide_spacer {
         b |= 1 << 5;
     }
+    if f.wrapline {
+        b |= CELL_FLAG_WRAPLINE;
+    }
     b
 }
 
@@ -243,6 +248,7 @@ pub fn unpack_flags(b: u8) -> CellFlags {
         dim: (b & (1 << 3)) != 0,
         wide: (b & (1 << 4)) != 0,
         wide_spacer: (b & (1 << 5)) != 0,
+        wrapline: (b & CELL_FLAG_WRAPLINE) != 0,
     }
 }
 
@@ -251,6 +257,23 @@ pub struct CompactCell(pub char, pub u32, pub u32, pub u8);
 
 /// Hard cap on decoded cells per snapshot (matches the max clamped terminal size).
 pub const MAX_SNAPSHOT_CELLS: usize = crate::terminal::MAX_COLS * crate::terminal::MAX_ROWS;
+/// Hard cap on OSC 8 hyperlink spans carried per snapshot.
+pub const MAX_SNAPSHOT_HYPERLINKS: usize = 1024;
+/// Hard cap on a single OSC 8 hyperlink URI length in bytes.
+pub const MAX_HYPERLINK_URI_BYTES: usize = 4096;
+/// Hard cap on a single OSC 8 hyperlink `id` length in bytes.
+pub const MAX_HYPERLINK_ID_BYTES: usize = 128;
+
+/// Run-merged OSC 8 hyperlink span on a visible terminal row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactHyperlinkSpan {
+    pub row: usize,
+    pub col_start: usize,
+    pub col_end: usize,
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
 
 mod rle_cells {
     use super::CompactCell;
@@ -357,6 +380,10 @@ pub struct CompactPaneSnapshot {
     /// Absent in frames from older daemons (`false`), which baked `Theme::default()` RGBA values.
     #[serde(default)]
     pub semantic_colors: bool,
+    /// Run-merged OSC 8 hyperlinks present on visible rows. Omitted on wire when empty for
+    /// zero overhead and full compatibility with older clients/daemons.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hyperlinks: Vec<CompactHyperlinkSpan>,
 }
 
 impl CompactPaneSnapshot {
@@ -373,15 +400,29 @@ impl CompactPaneSnapshot {
             title: s.title.clone(),
             term_mode: s.term_mode,
             semantic_colors: false,
+            hyperlinks: s.hyperlinks.clone(),
         }
     }
 
     /// A decoded snapshot is trustworthy only when its dimensions are within the clamped
-    /// terminal bounds and its cell count matches them exactly.
+    /// terminal bounds, its cell count matches them exactly, and any OSC 8 hyperlink spans
+    /// stay within bounds.
     pub fn is_consistent(&self) -> bool {
         (1..=crate::terminal::MAX_COLS).contains(&self.cols)
             && (1..=crate::terminal::MAX_ROWS).contains(&self.rows)
             && self.cells.len() == self.cols * self.rows
+            && self.hyperlinks.len() <= MAX_SNAPSHOT_HYPERLINKS
+            && self.hyperlinks.iter().all(|h| {
+                h.row < self.rows
+                    && h.col_start <= h.col_end
+                    && h.col_end < self.cols
+                    && !h.uri.is_empty()
+                    && h.uri.len() <= MAX_HYPERLINK_URI_BYTES
+                    && h.id
+                        .as_deref()
+                        .map(|id| id.len() <= MAX_HYPERLINK_ID_BYTES)
+                        .unwrap_or(true)
+            })
     }
 
     /// Resolves semantic color tags into concrete RGBA values using `theme` for legacy clients
@@ -414,6 +455,7 @@ impl CompactPaneSnapshot {
             title: self.title.clone(),
             term_mode: self.term_mode,
             semantic_colors: false,
+            hyperlinks: self.hyperlinks.clone(),
         }
     }
 
@@ -442,6 +484,7 @@ impl CompactPaneSnapshot {
             display_offset: self.display_offset,
             title: self.title.clone(),
             term_mode: self.term_mode,
+            hyperlinks: self.hyperlinks.clone(),
         }
     }
 
@@ -1929,16 +1972,56 @@ mod tests {
             title: String::new(),
             term_mode: 0,
             semantic_colors: true,
+            hyperlinks: Vec::new(),
         };
         let legacy = snap.resolve_legacy(&Theme::default());
         assert!(!legacy.semantic_colors);
         assert_eq!(legacy.cells[0].1, pack_rgba(Theme::default().terminal_fg));
         assert_eq!(legacy.cells[0].2, pack_rgba(Theme::default().terminal_bg));
 
-        // Legacy CompactPaneSnapshot JSON omitting `semantic_colors` decodes as false.
+        // Legacy CompactPaneSnapshot JSON omitting `semantic_colors` and `hyperlinks` decodes cleanly.
         let mut val = serde_json::to_value(&legacy).unwrap();
         val.as_object_mut().unwrap().remove("semantic_colors");
+        assert!(val.get("hyperlinks").is_none());
         let back: CompactPaneSnapshot = serde_json::from_value(val).unwrap();
         assert!(!back.semantic_colors);
+        assert!(back.hyperlinks.is_empty());
+    }
+
+    #[test]
+    fn hyperlink_spans_round_trip_and_validate_bounds() {
+        let valid = CompactPaneSnapshot {
+            cols: 20,
+            rows: 3,
+            cells: vec![CompactCell('x', 0, 0, CELL_FLAG_WRAPLINE); 60],
+            cursor_col: 0,
+            cursor_row: 0,
+            cursor_visible: false,
+            cursor_shape: Default::default(),
+            display_offset: 0,
+            title: String::new(),
+            term_mode: 0,
+            semantic_colors: true,
+            hyperlinks: vec![CompactHyperlinkSpan {
+                row: 1,
+                col_start: 2,
+                col_end: 10,
+                uri: "file:///tmp/demo.rs#L42".to_string(),
+                id: Some("hl-1".to_string()),
+            }],
+        };
+        assert!(valid.is_consistent());
+        let json = serde_json::to_string(&valid).unwrap();
+        let decoded: CompactPaneSnapshot = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.hyperlinks, valid.hyperlinks);
+        assert!(unpack_flags(decoded.cells[0].3).wrapline);
+
+        let mut bad_col = valid.clone();
+        bad_col.hyperlinks[0].col_end = 20;
+        assert!(!bad_col.is_consistent());
+
+        let mut bad_uri = valid;
+        bad_uri.hyperlinks[0].uri = "a".repeat(MAX_HYPERLINK_URI_BYTES + 1);
+        assert!(!bad_uri.is_consistent());
     }
 }
