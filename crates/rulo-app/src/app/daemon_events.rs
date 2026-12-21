@@ -54,6 +54,7 @@ impl RuloApp {
                 let live_ids: HashSet<&str> =
                     view.sessions.iter().map(|s| s.pane_id.as_str()).collect();
                 self.warp_prompts.retain_panes(&live_ids);
+                self.warp_blocks.retain_panes(&live_ids);
                 self.pane_cell_cache.retain_panes(&live_ids);
                 self.view = view;
                 self.request_redraw();

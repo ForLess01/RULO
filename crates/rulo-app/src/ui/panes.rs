@@ -116,6 +116,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
     let theme = f.inp.theme;
     let icons = f.inp.icons;
     let warp_prompts = f.inp.warp_prompts;
+    let warp_blocks = &mut *f.inp.warp_blocks;
     let window_focused = f.inp.window_focused;
     let settings_open = f.inp.settings_open;
     let selection = f.inp.selection;
@@ -315,6 +316,38 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                         .entries
                         .get(pane_id)
                         .is_some_and(|e| e.key == cache_key);
+
+                    let visible_blocks = if warp_active {
+                        let resolved =
+                            warp_blocks.resolve_visible_blocks(pane_id, compact, session_opt);
+                        warp_blocks.set_visible_blocks(pane_id, resolved.clone());
+                        resolved
+                    } else {
+                        Vec::new()
+                    };
+                    let selected_block_ref = warp_blocks
+                        .selected
+                        .as_ref()
+                        .map(|(pid, bid)| (pid.as_str(), *bid));
+                    if !visible_blocks.is_empty()
+                        && crate::warp_blocks::draw_warp_blocks_underlay(
+                            dl,
+                            theme,
+                            pane_id,
+                            &visible_blocks,
+                            output_rect,
+                            origin_x,
+                            origin_y,
+                            cell_h,
+                            (mx, my),
+                            settings_open,
+                            selected_block_ref,
+                            anim_time_secs,
+                            reduce_motion,
+                        )
+                    {
+                        needs_smooth_anim = true;
+                    }
 
                     // 1. Cell backgrounds & underlines — replay from cache when unchanged, else
                     //    horizontally run-merge contiguous same-color cells into minimal quads.
@@ -650,6 +683,26 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                             cell_w,
                             cell_h,
                             output_rect,
+                        );
+                    }
+
+                    // Warp execution block status badges & interactive hover/selected action toolbar
+                    if !visible_blocks.is_empty() {
+                        crate::warp_blocks::draw_warp_blocks_overlay(
+                            dl,
+                            atlas,
+                            icons,
+                            theme,
+                            &mut hits,
+                            pane_id,
+                            &visible_blocks,
+                            output_rect,
+                            origin_x,
+                            origin_y,
+                            cell_h,
+                            (mx, my),
+                            settings_open,
+                            selected_block_ref,
                         );
                     }
 
