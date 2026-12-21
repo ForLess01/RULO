@@ -1536,7 +1536,7 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
             13.2,
             remote_col,
             anim_time_secs,
-            reduce_motion,
+            reduce_motion || remote_tone == remote_control::Tone::Green,
             Some(remote_rect),
         ) {
             f.needs_smooth_anim = true;

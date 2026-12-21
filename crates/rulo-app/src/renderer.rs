@@ -86,7 +86,7 @@ pub enum DrawBatchKind {
     PreviewImage,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DrawOp {
     pub kind: DrawBatchKind,
     pub start: usize,
@@ -112,6 +112,21 @@ impl DrawList {
             preview_images: Vec::new(),
             ops: Vec::with_capacity(24),
         }
+    }
+
+    /// Whether both lists draw exactly the same instances in the same order (bitwise).
+    #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+    pub fn same_as(&self, other: &DrawList) -> bool {
+        fn same<T: Pod>(a: &[T], b: &[T]) -> bool {
+            a.len() == b.len()
+                && bytemuck::cast_slice::<T, u8>(a) == bytemuck::cast_slice::<T, u8>(b)
+        }
+        self.ops == other.ops
+            && same(&self.quads, &other.quads)
+            && same(&self.icons, &other.icons)
+            && same(&self.glyphs, &other.glyphs)
+            && same(&self.color_glyphs, &other.color_glyphs)
+            && same(&self.preview_images, &other.preview_images)
     }
 
     /// Resets all draw buffers while preserving their allocated capacity for zero-alloc frames.
@@ -692,6 +707,39 @@ impl DrawList {
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 const FRAME_SLOTS: usize = 3;
 
+/// Remembers the frame on screen so an identical one is dropped before it costs a drawable,
+/// a GPU pass and a compositor update.
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+struct FrameGate {
+    presented: DrawList,
+    /// Something outside the draw list changed (size, atlas, texture): repaint regardless.
+    stale: bool,
+}
+
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+impl FrameGate {
+    fn new() -> Self {
+        Self {
+            presented: DrawList::new(),
+            stale: true,
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.stale = true;
+    }
+
+    fn is_redundant(&self, next: &DrawList) -> bool {
+        !self.stale && self.presented.same_as(next)
+    }
+
+    /// Records `next` as the frame on screen, handing back the old buffers for reuse.
+    fn mark_presented(&mut self, next: &mut DrawList) {
+        std::mem::swap(&mut self.presented, next);
+        self.stale = false;
+    }
+}
+
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 pub struct MetalRenderer {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
@@ -712,6 +760,7 @@ pub struct MetalRenderer {
     /// Tracks the last committed command buffer for each ring slot so CPU writes never race with GPU reads.
     slot_cmd_bufs: [Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>; FRAME_SLOTS],
     frame_slot: usize,
+    gate: FrameGate,
     high_refresh: bool,
     gpu_active_secs: f64,
     pub atlas: GlyphAtlas,
@@ -871,6 +920,7 @@ impl MetalRenderer {
             ring_caps: [0, 0, 0],
             slot_cmd_bufs: [None, None, None],
             frame_slot: 0,
+            gate: FrameGate::new(),
             high_refresh,
             gpu_active_secs: 0.0,
             atlas,
@@ -890,9 +940,16 @@ impl MetalRenderer {
         self.font_family = font_family.to_string();
         self.font_size = font_size;
         self.atlas = GlyphAtlas::new(self.scale, &self.font_family, self.font_size);
+        self.gate.invalidate();
+    }
+
+    /// Forces the next frame to be presented even if nothing in it changed.
+    pub fn invalidate(&mut self) {
+        self.gate.invalidate();
     }
 
     pub fn resize(&mut self, phys_w: u32, phys_h: u32, scale: f32) {
+        self.gate.invalidate();
         let scale = scale.max(1.0);
         if (scale - self.scale).abs() > 0.05 {
             self.scale = scale;
@@ -958,10 +1015,14 @@ impl MetalRenderer {
             }
             self.preview_texture = Some(tex);
             self.preview_texture_key = key;
+            self.gate.invalidate();
         }
     }
 
     pub fn clear_preview_image(&mut self) {
+        if self.preview_texture.is_some() {
+            self.gate.invalidate();
+        }
         self.preview_texture = None;
         self.preview_texture_key = 0;
     }
@@ -997,13 +1058,22 @@ impl MetalRenderer {
         (gpu_pct, vram_bytes)
     }
 
-    pub fn render(&mut self, draw_list: &DrawList, clear: Rgba) {
-        autoreleasepool(|_| {
-            self.render_inner(draw_list, clear);
-        });
+    /// Presents `draw_list` unless it matches the frame on screen. The buffers may be swapped
+    /// with the previous frame's, so callers must rebuild the list before rendering again.
+    pub fn render(&mut self, draw_list: &mut DrawList, clear: Rgba) {
+        if !self.atlas.has_pending_work() && self.gate.is_redundant(draw_list) {
+            return;
+        }
+        let presented = autoreleasepool(|_| self.render_inner(draw_list, clear));
+        if presented {
+            self.gate.mark_presented(draw_list);
+        } else {
+            self.gate.invalidate();
+        }
     }
 
-    fn render_inner(&mut self, draw_list: &DrawList, clear: Rgba) {
+    /// Returns whether the frame was committed to the screen.
+    fn render_inner(&mut self, draw_list: &DrawList, clear: Rgba) -> bool {
         if self.atlas.take_needs_clear() {
             let chunk_rows = 64usize;
             let zeros = vec![0u8; ATLAS_SIZE * chunk_rows];
@@ -1100,10 +1170,10 @@ impl MetalRenderer {
         }
 
         let Some(drawable) = self.layer.nextDrawable() else {
-            return;
+            return false;
         };
         let Some(cmd_buf) = self.queue.commandBuffer() else {
-            return;
+            return false;
         };
 
         let pass = MTLRenderPassDescriptor::new();
@@ -1121,7 +1191,7 @@ impl MetalRenderer {
         });
 
         let Some(encoder) = cmd_buf.renderCommandEncoderWithDescriptor(&pass) else {
-            return;
+            return false;
         };
 
         // Upload all Quads, Glyphs, and Icons in at most 3 contiguous memcpys into the ring buffer
@@ -1324,6 +1394,7 @@ impl MetalRenderer {
         if self.atlas.finish_frame() {
             self.window.request_redraw();
         }
+        true
     }
 }
 
@@ -1379,6 +1450,58 @@ fn build_pipeline(
 }
 
 #[cfg(all(test, target_os = "macos", not(feature = "wgpu-backend")))]
+mod frame_gate_tests {
+    use super::*;
+
+    fn list(x: f32) -> DrawList {
+        let mut dl = DrawList::new();
+        dl.rect(
+            Rect::new(x, 0.0, 10.0, 10.0),
+            Rgba::from_hex(0xFFFFFF),
+            None,
+        );
+        dl
+    }
+
+    #[test]
+    fn first_frame_is_always_presented() {
+        assert!(!FrameGate::new().is_redundant(&DrawList::new()));
+    }
+
+    #[test]
+    fn identical_frame_is_redundant_and_a_changed_one_is_not() {
+        let mut gate = FrameGate::new();
+        gate.mark_presented(&mut list(1.0));
+        assert!(gate.is_redundant(&list(1.0)));
+        assert!(!gate.is_redundant(&list(2.0)));
+        assert!(!gate.is_redundant(&DrawList::new()));
+    }
+
+    #[test]
+    fn invalidation_repaints_an_identical_frame_once() {
+        let mut gate = FrameGate::new();
+        gate.mark_presented(&mut list(1.0));
+        gate.invalidate();
+        assert!(!gate.is_redundant(&list(1.0)));
+        gate.mark_presented(&mut list(1.0));
+        assert!(gate.is_redundant(&list(1.0)));
+    }
+
+    #[test]
+    fn draw_order_changes_are_not_redundant() {
+        let (mut a, mut b) = (list(1.0), list(1.0));
+        a.ops.push(DrawOp {
+            kind: DrawBatchKind::Icons,
+            start: 0,
+            len: 0,
+        });
+        assert!(!a.same_as(&b));
+        b.ops.push(a.ops[a.ops.len() - 1]);
+        assert!(a.same_as(&b));
+    }
+}
+
+#[cfg(all(test, target_os = "macos", not(feature = "wgpu-backend")))]
 mod metal_shader_tests {
     use super::*;
 
@@ -1403,5 +1526,245 @@ mod metal_shader_tests {
             true,
         )
         .expect("color glyph");
+    }
+}
+
+/// Windowless renderer for the UI gallery (`ui_gallery.rs`): same shaders and pipelines as
+/// `MetalRenderer`, drawn into a CPU-readable texture.
+#[cfg(all(test, target_os = "macos", not(feature = "wgpu-backend")))]
+pub(crate) mod offscreen {
+    use super::*;
+
+    type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
+
+    pub(crate) struct OffscreenRenderer {
+        device: Retained<ProtocolObject<dyn MTLDevice>>,
+        queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+        quad: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+        glyph: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+        icon: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+        color_glyph: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+        icon_texture: Texture,
+    }
+
+    fn texture(
+        device: &ProtocolObject<dyn MTLDevice>,
+        format: MTLPixelFormat,
+        w: usize,
+        h: usize,
+        usage: MTLTextureUsage,
+    ) -> Texture {
+        let desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                format, w, h, false,
+            )
+        };
+        desc.setUsage(usage);
+        desc.setStorageMode(objc2_metal::MTLStorageMode::Shared);
+        device.newTextureWithDescriptor(&desc).expect("texture")
+    }
+
+    fn region(x: usize, y: usize, width: usize, height: usize) -> MTLRegion {
+        MTLRegion {
+            origin: MTLOrigin { x, y, z: 0 },
+            size: MTLSize {
+                width,
+                height,
+                depth: 1,
+            },
+        }
+    }
+
+    fn upload(tex: &Texture, r: MTLRegion, pixels: &[u8], stride: usize) {
+        assert!(pixels.len() >= stride * r.size.height);
+        let ptr = NonNull::new(pixels.as_ptr() as *mut std::ffi::c_void).expect("pixels");
+        unsafe { tex.replaceRegion_mipmapLevel_withBytes_bytesPerRow(r, 0, ptr, stride) }
+    }
+
+    // Metal devices, queues, pipelines and immutable textures are documented as thread-safe.
+    unsafe impl Sync for OffscreenRenderer {}
+
+    impl OffscreenRenderer {
+        pub(crate) fn new(icons: &IconAtlas) -> Option<Self> {
+            let device = MTLCreateSystemDefaultDevice()?;
+            let quads = compile_msl_library(&device, shaders::QUAD_WGSL, "quad").ok()?;
+            let glyphs = compile_msl_library(&device, shaders::GLYPH_WGSL, "glyph").ok()?;
+            let glyph_pipe =
+                |frag, premul| build_pipeline(&device, &glyphs, "glyph_vertex", frag, premul).ok();
+            let icon_texture = texture(
+                &device,
+                MTLPixelFormat::RGBA8Unorm,
+                ICON_ATLAS_SIZE,
+                ICON_ATLAS_SIZE,
+                MTLTextureUsage::ShaderRead,
+            );
+            upload(
+                &icon_texture,
+                region(0, 0, ICON_ATLAS_SIZE, ICON_ATLAS_SIZE),
+                icons.pixels(),
+                ICON_ATLAS_SIZE * 4,
+            );
+            Some(Self {
+                queue: device.newCommandQueue()?,
+                quad: build_pipeline(&device, &quads, "quad_vertex", "quad_fragment", false)
+                    .ok()?,
+                glyph: glyph_pipe("glyph_fragment", false)?,
+                icon: glyph_pipe("icon_fragment", true)?,
+                color_glyph: glyph_pipe("color_glyph_fragment", true)?,
+                icon_texture,
+                device,
+            })
+        }
+
+        /// Draws `dl` at `scale` and returns `(width, height, RGBA8 pixels)`.
+        pub(crate) fn render(
+            &self,
+            dl: &DrawList,
+            atlas: &mut GlyphAtlas,
+            size: (f32, f32),
+            scale: f32,
+        ) -> (u32, u32, Vec<u8>) {
+            let read = MTLTextureUsage::ShaderRead;
+            let text = texture(
+                &self.device,
+                MTLPixelFormat::R8Unorm,
+                ATLAS_SIZE,
+                ATLAS_SIZE,
+                read,
+            );
+            let zeros = vec![0u8; ATLAS_SIZE * ATLAS_SIZE];
+            upload(
+                &text,
+                region(0, 0, ATLAS_SIZE, ATLAS_SIZE),
+                &zeros,
+                ATLAS_SIZE,
+            );
+            for up in atlas.drain_pending_uploads() {
+                upload(&text, region(up.x, up.y, up.w, up.h), &up.pixels, up.w);
+            }
+            let color = texture(
+                &self.device,
+                MTLPixelFormat::RGBA8Unorm,
+                COLOR_ATLAS_SIZE,
+                COLOR_ATLAS_SIZE,
+                read,
+            );
+            for up in atlas.drain_pending_color_uploads() {
+                upload(&color, region(up.x, up.y, up.w, up.h), &up.pixels, up.w * 4);
+            }
+
+            let (w, h) = ((size.0 * scale) as usize, (size.1 * scale) as usize);
+            let target = texture(
+                &self.device,
+                MTLPixelFormat::BGRA8Unorm,
+                w,
+                h,
+                MTLTextureUsage::RenderTarget,
+            );
+            let pass = MTLRenderPassDescriptor::new();
+            let att = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+            att.setTexture(Some(&target));
+            att.setLoadAction(MTLLoadAction::Clear);
+            att.setStoreAction(MTLStoreAction::Store);
+            // Opaque stand-in for the dark macOS vibrancy material behind the window.
+            att.setClearColor(MTLClearColor {
+                red: 0.13,
+                green: 0.13,
+                blue: 0.14,
+                alpha: 1.0,
+            });
+            let cmd = self.queue.commandBuffer().expect("command buffer");
+            let enc = cmd
+                .renderCommandEncoderWithDescriptor(&pass)
+                .expect("encoder");
+            let vp = ViewportUniform {
+                size: [size.0, size.1],
+                _pad: [0.0; 2],
+            };
+            let sizes = [u32::MAX; 2];
+            unsafe {
+                enc.setVertexBytes_length_atIndex(
+                    NonNull::from(&vp).cast(),
+                    std::mem::size_of_val(&vp),
+                    shaders::MSL_VIEWPORT_BUFFER as usize,
+                );
+                enc.setVertexBytes_length_atIndex(
+                    NonNull::from(&sizes).cast(),
+                    std::mem::size_of_val(&sizes),
+                    shaders::MSL_SIZES_BUFFER as usize,
+                );
+            }
+            for op in dl.ops.iter().filter(|op| op.len > 0) {
+                let range = op.start..op.start + op.len;
+                let (pipeline, tex, bytes): (_, Option<&Texture>, &[u8]) = match op.kind {
+                    DrawBatchKind::Quads => {
+                        (&self.quad, None, bytemuck::cast_slice(&dl.quads[range]))
+                    }
+                    DrawBatchKind::Glyphs => (
+                        &self.glyph,
+                        Some(&text),
+                        bytemuck::cast_slice(&dl.glyphs[range]),
+                    ),
+                    DrawBatchKind::ColorGlyphs => (
+                        &self.color_glyph,
+                        Some(&color),
+                        bytemuck::cast_slice(&dl.color_glyphs[range]),
+                    ),
+                    DrawBatchKind::Icons => (
+                        &self.icon,
+                        Some(&self.icon_texture),
+                        bytemuck::cast_slice(&dl.icons[range]),
+                    ),
+                    DrawBatchKind::PreviewImage => continue,
+                };
+                let ptr = NonNull::new(bytes.as_ptr() as *mut std::ffi::c_void).expect("bytes");
+                let buf = unsafe {
+                    self.device.newBufferWithBytes_length_options(
+                        ptr,
+                        bytes.len(),
+                        MTLResourceOptions::StorageModeShared,
+                    )
+                }
+                .expect("instance buffer");
+                enc.setRenderPipelineState(pipeline);
+                unsafe {
+                    if let Some(tex) = tex {
+                        enc.setFragmentTexture_atIndex(
+                            Some(tex),
+                            shaders::MSL_ATLAS_TEXTURE as usize,
+                        );
+                    }
+                    enc.setVertexBuffer_offset_atIndex(
+                        Some(&buf),
+                        0,
+                        shaders::MSL_INSTANCE_BUFFER as usize,
+                    );
+                    enc.drawPrimitives_vertexStart_vertexCount_instanceCount(
+                        MTLPrimitiveType::Triangle,
+                        0,
+                        6,
+                        op.len,
+                    );
+                }
+            }
+            enc.endEncoding();
+            cmd.commit();
+            cmd.waitUntilCompleted();
+
+            let mut px = vec![0u8; w * h * 4];
+            unsafe {
+                target.getBytes_bytesPerRow_fromRegion_mipmapLevel(
+                    NonNull::new(px.as_mut_ptr().cast()).expect("readback"),
+                    w * 4,
+                    region(0, 0, w, h),
+                    0,
+                );
+            }
+            for p in px.chunks_exact_mut(4) {
+                p.swap(0, 2);
+                p[3] = 255;
+            }
+            (w as u32, h as u32, px)
+        }
     }
 }

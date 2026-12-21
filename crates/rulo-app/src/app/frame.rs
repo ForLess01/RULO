@@ -120,7 +120,7 @@ impl RuloApp {
             });
         }
 
-        renderer.render(&self.draw_list, self.theme.window_bg);
+        renderer.render(&mut self.draw_list, self.theme.window_bg);
         self.update_ime_cursor_area();
     }
 

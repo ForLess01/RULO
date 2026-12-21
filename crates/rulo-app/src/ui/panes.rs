@@ -934,8 +934,8 @@ pub(crate) fn draw_silk_wave(
 }
 
 /// Draws one split pane's Apple rounded viewport surface: deep high-contrast fill and a
-/// continuous 1px machined-glass rim. When an AI agent is Working or Blocked, the continuous
-/// rim gently breathes in luminance instead of slapping a sliding bar segment onto the border.
+/// continuous 1px machined-glass rim. While an AI agent is Working the rim gently breathes in
+/// luminance; a Blocked agent gets a steady amber rim, since it can wait for hours.
 #[allow(clippy::too_many_arguments)]
 fn draw_split_pane_surface(
     dl: &mut DrawList,
@@ -960,13 +960,7 @@ fn draw_split_pane_surface(
     let rim = if matches!(status, AgentStatus::Failed | AgentStatus::RateLimited) {
         accent.with_alpha(if is_focused { 0.42 } else { 0.25 })
     } else if agent.is_ai_agent() && status == AgentStatus::Blocked {
-        let wave = if reduce_motion {
-            0.65
-        } else {
-            animating = true;
-            (anim_time_secs * 3.0).sin() * 0.5 + 0.5
-        };
-        theme.status_waiting.with_alpha(0.18 + 0.26 * wave)
+        theme.status_waiting.with_alpha(0.40)
     } else if agent.is_ai_agent() && status == AgentStatus::Working {
         let wave = if reduce_motion {
             0.55
@@ -1107,13 +1101,7 @@ fn draw_pane_header(
         );
         right -= 15.0;
     } else if agent.is_ai_agent() && status == AgentStatus::Blocked {
-        let pulse = if reduce_motion {
-            0.88
-        } else {
-            animating = true;
-            0.52 + 0.44 * ((anim_time_secs * 3.2).sin() * 0.5 + 0.5)
-        };
-        let col = theme.status_waiting.with_alpha(pulse);
+        let col = theme.status_waiting.with_alpha(0.94);
         if show_detail {
             let max_w = (header.w * 0.36).min(155.0);
             let dw = atlas.measure_text(FontFace::UiTiny, &detail).min(max_w);

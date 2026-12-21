@@ -133,7 +133,8 @@ pub(super) fn global_tone(views: &[RemoteControlView], mirror_clients: usize) ->
 
 /// Apple Continuity / AirDrop-style horizontal broadcast wave arcs radiating symmetrically
 /// from `(cx, cy)` when `rulo mirror` / Moshi or Remote Control is live. Returns `true`
-/// while animating so the frame pacer stays at native display refresh.
+/// while animating; callers pass `reduce_motion` for the long-lived connected state, so only
+/// the short connecting phase costs redraws.
 pub(super) fn draw_signal_waves(
     dl: &mut DrawList,
     cx: f32,
@@ -238,7 +239,7 @@ fn draw_row_signal_indicator(
                 7.6,
                 col,
                 anim_time_secs,
-                reduce_motion,
+                reduce_motion || tone == Tone::Green,
                 clip,
             )
         }

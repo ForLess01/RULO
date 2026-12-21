@@ -2011,20 +2011,17 @@ fn draw_icon_orbital_halo(
             !reduce_motion
         }
         AgentStatus::Blocked => {
-            let alpha = if reduce_motion {
-                0.85
-            } else {
-                0.38 + 0.55 * ((anim_time_secs * 3.4).sin() * 0.5 + 0.5)
-            };
+            // Steady on purpose: an approval can wait for hours, and a pulse here would keep
+            // the whole window redrawing for as long.
             dl.rounded_rect(
                 Rect::new(cx - 4.0, bar_y, 8.0, 1.6),
                 0.8,
-                theme.status_waiting.with_alpha(alpha),
+                theme.status_waiting.with_alpha(0.93),
                 Rgba::TRANSPARENT,
                 0.0,
                 Some(tab_rect),
             );
-            !reduce_motion
+            false
         }
         AgentStatus::Failed | AgentStatus::RateLimited => {
             dl.rounded_rect(

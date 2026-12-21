@@ -15,6 +15,8 @@ use rulo_core::{
 use std::collections::HashSet;
 
 pub const TOPBAR_H: f32 = 38.0;
+/// Redraw interval of continuous "agent is working" indicators.
+pub const AMBIENT_ANIM_MS: u64 = 50;
 /// Minimized/compact left sidebar rail width (~18% of 260px — adapts all controls cleanly).
 pub const SIDEBAR_COMPACT_W: f32 = 48.0;
 
@@ -588,11 +590,14 @@ pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
     overlays::draw_overlays(&mut f);
 
     // Finite interactive transitions (orbital arc easing) run at native display Hz;
-    // continuous ambient indicators (silk-waves, breathing split borders, remote signal waves)
-    // run at ~30 Hz (33 ms) so idle/working AI chats don't spin full-frame 120 Hz redraws.
+    // continuous ambient indicators (silk-waves, breathing split borders) tick at 20 Hz: every
+    // tick redraws the whole window, and these slow sines look the same as at 30 Hz.
     let smooth_anim = f.inp.arc_anim.is_animating(f.inp.anim_time_secs);
     let filter_anim_interval_ms = if f.needs_smooth_anim {
-        Some(f.filter_anim_interval_ms.map_or(33, |cur| cur.min(33)))
+        Some(
+            f.filter_anim_interval_ms
+                .map_or(AMBIENT_ANIM_MS, |cur| cur.min(AMBIENT_ANIM_MS)),
+        )
     } else {
         f.filter_anim_interval_ms
     };
