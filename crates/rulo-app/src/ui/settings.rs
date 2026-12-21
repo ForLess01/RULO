@@ -159,21 +159,13 @@ pub(super) fn draw_settings_modal(
         card.w - 2.0,
         (footer_y - (card.y + 84.0)).max(1.0),
     );
+    let max_scroll = settings_max_scroll(tab, height, notification_auth);
+    let scroll = settings_scroll.clamp(0.0, max_scroll);
     let mut y = card.y + 98.0;
 
     match tab {
         SettingsTab::General => {
-            draw_settings_section_header(
-                dl,
-                atlas,
-                theme,
-                body_clip,
-                left_x,
-                y,
-                NF_TERMINAL,
-                "TERMINAL & TYPOGRAPHY",
-            );
-            y += 20.0;
+            y -= SETTINGS_ROWS_LEAD;
 
             let font_btn = Rect::new(right_edge - 172.0, y, 172.0, 28.0);
             let row_cy = font_btn.y + font_btn.h * 0.5;
@@ -195,7 +187,7 @@ pub(super) fn draw_settings_modal(
                 } else {
                     theme.pill_bg
                 },
-                theme.border,
+                theme.control_active_border,
                 1.0,
                 None,
             );
@@ -372,9 +364,8 @@ pub(super) fn draw_settings_modal(
             }
         }
         SettingsTab::Appearance => {
-            let scroll = settings_scroll.clamp(0.0, appearance_max_scroll());
             let mut y = y - scroll;
-            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, NF_PAINT, "THEME");
+            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, "Theme");
             y += 20.0;
 
             // Theme grid: two columns of cards with name + colour swatches.
@@ -457,18 +448,9 @@ pub(super) fn draw_settings_modal(
                 });
             }
             let rows = rulo_core::themes::theme_infos().len().div_ceil(2) as f32;
-            y += rows * (THEME_CARD_H + THEME_CARD_GAP) + 10.0;
+            y += rows * (THEME_CARD_H + THEME_CARD_GAP) + 16.0;
 
-            draw_settings_section_header(
-                dl,
-                atlas,
-                theme,
-                body_clip,
-                left_x,
-                y,
-                NF_SLIDERS,
-                "ACCENT COLOR",
-            );
+            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, "Accent color");
             y += 22.0;
             let defaults = AppConfig::default();
             let follows_theme = config.accent_color.is_empty()
@@ -548,11 +530,9 @@ pub(super) fn draw_settings_modal(
                     mouse_pos,
                 );
             }
-            y += 38.0;
+            y += 48.0;
 
-            draw_settings_section_header(
-                dl, atlas, theme, body_clip, left_x, y, NF_PAINT, "APP ICON",
-            );
+            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, "App icon");
             y += 22.0;
             for (i, v) in crate::app_icon::VARIANTS.iter().enumerate() {
                 let r = Rect::new(
@@ -620,17 +600,7 @@ pub(super) fn draw_settings_modal(
             );
         }
         SettingsTab::Panes => {
-            draw_settings_section_header(
-                dl,
-                atlas,
-                theme,
-                body_clip,
-                left_x,
-                y,
-                NF_COLUMNS,
-                "SPLIT PANES",
-            );
-            y += 20.0;
+            y -= SETTINGS_ROWS_LEAD;
 
             draw_stepper_row(
                 dl,
@@ -789,8 +759,6 @@ pub(super) fn draw_settings_modal(
             );
         }
         SettingsTab::Notifications => {
-            let scroll =
-                settings_scroll.clamp(0.0, notifications_max_scroll(height, notification_auth));
             let mut y = y - scroll;
 
             if notification_auth.needs_system_settings() {
@@ -878,17 +846,7 @@ pub(super) fn draw_settings_modal(
                 y += alert_h + 12.0;
             }
 
-            draw_settings_section_header(
-                dl,
-                atlas,
-                theme,
-                body_clip,
-                left_x,
-                y,
-                NF_BELL,
-                "NOTIFICATIONS, VOLUME & REPEAT",
-            );
-            y += 18.0;
+            y -= SETTINGS_ROWS_LEAD;
 
             draw_toggle_row(
                 dl,
@@ -901,11 +859,11 @@ pub(super) fn draw_settings_modal(
                 y,
                 NF_BELL,
                 if cfg!(target_os = "macos") {
-                    "Interactive macOS Banners"
+                    "macOS Notifications"
                 } else if cfg!(target_os = "windows") {
-                    "Interactive Windows Notifications"
+                    "Windows Notifications"
                 } else {
-                    "Interactive Desktop Notifications"
+                    "Desktop Notifications"
                 },
                 config.notifications_enabled,
                 HitTarget::SettingsToggleNotify,
@@ -958,8 +916,8 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 NF_REPEAT,
-                "Sound Repeatability",
-                &format!("{}x", config.sound_repeat),
+                "Repeat Sound",
+                &format!("{}\u{d7}", config.sound_repeat),
                 HitTarget::SettingsRepeatDec,
                 HitTarget::SettingsRepeatInc,
                 mouse_pos,
@@ -1030,7 +988,7 @@ pub(super) fn draw_settings_modal(
                 }
                 px += pw + 6.0;
             }
-            y += 40.0;
+            y += 48.0;
 
             draw_settings_section_header(
                 dl,
@@ -1039,10 +997,9 @@ pub(super) fn draw_settings_modal(
                 body_clip,
                 left_x,
                 y,
-                NF_MUSIC,
-                "PER-AGENT SOUND TYPE (CLICK TO CYCLE · ▶ PREVIEW)",
+                "Agent sounds: click a sound to change it",
             );
-            y += 16.0;
+            y += 18.0;
 
             let agents = [
                 AgentKind::Agy,
@@ -1066,7 +1023,7 @@ pub(super) fn draw_settings_modal(
                 dl.rounded_rect(
                     item_r,
                     7.0,
-                    theme.overlay_item_bg,
+                    theme.input_bg,
                     theme.border,
                     1.0,
                     Some(body_clip),
@@ -1114,7 +1071,7 @@ pub(super) fn draw_settings_modal(
                         if play_hover {
                             theme.accent_orange.with_alpha(0.70)
                         } else {
-                            theme.border
+                            theme.control_active_border
                         },
                         1.0,
                         Some(item_vis),
@@ -1164,7 +1121,7 @@ pub(super) fn draw_settings_modal(
                         if is_custom {
                             theme.accent_orange.with_alpha(0.55)
                         } else {
-                            theme.border
+                            theme.control_active_border
                         },
                         1.0,
                         Some(item_vis),
@@ -1219,8 +1176,7 @@ pub(super) fn draw_settings_modal(
                 body_clip,
                 left_x,
                 y,
-                NF_KEYBOARD,
-                "CLICK ANY SHORTCUT TO REBIND (SCROLL FOR MORE)",
+                "Click a shortcut to change it",
             );
 
             // Reset Defaults button
@@ -1234,7 +1190,7 @@ pub(super) fn draw_settings_modal(
                 } else {
                     theme.pill_bg
                 },
-                theme.border,
+                theme.control_active_border,
                 1.0,
                 Some(body_clip),
             );
@@ -1272,43 +1228,18 @@ pub(super) fn draw_settings_modal(
                 target: HitTarget::SettingsResetShortcuts,
             });
 
-            let list_top = y + 18.0;
+            let list_top = y + SHORTCUT_HEADER_H;
             let list_clip = Rect::new(
                 left_x - 2.0,
                 list_top,
                 (right_edge - left_x) + 4.0,
-                (footer_y - list_top - 6.0).max(1.0),
+                (footer_y - list_top).max(1.0),
             );
 
-            let editable_shortcuts: [(char, &str, &str); 18] = [
-                (NF_TERMINAL, "New Tab", "new_tab"),
-                (NF_COLUMNS, "Close Active Pane", "close_pane"),
-                (NF_COLUMNS, "Close Tab", "close_tab"),
-                (NF_COLUMNS, "Split Right (Vertical)", "split_vertical"),
-                (NF_COLUMNS, "Split Down (Horizontal)", "split_horizontal"),
-                (NF_BORDER, "Toggle Pane Zoom", "toggle_zoom"),
-                (NF_SLIDERS, "Equalize Split Sizes", "equalize_splits"),
-                (NF_COLUMNS, "Cycle Split Next", "cycle_pane_next"),
-                (NF_COLUMNS, "Cycle Split Previous", "cycle_pane_prev"),
-                (NF_TERMINAL, "Previous Tab", "prev_tab"),
-                (NF_TERMINAL, "Next Tab", "next_tab"),
-                (NF_SIDEBAR_W, "Toggle Left Sidebar", "toggle_sidebar"),
-                (NF_BOLT, "Jump to Waiting AI Agent", "jump_waiting_agent"),
-                (NF_TERMINAL, "New Project / Space", "new_project"),
-                (NF_SLIDERS, "Focus Sidebar Search", "focus_search"),
-                (NF_TERMINAL, "Clear Terminal", "clear_terminal"),
-                (NF_GEAR, "Open Settings", "open_settings"),
-                (NF_RESET, "Reload Config", "reload_config"),
-            ];
-
-            let row_h = 28.0f32;
-            let row_gap = 4.0f32;
-            let total_h = editable_shortcuts.len() as f32 * (row_h + row_gap);
-            let max_scroll = (total_h - list_clip.h).max(0.0);
-            let scroll = settings_scroll.clamp(0.0, max_scroll);
+            let row_h = SHORTCUT_ROW_H;
             let mut sy = list_top - scroll;
 
-            for (icon_ch, desc, action) in editable_shortcuts {
+            for (icon_ch, desc, action) in EDITABLE_SHORTCUTS {
                 let row_r = Rect::new(left_x, sy, right_edge - left_x, row_h);
                 if row_r.y + row_r.h >= list_clip.y && row_r.y <= list_clip.y + list_clip.h {
                     let is_capturing = capturing_shortcut == Some(action);
@@ -1345,7 +1276,7 @@ pub(super) fn draw_settings_modal(
                         } else if pill_hover {
                             theme.accent_orange.with_alpha(0.60)
                         } else {
-                            theme.border
+                            theme.control_active_border
                         },
                         1.0,
                         Some(list_clip),
@@ -1369,9 +1300,27 @@ pub(super) fn draw_settings_modal(
                         });
                     }
                 }
-                sy += row_h + row_gap;
+                sy += row_h + SHORTCUT_ROW_GAP;
             }
         }
+    }
+
+    if max_scroll > 0.0 {
+        let top = if tab == SettingsTab::Shortcuts {
+            y + SHORTCUT_HEADER_H
+        } else {
+            body_clip.y
+        };
+        let track = Rect::new(body_clip.x, top, body_clip.w, footer_y - top);
+        super::overlays::draw_preview_scrollbar(
+            dl,
+            theme,
+            track,
+            scroll as usize,
+            max_scroll as usize,
+            track.h as usize,
+            (track.h + max_scroll) as usize,
+        );
     }
 
     // Footer bar (optically centered!)
@@ -1387,7 +1336,7 @@ pub(super) fn draw_settings_modal(
         } else {
             theme.pill_bg
         },
-        theme.border,
+        theme.control_active_border,
         1.0,
         None,
     );
@@ -1421,11 +1370,11 @@ pub(super) fn draw_settings_modal(
         left_x + 164.0,
         footer_cy,
         if cfg!(target_os = "macos") {
-            "~/.config/rulo/config  (⇧⌘, reload)"
+            "~/.config/rulo/config  ·  ⇧⌘, to reload"
         } else if cfg!(target_os = "windows") {
-            "%APPDATA%\\RULO\\config  (Ctrl+Shift+, reload)"
+            "%APPDATA%\\RULO\\config  ·  Ctrl+Shift+, to reload"
         } else {
-            "~/.config/rulo/config  (Ctrl+Shift+, reload)"
+            "~/.config/rulo/config  ·  Ctrl+Shift+, to reload"
         },
         FontFace::UiTiny,
         theme.text_dim,
@@ -1437,9 +1386,9 @@ pub(super) fn draw_settings_modal(
         done_btn,
         6.5,
         if done_btn.contains(mx, my) {
-            theme.accent_orange
-        } else {
             theme.accent_orange.with_alpha(0.85)
+        } else {
+            theme.accent_orange
         },
         Rgba::TRANSPARENT,
         0.0,
@@ -1469,23 +1418,45 @@ const ICON_CELL_W: f32 = 96.0;
 const ICON_CELL_H: f32 = 78.0;
 const ICON_CELL_GAP: f32 = 6.0;
 const ICON_COLS: usize = 5;
-/// Visible body height of the standard-size Settings card.
-const SETTINGS_BODY_H: f32 = 412.0 - 14.0;
+/// Tabs that open with a control row instead of a heading start this much higher.
+const SETTINGS_ROWS_LEAD: f32 = 4.0;
 
-/// Height of the Appearance content (first header .. footnote) used for scroll limits.
+/// Shortcuts the user can rebind: icon, label, action.
+const EDITABLE_SHORTCUTS: [(char, &str, &str); 18] = [
+    (NF_TERMINAL, "New Tab", "new_tab"),
+    (NF_COLUMNS, "Close Active Pane", "close_pane"),
+    (NF_COLUMNS, "Close Tab", "close_tab"),
+    (NF_COLUMNS, "Split Right (Vertical)", "split_vertical"),
+    (NF_COLUMNS, "Split Down (Horizontal)", "split_horizontal"),
+    (NF_BORDER, "Toggle Pane Zoom", "toggle_zoom"),
+    (NF_SLIDERS, "Equalize Split Sizes", "equalize_splits"),
+    (NF_COLUMNS, "Cycle Split Next", "cycle_pane_next"),
+    (NF_COLUMNS, "Cycle Split Previous", "cycle_pane_prev"),
+    (NF_TERMINAL, "Previous Tab", "prev_tab"),
+    (NF_TERMINAL, "Next Tab", "next_tab"),
+    (NF_SIDEBAR_W, "Toggle Left Sidebar", "toggle_sidebar"),
+    (NF_BOLT, "Jump to Waiting AI Agent", "jump_waiting_agent"),
+    (NF_TERMINAL, "New Project / Space", "new_project"),
+    (NF_SLIDERS, "Focus Sidebar Search", "focus_search"),
+    (NF_TERMINAL, "Clear Terminal", "clear_terminal"),
+    (NF_GEAR, "Open Settings", "open_settings"),
+    (NF_RESET, "Reload Config", "reload_config"),
+];
+const SHORTCUT_ROW_H: f32 = 28.0;
+const SHORTCUT_ROW_GAP: f32 = 4.0;
+/// Header above the shortcut list, which stays put while the list scrolls.
+const SHORTCUT_HEADER_H: f32 = 18.0;
+
+/// Height of the Appearance content, first header to footnote.
 fn appearance_content_h() -> f32 {
     let theme_rows = rulo_core::themes::theme_infos().len().div_ceil(2) as f32;
     let icon_rows = crate::app_icon::VARIANTS.len().div_ceil(ICON_COLS) as f32;
-    20.0 + theme_rows * (THEME_CARD_H + THEME_CARD_GAP) + 10.0 // themes
-        + 22.0 + 36.0 + 38.0 // accent + tint
+    20.0 + theme_rows * (THEME_CARD_H + THEME_CARD_GAP) + 16.0 // themes
+        + 22.0 + 36.0 + 48.0 // accent + tint
         + 22.0 + icon_rows * (ICON_CELL_H + ICON_CELL_GAP) + 18.0 // app icon
 }
 
-pub(crate) fn appearance_max_scroll() -> f32 {
-    (appearance_content_h() - SETTINGS_BODY_H).max(0.0)
-}
-
-/// Height of the Notifications tab content from first header through the footnote(s).
+/// Height of the Notifications content, first row (or permission alert) to the footnotes.
 fn notifications_content_h(notification_auth: rulo_notify::NotificationAuthStatus) -> f32 {
     let agent_rows = 5usize.div_ceil(2) as f32;
     let perm_banner_h = if notification_auth.needs_system_settings() {
@@ -1498,27 +1469,37 @@ fn notifications_content_h(notification_auth: rulo_notify::NotificationAuthStatu
     } else {
         0.0
     };
-    perm_banner_h
-        + 18.0
-        + 34.0
-        + 34.0
-        + 34.0
-        + 36.0
-        + 40.0
-        + 16.0
+    perm_banner_h - SETTINGS_ROWS_LEAD
+        + 34.0 * 3.0 // toggles + volume
+        + 36.0 // repeat
+        + 48.0 // events
+        + 18.0 // agent sounds header
         + agent_rows * (34.0 + 7.0)
         + 6.0
         + 18.0
         + unbundled_note_h
 }
 
-pub(crate) fn notifications_max_scroll(
+/// How far `tab` scrolls: its content height minus what the card shows at `window_height`.
+/// The Panes and General rows fit the card at the smallest window.
+pub(crate) fn settings_max_scroll(
+    tab: SettingsTab,
     window_height: f32,
     notification_auth: rulo_notify::NotificationAuthStatus,
 ) -> f32 {
     let card_h = 544.0f32.min(window_height - 44.0);
     let visible_h = (card_h - 48.0 - 98.0).max(1.0);
-    (notifications_content_h(notification_auth) - visible_h).max(0.0)
+    let content_h = match tab {
+        SettingsTab::Appearance => appearance_content_h(),
+        SettingsTab::Notifications => notifications_content_h(notification_auth),
+        SettingsTab::Shortcuts => {
+            SHORTCUT_HEADER_H
+                + EDITABLE_SHORTCUTS.len() as f32 * (SHORTCUT_ROW_H + SHORTCUT_ROW_GAP)
+                + 4.0
+        }
+        SettingsTab::General | SettingsTab::Panes => 0.0,
+    };
+    (content_h - visible_h).max(0.0)
 }
 
 fn draw_settings_section_header(
@@ -1528,25 +1509,15 @@ fn draw_settings_section_header(
     clip: Rect,
     x: f32,
     y: f32,
-    icon: char,
     title: &str,
 ) {
-    let gw = atlas.get_or_rasterize(FontFace::UiTiny, icon).advance;
-    dl.glyph_centered_in(
-        atlas,
-        Rect::new(x, y - 6.0, gw, 12.0),
-        icon,
-        FontFace::UiTiny,
-        theme.accent_orange.with_alpha(0.85),
-        Some(clip),
-    );
     dl.text_vcentered(
         atlas,
-        x + gw + 6.0,
+        x,
         y,
         title,
-        FontFace::UiTiny,
-        theme.text_muted,
+        FontFace::UiSmall,
+        theme.text_secondary,
         Some(clip),
     );
 }
@@ -1618,7 +1589,7 @@ fn draw_stepper_row(
             } else {
                 theme.pill_bg
             },
-            theme.border,
+            theme.control_active_border,
             1.0,
             Some(clip),
         );
@@ -2044,7 +2015,8 @@ mod tests {
 
     #[test]
     fn appearance_scroll_range_fits_every_theme_row() {
-        let max = appearance_max_scroll();
+        let auth = rulo_notify::NotificationAuthStatus::Authorized;
+        let max = settings_max_scroll(SettingsTab::Appearance, 840.0, auth);
         assert!(max.is_finite() && max >= 0.0);
         // 12+ themes cannot fit the standard body without scrolling.
         assert!(max > 0.0);
@@ -2060,6 +2032,8 @@ mod tests {
     #[test]
     fn notifications_scroll_unlocks_on_compact_windows() {
         use rulo_notify::NotificationAuthStatus::*;
+        let notifications_max_scroll =
+            |h, auth| settings_max_scroll(SettingsTab::Notifications, h, auth);
         assert_eq!(notifications_max_scroll(840.0, Authorized), 0.0);
         assert!(notifications_max_scroll(480.0, Authorized) > 0.0);
         assert!(
