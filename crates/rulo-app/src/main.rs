@@ -21,6 +21,7 @@ mod renderer;
 mod shaders;
 mod syntax;
 mod ui;
+mod warp_blocks;
 mod warp_prompt;
 
 #[cfg(target_os = "macos")]
@@ -49,6 +50,7 @@ use crate::ui::{
     AppResourceMetrics, HitRegion, HitTarget, HoverPreviewView, SettingsTab, UiChromeState,
     UiFrameInput, WarpDockLayout, build_ui_frame,
 };
+use crate::warp_blocks::WarpBlockStore;
 use crate::warp_prompt::{WarpKeyAction, WarpPromptStore};
 use rulo_agents::{
     ActionMode, AgentKind, AgentNotificationEvent, AgentStatus, NotificationAction,
@@ -166,6 +168,7 @@ struct RuloApp {
     warp_palette_rect: Option<(String, Rect)>,
     search_ime_anchor: Option<(f32, f32, f32)>,
     warp_prompts: WarpPromptStore,
+    warp_blocks: WarpBlockStore,
     /// Transient pointer, drag, hover and selection state (see `interaction.rs`).
     interaction: InteractionState,
     /// Pane sizes already sent to the daemon (see `app/pane_size_sync.rs`).
@@ -252,6 +255,7 @@ impl RuloApp {
             search_ime_anchor: None,
             interaction: InteractionState::default(),
             warp_prompts: WarpPromptStore::new(),
+            warp_blocks: WarpBlockStore::default(),
             pane_size_sync: PaneSizeSync::default(),
             pane_cell_cache: ui::PaneCellCache::default(),
             ime: ImeState::default(),

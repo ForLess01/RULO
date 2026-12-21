@@ -168,6 +168,10 @@ pub enum HitTarget {
     WarpDockRun(String),
     WarpPaletteCard(String),
     WarpPaletteItem(String, usize),
+    BlockSelect(String, u64),
+    BlockCopyOutput(String, u64),
+    BlockEdit(String, u64),
+    BlockRerun(String, u64),
     // Settings Modal
     SettingsBackdrop,
     SettingsCard,
@@ -495,6 +499,7 @@ pub struct UiFrameInput<'a> {
     pub dragging_session: Option<(&'a str, f32)>,
     pub app_metrics: AppResourceMetrics,
     pub warp_prompts: &'a WarpPromptStore,
+    pub warp_blocks: &'a mut crate::warp_blocks::WarpBlockStore,
     pub ime_preedit: Option<&'a str>,
     pub pane_cell_cache: &'a mut PaneCellCache,
 }

@@ -997,6 +997,13 @@ impl RuloApp {
                 self.active_preview = None;
                 self.focus_pane_optimistic(&pane_id);
                 if let Some(cmd) = self.warp_prompts.submit_current(&pane_id) {
+                    let cwd_s = self
+                        .view
+                        .session(&pane_id)
+                        .map(|s| s.cwd.display().to_string())
+                        .unwrap_or_default();
+                    self.warp_blocks.clear_selection();
+                    self.warp_blocks.record_submission(&pane_id, &cmd, &cwd_s);
                     self.client.send(ClientRequest::SubmitText {
                         pane_id,
                         text: cmd,
@@ -1007,6 +1014,62 @@ impl RuloApp {
             HitTarget::WarpPaletteItem(pane_id, idx) => {
                 self.focus_pane_optimistic(&pane_id);
                 self.warp_prompts.get_mut(&pane_id).accept_palette_item(idx);
+            }
+            HitTarget::BlockSelect(pane_id, block_id) => {
+                self.focus_pane_optimistic(&pane_id);
+                if self.warp_blocks.selected.as_ref() == Some(&(pane_id.clone(), block_id)) {
+                    self.warp_blocks.selected = None;
+                } else {
+                    self.warp_blocks.selected = Some((pane_id, block_id));
+                }
+            }
+            HitTarget::BlockCopyOutput(pane_id, block_id) => {
+                self.focus_pane_optimistic(&pane_id);
+                if let (Some(block), Some(snap)) = (
+                    self.warp_blocks.find_block(&pane_id, block_id).cloned(),
+                    self.view.visible_panes.get(&pane_id),
+                ) {
+                    let text = crate::warp_blocks::extract_block_output(snap, &block);
+                    if !text.trim().is_empty() && copy_to_clipboard(&text) {
+                        self.show_toast("Copied block output");
+                    }
+                }
+            }
+            HitTarget::BlockEdit(pane_id, block_id) => {
+                self.focus_pane_optimistic(&pane_id);
+                if let Some(cmd) = self
+                    .warp_blocks
+                    .find_block(&pane_id, block_id)
+                    .map(|b| b.command.clone())
+                    .filter(|c| !c.is_empty())
+                {
+                    self.warp_prompts.get_mut(&pane_id).set_text(&cmd);
+                    self.warp_blocks.selected = Some((pane_id, block_id));
+                }
+            }
+            HitTarget::BlockRerun(pane_id, block_id) => {
+                self.interaction.selection = None;
+                self.active_preview = None;
+                self.focus_pane_optimistic(&pane_id);
+                if let Some(cmd) = self
+                    .warp_blocks
+                    .find_block(&pane_id, block_id)
+                    .map(|b| b.command.clone())
+                    .filter(|c| !c.is_empty())
+                {
+                    let cwd_s = self
+                        .view
+                        .session(&pane_id)
+                        .map(|s| s.cwd.display().to_string())
+                        .unwrap_or_default();
+                    self.warp_prompts.history.push(&cmd);
+                    self.warp_blocks.clear_selection();
+                    self.warp_blocks.record_submission(&pane_id, &cmd, &cwd_s);
+                    self.client.send(ClientRequest::SubmitText {
+                        pane_id,
+                        text: cmd,
+                    });
+                }
             }
         }
         self.request_redraw();
@@ -1287,13 +1350,33 @@ impl RuloApp {
             .rev()
             .find(|hr| hr.rect.contains(mx, my))
             .map(|hr| hr.target.clone());
+        let current_block = if self.config.input_mode == TerminalInputMode::Warp {
+            match current_target.as_ref() {
+                Some(HitTarget::Pane(pid)) => self
+                    .cell_at_point(pid, mx, my)
+                    .and_then(|(row, _)| self.warp_blocks.block_id_at_row(pid, row))
+                    .map(|bid| (pid.clone(), bid)),
+                Some(
+                    HitTarget::BlockSelect(pid, bid)
+                    | HitTarget::BlockCopyOutput(pid, bid)
+                    | HitTarget::BlockEdit(pid, bid)
+                    | HitTarget::BlockRerun(pid, bid),
+                ) => Some((pid.clone(), *bid)),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let target_changed = current_target != self.interaction.last_hovered_target;
+        let block_changed = current_block != self.interaction.last_hovered_block;
         let steady_hover = !target_changed
+            && !block_changed
             && !preview_changed
             && !url_changed
             && !self.interaction.selecting_pane
             && !self.settings_open;
         self.interaction.last_hovered_target = current_target;
+        self.interaction.last_hovered_block = current_block;
 
         if !steady_hover {
             self.request_redraw();

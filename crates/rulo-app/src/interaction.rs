@@ -47,6 +47,7 @@ pub(crate) struct InteractionState {
     pub(crate) last_tui_motion_cell: Option<(String, usize, usize)>,
     pub(crate) last_hover_cell: Option<(String, usize, usize)>,
     pub(crate) last_hovered_target: Option<HitTarget>,
+    pub(crate) last_hovered_block: Option<(String, u64)>,
     pub(crate) hovered_url: Option<DetectedUrl>,
 }
 
@@ -108,6 +109,7 @@ mod tests {
             last_tui_motion_cell: Some(("p".into(), 1, 2)),
             last_hover_cell: Some(("p".into(), 1, 2)),
             last_hovered_target: Some(HitTarget::SearchBox),
+            last_hovered_block: Some(("p".into(), 1)),
             hovered_url: None,
         }
     }
@@ -122,6 +124,7 @@ mod tests {
         assert!(s.last_pane_click.is_none() && s.scroll_accum_pane.is_none());
         assert!(s.mouse_down_in_tui.is_none() && s.last_tui_motion_cell.is_none());
         assert!(s.last_hover_cell.is_none() && s.last_hovered_target.is_none());
+        assert!(s.last_hovered_block.is_none());
         assert!(s.selecting_warp_dock.is_none() && s.last_dock_click.is_none());
         assert!(!s.dragging_sidebar && !s.selecting_pane);
         assert_eq!(s.scroll_accum_y, 0.0);

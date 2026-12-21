@@ -85,6 +85,7 @@ impl RuloApp {
             dragging_session: dragging_session_param,
             app_metrics: self.app_metrics,
             warp_prompts: &self.warp_prompts,
+            warp_blocks: &mut self.warp_blocks,
             ime_preedit: Some(self.ime.preedit()).filter(|p| !p.is_empty()),
             pane_cell_cache: &mut self.pane_cell_cache,
         });

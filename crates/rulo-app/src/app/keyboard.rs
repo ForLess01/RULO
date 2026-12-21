@@ -106,7 +106,59 @@ impl RuloApp {
                             }
                             return;
                         }
+                        // Cmd+Shift+C copies the currently selected Warp execution block's output.
+                        if self.modifiers.shift_key()
+                            && s.eq_ignore_ascii_case("c")
+                            && let Some((sel_pid, bid)) = self.warp_blocks.selected.clone()
+                            && sel_pid == pid
+                            && let (Some(block), Some(snap)) = (
+                                self.warp_blocks.find_block(&pid, bid).cloned(),
+                                self.view.visible_panes.get(&pid),
+                            )
+                        {
+                            let out = crate::warp_blocks::extract_block_output(snap, &block);
+                            if !out.trim().is_empty() && copy_to_clipboard(&out) {
+                                self.show_toast("Copied block output");
+                            }
+                            return;
+                        }
                     }
+
+                    // Cmd+Up / Cmd+Down navigates Warp execution blocks above the composer.
+                    let palette_open = self
+                        .warp_prompts
+                        .get(&pid)
+                        .is_some_and(|p| p.has_open_palette());
+                    if !palette_open && !self.modifiers.shift_key() {
+                        match &event.logical_key {
+                            Key::Named(NamedKey::ArrowUp) => {
+                                if self.warp_blocks.select_prev_block(&pid) {
+                                    self.request_redraw();
+                                    return;
+                                }
+                            }
+                            Key::Named(NamedKey::ArrowDown) => {
+                                if self.warp_blocks.select_next_block(&pid) {
+                                    self.request_redraw();
+                                    return;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+
+                // Escape clears an active block selection when no draft/palette is open.
+                if matches!(event.logical_key, Key::Named(NamedKey::Escape))
+                    && self
+                        .warp_prompts
+                        .get(&pid)
+                        .map(|p| p.is_empty() && !p.has_open_palette())
+                        .unwrap_or(true)
+                    && self.warp_blocks.clear_selection()
+                {
+                    self.request_redraw();
+                    return;
                 }
 
                 let cwd = self
@@ -127,12 +179,15 @@ impl RuloApp {
                     WarpKeyAction::Submit(cmd) => {
                         self.interaction.selection = None;
                         self.active_preview = None;
+                        self.warp_blocks.clear_selection();
                         if cmd.is_empty() {
                             self.client.send(ClientRequest::WriteBytes {
                                 pane_id: pid,
                                 bytes: b"\r".to_vec(),
                             });
                         } else {
+                            let cwd_s = cwd.display().to_string();
+                            self.warp_blocks.record_submission(&pid, &cmd, &cwd_s);
                             self.client.send(ClientRequest::SubmitText {
                                 pane_id: pid,
                                 text: cmd,
