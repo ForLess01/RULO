@@ -511,9 +511,42 @@ pub struct SessionView {
 
 impl SessionView {
     /// Title as shown in the sidebar and tabs. Older daemons stored the agent's status glyph
-    /// (`✳`, `◐`) as part of the title; RULO draws its own logo and status, so drop it.
+    /// (`✳`, `◐`) or brand prefix (`OC | `) as part of the title; RULO draws its own logo and
+    /// status, so drop it.
     pub fn display_title(&self) -> &str {
         crate::workspace::strip_title_status_prefix(&self.title)
+    }
+
+    /// Returns true when `status_detail` contains no readable alphanumeric text (for example,
+    /// raw OpenCode block-spinner characters like `⬝⬝⬝⬝⬝⬝⬝⬝` or `▪▪▪▪▪▪▪▪` sent by an older daemon).
+    pub fn has_unreadable_status_detail(&self) -> bool {
+        self.status_detail
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .count()
+            < 2
+    }
+
+    /// Clean status subtitle safe to render in the sidebar, split headers, and tooltips even
+    /// while connected to an older daemon.
+    pub fn display_status_detail(&self) -> &str {
+        if !self.has_unreadable_status_detail() {
+            return self.status_detail.trim();
+        }
+        match self.status {
+            AgentStatus::Working => "Working",
+            AgentStatus::Blocked => "Waiting for approval",
+            AgentStatus::Done => "Ready",
+            AgentStatus::Failed => "Failed",
+            AgentStatus::RateLimited => "Rate limited",
+            AgentStatus::Idle => {
+                if self.agent.is_ai_agent() {
+                    "Ready"
+                } else {
+                    "zsh"
+                }
+            }
+        }
     }
 }
 

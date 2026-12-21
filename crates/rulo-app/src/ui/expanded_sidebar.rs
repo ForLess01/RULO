@@ -1148,7 +1148,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         let l1 = format!(
                             "{}  ·  {}{}",
                             s.agent.display_name(),
-                            s.status_detail,
+                            s.display_status_detail(),
                             bg_suffix
                         );
                         let l2 = format!(
@@ -1268,7 +1268,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         s.background_detail.as_str()
                     };
                     let status_w = atlas
-                        .measure_text(FontFace::UiTiny, &s.status_detail)
+                        .measure_text(FontFace::UiTiny, s.display_status_detail())
                         .min(72.0);
                     let pill_x = status_text_x + status_w + 6.0;
                     let avail = (row_right - pill_x).max(0.0);
@@ -1334,7 +1334,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     status_text_x,
                     bot_line_cy,
                     status_max_w,
-                    &s.status_detail,
+                    s.display_status_detail(),
                     FontFace::UiTiny,
                     sub_color,
                     Some(list_rect),

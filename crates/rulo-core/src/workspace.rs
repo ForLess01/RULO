@@ -1314,6 +1314,7 @@ impl Workspace {
                         | "claude code"
                         | "codex"
                         | "opencode"
+                        | "oc"
                         | "gemini"
                 )
                 || clean_osc.contains('@')
@@ -1492,9 +1493,9 @@ pub fn resolve_project_name(cwd: &Path) -> String {
         .unwrap_or_else(|| "home".to_string())
 }
 
-/// Agents (Claude Code, Codex, ...) prefix their terminal title with a status glyph or
-/// spinner frame (`✳`, `◐`, `⠋`). RULO already draws the agent logo and status, so the
-/// leading run of such glyphs is dropped from the title it shows.
+/// Agents (Claude Code, Codex, OpenCode, ...) prefix their terminal title with a status glyph,
+/// spinner frame (`✳`, `◐`, `⠋`), or brand prefix (`OC | `). RULO already draws the agent logo
+/// and status, so those leading markers are dropped from the title it shows.
 pub fn strip_title_status_prefix(title: &str) -> &str {
     let is_status_glyph = |c: char| {
         c.is_whitespace()
@@ -1506,7 +1507,17 @@ pub fn strip_title_status_prefix(title: &str) -> &str {
             || ('\u{1F300}'..='\u{1FAFF}').contains(&c)
             || c == '\u{FE0F}'
     };
-    title.trim_start_matches(is_status_glyph).trim_end()
+    let mut s = title.trim_start_matches(is_status_glyph).trim_end();
+    // Strip OpenCode's redundant `OC | ` / `OpenCode | ` / `OpenCode - ` brand prefix.
+    for sep in [" | ", "| ", " |", " - ", " — ", " · "] {
+        for brand in ["OC", "oc", "OpenCode", "opencode"] {
+            if let Some(rest) = s.strip_prefix(brand).and_then(|r| r.strip_prefix(sep)) {
+                s = rest.trim_start_matches(is_status_glyph).trim_end();
+                break;
+            }
+        }
+    }
+    s
 }
 
 #[cfg(test)]
@@ -1608,6 +1619,13 @@ mod tests {
         assert_eq!(strip_title_status_prefix("¿Qué hago?"), "¿Qué hago?");
         // A bare glyph becomes empty (treated as generic by the caller).
         assert_eq!(strip_title_status_prefix("✳ "), "");
+        // OpenCode's `OC | ` prefix is stripped because RULO already draws its logo.
+        assert_eq!(
+            strip_title_status_prefix("OC | Proyecto PDF 1 en LaTeX"),
+            "Proyecto PDF 1 en LaTeX"
+        );
+        assert_eq!(strip_title_status_prefix("OpenCode | Refactor"), "Refactor");
+        assert_eq!(strip_title_status_prefix("OC | "), "");
     }
 
     #[test]

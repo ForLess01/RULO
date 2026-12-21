@@ -817,7 +817,7 @@ fn draw_pane_header(
                 s.agent,
                 s.display_title().to_string(),
                 s.status,
-                s.status_detail.clone(),
+                s.display_status_detail().to_string(),
                 s.background_tasks,
                 s.background_detail.clone(),
             )
