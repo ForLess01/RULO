@@ -1210,6 +1210,7 @@ mod tests {
             title: String::new(),
             term_mode: 0,
             semantic_colors: false,
+            hyperlinks: Vec::new(),
         }
     }
 

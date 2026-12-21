@@ -81,6 +81,7 @@ pub struct CellFlags {
     pub dim: bool,
     pub wide: bool,
     pub wide_spacer: bool,
+    pub wrapline: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -125,6 +126,7 @@ pub struct TerminalRenderSnapshot {
     pub display_offset: usize,
     pub title: String,
     pub term_mode: u32,
+    pub hyperlinks: Vec<crate::ipc::CompactHyperlinkSpan>,
 }
 
 #[derive(Clone, Copy)]
@@ -1121,9 +1123,11 @@ impl TerminalPane {
             cols * rows
         ];
 
+        let mut hyperlinks = Vec::new();
         let offset_i32 = display_offset as i32;
         for row in 0..rows {
             let grid_line = Line(row as i32 - offset_i32);
+            let mut active_hl: Option<crate::ipc::CompactHyperlinkSpan> = None;
             for col in 0..cols {
                 let cell = &grid[Point::new(grid_line, Column(col))];
                 let flags = cell.flags;
@@ -1149,9 +1153,12 @@ impl TerminalPane {
                         dim: flags.contains(Flags::DIM),
                         wide: flags.contains(Flags::WIDE_CHAR),
                         wide_spacer: flags.contains(Flags::WIDE_CHAR_SPACER),
+                        wrapline: flags.contains(Flags::WRAPLINE),
                     },
                 };
+                record_cell_hyperlink(&mut hyperlinks, &mut active_hl, row, col, cell.hyperlink());
             }
+            flush_cell_hyperlink(&mut hyperlinks, &mut active_hl);
         }
 
         let cursor_row = (cursor_point.line.0.max(0) as usize).min(rows.saturating_sub(1));
@@ -1170,6 +1177,7 @@ impl TerminalPane {
             display_offset,
             title: self.title.lock().clone(),
             term_mode,
+            hyperlinks,
         }
     }
 
@@ -1192,9 +1200,11 @@ impl TerminalPane {
         let cursor_shape = CursorShapeKind::from_alacritty(content.cursor.shape);
 
         let mut cells = Vec::with_capacity(cols * rows);
+        let mut hyperlinks = Vec::new();
         let offset_i32 = display_offset as i32;
         for row in 0..rows {
             let grid_line = Line(row as i32 - offset_i32);
+            let mut active_hl: Option<crate::ipc::CompactHyperlinkSpan> = None;
             for col in 0..cols {
                 let cell = &grid[Point::new(grid_line, Column(col))];
                 let flags = cell.flags;
@@ -1228,8 +1238,13 @@ impl TerminalPane {
                 if flags.contains(Flags::WIDE_CHAR_SPACER) {
                     packed_flags |= 1 << 5;
                 }
+                if flags.contains(Flags::WRAPLINE) {
+                    packed_flags |= crate::ipc::CELL_FLAG_WRAPLINE;
+                }
                 cells.push(crate::ipc::CompactCell(cell.c, fg, bg, packed_flags));
+                record_cell_hyperlink(&mut hyperlinks, &mut active_hl, row, col, cell.hyperlink());
             }
+            flush_cell_hyperlink(&mut hyperlinks, &mut active_hl);
         }
 
         let cursor_row = (cursor_point.line.0.max(0) as usize).min(rows.saturating_sub(1));
@@ -1249,12 +1264,68 @@ impl TerminalPane {
             title: self.title.lock().clone(),
             term_mode,
             semantic_colors: true,
+            hyperlinks,
         }
     }
 
     /// Captures a compact IPC-ready snapshot with concrete colors pre-resolved against `theme`.
     pub fn snapshot_compact(&self, theme: &Theme) -> crate::ipc::CompactPaneSnapshot {
         self.snapshot_compact_semantic().resolve_legacy(theme)
+    }
+}
+
+fn flush_cell_hyperlink(
+    out: &mut Vec<crate::ipc::CompactHyperlinkSpan>,
+    active: &mut Option<crate::ipc::CompactHyperlinkSpan>,
+) {
+    if let Some(span) = active.take()
+        && out.len() < crate::ipc::MAX_SNAPSHOT_HYPERLINKS
+    {
+        out.push(span);
+    }
+}
+
+fn record_cell_hyperlink(
+    out: &mut Vec<crate::ipc::CompactHyperlinkSpan>,
+    active: &mut Option<crate::ipc::CompactHyperlinkSpan>,
+    row: usize,
+    col: usize,
+    hl: Option<alacritty_terminal::term::cell::Hyperlink>,
+) {
+    let Some(hl) = hl else {
+        flush_cell_hyperlink(out, active);
+        return;
+    };
+    let uri = hl.uri();
+    if uri.is_empty() || uri.len() > crate::ipc::MAX_HYPERLINK_URI_BYTES {
+        flush_cell_hyperlink(out, active);
+        return;
+    }
+    let id = hl.id();
+    let id_opt = if !id.is_empty() && id.len() <= crate::ipc::MAX_HYPERLINK_ID_BYTES {
+        Some(id)
+    } else {
+        None
+    };
+
+    if let Some(cur) = active.as_mut()
+        && cur.row == row
+        && cur.col_end + 1 == col
+        && cur.uri == uri
+        && cur.id.as_deref() == id_opt
+    {
+        cur.col_end = col;
+        return;
+    }
+    flush_cell_hyperlink(out, active);
+    if out.len() < crate::ipc::MAX_SNAPSHOT_HYPERLINKS {
+        *active = Some(crate::ipc::CompactHyperlinkSpan {
+            row,
+            col_start: col,
+            col_end: col,
+            uri: uri.to_string(),
+            id: id_opt.map(str::to_string),
+        });
     }
 }
 
@@ -2139,5 +2210,42 @@ mod tests {
             "descendant processes should be gone after kill_child_processes"
         );
         assert!(pane.is_alive(), "pane shell itself must remain alive");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn osc8_hyperlinks_and_wrapline_survive_compact_snapshot() {
+        let cwd = std::env::temp_dir();
+        let pane = TerminalPane::spawn_service(
+            cwd,
+            "printf '\\033]8;;file:///tmp/demo.rs#L42\\033\\\\demo.rs\\033]8;;\\033\\\\\\r\\n12345678901234567890ABCD'",
+            20,
+            6,
+            Arc::new(|| {}),
+        )
+        .expect("spawn service pane");
+
+        assert!(
+            wait_for(|| {
+                let snap = pane.snapshot_compact_semantic();
+                !snap.hyperlinks.is_empty() && snap.cells[20].0 == '1'
+            }),
+            "expected OSC 8 hyperlink and wrapped output in compact snapshot"
+        );
+        let snap = pane.snapshot_compact_semantic();
+        assert!(snap.is_consistent());
+        let link = snap
+            .hyperlinks
+            .iter()
+            .find(|h| h.uri == "file:///tmp/demo.rs#L42")
+            .expect("missing OSC 8 hyperlink span");
+        assert_eq!(link.row, 0);
+        assert_eq!(link.col_start, 0);
+        assert_eq!(link.col_end, 6);
+        assert_ne!(
+            snap.cells[1 * 20 + 19].3 & crate::ipc::CELL_FLAG_WRAPLINE,
+            0,
+            "expected WRAPLINE bit on soft-wrapped row"
+        );
     }
 }
