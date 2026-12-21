@@ -160,6 +160,14 @@ pub enum HitTarget {
     },
     JumpToBottom(String),
     WarpDock(String),
+    WarpDockCwd(String),
+    WarpDockGit(String),
+    WarpDockHistoryBtn(String),
+    WarpDockAcceptGhost(String),
+    WarpDockClear(String),
+    WarpDockRun(String),
+    WarpPaletteCard(String),
+    WarpPaletteItem(String, usize),
     // Settings Modal
     SettingsBackdrop,
     SettingsCard,
@@ -433,6 +441,8 @@ pub struct UiFrameOutput {
     pub search_ime_anchor: Option<(f32, f32, f32)>,
     pub pane_sizes: Vec<(String, usize, usize)>,
     pub preview_popover_rect: Option<Rect>,
+    /// Floating Warp Command Dock palette rect (`(pane_id, rect)`) when open.
+    pub warp_palette_rect: Option<(String, Rect)>,
 }
 
 pub use panes::PaneCellCache;
@@ -451,7 +461,10 @@ mod warp_dock;
 pub(crate) use panes::effective_pane_padding;
 pub(crate) use settings::{appearance_max_scroll, notifications_max_scroll};
 use settings::{draw_folder_tab_content, draw_settings_modal};
-use warp_dock::draw_warp_command_dock;
+use warp_dock::{
+    DeferredWarpPopover, WarpDockInput, WarpDockMetrics, draw_warp_command_dock,
+    draw_warp_palette_popover,
+};
 
 /// Everything `build_ui_frame` needs from the app for one frame.
 pub struct UiFrameInput<'a> {
@@ -505,11 +518,14 @@ struct Frame<'a> {
     filter_anim_interval_ms: Option<u64>,
     needs_smooth_anim: bool,
     preview_popover_rect: Option<Rect>,
+    warp_palette_rect: Option<(String, Rect)>,
     hits: Vec<HitRegion>,
     deferred_tooltip: Option<(Rect, String, String)>,
     deferred_quota_popover: Option<(AgentKind, Rect, bool)>,
     /// Hovered Remote Control header: `(root, project name, icon rect)`.
     deferred_remote_popover: Option<(std::path::PathBuf, String, Rect)>,
+    /// Focused pane's floating Warp History / Completions palette rendered above panes.
+    deferred_warp_popover: Option<DeferredWarpPopover>,
     /// Footer indicator rect, anchor of the global list popover.
     remote_global_anchor: Option<Rect>,
     tab_slots: Vec<(usize, Rect)>,
@@ -542,10 +558,12 @@ pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
         filter_anim_interval_ms: None,
         needs_smooth_anim: false,
         preview_popover_rect: None,
+        warp_palette_rect: None,
         hits: Vec::with_capacity(80),
         deferred_tooltip: None,
         deferred_quota_popover: None,
         deferred_remote_popover: None,
+        deferred_warp_popover: None,
         remote_global_anchor: None,
         tab_slots: Vec::new(),
         session_row_rects: Vec::new(),
@@ -586,6 +604,7 @@ pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
         search_ime_anchor: f.search_ime_anchor,
         pane_sizes: f.pane_sizes,
         preview_popover_rect: f.preview_popover_rect,
+        warp_palette_rect: f.warp_palette_rect,
     }
 }
 

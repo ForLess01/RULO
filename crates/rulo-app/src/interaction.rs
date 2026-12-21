@@ -39,6 +39,8 @@ pub(crate) struct InteractionState {
     pub(crate) selection: Option<(String, (usize, usize), (usize, usize))>,
     pub(crate) selecting_pane: bool,
     pub(crate) last_pane_click: Option<(Instant, String, (usize, usize), u8)>,
+    pub(crate) selecting_warp_dock: Option<String>,
+    pub(crate) last_dock_click: Option<(Instant, String, (usize, usize), u8)>,
     pub(crate) scroll_accum_y: f64,
     pub(crate) scroll_accum_pane: Option<String>,
     pub(crate) mouse_down_in_tui: Option<(String, TermMouseButton)>,
@@ -57,6 +59,7 @@ impl InteractionState {
         self.dragging_tab = None;
         self.dragging_session = None;
         self.selecting_pane = false;
+        self.selecting_warp_dock = None;
         self.dragging_sidebar = false;
     }
 
@@ -97,6 +100,8 @@ mod tests {
             selection: Some(("p".into(), (0, 0), (1, 1))),
             selecting_pane: true,
             last_pane_click: Some((Instant::now(), "p".into(), (0, 0), 2)),
+            selecting_warp_dock: Some("p".into()),
+            last_dock_click: Some((Instant::now(), "p".into(), (0, 0), 2)),
             scroll_accum_y: 3.5,
             scroll_accum_pane: Some("p".into()),
             mouse_down_in_tui: Some(("p".into(), TermMouseButton::Left)),
@@ -117,6 +122,7 @@ mod tests {
         assert!(s.last_pane_click.is_none() && s.scroll_accum_pane.is_none());
         assert!(s.mouse_down_in_tui.is_none() && s.last_tui_motion_cell.is_none());
         assert!(s.last_hover_cell.is_none() && s.last_hovered_target.is_none());
+        assert!(s.selecting_warp_dock.is_none() && s.last_dock_click.is_none());
         assert!(!s.dragging_sidebar && !s.selecting_pane);
         assert_eq!(s.scroll_accum_y, 0.0);
     }
@@ -127,7 +133,7 @@ mod tests {
         s.reset_pointer();
         assert!(s.dragging_divider.is_none() && s.dragging_tab.is_none());
         assert!(s.dragging_session.is_none() && s.last_tui_motion_cell.is_none());
-        assert!(!s.dragging_sidebar && !s.selecting_pane);
+        assert!(!s.dragging_sidebar && !s.selecting_pane && s.selecting_warp_dock.is_none());
         assert!(s.selection.is_some());
         assert!(s.last_hover_cell.is_some() && s.last_pane_click.is_some());
         assert!(s.mouse_down_in_tui.is_some());

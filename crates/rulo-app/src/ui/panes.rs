@@ -221,32 +221,9 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                 && prect.h >= 120.0;
 
             let prompt_state = warp_prompts.get(pane_id).unwrap_or(&empty_prompt);
-            let dock_pad_x = 12.0f32;
-            let dock_top_pad = 8.0f32;
-            let dock_chips_h = 21.0f32;
-            let dock_chips_gap = 8.0f32;
-            let dock_bot_pad = 12.0f32;
-            let dock_header_h = dock_top_pad + dock_chips_h + dock_chips_gap;
-
-            let dock_inset = if multi_pane { 6.0f32 } else { 8.0f32 };
             let (output_rect, dock_card_rect, dock_max_cols) = if warp_active {
-                let card_w = (prect.w - dock_inset * 2.0).max(80.0);
-                let text_area_w = (card_w - dock_pad_x * 2.0).max(cell_w * 8.0);
-                let max_cols = (text_area_w / cell_w).floor().max(8.0) as usize;
-                let line_count = prompt_state.wrapped_lines(max_cols).len().clamp(1, 6);
-                let desired_dock_h =
-                    1.0 + dock_header_h + (line_count as f32 * cell_h) + dock_bot_pad;
-                let max_dock_h = (prect.h * 0.42).max(66.0);
-                let dock_h = desired_dock_h.min(max_dock_h);
-                let total_bottom = dock_h + dock_inset;
-                let out_h = (prect.h - total_bottom).max(cell_h * 3.0);
-                let out_r = Rect::new(prect.x, prect.y, prect.w, out_h);
-                let card_r = Rect::new(
-                    prect.x + dock_inset,
-                    out_r.y + out_r.h,
-                    card_w,
-                    (prect.h - out_h - dock_inset).max(52.0),
-                );
+                let (out_r, card_r, max_cols) =
+                    WarpDockMetrics::layout(*prect, multi_pane, cell_w, cell_h, prompt_state);
                 (out_r, Some(card_r), max_cols)
             } else {
                 (*prect, None, 80usize)
@@ -725,25 +702,27 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     atlas,
                     icons,
                     theme,
-                    pane_id,
-                    dock_rect,
-                    dock_top_pad,
-                    dock_chips_h,
-                    dock_chips_gap,
-                    dock_pad_x,
-                    dock_bot_pad,
-                    dock_max_cols,
-                    dock_focused,
-                    session_opt,
-                    prompt_state,
-                    &warp_prompts.history,
-                    ime_preedit.filter(|p| !p.is_empty() && dock_focused),
+                    &mut hits,
+                    WarpDockInput {
+                        pane_id,
+                        dock_rect,
+                        max_cols: dock_max_cols,
+                        focused: dock_focused,
+                        mouse_pos: (mx, my),
+                        settings_open,
+                        session: session_opt,
+                        prompt: prompt_state,
+                        history: &warp_prompts.history,
+                        ime_preedit: ime_preedit.filter(|p| !p.is_empty() && dock_focused),
+                    },
                 );
                 warp_dock_layouts.push(dock_layout);
-                hits.push(HitRegion {
-                    rect: dock_rect,
-                    target: HitTarget::WarpDock(pane_id.clone()),
-                });
+                if dock_focused && prompt_state.has_open_palette() {
+                    f.deferred_warp_popover = Some(DeferredWarpPopover {
+                        pane_id: pane_id.clone(),
+                        dock_rect,
+                    });
+                }
             }
 
             if multi_pane && !is_focused && config.unfocused_split_dim > 0.005 {

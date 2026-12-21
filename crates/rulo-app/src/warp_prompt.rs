@@ -1,13 +1,16 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
-#[cfg(target_os = "windows")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use winit::event::KeyEvent;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 
-/// Maximum number of recent unique commands retained for Up/Down history and ghost autosuggestions.
+/// Maximum number of recent unique commands retained for Up/Down history, fuzzy search, and ghost autosuggestions.
 const MAX_HISTORY_ENTRIES: usize = 2_000;
+/// Maximum undo snapshots kept per pane.
+const MAX_UNDO_ENTRIES: usize = 64;
+/// Maximum visible rows shown at once inside the floating History / Completions palette.
+pub const PALETTE_VISIBLE_ROWS: usize = 8;
 
 /// Visual wrapped line slice produced for rendering & click hit-testing inside the Warp Command Dock.
 #[derive(Debug, Clone)]
@@ -17,14 +20,176 @@ pub struct WrappedLine<'a> {
     pub byte_end: usize,
 }
 
+/// Semantic token category for live shell syntax highlighting in the Warp Command Dock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptTokenKind {
+    CommandValid,
+    CommandUnknown,
+    Subcommand,
+    Flag,
+    String,
+    EnvVar,
+    Operator,
+    Number,
+    Comment,
+    Path,
+    Plain,
+}
+
+/// Byte-range syntax span within `WarpPromptState::text`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptSpan {
+    pub start: usize,
+    pub end: usize,
+    pub kind: PromptTokenKind,
+}
+
+/// Lightweight risk classification for the non-blocking command safety cue in the dock header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandRisk {
+    /// Privileged execution (`sudo`, `doas`).
+    Privileged(&'static str),
+    /// Destructive or history-rewriting operation (`rm -rf`, `git push --force`, `git reset --hard`, etc.).
+    Destructive(&'static str),
+}
+
+impl CommandRisk {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Privileged(s) | Self::Destructive(s) => s,
+        }
+    }
+
+    pub fn is_destructive(self) -> bool {
+        matches!(self, Self::Destructive(_))
+    }
+}
+
+/// Category of an item displayed in the Tab completion palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompletionKind {
+    Directory,
+    File,
+    Branch,
+    Subcommand,
+    Command,
+    History,
+}
+
+impl CompletionKind {
+    pub fn badge(self) -> &'static str {
+        match self {
+            Self::Directory => "DIR",
+            Self::File => "FILE",
+            Self::Branch => "GIT",
+            Self::Subcommand => "SUB",
+            Self::Command => "CMD",
+            Self::History => "HIST",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionItem {
+    /// Text substituted into the command buffer when selected.
+    pub insert_text: String,
+    /// Primary label displayed in the palette row.
+    pub display: String,
+    pub kind: CompletionKind,
+    /// Optional muted metadata shown on the right of the row.
+    pub detail: Option<String>,
+    /// When true, replaces the entire command line instead of just `token_start..token_end`.
+    pub replace_whole_line: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FuzzyHistoryMatch {
+    pub history_idx: usize,
+    pub command: String,
+    /// Character indices inside `command` that matched the query (for accent highlighting).
+    pub match_chars: Vec<usize>,
+    pub score: i32,
+}
+
 #[derive(Debug, Clone)]
-struct TabCycle {
-    /// Byte start of the token being replaced in `text`.
-    token_start: usize,
-    /// Byte end of the currently inserted completion in `text`.
-    token_end: usize,
-    matches: Vec<String>,
-    index: usize,
+pub struct HistoryPalette {
+    pub query: String,
+    pub selected: usize,
+    pub scroll: usize,
+    pub matches: Vec<FuzzyHistoryMatch>,
+    pub total_entries: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompletionPalette {
+    pub token_start: usize,
+    pub token_end: usize,
+    pub original_text: String,
+    pub original_cursor: usize,
+    pub selected: usize,
+    pub scroll: usize,
+    pub items: Vec<CompletionItem>,
+}
+
+/// Interactive floating sheet anchored above the Warp Command Dock.
+#[derive(Debug, Clone)]
+pub enum DockPalette {
+    HistorySearch(HistoryPalette),
+    Completions(CompletionPalette),
+}
+
+impl DockPalette {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::HistorySearch(h) => h.matches.len(),
+            Self::Completions(c) => c.items.len(),
+        }
+    }
+
+    pub fn selected(&self) -> usize {
+        match self {
+            Self::HistorySearch(h) => h.selected,
+            Self::Completions(c) => c.selected,
+        }
+    }
+
+    pub fn scroll(&self) -> usize {
+        match self {
+            Self::HistorySearch(h) => h.scroll,
+            Self::Completions(c) => c.scroll,
+        }
+    }
+
+    pub fn scroll_by(&mut self, delta: isize) -> bool {
+        let len = self.len();
+        let max_scroll = len.saturating_sub(PALETTE_VISIBLE_ROWS);
+        let cur = match self {
+            Self::HistorySearch(h) => &mut h.scroll,
+            Self::Completions(c) => &mut c.scroll,
+        };
+        let next = (*cur as isize + delta).clamp(0, max_scroll as isize) as usize;
+        if next != *cur {
+            *cur = next;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EditSnapshot {
+    text: String,
+    cursor: usize,
+    anchor: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum EditGroup {
+    #[default]
+    None,
+    Typing,
+    Deleting,
 }
 
 /// Action returned when the Warp Command Dock processes a keyboard event.
@@ -40,8 +205,9 @@ pub enum WarpKeyAction {
     Ignored,
 }
 
-/// Per-pane Warp-style command input buffer with UTF-8 cursor, selection, history navigation,
-/// ghost autosuggestions, and filesystem Tab completion.
+/// Per-pane Warp-style command input buffer with UTF-8 cursor, selection, undo/redo,
+/// history navigation, fuzzy `Ctrl+R` history search, ghost autosuggestions (full & per-word),
+/// and multi-source floating Tab completions.
 #[derive(Debug, Clone, Default)]
 pub struct WarpPromptState {
     pub text: String,
@@ -53,13 +219,41 @@ pub struct WarpPromptState {
     history_idx: Option<usize>,
     /// Saved draft restored when pressing Down past the newest history item.
     saved_draft: String,
-    /// Active repeated-Tab completion cycle.
-    tab_cycle: Option<TabCycle>,
+    /// Active floating palette (either Fuzzy History Search or Tab Completions).
+    pub palette: Option<DockPalette>,
+    undo_stack: Vec<EditSnapshot>,
+    redo_stack: Vec<EditSnapshot>,
+    last_edit_group: EditGroup,
 }
 
 impl WarpPromptState {
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
+    }
+
+    pub fn is_history_search_open(&self) -> bool {
+        matches!(self.palette, Some(DockPalette::HistorySearch(_)))
+    }
+
+    pub fn has_open_palette(&self) -> bool {
+        self.palette.is_some()
+    }
+
+    pub fn close_palette(&mut self) -> bool {
+        match self.palette.take() {
+            Some(DockPalette::Completions(c)) => {
+                self.text = c.original_text;
+                self.cursor = c.original_cursor.min(self.text.len());
+                self.anchor = None;
+                true
+            }
+            Some(DockPalette::HistorySearch(_)) => true,
+            None => false,
+        }
+    }
+
+    pub fn dismiss_palette_keep_text(&mut self) -> bool {
+        self.palette.take().is_some()
     }
 
     pub fn selection_range(&self) -> Option<(usize, usize)> {
@@ -78,17 +272,102 @@ impl WarpPromptState {
         self.text.get(s..e)
     }
 
+    fn record_undo(&mut self, group: EditGroup) {
+        if group != EditGroup::None && self.last_edit_group == group {
+            return;
+        }
+        let snap = EditSnapshot {
+            text: self.text.clone(),
+            cursor: self.cursor,
+            anchor: self.anchor,
+        };
+        if self.undo_stack.last() != Some(&snap) {
+            self.undo_stack.push(snap);
+            if self.undo_stack.len() > MAX_UNDO_ENTRIES {
+                self.undo_stack.remove(0);
+            }
+        }
+        self.redo_stack.clear();
+        self.last_edit_group = group;
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.redo_stack.push(EditSnapshot {
+            text: self.text.clone(),
+            cursor: self.cursor,
+            anchor: self.anchor,
+        });
+        self.text = prev.text;
+        self.cursor = prev.cursor.min(self.text.len());
+        self.anchor = prev.anchor.map(|a| a.min(self.text.len()));
+        self.palette = None;
+        self.history_idx = None;
+        self.last_edit_group = EditGroup::None;
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        self.undo_stack.push(EditSnapshot {
+            text: self.text.clone(),
+            cursor: self.cursor,
+            anchor: self.anchor,
+        });
+        self.text = next.text;
+        self.cursor = next.cursor.min(self.text.len());
+        self.anchor = next.anchor.map(|a| a.min(self.text.len()));
+        self.palette = None;
+        self.history_idx = None;
+        self.last_edit_group = EditGroup::None;
+        true
+    }
+
     pub fn clear(&mut self) {
+        if !self.text.is_empty() {
+            self.record_undo(EditGroup::None);
+        }
         self.text.clear();
         self.cursor = 0;
         self.anchor = None;
         self.history_idx = None;
         self.saved_draft.clear();
-        self.tab_cycle = None;
+        self.palette = None;
+        self.last_edit_group = EditGroup::None;
+    }
+
+    /// Clears buffer after a command submission (resets undo history for the fresh prompt).
+    fn clear_after_submit(&mut self) {
+        self.text.clear();
+        self.cursor = 0;
+        self.anchor = None;
+        self.history_idx = None;
+        self.saved_draft.clear();
+        self.palette = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.last_edit_group = EditGroup::None;
+    }
+
+    /// Replaces the current buffer with `text` and moves the caret to the end.
+    pub fn set_text(&mut self, text: &str) {
+        if self.text != text {
+            self.record_undo(EditGroup::None);
+        }
+        self.text = text.to_string();
+        self.cursor = self.text.len();
+        self.anchor = None;
+        self.history_idx = None;
+        self.palette = None;
+        self.last_edit_group = EditGroup::None;
     }
 
     pub fn select_all(&mut self) {
-        self.tab_cycle = None;
+        self.palette = None;
         if self.text.is_empty() {
             self.anchor = None;
             self.cursor = 0;
@@ -102,10 +381,12 @@ impl WarpPromptState {
         let Some((s, e)) = self.selection_range() else {
             return false;
         };
+        self.record_undo(EditGroup::None);
         self.text.replace_range(s..e, "");
         self.cursor = s;
         self.anchor = None;
-        self.tab_cycle = None;
+        self.palette = None;
+        self.last_edit_group = EditGroup::None;
         true
     }
 
@@ -119,12 +400,23 @@ impl WarpPromptState {
         if s.is_empty() {
             return;
         }
-        self.delete_selection();
         let clean = s.replace("\r\n", "\n").replace('\r', "\n");
+        let is_single_word_char = clean.chars().count() == 1
+            && !clean.chars().next().unwrap().is_whitespace()
+            && self.selection_range().is_none();
+        if self.selection_range().is_some() {
+            self.delete_selection();
+        } else {
+            self.record_undo(if is_single_word_char {
+                EditGroup::Typing
+            } else {
+                EditGroup::None
+            });
+        }
         self.text.insert_str(self.cursor, &clean);
         self.cursor += clean.len();
         self.history_idx = None;
-        self.tab_cycle = None;
+        self.palette = None;
     }
 
     fn set_cursor(&mut self, next: usize, extend_selection: bool) {
@@ -137,7 +429,8 @@ impl WarpPromptState {
             self.anchor = None;
         }
         self.cursor = clamped;
-        self.tab_cycle = None;
+        self.palette = None;
+        self.last_edit_group = EditGroup::None;
     }
 
     fn prev_char_boundary(&self, idx: usize) -> usize {
@@ -231,10 +524,16 @@ impl WarpPromptState {
             self.prev_char_boundary(self.cursor)
         };
         if target < self.cursor {
+            let group = if mods.super_key() || mods.alt_key() {
+                EditGroup::None
+            } else {
+                EditGroup::Deleting
+            };
+            self.record_undo(group);
             self.text.replace_range(target..self.cursor, "");
             self.cursor = target;
             self.history_idx = None;
-            self.tab_cycle = None;
+            self.palette = None;
         }
     }
 
@@ -251,9 +550,14 @@ impl WarpPromptState {
             self.next_char_boundary(self.cursor)
         };
         if target > self.cursor {
+            self.record_undo(if mods.alt_key() {
+                EditGroup::None
+            } else {
+                EditGroup::Deleting
+            });
             self.text.replace_range(self.cursor..target, "");
             self.history_idx = None;
-            self.tab_cycle = None;
+            self.palette = None;
         }
     }
 
@@ -321,7 +625,6 @@ impl WarpPromptState {
         let lines = self.wrapped_lines(max_cols);
         for (i, line) in lines.iter().enumerate() {
             if self.cursor >= line.byte_start && self.cursor <= line.byte_end {
-                // If cursor sits right at a soft-wrap boundary (not a newline), prefer the start of next wrapped line
                 if self.cursor == line.byte_end
                     && i + 1 < lines.len()
                     && lines[i + 1].byte_start == self.cursor
@@ -337,8 +640,7 @@ impl WarpPromptState {
         (last, col)
     }
 
-    /// Positions the caret at a clicked `(visual_line_idx, char_col)` inside the dock.
-    pub fn set_cursor_from_visual_pos(&mut self, max_cols: usize, line_idx: usize, col: usize) {
+    fn byte_offset_for_visual_pos(&self, max_cols: usize, line_idx: usize, col: usize) -> usize {
         let lines = self.wrapped_lines(max_cols);
         let clamped_line = line_idx.min(lines.len().saturating_sub(1));
         let line = &lines[clamped_line];
@@ -352,7 +654,69 @@ impl WarpPromptState {
             }
             acc += w;
         }
-        self.set_cursor(target, false);
+        target
+    }
+
+    /// Positions the caret at a clicked `(visual_line_idx, char_col)` inside the dock.
+    #[cfg(test)]
+    pub fn set_cursor_from_visual_pos(&mut self, max_cols: usize, line_idx: usize, col: usize) {
+        self.set_cursor_from_visual_pos_ex(max_cols, line_idx, col, false);
+    }
+
+    /// Positions or drags the caret to `(visual_line_idx, char_col)`, optionally extending selection.
+    pub fn set_cursor_from_visual_pos_ex(
+        &mut self,
+        max_cols: usize,
+        line_idx: usize,
+        col: usize,
+        extend_selection: bool,
+    ) {
+        let target = self.byte_offset_for_visual_pos(max_cols, line_idx, col);
+        self.set_cursor(target, extend_selection);
+    }
+
+    /// Double-click word selection at `(visual_line_idx, char_col)`.
+    pub fn select_word_at_visual_pos(&mut self, max_cols: usize, line_idx: usize, col: usize) {
+        if self.text.is_empty() {
+            return;
+        }
+        let pos = self.byte_offset_for_visual_pos(max_cols, line_idx, col);
+        let pos = pos.min(self.text.len());
+        let is_word = |c: char| !c.is_whitespace() && !matches!(c, '|' | ';' | '&' | '>' | '<');
+        let mut start = pos;
+        for (i, ch) in self.text[..pos].char_indices().rev() {
+            if is_word(ch) {
+                start = i;
+            } else {
+                break;
+            }
+        }
+        let mut end = pos;
+        for (rel, ch) in self.text[pos..].char_indices() {
+            if is_word(ch) {
+                end = pos + rel + ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if start == end && pos < self.text.len() {
+            if let Some(ch) = self.text[pos..].chars().next() {
+                end = pos + ch.len_utf8();
+            }
+        }
+        self.anchor = Some(start);
+        self.cursor = end;
+        self.palette = None;
+    }
+
+    /// Triple-click logical line selection at `visual_line_idx`.
+    pub fn select_line_at_visual_pos(&mut self, max_cols: usize, line_idx: usize) {
+        let pos = self.byte_offset_for_visual_pos(max_cols, line_idx, 0);
+        let start = self.line_start(pos);
+        let end = self.line_end(pos);
+        self.anchor = Some(start);
+        self.cursor = end;
+        self.palette = None;
     }
 
     /// Returns the dim ghost autosuggestion suffix for the current single-line draft, if any.
@@ -361,35 +725,138 @@ impl WarpPromptState {
             || self.cursor != self.text.len()
             || self.anchor.is_some()
             || self.text.contains('\n')
+            || self.palette.is_some()
         {
             return None;
         }
         history.suggest_suffix(&self.text)
     }
 
-    fn complete_tab(&mut self, cwd: &Path, history: &CommandHistory) {
-        // 1. Continue an active repeated-Tab cycle
-        if let Some(mut cycle) = self.tab_cycle.take() {
-            if self.cursor == cycle.token_end
-                && cycle.token_start <= cycle.token_end
-                && cycle.token_end <= self.text.len()
-                && !cycle.matches.is_empty()
-            {
-                cycle.index = (cycle.index + 1) % cycle.matches.len();
-                let next_val = cycle.matches[cycle.index].clone();
-                self.text
-                    .replace_range(cycle.token_start..cycle.token_end, &next_val);
-                let new_end = cycle.token_start + next_val.len();
-                self.cursor = new_end;
-                self.anchor = None;
-                cycle.token_end = new_end;
-                self.tab_cycle = Some(cycle);
+    /// Accepts the entire ghost autosuggestion if one is visible.
+    pub fn accept_ghost(&mut self, history: &CommandHistory) -> bool {
+        let Some(suffix) = self.ghost_suffix(history).map(str::to_string) else {
+            return false;
+        };
+        self.insert_str(&suffix);
+        true
+    }
+
+    /// Accepts only the next word of the ghost autosuggestion (`Alt+Right` ergonomics).
+    pub fn accept_ghost_word(&mut self, history: &CommandHistory) -> bool {
+        let Some(suffix) = self.ghost_suffix(history) else {
+            return false;
+        };
+        let chunk = next_ghost_word_chunk(suffix).to_string();
+        if chunk.is_empty() {
+            return false;
+        }
+        self.insert_str(&chunk);
+        true
+    }
+
+    /// Opens or toggles the interactive fuzzy history search palette (`Ctrl+R` or click button).
+    pub fn toggle_history_search(&mut self, history: &CommandHistory) {
+        if self.is_history_search_open() {
+            self.palette = None;
+            return;
+        }
+        let initial_query = if self.text.contains('\n') {
+            String::new()
+        } else {
+            self.text.trim().to_string()
+        };
+        let matches = history.fuzzy_search(&initial_query, 64);
+        self.palette = Some(DockPalette::HistorySearch(HistoryPalette {
+            query: initial_query,
+            selected: 0,
+            scroll: 0,
+            matches,
+            total_entries: history.len(),
+        }));
+    }
+
+    /// Selects and applies palette row `idx` (from mouse click). Returns `true` if handled.
+    pub fn accept_palette_item(&mut self, idx: usize) -> bool {
+        let Some(palette) = self.palette.take() else {
+            return false;
+        };
+        match palette {
+            DockPalette::HistorySearch(h) => {
+                if let Some(m) = h.matches.get(idx) {
+                    self.set_text(&m.command);
+                    return true;
+                }
+                false
+            }
+            DockPalette::Completions(c) => {
+                if let Some(item) = c.items.get(idx) {
+                    self.apply_completion_item(&c, item);
+                    return true;
+                }
+                false
+            }
+        }
+    }
+
+    fn apply_completion_item(&mut self, c: &CompletionPalette, item: &CompletionItem) {
+        self.record_undo(EditGroup::None);
+        if item.replace_whole_line {
+            self.text = item.insert_text.clone();
+            self.cursor = self.text.len();
+            self.anchor = None;
+            self.history_idx = None;
+            return;
+        }
+        let start = c.token_start.min(self.text.len());
+        let end = c.token_end.min(self.text.len()).max(start);
+        self.text.replace_range(start..end, &item.insert_text);
+        self.cursor = start + item.insert_text.len();
+        self.anchor = None;
+        self.history_idx = None;
+    }
+
+    fn preview_completion_selection(&mut self) {
+        let Some(DockPalette::Completions(ref mut c)) = self.palette else {
+            return;
+        };
+        let Some(item) = c.items.get(c.selected).cloned() else {
+            return;
+        };
+        if item.replace_whole_line {
+            self.text = item.insert_text.clone();
+            self.cursor = self.text.len();
+            c.token_start = 0;
+            c.token_end = self.text.len();
+        } else {
+            let start = c.token_start.min(self.text.len());
+            let end = c.token_end.min(self.text.len()).max(start);
+            self.text.replace_range(start..end, &item.insert_text);
+            let new_end = start + item.insert_text.len();
+            self.cursor = new_end;
+            c.token_end = new_end;
+        }
+        self.anchor = None;
+        ensure_visible(c.selected, &mut c.scroll, PALETTE_VISIBLE_ROWS);
+    }
+
+    fn complete_tab(&mut self, cwd: &Path, history: &CommandHistory, reverse: bool) {
+        // 1. If completion palette is already open, cycle selection and live-preview it.
+        if let Some(DockPalette::Completions(ref mut c)) = self.palette {
+            if !c.items.is_empty() {
+                c.selected = if reverse {
+                    if c.selected == 0 {
+                        c.items.len() - 1
+                    } else {
+                        c.selected - 1
+                    }
+                } else {
+                    (c.selected + 1) % c.items.len()
+                };
+                self.preview_completion_selection();
                 return;
             }
         }
 
-        // 2. If cursor is at the end and a ghost history suggestion exists on a command with no path separator yet,
-        //    only prefer path completion when token looks like a path or after first word; otherwise accept ghost.
         let before = &self.text[..self.cursor];
         let token_start = before
             .rfind(|c: char| c.is_whitespace())
@@ -397,49 +864,296 @@ impl WarpPromptState {
             .unwrap_or(0);
         let token = &before[token_start..];
         let is_first_word = token_start == 0;
+        let looks_like_path =
+            token.contains('/') || token.starts_with('.') || token.starts_with('~');
 
-        // Try filesystem path completion against `cwd`
-        let path_matches = complete_filesystem_token(cwd, token);
-        if !path_matches.is_empty() {
-            if path_matches.len() == 1 {
-                let replacement = &path_matches[0];
-                self.text
-                    .replace_range(token_start..self.cursor, replacement);
-                self.cursor = token_start + replacement.len();
-                self.anchor = None;
+        // 2. If a ghost autosuggestion is visible on a non-path first word (e.g. `z` -> `z rulo`),
+        //    accepting it directly on Tab matches the visible `Tab ↹` hint!
+        if !reverse && !looks_like_path && is_first_word {
+            if let Some(suffix) = self.ghost_suffix(history).map(str::to_string) {
+                self.insert_str(&suffix);
                 return;
             }
-            let lcp = longest_common_prefix(&path_matches);
-            if lcp.len() > token.len() {
-                self.text.replace_range(token_start..self.cursor, &lcp);
-                self.cursor = token_start + lcp.len();
-                self.anchor = None;
-                self.tab_cycle = Some(TabCycle {
-                    token_start,
-                    token_end: self.cursor,
-                    matches: path_matches,
-                    index: 0,
-                });
-            } else {
-                let first = path_matches[0].clone();
-                self.text.replace_range(token_start..self.cursor, &first);
-                let new_end = token_start + first.len();
-                self.cursor = new_end;
-                self.anchor = None;
-                self.tab_cycle = Some(TabCycle {
-                    token_start,
-                    token_end: new_end,
-                    matches: path_matches,
-                    index: 0,
-                });
+        }
+
+        // 3. Build rich context-aware completion candidates.
+        let items = build_completions(before, token, is_first_word, cwd, history);
+        if items.is_empty() {
+            // Fallback: accept ghost history suggestion if present.
+            if !reverse {
+                let _ = self.accept_ghost(history);
             }
             return;
         }
 
-        // 3. Fallback: accept ghost history suggestion if present
-        if is_first_word || !token.is_empty() {
-            if let Some(suffix) = self.ghost_suffix(history).map(str::to_string) {
-                self.insert_str(&suffix);
+        if items.len() == 1 {
+            let item = &items[0];
+            let dummy = CompletionPalette {
+                token_start,
+                token_end: self.cursor,
+                original_text: self.text.clone(),
+                original_cursor: self.cursor,
+                selected: 0,
+                scroll: 0,
+                items: Vec::new(),
+            };
+            self.apply_completion_item(&dummy, item);
+            return;
+        }
+
+        let original_text = self.text.clone();
+        let original_cursor = self.cursor;
+
+        // Apply longest common prefix across token-level items if it strictly extends `token`.
+        let mut next_end = self.cursor;
+        if !items.iter().any(|i| i.replace_whole_line) {
+            let candidates: Vec<String> = items.iter().map(|i| i.insert_text.clone()).collect();
+            let lcp = longest_common_prefix(&candidates);
+            if lcp.len() > token.len() {
+                self.record_undo(EditGroup::None);
+                self.text.replace_range(token_start..self.cursor, &lcp);
+                next_end = token_start + lcp.len();
+                self.cursor = next_end;
+                self.anchor = None;
+            }
+        }
+
+        let initial_sel = if reverse { items.len() - 1 } else { 0 };
+        let mut scroll = 0;
+        ensure_visible(initial_sel, &mut scroll, PALETTE_VISIBLE_ROWS);
+        self.palette = Some(DockPalette::Completions(CompletionPalette {
+            token_start,
+            token_end: next_end,
+            original_text,
+            original_cursor,
+            selected: initial_sel,
+            scroll,
+            items,
+        }));
+    }
+
+    fn handle_history_palette_key(
+        &mut self,
+        event: &KeyEvent,
+        mods: ModifiersState,
+        history: &mut CommandHistory,
+    ) -> WarpKeyAction {
+        let ctrl = mods.control_key();
+        let super_k = mods.super_key();
+        let alt = mods.alt_key();
+
+        if ctrl && !super_k && !alt {
+            if let Key::Character(ref s) = event.logical_key {
+                match s.to_ascii_lowercase().as_str() {
+                    "c" | "g" => {
+                        self.palette = None;
+                        return WarpKeyAction::Handled;
+                    }
+                    "r" | "n" => {
+                        if let Some(DockPalette::HistorySearch(ref mut h)) = self.palette {
+                            if !h.matches.is_empty() {
+                                h.selected = (h.selected + 1) % h.matches.len();
+                                ensure_visible(h.selected, &mut h.scroll, PALETTE_VISIBLE_ROWS);
+                            }
+                        }
+                        return WarpKeyAction::Handled;
+                    }
+                    "p" => {
+                        if let Some(DockPalette::HistorySearch(ref mut h)) = self.palette {
+                            if !h.matches.is_empty() {
+                                h.selected = if h.selected == 0 {
+                                    h.matches.len() - 1
+                                } else {
+                                    h.selected - 1
+                                };
+                                ensure_visible(h.selected, &mut h.scroll, PALETTE_VISIBLE_ROWS);
+                            }
+                        }
+                        return WarpKeyAction::Handled;
+                    }
+                    "u" => {
+                        if let Some(DockPalette::HistorySearch(ref mut h)) = self.palette {
+                            h.query.clear();
+                            h.matches = history.fuzzy_search("", 64);
+                            h.selected = 0;
+                            h.scroll = 0;
+                        }
+                        return WarpKeyAction::Handled;
+                    }
+                    _ => return WarpKeyAction::Handled,
+                }
+            }
+        }
+
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.palette = None;
+                return WarpKeyAction::Handled;
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                if let Some(DockPalette::HistorySearch(ref mut h)) = self.palette {
+                    if !h.matches.is_empty() {
+                        h.selected = (h.selected + 1) % h.matches.len();
+                        ensure_visible(h.selected, &mut h.scroll, PALETTE_VISIBLE_ROWS);
+                    }
+                }
+                return WarpKeyAction::Handled;
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                if let Some(DockPalette::HistorySearch(ref mut h)) = self.palette {
+                    if !h.matches.is_empty() {
+                        h.selected = if h.selected == 0 {
+                            h.matches.len() - 1
+                        } else {
+                            h.selected - 1
+                        };
+                        ensure_visible(h.selected, &mut h.scroll, PALETTE_VISIBLE_ROWS);
+                    }
+                }
+                return WarpKeyAction::Handled;
+            }
+            Key::Named(NamedKey::Tab) | Key::Named(NamedKey::ArrowRight) => {
+                let picked = match self.palette.take() {
+                    Some(DockPalette::HistorySearch(h)) => {
+                        h.matches.get(h.selected).map(|m| m.command.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(cmd) = picked {
+                    self.set_text(&cmd);
+                }
+                return WarpKeyAction::Handled;
+            }
+            Key::Named(NamedKey::Enter) => {
+                let picked = match self.palette.take() {
+                    Some(DockPalette::HistorySearch(h)) => {
+                        h.matches.get(h.selected).map(|m| m.command.clone())
+                    }
+                    _ => None,
+                };
+                if let Some(cmd) = picked {
+                    if !cmd.trim().is_empty() {
+                        history.push(&cmd);
+                    }
+                    self.clear_after_submit();
+                    return WarpKeyAction::Submit(cmd);
+                }
+                return WarpKeyAction::Handled;
+            }
+            Key::Named(NamedKey::Backspace) => {
+                if let Some(DockPalette::HistorySearch(ref mut h)) = self.palette {
+                    if super_k {
+                        h.query.clear();
+                    } else {
+                        h.query.pop();
+                    }
+                    h.matches = history.fuzzy_search(&h.query, 64);
+                    h.selected = 0;
+                    h.scroll = 0;
+                }
+                return WarpKeyAction::Handled;
+            }
+            Key::Named(NamedKey::Space) => {
+                if !super_k && !ctrl {
+                    if let Some(DockPalette::HistorySearch(ref mut h)) = self.palette {
+                        h.query.push(' ');
+                        h.matches = history.fuzzy_search(&h.query, 64);
+                        h.selected = 0;
+                        h.scroll = 0;
+                    }
+                    return WarpKeyAction::Handled;
+                }
+            }
+            _ => {}
+        }
+
+        if !super_k && !ctrl {
+            if let Some(ref txt) = event.text {
+                let filtered: String = txt.chars().filter(|c| !c.is_control()).collect();
+                if !filtered.is_empty() {
+                    if let Some(DockPalette::HistorySearch(ref mut h)) = self.palette {
+                        h.query.push_str(&filtered);
+                        h.matches = history.fuzzy_search(&h.query, 64);
+                        h.selected = 0;
+                        h.scroll = 0;
+                    }
+                    return WarpKeyAction::Handled;
+                }
+            }
+        }
+
+        WarpKeyAction::Handled
+    }
+
+    fn handle_completion_palette_key(
+        &mut self,
+        event: &KeyEvent,
+        mods: ModifiersState,
+        cwd: &Path,
+        history: &mut CommandHistory,
+    ) -> Option<WarpKeyAction> {
+        let shift = mods.shift_key();
+        let ctrl = mods.control_key();
+        let super_k = mods.super_key();
+        let alt = mods.alt_key();
+
+        if ctrl && !super_k && !alt {
+            if let Key::Character(ref s) = event.logical_key {
+                match s.to_ascii_lowercase().as_str() {
+                    "n" => {
+                        self.complete_tab(cwd, history, false);
+                        return Some(WarpKeyAction::Handled);
+                    }
+                    "p" => {
+                        self.complete_tab(cwd, history, true);
+                        return Some(WarpKeyAction::Handled);
+                    }
+                    "c" | "g" => {
+                        self.close_palette();
+                        return Some(WarpKeyAction::Handled);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.close_palette();
+                return Some(WarpKeyAction::Handled);
+            }
+            Key::Named(NamedKey::Tab) => {
+                self.complete_tab(cwd, history, shift);
+                return Some(WarpKeyAction::Handled);
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                self.complete_tab(cwd, history, false);
+                return Some(WarpKeyAction::Handled);
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                self.complete_tab(cwd, history, true);
+                return Some(WarpKeyAction::Handled);
+            }
+            Key::Named(NamedKey::Enter) => {
+                if let Some(DockPalette::Completions(c)) = self.palette.take() {
+                    if let Some(item) = c.items.get(c.selected) {
+                        self.apply_completion_item(&c, item);
+                    }
+                }
+                return Some(WarpKeyAction::Handled);
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                if let Some(DockPalette::Completions(c)) = self.palette.take() {
+                    if let Some(item) = c.items.get(c.selected) {
+                        self.apply_completion_item(&c, item);
+                    }
+                }
+                return Some(WarpKeyAction::Handled);
+            }
+            _ => {
+                // Keep whatever is currently in the buffer and let normal editing proceed.
+                self.palette = None;
+                None
             }
         }
     }
@@ -452,15 +1166,29 @@ impl WarpPromptState {
         cwd: &Path,
         history: &mut CommandHistory,
     ) -> WarpKeyAction {
+        // Route directly to active floating palette when open.
+        if self.is_history_search_open() {
+            return self.handle_history_palette_key(event, mods, history);
+        }
+        if matches!(self.palette, Some(DockPalette::Completions(_))) {
+            if let Some(act) = self.handle_completion_palette_key(event, mods, cwd, history) {
+                return act;
+            }
+        }
+
         let shift = mods.shift_key();
         let ctrl = mods.control_key();
         let alt = mods.alt_key();
         let super_k = mods.super_key();
 
-        // Ctrl shortcuts (classic shell ergonomics!)
+        // Ctrl shortcuts (classic shell + modern fuzzy search ergonomics)
         if ctrl && !super_k && !alt {
             if let Key::Character(ref s) = event.logical_key {
                 match s.to_ascii_lowercase().as_str() {
+                    "r" => {
+                        self.toggle_history_search(history);
+                        return WarpKeyAction::Handled;
+                    }
                     "c" => {
                         if !self.text.is_empty() {
                             self.clear();
@@ -485,18 +1213,37 @@ impl WarpPromptState {
                         self.set_cursor(end, shift);
                         return WarpKeyAction::Handled;
                     }
+                    "k" => {
+                        let end = self.line_end(self.cursor);
+                        if end > self.cursor {
+                            self.record_undo(EditGroup::None);
+                            self.text.replace_range(self.cursor..end, "");
+                            self.anchor = None;
+                            self.palette = None;
+                        }
+                        return WarpKeyAction::Handled;
+                    }
                     "u" => {
                         let start = self.line_start(self.cursor);
                         if start < self.cursor {
+                            self.record_undo(EditGroup::None);
                             self.text.replace_range(start..self.cursor, "");
                             self.cursor = start;
                             self.anchor = None;
-                            self.tab_cycle = None;
+                            self.palette = None;
                         }
                         return WarpKeyAction::Handled;
                     }
                     "w" => {
                         self.backspace(ModifiersState::ALT);
+                        return WarpKeyAction::Handled;
+                    }
+                    "p" => {
+                        self.history_step_older(history);
+                        return WarpKeyAction::Handled;
+                    }
+                    "n" => {
+                        self.history_step_newer(history);
                         return WarpKeyAction::Handled;
                     }
                     "l" => {
@@ -507,11 +1254,19 @@ impl WarpPromptState {
             }
         }
 
-        // Cmd+A (select all) — handled here so it works seamlessly inside the dock
+        // Cmd+A (select all) & Cmd+Z / Cmd+Shift+Z (undo / redo)
         if super_k && !ctrl && !alt {
             if let Key::Character(ref s) = event.logical_key {
                 if s.eq_ignore_ascii_case("a") {
                     self.select_all();
+                    return WarpKeyAction::Handled;
+                }
+                if s.eq_ignore_ascii_case("z") {
+                    if shift {
+                        self.redo();
+                    } else {
+                        self.undo();
+                    }
                     return WarpKeyAction::Handled;
                 }
             }
@@ -527,10 +1282,13 @@ impl WarpPromptState {
                 if !cmd.trim().is_empty() {
                     history.push(&cmd);
                 }
-                self.clear();
+                self.clear_after_submit();
                 return WarpKeyAction::Submit(cmd);
             }
             Key::Named(NamedKey::Escape) => {
+                if self.close_palette() {
+                    return WarpKeyAction::Handled;
+                }
                 if self.anchor.is_some() {
                     self.anchor = None;
                     return WarpKeyAction::Handled;
@@ -542,7 +1300,7 @@ impl WarpPromptState {
                 return WarpKeyAction::PassThroughBytes(vec![0x1b]);
             }
             Key::Named(NamedKey::Tab) => {
-                self.complete_tab(cwd, history);
+                self.complete_tab(cwd, history, shift);
                 return WarpKeyAction::Handled;
             }
             Key::Named(NamedKey::Backspace) => {
@@ -576,9 +1334,14 @@ impl WarpPromptState {
                         self.set_cursor(e, false);
                         return WarpKeyAction::Handled;
                     }
-                    // Accept ghost autosuggestion when pressing Right at end of line!
-                    if let Some(suffix) = self.ghost_suffix(history).map(str::to_string) {
-                        self.insert_str(&suffix);
+                    // Accept full ghost autosuggestion at end of line.
+                    if self.accept_ghost(history) {
+                        return WarpKeyAction::Handled;
+                    }
+                }
+                // Option+Right at end of line accepts the next word of the ghost suggestion!
+                if alt && !shift && !super_k && self.cursor == self.text.len() {
+                    if self.accept_ghost_word(history) {
                         return WarpKeyAction::Handled;
                     }
                 }
@@ -603,7 +1366,6 @@ impl WarpPromptState {
                 return WarpKeyAction::Handled;
             }
             Key::Named(NamedKey::ArrowUp) => {
-                // If multiline and not on the first logical line, move up one logical line
                 let line_start = self.line_start(self.cursor);
                 if line_start > 0 {
                     let col_cells = str_cells(&self.text[line_start..self.cursor]);
@@ -613,27 +1375,10 @@ impl WarpPromptState {
                     self.set_cursor(target, shift);
                     return WarpKeyAction::Handled;
                 }
-                // Otherwise navigate command history backward (older)
-                if self.history_idx.is_none() {
-                    self.saved_draft = self.text.clone();
-                }
-                let next_idx = match self.history_idx {
-                    None => history.find_matching(&self.saved_draft, 0, true),
-                    Some(i) => history.find_matching(&self.saved_draft, i + 1, true),
-                };
-                if let Some(idx) = next_idx {
-                    if let Some(entry) = history.get(idx) {
-                        self.history_idx = Some(idx);
-                        self.text = entry.to_string();
-                        self.cursor = self.text.len();
-                        self.anchor = None;
-                        self.tab_cycle = None;
-                    }
-                }
+                self.history_step_older(history);
                 return WarpKeyAction::Handled;
             }
             Key::Named(NamedKey::ArrowDown) => {
-                // If multiline and not on the last logical line, move down one logical line
                 let line_end = self.line_end(self.cursor);
                 if line_end < self.text.len() {
                     let line_start = self.line_start(self.cursor);
@@ -644,28 +1389,7 @@ impl WarpPromptState {
                     self.set_cursor(target, shift);
                     return WarpKeyAction::Handled;
                 }
-                // Otherwise navigate command history forward (newer -> saved_draft)
-                if let Some(cur_idx) = self.history_idx {
-                    if cur_idx > 0 {
-                        if let Some(prev_idx) =
-                            history.find_matching(&self.saved_draft, cur_idx - 1, false)
-                        {
-                            if let Some(entry) = history.get(prev_idx) {
-                                self.history_idx = Some(prev_idx);
-                                self.text = entry.to_string();
-                                self.cursor = self.text.len();
-                                self.anchor = None;
-                                self.tab_cycle = None;
-                                return WarpKeyAction::Handled;
-                            }
-                        }
-                    }
-                    self.history_idx = None;
-                    self.text = self.saved_draft.clone();
-                    self.cursor = self.text.len();
-                    self.anchor = None;
-                    self.tab_cycle = None;
-                }
+                self.history_step_newer(history);
                 return WarpKeyAction::Handled;
             }
             Key::Named(NamedKey::Space) => {
@@ -689,6 +1413,80 @@ impl WarpPromptState {
 
         WarpKeyAction::Ignored
     }
+
+    fn history_step_older(&mut self, history: &CommandHistory) {
+        if self.history_idx.is_none() {
+            self.saved_draft = self.text.clone();
+        }
+        let next_idx = match self.history_idx {
+            None => history.find_matching(&self.saved_draft, 0, true),
+            Some(i) => history.find_matching(&self.saved_draft, i + 1, true),
+        };
+        if let Some(idx) = next_idx {
+            if let Some(entry) = history.get(idx) {
+                self.history_idx = Some(idx);
+                self.text = entry.to_string();
+                self.cursor = self.text.len();
+                self.anchor = None;
+                self.palette = None;
+            }
+        }
+    }
+
+    fn history_step_newer(&mut self, history: &CommandHistory) {
+        if let Some(cur_idx) = self.history_idx {
+            if cur_idx > 0 {
+                if let Some(prev_idx) = history.find_matching(&self.saved_draft, cur_idx - 1, false)
+                {
+                    if let Some(entry) = history.get(prev_idx) {
+                        self.history_idx = Some(prev_idx);
+                        self.text = entry.to_string();
+                        self.cursor = self.text.len();
+                        self.anchor = None;
+                        self.palette = None;
+                        return;
+                    }
+                }
+            }
+            self.history_idx = None;
+            self.text = self.saved_draft.clone();
+            self.cursor = self.text.len();
+            self.anchor = None;
+            self.palette = None;
+        }
+    }
+}
+
+fn ensure_visible(selected: usize, scroll: &mut usize, visible: usize) {
+    if selected < *scroll {
+        *scroll = selected;
+    } else if selected >= *scroll + visible {
+        *scroll = selected + 1 - visible;
+    }
+}
+
+fn next_ghost_word_chunk(suffix: &str) -> &str {
+    let mut iter = suffix.char_indices().peekable();
+    // Include leading whitespace so `z` + ` rulo` accepts ` rulo` cleanly in one step.
+    while let Some(&(_, ch)) = iter.peek() {
+        if ch.is_whitespace() {
+            iter.next();
+        } else {
+            break;
+        }
+    }
+    let mut started = false;
+    for (i, ch) in iter {
+        if started && (ch.is_whitespace() || ch == '/') {
+            return if ch == '/' {
+                &suffix[..i + ch.len_utf8()]
+            } else {
+                &suffix[..i]
+            };
+        }
+        started = true;
+    }
+    suffix
 }
 
 /// Tab stop width used by the Warp dock editor.
@@ -727,6 +1525,8 @@ fn byte_at_cell_offset(text: &str, start: usize, end: usize, cell_col: usize) ->
 #[derive(Debug, Clone, Default)]
 pub struct CommandHistory {
     entries: Vec<String>,
+    /// Set of first-word command names observed in user history (prevents false unknown-command warnings on shell aliases).
+    known_heads: HashSet<String>,
 }
 
 impl CommandHistory {
@@ -758,6 +1558,20 @@ impl CommandHistory {
             }
         }
         hist
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_known_head(&self, cmd: &str) -> bool {
+        self.known_heads.contains(cmd)
+    }
+
+    fn record_head(&mut self, cmd: &str) {
+        if let Some(head) = first_command_head(cmd) {
+            self.known_heads.insert(head.to_string());
+        }
     }
 
     pub fn ingest_zsh_history(&mut self, raw: &[u8]) {
@@ -806,8 +1620,12 @@ impl CommandHistory {
     fn load_chronological(&mut self, chronological: Vec<String>) {
         let mut seen = HashSet::with_capacity(MAX_HISTORY_ENTRIES);
         self.entries.clear();
+        self.known_heads.clear();
         for cmd in chronological.into_iter().rev() {
             if seen.insert(cmd.clone()) {
+                if let Some(head) = first_command_head(&cmd) {
+                    self.known_heads.insert(head.to_string());
+                }
                 self.entries.push(cmd);
                 if self.entries.len() >= MAX_HISTORY_ENTRIES {
                     break;
@@ -824,6 +1642,7 @@ impl CommandHistory {
         if let Some(pos) = self.entries.iter().position(|e| e == trimmed) {
             self.entries.remove(pos);
         }
+        self.record_head(trimmed);
         self.entries.insert(0, trimmed.to_string());
         if self.entries.len() > MAX_HISTORY_ENTRIES {
             self.entries.truncate(MAX_HISTORY_ENTRIES);
@@ -878,6 +1697,123 @@ impl CommandHistory {
         }
         None
     }
+
+    /// Fuzzy-searches command history, ranking exact prefix > substring > fuzzy subsequence + recency.
+    pub fn fuzzy_search(&self, query: &str, limit: usize) -> Vec<FuzzyHistoryMatch> {
+        let q = query.trim();
+        if q.is_empty() {
+            return self
+                .entries
+                .iter()
+                .enumerate()
+                .take(limit)
+                .map(|(idx, cmd)| FuzzyHistoryMatch {
+                    history_idx: idx,
+                    command: cmd.clone(),
+                    match_chars: Vec::new(),
+                    score: (MAX_HISTORY_ENTRIES as i32) - idx as i32,
+                })
+                .collect();
+        }
+
+        let mut scored = Vec::new();
+        for (idx, cmd) in self.entries.iter().enumerate() {
+            if let Some((base_score, match_chars)) = fuzzy_score_command(cmd, q) {
+                // Mild recency boost so newer matching commands rise naturally on ties.
+                let recency = ((MAX_HISTORY_ENTRIES.saturating_sub(idx)) / 16) as i32;
+                scored.push(FuzzyHistoryMatch {
+                    history_idx: idx,
+                    command: cmd.clone(),
+                    match_chars,
+                    score: base_score + recency,
+                });
+            }
+        }
+        scored.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| a.history_idx.cmp(&b.history_idx))
+        });
+        scored.truncate(limit);
+        scored
+    }
+}
+
+fn first_command_head(cmd: &str) -> Option<&str> {
+    let mut rest = cmd.trim_start();
+    while !rest.is_empty() {
+        let tok_end = rest
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(rest.len());
+        let tok = &rest[..tok_end];
+        if tok.contains('=') && !tok.starts_with('=') {
+            rest = rest[tok_end..].trim_start();
+            continue;
+        }
+        return Some(tok);
+    }
+    None
+}
+
+/// Case-insensitive fuzzy scorer returning `(score, matched_char_indices)`.
+pub fn fuzzy_score_command(candidate: &str, query: &str) -> Option<(i32, Vec<usize>)> {
+    let q_chars: Vec<char> = query.chars().map(|c| c.to_ascii_lowercase()).collect();
+    if q_chars.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    let c_chars: Vec<char> = candidate.chars().map(|c| c.to_ascii_lowercase()).collect();
+
+    // Fast path: contiguous substring match (highest precision & cleanest highlighting).
+    if q_chars.len() <= c_chars.len() {
+        for start in 0..=c_chars.len() - q_chars.len() {
+            if c_chars[start..start + q_chars.len()] == q_chars[..] {
+                let indices: Vec<usize> = (start..start + q_chars.len()).collect();
+                let mut score = 400 - (start as i32 * 2);
+                if start == 0 {
+                    score += 220;
+                } else if matches!(c_chars[start - 1], ' ' | '/' | '-' | '_' | '.') {
+                    score += 80;
+                }
+                score -= (c_chars.len() as i32).min(120) / 4;
+                return Some((score, indices));
+            }
+        }
+    }
+
+    // Subsequence match with consecutive + word-boundary bonuses.
+    let mut qi = 0usize;
+    let mut indices = Vec::with_capacity(q_chars.len());
+    let mut score = 120i32;
+    let mut prev_match: Option<usize> = None;
+
+    for (ci, &ch) in c_chars.iter().enumerate() {
+        if ch == q_chars[qi] {
+            indices.push(ci);
+            if let Some(prev) = prev_match {
+                if ci == prev + 1 {
+                    score += 28;
+                } else {
+                    score -= ((ci - prev) as i32).min(20);
+                }
+            } else if ci == 0 {
+                score += 40;
+            }
+            if ci > 0 && matches!(c_chars[ci - 1], ' ' | '/' | '-' | '_' | '.') {
+                score += 24;
+            }
+            prev_match = Some(ci);
+            qi += 1;
+            if qi == q_chars.len() {
+                break;
+            }
+        }
+    }
+
+    if qi == q_chars.len() {
+        Some((score, indices))
+    } else {
+        None
+    }
 }
 
 /// Manages per-pane Warp command drafts plus shared shell history.
@@ -913,12 +1849,619 @@ impl WarpPromptStore {
         prompt.handle_key(event, mods, cwd, &mut self.history)
     }
 
+    pub fn toggle_history_search(&mut self, pane_id: &str) {
+        let prompt = self.prompts.entry(pane_id.to_string()).or_default();
+        prompt.toggle_history_search(&self.history);
+    }
+
+    pub fn accept_ghost(&mut self, pane_id: &str) -> bool {
+        let prompt = self.prompts.entry(pane_id.to_string()).or_default();
+        prompt.accept_ghost(&self.history)
+    }
+
+    pub fn submit_current(&mut self, pane_id: &str) -> Option<String> {
+        let prompt = self.prompts.entry(pane_id.to_string()).or_default();
+        let cmd = prompt.text.clone();
+        if cmd.trim().is_empty() {
+            return None;
+        }
+        self.history.push(&cmd);
+        prompt.clear_after_submit();
+        Some(cmd)
+    }
+
+    pub fn insert_committed_text(&mut self, pane_id: &str, text: &str) {
+        let prompt = self.prompts.entry(pane_id.to_string()).or_default();
+        if let Some(DockPalette::HistorySearch(ref mut h)) = prompt.palette {
+            let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
+            if !filtered.is_empty() {
+                h.query.push_str(&filtered);
+                h.matches = self.history.fuzzy_search(&h.query, 64);
+                h.selected = 0;
+                h.scroll = 0;
+            }
+        } else {
+            prompt.insert_str(text);
+        }
+    }
+
     pub fn retain_panes(&mut self, active_ids: &HashSet<&str>) {
         self.prompts.retain(|k, _| active_ids.contains(k.as_str()));
     }
 }
 
-fn complete_filesystem_token(cwd: &Path, token: &str) -> Vec<String> {
+/// Cached set of executable names found across `$PATH` + common shell builtins.
+fn cached_path_commands() -> &'static HashSet<String> {
+    static CMDS: OnceLock<HashSet<String>> = OnceLock::new();
+    CMDS.get_or_init(|| {
+        const BUILTINS: &[&str] = &[
+            "alias", "bg", "bindkey", "builtin", "case", "cd", "clear", "command", "continue",
+            "dirs", "doas", "echo", "env", "eval", "exec", "exit", "export", "false", "fg",
+            "for", "function", "hash", "history", "if", "jobs", "kill", "la", "ll", "local", "ls",
+            "nohup", "popd", "printf", "pushd", "pwd", "read", "return", "select", "set", "setopt",
+            "shift", "source", "sudo", "test", "time", "trap", "true", "type", "typeset", "ulimit",
+            "umask", "unalias", "unset", "until", "wait", "which", "while", "z", "zi", ".",
+        ];
+        let mut set: HashSet<String> = BUILTINS.iter().map(|s| (*s).to_string()).collect();
+        const MAX_PATH_ENTRIES: usize = 12_000;
+        if let Some(path_os) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_os) {
+                let Ok(rd) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in rd.flatten() {
+                    if let Some(name) = entry.file_name().to_str() {
+                        if !name.starts_with('.') {
+                            set.insert(name.to_string());
+                            if set.len() >= MAX_PATH_ENTRIES {
+                                return set;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        set
+    })
+}
+
+fn is_known_command(word: &str, cwd: &Path, history: &CommandHistory) -> bool {
+    if word.is_empty() {
+        return true;
+    }
+    if word.contains('/') || word.starts_with('.') || word.starts_with('~') {
+        let expanded = expand_tilde(word);
+        let p = if expanded.is_absolute() {
+            expanded
+        } else {
+            cwd.join(expanded)
+        };
+        return p.exists();
+    }
+    history.is_known_head(word) || cached_path_commands().contains(word)
+}
+
+fn expand_tilde(token: &str) -> PathBuf {
+    if let Some(rest) = token.strip_prefix("~/") {
+        rulo_core::home_dir().join(rest)
+    } else if token == "~" {
+        rulo_core::home_dir()
+    } else {
+        PathBuf::from(token)
+    }
+}
+
+/// Tokenizes a shell command buffer into byte-range [`PromptSpan`]s for live syntax highlighting.
+pub fn tokenize_shell_command(
+    text: &str,
+    cwd: &Path,
+    history: &CommandHistory,
+    validate_last_word: bool,
+) -> Vec<PromptSpan> {
+    let mut spans = Vec::new();
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut expect_cmd = true;
+    let mut active_cmd: Option<&str> = None;
+    let mut expect_subcmd = false;
+
+    while i < len {
+        // Whitespace / newlines
+        if bytes[i].is_ascii_whitespace() {
+            let start = i;
+            let mut saw_nl = false;
+            while i < len && bytes[i].is_ascii_whitespace() {
+                if bytes[i] == b'\n' {
+                    saw_nl = true;
+                }
+                i += 1;
+            }
+            spans.push(PromptSpan {
+                start,
+                end: i,
+                kind: PromptTokenKind::Plain,
+            });
+            if saw_nl {
+                expect_cmd = true;
+                active_cmd = None;
+                expect_subcmd = false;
+            }
+            continue;
+        }
+
+        // Comment (`# ...` to end of line)
+        if bytes[i] == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            let start = i;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            spans.push(PromptSpan {
+                start,
+                end: i,
+                kind: PromptTokenKind::Comment,
+            });
+            continue;
+        }
+
+        // Quoted string (`"..."`, `'...'`, `` `...` ``)
+        if matches!(bytes[i], b'"' | b'\'' | b'`') {
+            let quote = bytes[i];
+            let start = i;
+            i += 1;
+            while i < len {
+                if quote != b'\'' && bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            spans.push(PromptSpan {
+                start,
+                end: i,
+                kind: PromptTokenKind::String,
+            });
+            expect_cmd = false;
+            expect_subcmd = false;
+            continue;
+        }
+
+        // Shell operators (`&&`, `||`, `|`, `;`, `>>`, `>`, `<`, `&`)
+        if matches!(bytes[i], b'|' | b'&' | b';' | b'>' | b'<') {
+            let start = i;
+            let b0 = bytes[i];
+            i += 1;
+            if i < len
+                && ((b0 == b'|' && bytes[i] == b'|')
+                    || (b0 == b'&' && bytes[i] == b'&')
+                    || (b0 == b'>' && matches!(bytes[i], b'>' | b'&'))
+                    || (b0 == b'<' && bytes[i] == b'<'))
+            {
+                i += 1;
+            }
+            spans.push(PromptSpan {
+                start,
+                end: i,
+                kind: PromptTokenKind::Operator,
+            });
+            if matches!(b0, b'|' | b';' | b'&') {
+                expect_cmd = true;
+                active_cmd = None;
+                expect_subcmd = false;
+            }
+            continue;
+        }
+
+        // Environment variable / expansion (`$VAR`, `${VAR}`)
+        if bytes[i] == b'$' {
+            let start = i;
+            i += 1;
+            if i < len && bytes[i] == b'{' {
+                while i < len && bytes[i] != b'}' {
+                    i += 1;
+                }
+                if i < len {
+                    i += 1;
+                }
+            } else {
+                while i < len
+                    && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'?' | b'$'))
+                {
+                    i += 1;
+                }
+            }
+            spans.push(PromptSpan {
+                start,
+                end: i,
+                kind: PromptTokenKind::EnvVar,
+            });
+            expect_cmd = false;
+            continue;
+        }
+
+        // General word token
+        let start = i;
+        while i < len
+            && !bytes[i].is_ascii_whitespace()
+            && !matches!(bytes[i], b'|' | b'&' | b';' | b'>' | b'<' | b'"' | b'\'' | b'`')
+        {
+            if bytes[i] == b'\\' && i + 1 < len {
+                i += 2;
+                continue;
+            }
+            i += 1;
+        }
+        let word = &text[start..i];
+        let at_end = i == len;
+
+        // `KEY=VALUE` env prefix before the actual command
+        if expect_cmd && word.contains('=') && !word.starts_with('=') && !word.starts_with('-') {
+            if let Some(eq) = word.find('=') {
+                spans.push(PromptSpan {
+                    start,
+                    end: start + eq,
+                    kind: PromptTokenKind::EnvVar,
+                });
+                spans.push(PromptSpan {
+                    start: start + eq,
+                    end: start + eq + 1,
+                    kind: PromptTokenKind::Operator,
+                });
+                if eq + 1 < word.len() {
+                    spans.push(PromptSpan {
+                        start: start + eq + 1,
+                        end: i,
+                        kind: PromptTokenKind::String,
+                    });
+                }
+                continue;
+            }
+        }
+
+        let kind = if expect_cmd {
+            expect_cmd = false;
+            if matches!(word, "sudo" | "doas" | "env" | "time" | "nohup" | "command") {
+                expect_cmd = true;
+                PromptTokenKind::CommandValid
+            } else {
+                active_cmd = Some(word);
+                expect_subcmd = matches!(
+                    word,
+                    "git"
+                        | "cargo"
+                        | "docker"
+                        | "npm"
+                        | "pnpm"
+                        | "yarn"
+                        | "bun"
+                        | "brew"
+                        | "kubectl"
+                        | "gh"
+                        | "rustup"
+                        | "uv"
+                        | "go"
+                        | "tmux"
+                );
+                let skip_unknown = at_end && !validate_last_word && word.len() < 3;
+                if skip_unknown || is_known_command(word, cwd, history) {
+                    PromptTokenKind::CommandValid
+                } else {
+                    PromptTokenKind::CommandUnknown
+                }
+            }
+        } else if word.starts_with('-') && word.len() > 1 {
+            PromptTokenKind::Flag
+        } else if expect_subcmd && !word.contains('/') && !word.starts_with('.') {
+            expect_subcmd = false;
+            if active_cmd.is_some() {
+                PromptTokenKind::Subcommand
+            } else {
+                PromptTokenKind::Plain
+            }
+        } else if word.contains('/') || word.starts_with('~') || word.starts_with("./") || word == ".."
+        {
+            PromptTokenKind::Path
+        } else if word.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && word.bytes().any(|b| b.is_ascii_digit())
+        {
+            PromptTokenKind::Number
+        } else {
+            PromptTokenKind::Plain
+        };
+
+        spans.push(PromptSpan {
+            start,
+            end: i,
+            kind,
+        });
+    }
+
+    spans
+}
+
+/// Detects privileged or high-risk destructive shell commands for the dock's subtle guard pill.
+pub fn detect_command_risk(cmd: &str) -> Option<CommandRisk> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    if words.is_empty() {
+        return None;
+    }
+
+    // Check high-impact destructive operations first (takes precedence over `sudo`).
+    for (idx, &w) in words.iter().enumerate() {
+        if w == "rm" {
+            let has_recursive = words[idx + 1..].iter().take_while(|t| !is_sep(t)).any(|t| {
+                *t == "--recursive"
+                    || (t.starts_with('-')
+                        && !t.starts_with("--")
+                        && (t.contains('r') || t.contains('R')))
+            });
+            if has_recursive {
+                return Some(CommandRisk::Destructive("rm -rf"));
+            }
+        }
+        if w == "git" {
+            let sub = words.get(idx + 1).copied().unwrap_or("");
+            let tail: Vec<&str> = words[idx + 1..]
+                .iter()
+                .copied()
+                .take_while(|t| !is_sep(t))
+                .collect();
+            if sub == "push" && tail.iter().any(|t| *t == "-f" || *t == "--force") {
+                return Some(CommandRisk::Destructive("force push"));
+            }
+            if sub == "reset" && tail.contains(&"--hard") {
+                return Some(CommandRisk::Destructive("reset --hard"));
+            }
+            if sub == "clean" && tail.iter().any(|t| t.starts_with('-') && t.contains('f')) {
+                return Some(CommandRisk::Destructive("git clean"));
+            }
+        }
+        if w == "dd" || w.starts_with("mkfs") {
+            return Some(CommandRisk::Destructive("disk write"));
+        }
+        if w == "chmod"
+            && words[idx + 1..].iter().any(|t| *t == "-r" || *t == "-R")
+            && words[idx + 1..].contains(&"777")
+        {
+            return Some(CommandRisk::Destructive("chmod 777"));
+        }
+    }
+
+    if lower.contains("drop table")
+        || lower.contains("drop database")
+        || lower.contains("truncate table")
+    {
+        return Some(CommandRisk::Destructive("SQL drop"));
+    }
+
+    if matches!(words[0], "sudo" | "doas") || words.windows(2).any(|w| is_sep(w[0]) && matches!(w[1], "sudo" | "doas")) {
+        return Some(CommandRisk::Privileged("sudo"));
+    }
+
+    None
+}
+
+fn is_sep(tok: &str) -> bool {
+    matches!(tok, "&&" | "||" | ";" | "|")
+}
+
+/// Builds multi-source completions (git subcommands & branches, cargo subcommands, filesystem,
+/// PATH executables, and matching command history) for the token at the caret.
+fn build_completions(
+    before_cursor: &str,
+    token: &str,
+    is_first_word: bool,
+    cwd: &Path,
+    history: &CommandHistory,
+) -> Vec<CompletionItem> {
+    let mut out: Vec<CompletionItem> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    let prev_words: Vec<&str> = before_cursor[..before_cursor.len() - token.len()]
+        .split_whitespace()
+        .collect();
+    let looks_like_path =
+        token.contains('/') || token.starts_with('.') || token.starts_with('~');
+
+    // 1. Contextual subcommand & Git branch completions
+    if !is_first_word && !looks_like_path {
+        if let Some(&head) = prev_words.first() {
+            if prev_words.len() == 1 {
+                let subs: &[&str] = match head {
+                    "git" => &[
+                        "status", "diff", "add", "commit", "push", "pull", "fetch", "switch",
+                        "checkout", "branch", "log", "rebase", "merge", "stash", "restore",
+                        "reset", "cherry-pick", "worktree", "tag", "clean",
+                    ],
+                    "cargo" => &[
+                        "build", "check", "test", "run", "clippy", "fmt", "doc", "bench", "clean",
+                        "update", "add", "remove", "tree", "metadata", "publish",
+                    ],
+                    "docker" => &[
+                        "ps", "images", "run", "exec", "build", "compose", "logs", "stop", "rm",
+                        "pull", "push", "volume", "network",
+                    ],
+                    "npm" | "pnpm" | "bun" => &[
+                        "install", "run", "dev", "build", "test", "lint", "add", "remove", "exec",
+                        "update",
+                    ],
+                    _ => &[],
+                };
+                for &sub in subs {
+                    if sub.starts_with(token) && seen.insert(sub.to_string()) {
+                        out.push(CompletionItem {
+                            insert_text: sub.to_string(),
+                            display: sub.to_string(),
+                            kind: CompletionKind::Subcommand,
+                            detail: Some(head.to_string()),
+                            replace_whole_line: false,
+                        });
+                    }
+                }
+            } else if head == "git"
+                && matches!(
+                    prev_words.get(1).copied(),
+                    Some("checkout" | "switch" | "merge" | "rebase" | "branch" | "diff" | "log" | "reset")
+                )
+            {
+                for branch in list_git_branches(cwd) {
+                    if branch.starts_with(token) && seen.insert(branch.clone()) {
+                        out.push(CompletionItem {
+                            insert_text: branch.clone(),
+                            display: branch,
+                            kind: CompletionKind::Branch,
+                            detail: Some("branch".to_string()),
+                            replace_whole_line: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Filesystem path completions (directories first, then files)
+    if !is_first_word || looks_like_path {
+        for (candidate, is_dir) in complete_filesystem_entries(cwd, token) {
+            if seen.insert(candidate.clone()) {
+                out.push(CompletionItem {
+                    display: candidate.clone(),
+                    insert_text: candidate,
+                    kind: if is_dir {
+                        CompletionKind::Directory
+                    } else {
+                        CompletionKind::File
+                    },
+                    detail: None,
+                    replace_whole_line: false,
+                });
+            }
+        }
+    }
+
+    // 3. First-word completions: recent matching history commands + PATH executables & builtins
+    if is_first_word && !looks_like_path && !token.is_empty() {
+        for entry in history.entries.iter().filter(|e| !e.contains('\n')) {
+            if entry.starts_with(token) && entry != token && seen.insert(entry.clone()) {
+                out.push(CompletionItem {
+                    insert_text: entry.clone(),
+                    display: entry.clone(),
+                    kind: CompletionKind::History,
+                    detail: Some("history".to_string()),
+                    replace_whole_line: true,
+                });
+                if out.len() >= 4 {
+                    break;
+                }
+            }
+        }
+
+        let mut cmds: Vec<&String> = cached_path_commands()
+            .iter()
+            .filter(|c| c.starts_with(token))
+            .collect();
+        cmds.sort_unstable();
+        for cmd in cmds.into_iter().take(24) {
+            if seen.insert(cmd.clone()) {
+                out.push(CompletionItem {
+                    insert_text: cmd.clone(),
+                    display: cmd.clone(),
+                    kind: CompletionKind::Command,
+                    detail: None,
+                    replace_whole_line: false,
+                });
+            }
+        }
+    }
+
+    out.truncate(32);
+    out
+}
+
+fn find_git_dir(cwd: &Path) -> Option<PathBuf> {
+    let mut cur = Some(cwd);
+    while let Some(dir) = cur {
+        let dot_git = dir.join(".git");
+        if dot_git.is_dir() {
+            return Some(dot_git);
+        }
+        if dot_git.is_file() {
+            if let Ok(content) = fs::read_to_string(&dot_git) {
+                if let Some(rest) = content.trim().strip_prefix("gitdir:") {
+                    let p = PathBuf::from(rest.trim());
+                    return Some(if p.is_absolute() { p } else { dir.join(p) });
+                }
+            }
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+fn list_git_branches(cwd: &Path) -> Vec<String> {
+    let Some(git_dir) = find_git_dir(cwd) else {
+        return Vec::new();
+    };
+    let mut branches = Vec::new();
+    let heads = git_dir.join("refs").join("heads");
+    collect_refs_recursive(&heads, "", &mut branches, 64);
+
+    if let Ok(packed) = fs::read_to_string(git_dir.join("packed-refs")) {
+        for line in packed.lines() {
+            if line.starts_with('#') || line.starts_with('^') {
+                continue;
+            }
+            if let Some((_, refname)) = line.split_once(' ') {
+                if let Some(name) = refname.strip_prefix("refs/heads/") {
+                    if !branches.iter().any(|b| b == name) {
+                        branches.push(name.to_string());
+                        if branches.len() >= 64 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    branches.sort();
+    branches
+}
+
+fn collect_refs_recursive(dir: &Path, prefix: &str, out: &mut Vec<String>, cap: usize) {
+    if out.len() >= cap {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= cap {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let full = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let path = entry.path();
+        if path.is_dir() {
+            collect_refs_recursive(&path, &full, out, cap);
+        } else {
+            out.push(full);
+        }
+    }
+}
+
+fn complete_filesystem_entries(cwd: &Path, token: &str) -> Vec<(String, bool)> {
     let (dir_prefix, file_prefix) = match token.rfind('/') {
         Some(idx) => (&token[..=idx], &token[idx + 1..]),
         None => ("", token),
@@ -945,7 +2488,7 @@ fn complete_filesystem_token(cwd: &Path, token: &str) -> Vec<String> {
         return Vec::new();
     };
     let show_hidden = file_prefix.starts_with('.');
-    let mut matches: Vec<String> = Vec::new();
+    let mut matches: Vec<(String, bool)> = Vec::new();
     for entry in entries.flatten().take(MAX_SCANNED_ENTRIES) {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !show_hidden && name.starts_with('.') {
@@ -964,13 +2507,22 @@ fn complete_filesystem_token(cwd: &Path, token: &str) -> Vec<String> {
         if is_dir {
             candidate.push('/');
         }
-        matches.push(candidate);
+        matches.push((candidate, is_dir));
         if matches.len() >= 32 {
             break;
         }
     }
-    matches.sort();
+    // Directories first, then alphabetical.
+    matches.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     matches
+}
+
+#[cfg(test)]
+fn complete_filesystem_token(cwd: &Path, token: &str) -> Vec<String> {
+    complete_filesystem_entries(cwd, token)
+        .into_iter()
+        .map(|(s, _)| s)
+        .collect()
 }
 
 fn longest_common_prefix(items: &[String]) -> String {
@@ -1001,13 +2553,10 @@ mod tests {
 
     #[test]
     fn vertical_moves_keep_the_visual_cell_column_over_wide_chars() {
-        // Cell column 2 on "ab" is its end; on "日本" it is the start of "本".
         let t = "日本\nab";
         assert_eq!(byte_at_cell_offset(t, 7, 9, 2), 9);
         assert_eq!(byte_at_cell_offset(t, 0, 6, 2), 3);
-        // Column 1 falls inside the wide "日" (cells 0..2): land on its start.
         assert_eq!(byte_at_cell_offset(t, 0, 6, 1), 0);
-        // ASCII behaves exactly as the old char-based mapping.
         let a = "hello\nhi";
         assert_eq!(byte_at_cell_offset(a, 6, 8, 1), 7);
         assert_eq!(byte_at_cell_offset(a, 6, 8, 5), 8);
@@ -1022,6 +2571,113 @@ mod tests {
         assert_eq!(hist.get(1), Some("cargo test --workspace"));
         assert_eq!(hist.suggest_suffix("cargo "), Some("test --workspace"));
         assert_eq!(hist.suggest_suffix("git "), Some("commit -m \"ok\""));
+    }
+
+    #[test]
+    fn fuzzy_history_search_ranks_prefix_and_returns_match_indices() {
+        let raw = b": 1:0;cargo test --workspace\n: 2:0;git commit -m \"feat\"\n: 3:0;cargo build --release\n";
+        let mut hist = CommandHistory::default();
+        hist.ingest_zsh_history(raw);
+
+        let res = hist.fuzzy_search("cbr", 10);
+        assert!(!res.is_empty());
+        assert_eq!(res[0].command, "cargo build --release");
+        assert_eq!(res[0].match_chars.len(), 3);
+
+        let prefix = hist.fuzzy_search("cargo b", 10);
+        assert_eq!(prefix[0].command, "cargo build --release");
+        assert_eq!(prefix[0].match_chars, vec![0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn history_palette_toggle_and_accept_updates_editor_cleanly() {
+        let mut hist = CommandHistory::default();
+        hist.push("git status");
+        hist.push("cargo check --workspace");
+        let mut st = WarpPromptState::default();
+        st.insert_str("cargo");
+        st.toggle_history_search(&hist);
+        assert!(st.is_history_search_open());
+        assert!(st.accept_palette_item(0));
+        assert!(!st.has_open_palette());
+        assert_eq!(st.text, "cargo check --workspace");
+        assert!(st.undo());
+        assert_eq!(st.text, "cargo");
+    }
+
+    #[test]
+    fn completion_palette_cycles_and_escape_restores_original_text() {
+        let cwd = std::env::current_dir().unwrap();
+        let hist = CommandHistory::default();
+        let mut st = WarpPromptState::default();
+        st.insert_str("git s");
+        st.complete_tab(&cwd, &hist, false);
+        assert!(matches!(st.palette, Some(DockPalette::Completions(_))));
+        st.complete_tab(&cwd, &hist, false);
+        assert!(st.text.starts_with("git s"));
+        assert!(st.close_palette());
+        assert_eq!(st.text, "git s");
+        assert!(!st.has_open_palette());
+    }
+
+    #[test]
+    fn shell_syntax_tokenizer_classifies_commands_subcommands_flags_strings_and_pipes() {
+        let cwd = std::env::current_dir().unwrap();
+        let mut hist = CommandHistory::default();
+        hist.push("git commit -m \"hello\"");
+        let cmd = "FOO=1 git commit --amend -m \"fix bug\" | rg $HOME # note";
+        let spans = tokenize_shell_command(cmd, &cwd, &hist, true);
+        let kinds: Vec<(&str, PromptTokenKind)> = spans
+            .iter()
+            .filter(|s| !cmd[s.start..s.end].trim().is_empty())
+            .map(|s| (&cmd[s.start..s.end], s.kind))
+            .collect();
+        assert!(kinds.contains(&("FOO", PromptTokenKind::EnvVar)));
+        assert!(kinds.contains(&("git", PromptTokenKind::CommandValid)));
+        assert!(kinds.contains(&("commit", PromptTokenKind::Subcommand)));
+        assert!(kinds.contains(&("--amend", PromptTokenKind::Flag)));
+        assert!(kinds.contains(&("\"fix bug\"", PromptTokenKind::String)));
+        assert!(kinds.contains(&("|", PromptTokenKind::Operator)));
+        assert!(kinds.contains(&("$HOME", PromptTokenKind::EnvVar)));
+        assert!(kinds.contains(&("# note", PromptTokenKind::Comment)));
+    }
+
+    #[test]
+    fn detects_destructive_and_privileged_commands() {
+        assert_eq!(
+            detect_command_risk("rm -rf /tmp/foo"),
+            Some(CommandRisk::Destructive("rm -rf"))
+        );
+        assert_eq!(
+            detect_command_risk("git push --force origin main"),
+            Some(CommandRisk::Destructive("force push"))
+        );
+        assert_eq!(
+            detect_command_risk("git reset --hard HEAD~1"),
+            Some(CommandRisk::Destructive("reset --hard"))
+        );
+        assert_eq!(
+            detect_command_risk("sudo launchctl reboot"),
+            Some(CommandRisk::Privileged("sudo"))
+        );
+        assert_eq!(detect_command_risk("cargo test --workspace"), None);
+        assert_eq!(detect_command_risk("git push --force-with-lease"), None);
+    }
+
+    #[test]
+    fn undo_redo_and_word_by_word_ghost_accept() {
+        let mut hist = CommandHistory::default();
+        hist.push("cargo test --workspace --nocapture");
+        let mut st = WarpPromptState::default();
+        st.insert_str("cargo");
+        assert!(st.accept_ghost_word(&hist));
+        assert_eq!(st.text, "cargo test");
+        assert!(st.accept_ghost_word(&hist));
+        assert_eq!(st.text, "cargo test --workspace");
+        assert!(st.undo());
+        assert_eq!(st.text, "cargo test");
+        assert!(st.redo());
+        assert_eq!(st.text, "cargo test --workspace");
     }
 
     #[test]
@@ -1043,16 +2699,26 @@ mod tests {
         assert_eq!(st.cursor_visual_pos(40), (1, 8));
         st.set_cursor_from_visual_pos(40, 0, 4);
         assert_eq!(st.cursor, 4);
+
+        st.select_word_at_visual_pos(40, 0, 6);
+        assert_eq!(st.selected_text(), Some("one"));
+        st.select_line_at_visual_pos(40, 1);
+        assert_eq!(st.selected_text(), Some("line two"));
     }
 
     #[test]
-    fn completes_filesystem_paths_relative_to_cwd() {
+    fn completes_filesystem_paths_and_git_subcommands() {
         let cwd = std::env::current_dir().unwrap();
         let matches = complete_filesystem_token(&cwd, "Cargo.");
         assert!(
             matches.iter().any(|m| m == "Cargo.toml"),
             "expected Cargo.toml in {matches:?}"
         );
+
+        let hist = CommandHistory::default();
+        let git_subs = build_completions("git st", "st", false, &cwd, &hist);
+        assert!(git_subs.iter().any(|c| c.insert_text == "status"));
+        assert!(git_subs.iter().any(|c| c.insert_text == "stash"));
     }
 
     #[test]
@@ -1066,7 +2732,7 @@ mod tests {
         );
 
         let mut st = WarpPromptState::default();
-        st.insert_str("日本語日本語"); // 6 chars, 12 cells
+        st.insert_str("日本語日本語");
         let l = st.wrapped_lines(8);
         assert_eq!(
             l.iter().map(|x| x.text).collect::<Vec<_>>(),
