@@ -4,7 +4,7 @@
 
 use super::{
     ATLAS_SIZE, COLOR_ATLAS_SIZE, CachedGlyph, CellMetrics, FONT_FACE_COUNT, FontFace, GlyphKey,
-    PendingGlyphUpload, ShelfPacker, is_nerd_symbol,
+    PendingGlyphUpload, ShelfPacker, is_nerd_symbol, next_atlas_generation,
 };
 use fontdb::{Database, Family, ID, Query, Style, Weight};
 use std::collections::HashMap;
