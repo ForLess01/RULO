@@ -54,7 +54,8 @@ pub enum IconId {
 
 impl IconId {
     /// Whether the glyph is a neutral grey or white drawn for dark surfaces, as opposed to a
-    /// brand or status colour.
+    /// brand or status colour. The bell, hourglass and walk frames are white artwork that callers
+    /// tint with a theme colour (`DrawList::icon_tinted`).
     pub fn is_neutral(self) -> bool {
         !matches!(
             self,
