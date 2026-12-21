@@ -258,9 +258,15 @@ pub struct PendingGlyphUpload {
 }
 
 pub const ATLAS_SIZE: usize = 2048;
-/// RGBA colour-glyph atlas edge (emoji are few; 1024^2 * 4 = 4 MB).
-pub const COLOR_ATLAS_SIZE: usize = 1024;
+/// RGBA colour-glyph atlas edge (emoji are few; 512^2 * 4 = 1 MB, saving 3 MB VRAM).
+pub const COLOR_ATLAS_SIZE: usize = 512;
 pub(crate) const FONT_FACE_COUNT: usize = 8;
+
+static NEXT_ATLAS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(crate) fn next_atlas_generation() -> u64 {
+    NEXT_ATLAS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Shelf allocator for one atlas texture.
 ///
@@ -352,6 +358,7 @@ mod coretext_atlas_impl {
         pending_color_uploads: Vec<PendingGlyphUpload>,
         needs_clear_color: bool,
         color_packer: ShelfPacker,
+        generation: u64,
         pub scale: f32,
         pub term_metrics: CellMetrics,
     }
@@ -462,6 +469,7 @@ mod coretext_atlas_impl {
                 pending_color_uploads: Vec::new(),
                 needs_clear_color: true,
                 color_packer: ShelfPacker::new(COLOR_ATLAS_SIZE),
+                generation: next_atlas_generation(),
                 scale,
                 term_metrics: CellMetrics {
                     cell_w,
@@ -469,6 +477,13 @@ mod coretext_atlas_impl {
                     ascent,
                 },
             }
+        }
+
+        /// Monotonic generation that bumps on atlas creation and overflow eviction, so cached
+        /// terminal glyph batches never reuse stale UVs.
+        #[inline]
+        pub fn generation(&self) -> u64 {
+            self.generation
         }
 
         pub fn take_needs_clear(&mut self) -> bool {
@@ -504,10 +519,11 @@ mod coretext_atlas_impl {
             self.cache.clear();
             self.needs_clear = true;
             self.needs_clear_color = true;
+            self.generation = next_atlas_generation();
             true
         }
 
-        fn atlas_overflowed(&self) -> bool {
+        pub fn atlas_overflowed(&self) -> bool {
             self.packer.overflowed() || self.color_packer.overflowed()
         }
 

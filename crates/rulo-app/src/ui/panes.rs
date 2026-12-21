@@ -1,4 +1,74 @@
 use super::*;
+use crate::renderer::{GlyphInstance, QuadInstance};
+use std::collections::{HashMap, HashSet};
+
+/// Per-pane geometry key: when every field matches the previous frame, the terminal cell grid
+/// (background runs, underlines, and all cell glyphs) is replayed from cache in one memcpy
+/// instead of re-iterating every terminal cell and hashing every glyph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PaneCacheKey {
+    snapshot_gen: u64,
+    atlas_gen: u64,
+    theme_sig: u64,
+    cols: usize,
+    rows: usize,
+    origin_x: u32,
+    origin_y: u32,
+    cell_w: u32,
+    cell_h: u32,
+    clip: [u32; 4],
+    cursor_invert: Option<(usize, usize)>,
+}
+
+struct CachedPaneGeometry {
+    key: PaneCacheKey,
+    bg_quads: Vec<QuadInstance>,
+    glyphs: Vec<GlyphInstance>,
+    color_glyphs: Vec<GlyphInstance>,
+}
+
+/// Retains per-pane compiled `DrawList` slices across UI-only redraws (spinner ticks, sidebar
+/// hovers, path preview popovers, dragging selections) while invalidating automatically on any
+/// new terminal snapshot, atlas eviction, resize, theme change, or block-cursor move.
+#[derive(Default)]
+pub struct PaneCellCache {
+    snapshot_gens: HashMap<String, u64>,
+    entries: HashMap<String, CachedPaneGeometry>,
+}
+
+impl PaneCellCache {
+    pub fn mark_pane_dirty(&mut self, pane_id: &str) {
+        let entry = self.snapshot_gens.entry(pane_id.to_string()).or_insert(0);
+        *entry = entry.wrapping_add(1);
+    }
+
+    pub fn retain_panes(&mut self, live_ids: &HashSet<&str>) {
+        self.snapshot_gens
+            .retain(|id, _| live_ids.contains(id.as_str()));
+        self.entries.retain(|id, _| live_ids.contains(id.as_str()));
+    }
+
+    fn snapshot_gen(&self, pane_id: &str) -> u64 {
+        self.snapshot_gens.get(pane_id).copied().unwrap_or(0)
+    }
+}
+
+fn theme_terminal_sig(theme: &Theme) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mut mix = |c: Rgba| {
+        let v = rulo_core::ipc::pack_rgba(c) as u64;
+        h ^= v;
+        h = h.wrapping_mul(0x100000001b3);
+    };
+    mix(theme.terminal_bg);
+    mix(theme.terminal_fg);
+    mix(theme.cursor_bg);
+    mix(theme.cursor_fg);
+    for c in theme.ansi {
+        mix(c);
+    }
+    h
+}
 
 /// Height of the frameless floating header inside each rounded pane of a split tab.
 pub(super) const PANE_HEADER_H: f32 = 26.0;
@@ -53,6 +123,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
     let ime_preedit = f.inp.ime_preedit;
     let dl = &mut *f.inp.dl;
     let atlas = &mut *f.inp.atlas;
+    let pane_cell_cache = &mut *f.inp.pane_cell_cache;
     let hover_preview = &f.inp.hover_preview;
     let mx = f.mx;
     let my = f.my;
@@ -227,62 +298,129 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                         .map(|hp| hp.detected)
                         .filter(|d| d.pane_id == *pane_id);
 
-                    // 1. Cell backgrounds & underlines — iterate CompactCell directly (zero Vec<RenderCell>
-                    //    unpack allocation) and horizontally run-merge contiguous same-color cells into 1 quad!
-                    for r in 0..snap_rows {
-                        let cy = origin_y + r as f32 * cell_h;
-                        let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
+                    // Cursor state is determined up front so the pane geometry cache knows whether
+                    // a filled block cursor inverts one glyph cell's foreground colour.
+                    let active_block_cursor = !warp_active
+                        && compact.cursor_visible
+                        && is_focused
+                        && window_focused
+                        && !chrome.search_focused
+                        && !settings_open;
+                    let cursor_invert = if active_block_cursor
+                        && compact.cursor_shape == rulo_core::terminal::CursorShapeKind::Block
+                        && compact.cursor_row < snap_rows
+                        && compact.cursor_col < snap_cols
+                    {
+                        Some((compact.cursor_row, compact.cursor_col))
+                    } else {
+                        None
+                    };
 
-                        let mut bg_run_start = 0usize;
-                        let mut bg_run_color: Option<u32> = None;
-                        let mut ul_run_start = 0usize;
-                        let mut ul_run_color: u32 = 0;
-                        let mut ul_active = false;
+                    let cache_key = PaneCacheKey {
+                        snapshot_gen: pane_cell_cache.snapshot_gen(pane_id),
+                        atlas_gen: atlas.generation(),
+                        theme_sig: theme_terminal_sig(theme),
+                        cols: snap_cols,
+                        rows: snap_rows,
+                        origin_x: origin_x.to_bits(),
+                        origin_y: origin_y.to_bits(),
+                        cell_w: cell_w.to_bits(),
+                        cell_h: cell_h.to_bits(),
+                        clip: [
+                            output_rect.x.to_bits(),
+                            output_rect.y.to_bits(),
+                            output_rect.w.to_bits(),
+                            output_rect.h.to_bits(),
+                        ],
+                        cursor_invert,
+                    };
+                    let cache_hit = pane_cell_cache
+                        .entries
+                        .get(pane_id)
+                        .is_some_and(|e| e.key == cache_key);
 
-                        for (c, cell) in row_slice.iter().enumerate() {
-                            let flags = cell.3;
-                            if (flags & FLAG_WIDE_SPACER) != 0 {
-                                continue;
-                            }
+                    // 1. Cell backgrounds & underlines — replay from cache when unchanged, else
+                    //    horizontally run-merge contiguous same-color cells into minimal quads.
+                    let mut built_bg_quads: Option<Vec<QuadInstance>> = None;
+                    if cache_hit {
+                        if let Some(entry) = pane_cell_cache.entries.get(pane_id) {
+                            dl.extend_quads(&entry.bg_quads);
+                        }
+                    } else {
+                        let bg_start = dl.quads.len();
+                        for r in 0..snap_rows {
+                            let cy = origin_y + r as f32 * cell_h;
+                            let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
 
-                            let bg = if rulo_core::ipc::is_default_cell_bg(
-                                cell.2,
-                                semantic_colors,
-                                default_bg_packed,
-                            ) {
-                                None
-                            } else {
-                                Some(cell.2)
-                            };
-                            if bg != bg_run_color {
-                                if let Some(run_col) = bg_run_color.filter(|_| c > bg_run_start) {
-                                    dl.rect(
-                                        Rect::new(
-                                            origin_x + bg_run_start as f32 * cell_w,
-                                            cy,
-                                            (c - bg_run_start) as f32 * cell_w,
-                                            cell_h,
-                                        ),
-                                        rulo_core::ipc::resolve_cell_color(
-                                            run_col,
-                                            semantic_colors,
-                                            theme,
-                                        ),
-                                        Some(output_rect),
-                                    );
+                            let mut bg_run_start = 0usize;
+                            let mut bg_run_color: Option<u32> = None;
+                            let mut ul_run_start = 0usize;
+                            let mut ul_run_color: u32 = 0;
+                            let mut ul_active = false;
+
+                            for (c, cell) in row_slice.iter().enumerate() {
+                                let flags = cell.3;
+                                if (flags & FLAG_WIDE_SPACER) != 0 {
+                                    continue;
                                 }
-                                bg_run_start = c;
-                                bg_run_color = bg;
-                            }
 
-                            let has_ul = (flags & FLAG_UNDERLINE) != 0;
-                            if has_ul {
-                                let fg = cell.1;
-                                if !ul_active {
-                                    ul_active = true;
-                                    ul_run_start = c;
-                                    ul_run_color = fg;
-                                } else if fg != ul_run_color {
+                                let bg = if rulo_core::ipc::is_default_cell_bg(
+                                    cell.2,
+                                    semantic_colors,
+                                    default_bg_packed,
+                                ) {
+                                    None
+                                } else {
+                                    Some(cell.2)
+                                };
+                                if bg != bg_run_color {
+                                    if let Some(run_col) = bg_run_color.filter(|_| c > bg_run_start)
+                                    {
+                                        dl.rect(
+                                            Rect::new(
+                                                origin_x + bg_run_start as f32 * cell_w,
+                                                cy,
+                                                (c - bg_run_start) as f32 * cell_w,
+                                                cell_h,
+                                            ),
+                                            rulo_core::ipc::resolve_cell_color(
+                                                run_col,
+                                                semantic_colors,
+                                                theme,
+                                            ),
+                                            Some(output_rect),
+                                        );
+                                    }
+                                    bg_run_start = c;
+                                    bg_run_color = bg;
+                                }
+
+                                let has_ul = (flags & FLAG_UNDERLINE) != 0;
+                                if has_ul {
+                                    let fg = cell.1;
+                                    if !ul_active {
+                                        ul_active = true;
+                                        ul_run_start = c;
+                                        ul_run_color = fg;
+                                    } else if fg != ul_run_color {
+                                        dl.rect(
+                                            Rect::new(
+                                                origin_x + ul_run_start as f32 * cell_w,
+                                                cy + cell_h - 1.5,
+                                                (c - ul_run_start) as f32 * cell_w,
+                                                1.0,
+                                            ),
+                                            rulo_core::ipc::resolve_cell_color(
+                                                ul_run_color,
+                                                semantic_colors,
+                                                theme,
+                                            ),
+                                            Some(output_rect),
+                                        );
+                                        ul_run_start = c;
+                                        ul_run_color = fg;
+                                    }
+                                } else if ul_active {
                                     dl.rect(
                                         Rect::new(
                                             origin_x + ul_run_start as f32 * cell_w,
@@ -297,15 +435,33 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                                         ),
                                         Some(output_rect),
                                     );
-                                    ul_run_start = c;
-                                    ul_run_color = fg;
+                                    ul_active = false;
                                 }
-                            } else if ul_active {
+                            }
+
+                            if let Some(run_col) = bg_run_color.filter(|_| snap_cols > bg_run_start)
+                            {
+                                dl.rect(
+                                    Rect::new(
+                                        origin_x + bg_run_start as f32 * cell_w,
+                                        cy,
+                                        (snap_cols - bg_run_start) as f32 * cell_w,
+                                        cell_h,
+                                    ),
+                                    rulo_core::ipc::resolve_cell_color(
+                                        run_col,
+                                        semantic_colors,
+                                        theme,
+                                    ),
+                                    Some(output_rect),
+                                );
+                            }
+                            if ul_active && snap_cols > ul_run_start {
                                 dl.rect(
                                     Rect::new(
                                         origin_x + ul_run_start as f32 * cell_w,
                                         cy + cell_h - 1.5,
-                                        (c - ul_run_start) as f32 * cell_w,
+                                        (snap_cols - ul_run_start) as f32 * cell_w,
                                         1.0,
                                     ),
                                     rulo_core::ipc::resolve_cell_color(
@@ -315,73 +471,48 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                                     ),
                                     Some(output_rect),
                                 );
-                                ul_active = false;
                             }
                         }
+                        built_bg_quads = Some(dl.quads[bg_start..].to_vec());
+                    }
 
-                        if let Some(run_col) = bg_run_color.filter(|_| snap_cols > bg_run_start) {
-                            dl.rect(
-                                Rect::new(
-                                    origin_x + bg_run_start as f32 * cell_w,
-                                    cy,
-                                    (snap_cols - bg_run_start) as f32 * cell_w,
-                                    cell_h,
-                                ),
-                                rulo_core::ipc::resolve_cell_color(run_col, semantic_colors, theme),
-                                Some(output_rect),
-                            );
-                        }
-                        if ul_active && snap_cols > ul_run_start {
-                            dl.rect(
-                                Rect::new(
-                                    origin_x + ul_run_start as f32 * cell_w,
-                                    cy + cell_h - 1.5,
-                                    (snap_cols - ul_run_start) as f32 * cell_w,
-                                    1.0,
-                                ),
-                                rulo_core::ipc::resolve_cell_color(
-                                    ul_run_color,
-                                    semantic_colors,
-                                    theme,
-                                ),
-                                Some(output_rect),
-                            );
-                        }
-
-                        if let Some(((r0, c0), (r1, c1))) = pane_sel {
-                            if r >= r0 && r <= r1 {
-                                let sc = if r == r0 {
-                                    selection_start_col(
-                                        c0.min(snap_cols - 1),
-                                        row_slice[c0.min(snap_cols - 1)].3,
-                                    )
-                                } else {
-                                    0
-                                };
-                                let ec = if r == r1 {
-                                    c1.min(snap_cols - 1)
-                                } else {
-                                    snap_cols - 1
-                                };
-                                if ec >= sc {
-                                    let extra_wide = if (row_slice[ec].3 & FLAG_WIDE) != 0
-                                        && ec + 1 < snap_cols
-                                    {
+                    // Active selection highlight (drawn over cell backgrounds without busting cache)
+                    if let Some(((r0, c0), (r1, c1))) = pane_sel {
+                        let r_start = r0.min(snap_rows - 1);
+                        let r_end = r1.min(snap_rows - 1);
+                        for r in r_start..=r_end {
+                            let cy = origin_y + r as f32 * cell_h;
+                            let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
+                            let sc = if r == r0 {
+                                selection_start_col(
+                                    c0.min(snap_cols - 1),
+                                    row_slice[c0.min(snap_cols - 1)].3,
+                                )
+                            } else {
+                                0
+                            };
+                            let ec = if r == r1 {
+                                c1.min(snap_cols - 1)
+                            } else {
+                                snap_cols - 1
+                            };
+                            if ec >= sc {
+                                let extra_wide =
+                                    if (row_slice[ec].3 & FLAG_WIDE) != 0 && ec + 1 < snap_cols {
                                         1
                                     } else {
                                         0
                                     };
-                                    dl.rect(
-                                        Rect::new(
-                                            origin_x + sc as f32 * cell_w,
-                                            cy,
-                                            (ec - sc + 1 + extra_wide) as f32 * cell_w,
-                                            cell_h,
-                                        ),
-                                        theme.selection_bg,
-                                        Some(output_rect),
-                                    );
-                                }
+                                dl.rect(
+                                    Rect::new(
+                                        origin_x + sc as f32 * cell_w,
+                                        cy,
+                                        (ec - sc + 1 + extra_wide) as f32 * cell_w,
+                                        cell_h,
+                                    ),
+                                    theme.selection_bg,
+                                    Some(output_rect),
+                                );
                             }
                         }
                     }
@@ -427,12 +558,6 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     }
 
                     // Cursor (suppressed in raw PTY output when Warp Command Dock owns focus)
-                    let active_block_cursor = !warp_active
-                        && compact.cursor_visible
-                        && is_focused
-                        && window_focused
-                        && !chrome.search_focused
-                        && !settings_open;
                     if !warp_active
                         && compact.cursor_visible
                         && compact.cursor_row < snap_rows
@@ -477,28 +602,51 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                         }
                     }
 
-                    // 2. Cell glyphs — unpack fg color ONLY for non-blank visible characters!
-                    for r in 0..snap_rows {
-                        let cy = origin_y + r as f32 * cell_h;
-                        let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
-                        // Only a filled block inverts the glyph under it; bar/underline leave it as is.
-                        let cursor_on_row = active_block_cursor
-                            && compact.cursor_shape == rulo_core::terminal::CursorShapeKind::Block
-                            && r == compact.cursor_row;
-                        for (c, cell) in row_slice.iter().enumerate() {
-                            let ch = cell.0;
-                            let flags = cell.3;
-                            if ch == ' ' || ch == '\0' || (flags & FLAG_WIDE_SPACER) != 0 {
-                                continue;
+                    // 2. Cell glyphs — replay from cache on hit, or build + cache on miss!
+                    if cache_hit {
+                        if let Some(entry) = pane_cell_cache.entries.get(pane_id) {
+                            dl.extend_glyphs(&entry.glyphs);
+                            dl.extend_color_glyphs(&entry.color_glyphs);
+                        }
+                    } else {
+                        let glyphs_start = dl.glyphs.len();
+                        let color_start = dl.color_glyphs.len();
+                        for r in 0..snap_rows {
+                            let cy = origin_y + r as f32 * cell_h;
+                            let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
+                            let cursor_on_row = cursor_invert.is_some_and(|(cr, _)| cr == r);
+                            for (c, cell) in row_slice.iter().enumerate() {
+                                let ch = cell.0;
+                                let flags = cell.3;
+                                if ch == ' ' || ch == '\0' || (flags & FLAG_WIDE_SPACER) != 0 {
+                                    continue;
+                                }
+                                let cx = origin_x + c as f32 * cell_w;
+                                let face = terminal_face(flags);
+                                let fg = if cursor_on_row && c == compact.cursor_col {
+                                    theme.cursor_fg
+                                } else {
+                                    rulo_core::ipc::resolve_cell_color(
+                                        cell.1,
+                                        semantic_colors,
+                                        theme,
+                                    )
+                                };
+                                dl.cell_char(atlas, cx, cy, ch, face, fg, output_rect);
                             }
-                            let cx = origin_x + c as f32 * cell_w;
-                            let face = terminal_face(flags);
-                            let fg = if cursor_on_row && c == compact.cursor_col {
-                                theme.cursor_fg
-                            } else {
-                                rulo_core::ipc::resolve_cell_color(cell.1, semantic_colors, theme)
-                            };
-                            dl.cell_char(atlas, cx, cy, ch, face, fg, output_rect);
+                        }
+                        if !atlas.atlas_overflowed() {
+                            if let Some(bg_quads) = built_bg_quads {
+                                pane_cell_cache.entries.insert(
+                                    pane_id.clone(),
+                                    CachedPaneGeometry {
+                                        key: cache_key,
+                                        bg_quads,
+                                        glyphs: dl.glyphs[glyphs_start..].to_vec(),
+                                        color_glyphs: dl.color_glyphs[color_start..].to_vec(),
+                                    },
+                                );
+                            }
                         }
                     }
 
@@ -1146,5 +1294,26 @@ mod tests {
             }
             assert!(max_h - min_h > 4.0);
         }
+    }
+
+    #[test]
+    fn pane_cell_cache_tracks_dirty_generations_prunes_and_detects_theme_changes() {
+        let mut cache = PaneCellCache::default();
+        assert_eq!(cache.snapshot_gen("p1"), 0);
+        cache.mark_pane_dirty("p1");
+        cache.mark_pane_dirty("p1");
+        cache.mark_pane_dirty("p2");
+        assert_eq!(cache.snapshot_gen("p1"), 2);
+        assert_eq!(cache.snapshot_gen("p2"), 1);
+
+        let live: HashSet<&str> = ["p1"].into_iter().collect();
+        cache.retain_panes(&live);
+        assert_eq!(cache.snapshot_gen("p1"), 2);
+        assert_eq!(cache.snapshot_gen("p2"), 0);
+
+        let dark = Theme::default();
+        let mut tinted = Theme::default();
+        tinted.terminal_bg = Rgba::new(0.1, 0.2, 0.3, 1.0);
+        assert_ne!(theme_terminal_sig(&dark), theme_terminal_sig(&tinted));
     }
 }

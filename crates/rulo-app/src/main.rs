@@ -147,6 +147,7 @@ struct RuloApp {
     interaction: InteractionState,
     /// Pane sizes already sent to the daemon (see `app/pane_size_sync.rs`).
     pane_size_sync: PaneSizeSync,
+    pane_cell_cache: ui::PaneCellCache,
     ime: ImeState,
     pending_dropped_files: Vec<PathBuf>,
     protocol_warned: bool,
@@ -227,6 +228,7 @@ impl RuloApp {
             interaction: InteractionState::default(),
             warp_prompts: WarpPromptStore::new(),
             pane_size_sync: PaneSizeSync::default(),
+            pane_cell_cache: ui::PaneCellCache::default(),
             ime: ImeState::default(),
             pending_dropped_files: Vec::new(),
             protocol_warned: false,

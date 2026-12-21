@@ -136,6 +136,69 @@ impl DrawList {
         });
     }
 
+    /// Bulk-appends a cached slice of quad instances in one contiguous copy + single DrawOp.
+    pub fn extend_quads(&mut self, slice: &[QuadInstance]) {
+        if slice.is_empty() {
+            return;
+        }
+        let idx = self.quads.len();
+        self.quads.extend_from_slice(slice);
+        if let Some(last) = self.ops.last_mut()
+            && last.kind == DrawBatchKind::Quads
+            && last.start + last.len == idx
+        {
+            last.len += slice.len();
+            return;
+        }
+        self.ops.push(DrawOp {
+            kind: DrawBatchKind::Quads,
+            start: idx,
+            len: slice.len(),
+        });
+    }
+
+    /// Bulk-appends a cached slice of monochrome glyph instances in one contiguous copy.
+    pub fn extend_glyphs(&mut self, slice: &[GlyphInstance]) {
+        if slice.is_empty() {
+            return;
+        }
+        let idx = self.glyphs.len();
+        self.glyphs.extend_from_slice(slice);
+        if let Some(last) = self.ops.last_mut()
+            && last.kind == DrawBatchKind::Glyphs
+            && last.start + last.len == idx
+        {
+            last.len += slice.len();
+            return;
+        }
+        self.ops.push(DrawOp {
+            kind: DrawBatchKind::Glyphs,
+            start: idx,
+            len: slice.len(),
+        });
+    }
+
+    /// Bulk-appends a cached slice of colour-glyph instances in one contiguous copy.
+    pub fn extend_color_glyphs(&mut self, slice: &[GlyphInstance]) {
+        if slice.is_empty() {
+            return;
+        }
+        let idx = self.color_glyphs.len();
+        self.color_glyphs.extend_from_slice(slice);
+        if let Some(last) = self.ops.last_mut()
+            && last.kind == DrawBatchKind::ColorGlyphs
+            && last.start + last.len == idx
+        {
+            last.len += slice.len();
+            return;
+        }
+        self.ops.push(DrawOp {
+            kind: DrawBatchKind::ColorGlyphs,
+            start: idx,
+            len: slice.len(),
+        });
+    }
+
     #[inline]
     pub fn push_glyph(&mut self, inst: GlyphInstance) {
         let idx = self.glyphs.len();
@@ -609,9 +672,9 @@ impl MetalRenderer {
             .current_monitor()
             .and_then(|m| m.refresh_rate_millihertz());
         let high_refresh = crate::frame_pacing::is_high_refresh_mhz(refresh_mhz);
-        // Triple-buffer on >65Hz ProMotion/high-refresh screens to avoid 8.33ms cadence stalls;
-        // keep double-buffer on 60Hz displays to save ~18 MB of Retina IOSurface RAM.
-        layer.setMaximumDrawableCount(if high_refresh { 3 } else { 2 });
+        // Keep double-buffered drawables (2 vs 3) even on 120Hz ProMotion: our single-pass UI
+        // renders in <0.5ms and dropping the spare Retina IOSurface saves ~30 MB of GPU RAM.
+        layer.setMaximumDrawableCount(2);
         layer.setContentsScale(scale as f64);
         layer.setDrawableSize(NSSize::new(inner.width as f64, inner.height as f64));
         attach_metal_layer(window, &layer)?;
@@ -763,12 +826,7 @@ impl MetalRenderer {
     }
 
     pub fn set_high_refresh(&mut self, high_refresh: bool) {
-        if self.high_refresh == high_refresh {
-            return;
-        }
         self.high_refresh = high_refresh;
-        self.layer
-            .setMaximumDrawableCount(if high_refresh { 3 } else { 2 });
     }
 
     pub fn logical_size(&self) -> (f32, f32) {
@@ -960,7 +1018,7 @@ impl MetalRenderer {
             }
         }
         if ring_needed > self.ring_caps[slot] {
-            let new_cap = ring_needed.max(256 * 1024).next_power_of_two();
+            let new_cap = ring_needed.max(64 * 1024).next_power_of_two();
             self.ring_buffers[slot] = self
                 .device
                 .newBufferWithLength_options(new_cap, MTLResourceOptions::StorageModeShared);

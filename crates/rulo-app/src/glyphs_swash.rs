@@ -46,6 +46,7 @@ pub struct GlyphAtlas {
     pending_color_uploads: Vec<PendingGlyphUpload>,
     needs_clear_color: bool,
     color_packer: ShelfPacker,
+    generation: u64,
     pub scale: f32,
     pub term_metrics: CellMetrics,
 }
@@ -328,6 +329,7 @@ impl GlyphAtlas {
             pending_color_uploads: Vec::new(),
             needs_clear_color: true,
             color_packer: ShelfPacker::new(COLOR_ATLAS_SIZE),
+            generation: next_atlas_generation(),
             scale,
             term_metrics: CellMetrics {
                 cell_w,
@@ -335,6 +337,11 @@ impl GlyphAtlas {
                 ascent,
             },
         }
+    }
+
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn take_needs_clear(&mut self) -> bool {
@@ -370,10 +377,11 @@ impl GlyphAtlas {
         self.cache.clear();
         self.needs_clear = true;
         self.needs_clear_color = true;
+        self.generation = next_atlas_generation();
         true
     }
 
-    fn atlas_overflowed(&self) -> bool {
+    pub fn atlas_overflowed(&self) -> bool {
         self.packer.overflowed() || self.color_packer.overflowed()
     }
 
