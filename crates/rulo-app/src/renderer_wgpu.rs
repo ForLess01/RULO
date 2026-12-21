@@ -529,6 +529,10 @@ impl WgpuRenderer {
         (0.0, vram)
     }
 
+    /// No-op: this backend presents every frame, since X11/Wayland/Windows may discard the
+    /// surface contents without notice.
+    pub fn invalidate(&mut self) {}
+
     pub fn render(&mut self, draw_list: &DrawList, clear: Rgba) {
         if self.atlas.take_needs_clear() {
             let chunk_rows = 64usize;

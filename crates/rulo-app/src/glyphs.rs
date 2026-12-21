@@ -486,6 +486,17 @@ mod coretext_atlas_impl {
             self.generation
         }
 
+        /// Whether the GPU atlases are out of date or a frame-end eviction is due, so the next
+        /// frame must be rendered even if its draw list did not change.
+        #[cfg_attr(feature = "wgpu-backend", allow(dead_code))]
+        pub fn has_pending_work(&self) -> bool {
+            self.needs_clear
+                || self.needs_clear_color
+                || !self.pending_uploads.is_empty()
+                || !self.pending_color_uploads.is_empty()
+                || self.atlas_overflowed()
+        }
+
         pub fn take_needs_clear(&mut self) -> bool {
             let was = self.needs_clear;
             self.needs_clear = false;

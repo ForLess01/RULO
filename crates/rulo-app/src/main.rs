@@ -21,6 +21,8 @@ mod renderer;
 mod shaders;
 mod syntax;
 mod ui;
+#[cfg(all(test, target_os = "macos", not(feature = "wgpu-backend")))]
+mod ui_gallery;
 mod warp_blocks;
 mod warp_prompt;
 
@@ -452,6 +454,9 @@ impl ApplicationHandler<AppEvent> for RuloApp {
             WindowEvent::Occluded(occluded) => {
                 self.window_occluded = occluded;
                 if !occluded {
+                    if let Some(ref mut r) = self.renderer {
+                        r.invalidate();
+                    }
                     self.request_redraw();
                 }
             }
