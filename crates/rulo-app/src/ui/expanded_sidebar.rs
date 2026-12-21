@@ -469,15 +469,32 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
         };
         let mut text_x = start_x;
         if show_icon {
-            dl.icon_centered(
-                icons,
-                start_x + icon_sz * 0.5,
-                seg_cy,
-                icon_sz,
-                icon_id,
-                icon_alpha,
-                Some(rect),
-            );
+            let icon_x = start_x + icon_sz * 0.5;
+            let tint = match filter_kind {
+                SessionFilter::All => None,
+                SessionFilter::Waiting => Some(theme.status_waiting),
+                SessionFilter::Working => Some(theme.accent_orange),
+            };
+            match tint {
+                Some(c) => dl.icon_tinted(
+                    icons,
+                    icon_x,
+                    seg_cy,
+                    icon_sz,
+                    icon_id,
+                    c.with_alpha(icon_alpha),
+                    Some(rect),
+                ),
+                None => dl.icon_centered(
+                    icons,
+                    icon_x,
+                    seg_cy,
+                    icon_sz,
+                    icon_id,
+                    icon_alpha,
+                    Some(rect),
+                ),
+            }
             text_x += icon_sz + gap;
         }
         dl.text_vcentered_truncated(
@@ -617,7 +634,9 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             });
 
             if projects.len() > 1 {
-                let all_btn = Rect::new(add_btn.x - 36.0, sy + 2.0, 32.0, 16.0);
+                let all_label = "All tabs";
+                let all_w = atlas.measure_text(FontFace::UiTiny, all_label) + 14.0;
+                let all_btn = Rect::new(add_btn.x - 4.0 - all_w, sy + 2.0, all_w, 16.0);
                 let all_hover =
                     !settings_open && all_btn.contains(mx, my) && list_rect.contains(mx, my);
                 if chrome.show_all_tabs || all_hover {
@@ -633,11 +652,9 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 dl.text_centered_in(
                     atlas,
                     all_btn,
-                    "All",
+                    all_label,
                     FontFace::UiTiny,
-                    if chrome.show_all_tabs {
-                        theme.text_primary
-                    } else if all_hover {
+                    if chrome.show_all_tabs || all_hover {
                         theme.text_primary
                     } else {
                         theme.text_muted
@@ -670,8 +687,12 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             )
         } else if view.sessions.iter().all(|s| s.archived) {
             (
-                "No sessions \u{2014} press \u{2318}T".to_string(),
-                "Or launch a CLI below",
+                "No sessions yet".to_string(),
+                if cfg!(target_os = "macos") {
+                    "Press \u{2318}T, or click an agent below"
+                } else {
+                    "Press Ctrl+Shift+T, or click an agent below"
+                },
             )
         } else {
             (
@@ -1031,15 +1052,8 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     !settings_open && row_rect.contains(mx, my) && list_rect.contains(mx, my);
 
                 // Subtle accent tick on the separate vertical guide rail for active / live state
-                let rail_tick_col = if is_selected {
-                    Some(brand_col.with_alpha(0.85))
-                } else if s.status.is_waiting() {
-                    Some(theme.status_waiting.with_alpha(0.88))
-                } else if s.status == AgentStatus::Working {
-                    Some(theme.accent_orange.with_alpha(work_pulse))
-                } else {
-                    None
-                };
+                let rail_tick_col =
+                    rail_tick_color(theme, s.status, brand_col, is_selected, work_pulse);
                 if let Some(tick_col) = rail_tick_col {
                     let tick_h = 20.0;
                     let tick_y = row_rect.y + (row_rect.h - tick_h) * 0.5;
@@ -1233,13 +1247,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
 
                 // Line 2: TUI Nerd Font / animated Braille spinner + semantic status on left,
                 //         live background subagent/process pill when active, and quiet git branch on right
-                let sub_color = match s.status {
-                    AgentStatus::Done => theme.status_done,
-                    AgentStatus::Blocked => theme.status_waiting,
-                    AgentStatus::Failed | AgentStatus::RateLimited => theme.status_failed,
-                    AgentStatus::Working => theme.accent_orange.with_alpha(0.95),
-                    AgentStatus::Idle => theme.text_dim,
-                };
+                let sub_color = status_color(theme, s.status);
                 const TUI_SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
                 let has_bg_badge = s.background_tasks > 0 && s.status != AgentStatus::Working;
                 let status_glyph: char = match s.status {
@@ -1255,10 +1263,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     AgentStatus::RateLimited => '\u{f017}', // Nerd Font clock/limit
                     AgentStatus::Idle => '◦',
                 };
-                let mut glyph_buf = [0u8; 4];
-                let glyph_str = status_glyph.encode_utf8(&mut glyph_buf);
-                let glyph_w = atlas.measure_text(FontFace::UiTiny, glyph_str).max(9.0);
-                let status_text_x = text_left + glyph_w + 4.5;
+                let status_text_x = text_left + STATUS_GLYPH_W + 4.0;
                 let row_right = row_rect.x + row_rect.w - 8.0;
 
                 // Measure live background badge up front so it gets priority over the static git branch
@@ -1320,11 +1325,10 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     }
                 }
 
-                dl.text_vcentered(
+                dl.glyph_centered_in(
                     atlas,
-                    text_left,
-                    bot_line_cy,
-                    glyph_str,
+                    Rect::new(text_left, bot_line_cy - 7.0, STATUS_GLYPH_W, 14.0),
+                    status_glyph,
                     FontFace::UiTiny,
                     sub_color,
                     Some(list_rect),
@@ -1660,4 +1664,65 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
 
     f.hits = hits;
     f.deferred_quota_popover = deferred_quota_popover;
+}
+
+/// Column the status glyph is centred in, so every row's status text starts at the same x.
+const STATUS_GLYPH_W: f32 = 12.0;
+
+/// Colour of a session's status text and glyph.
+fn status_color(theme: &Theme, status: AgentStatus) -> Rgba {
+    match status {
+        AgentStatus::Done => theme.status_done,
+        AgentStatus::Blocked => theme.status_waiting,
+        AgentStatus::Failed | AgentStatus::RateLimited => theme.status_failed,
+        AgentStatus::Working => theme.accent_orange.with_alpha(0.95),
+        AgentStatus::Idle => theme.text_dim,
+    }
+}
+
+/// Tick on the guide rail left of a session row: brand colour for the selected row, status
+/// colour for rows that work or need attention, nothing at rest.
+fn rail_tick_color(
+    theme: &Theme,
+    status: AgentStatus,
+    brand: Rgba,
+    selected: bool,
+    pulse: f32,
+) -> Option<Rgba> {
+    if selected {
+        Some(brand.with_alpha(0.85))
+    } else if status.is_waiting() {
+        Some(status_color(theme, status).with_alpha(0.88))
+    } else if status == AgentStatus::Working {
+        Some(theme.accent_orange.with_alpha(pulse))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rail_tick_matches_the_status_text() {
+        let theme = Theme::default();
+        let brand = theme.link_blue;
+        let tick = |status, selected| rail_tick_color(&theme, status, brand, selected, 0.5);
+        for status in [
+            AgentStatus::Failed,
+            AgentStatus::RateLimited,
+            AgentStatus::Blocked,
+            AgentStatus::Working,
+        ] {
+            let (t, text) = (
+                tick(status, false).expect("tick"),
+                status_color(&theme, status),
+            );
+            assert_eq!((t.r, t.g, t.b), (text.r, text.g, text.b), "{status:?}");
+        }
+        assert_eq!(tick(AgentStatus::Idle, false), None);
+        assert_eq!(tick(AgentStatus::Done, false), None);
+        assert!(tick(AgentStatus::Idle, true).is_some());
+    }
 }

@@ -502,6 +502,23 @@ impl DrawList {
         } else {
             1.0
         };
+        let tint = Rgba::new(ink, ink, ink, alpha);
+        self.icon_tinted(icons, cx, cy, size, id, tint, clip);
+    }
+
+    /// Like `icon_centered`, with the artwork multiplied by `tint`: icons drawn in white take
+    /// the theme colour exactly.
+    #[allow(clippy::too_many_arguments)]
+    pub fn icon_tinted(
+        &mut self,
+        icons: &IconAtlas,
+        cx: f32,
+        cy: f32,
+        size: f32,
+        id: IconId,
+        tint: Rgba,
+        clip: Option<Rect>,
+    ) {
         let uv = icons.uv(id);
         let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
         let x = (cx - size * 0.5).round();
@@ -509,7 +526,7 @@ impl DrawList {
         self.push_icon(GlyphInstance {
             rect: [x, y, size, size],
             uv: [uv.u, uv.v, uv.w, uv.h],
-            color: [ink, ink, ink, alpha],
+            color: [tint.r, tint.g, tint.b, tint.a],
             clip_rect: clip_arr,
         });
     }

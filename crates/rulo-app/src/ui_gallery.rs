@@ -553,3 +553,43 @@ fn every_settings_tab_scrolls_exactly_to_its_last_control() {
         }
     }
 }
+
+#[test]
+fn filter_icons_use_the_theme_status_colours() {
+    let mut s = scene(false);
+    s.config.theme = "midnight".into();
+    let theme = theme_from_config(&s.config);
+    let (dl, _, icons) = frame(&s);
+    for (id, want) in [
+        (
+            crate::icons::IconId::hourglass_frame(1),
+            theme.status_waiting,
+        ),
+        (crate::icons::IconId::walk_frame(6), theme.accent_orange),
+        (crate::icons::IconId::Bell, theme.accent_orange),
+    ] {
+        let uv = icons.uv(id);
+        let inst = dl
+            .icons
+            .iter()
+            .find(|i| i.uv == [uv.u, uv.v, uv.w, uv.h])
+            .unwrap_or_else(|| panic!("{id:?} not drawn"));
+        assert_eq!(inst.color[..3], [want.r, want.g, want.b], "{id:?}");
+    }
+}
+
+#[test]
+fn a_narrow_window_shows_three_tabs_before_it_shows_telemetry() {
+    let mut s = scene(false);
+    s.size = (820.0, 560.0);
+    assert_eq!(frame(&s).1.tab_rects.len(), 3);
+    let has_metrics = |s: &Scene| {
+        let out = frame(s).1;
+        out.hit_regions
+            .iter()
+            .any(|h| matches!(h.target, crate::ui::HitTarget::AppMetrics))
+    };
+    assert!(!has_metrics(&s));
+    s.size = (1280.0, 800.0);
+    assert!(has_metrics(&s));
+}

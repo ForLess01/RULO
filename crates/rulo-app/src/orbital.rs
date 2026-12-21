@@ -149,6 +149,11 @@ impl OrbitalModel {
         }
     }
 
+    /// Whether any quota window is known, i.e. there are numbers worth showing.
+    pub fn has_data(&self) -> bool {
+        self.five_hour.is_some() || self.weekly.is_some()
+    }
+
     pub fn value(&self, side: Side) -> Option<u8> {
         match side {
             Side::Left => self.five_hour,
@@ -499,7 +504,7 @@ pub fn draw_orbital(
 
     dl.agent_icon(icons, cx, cy, logo_size, agent, logo_alpha, None);
 
-    if !show_numbers {
+    if !show_numbers || !model.has_data() {
         return;
     }
     // Numbers: opaque container-coloured bubble drawn after the arcs, digits in fixed cells.
@@ -1277,5 +1282,13 @@ mod tests {
                 < arc_alpha(Side::Left, OrbitalState::Available)
         );
         assert!((0.58..=0.65).contains(&WEEKLY_ALPHA));
+    }
+
+    #[test]
+    fn numbers_show_only_when_some_quota_is_known() {
+        let mut m = OrbitalModel::from_quota(&QuotaView::default());
+        assert!(!m.has_data());
+        m.weekly = Some(40);
+        assert!(m.has_data());
     }
 }

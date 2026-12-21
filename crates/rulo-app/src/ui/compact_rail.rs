@@ -181,7 +181,12 @@ fn draw_rail_actions(f: &mut Frame<'_>, st: &mut RailState) {
     let cw = atlas.measure_text(FontFace::UiTiny, &count_s);
     let total_w = 11.0 + 3.0 + cw;
     let sx = filter_pill.x + (filter_pill.w - total_w) * 0.5;
-    dl.icon_centered(icons, sx + 5.5, f_cy, 11.0, f_icon, 0.95, Some(filter_pill));
+    if chrome.filter == SessionFilter::All {
+        dl.icon_centered(icons, sx + 5.5, f_cy, 11.0, f_icon, 0.95, Some(filter_pill));
+    } else {
+        let tint = f_color.with_alpha(0.95);
+        dl.icon_tinted(icons, sx + 5.5, f_cy, 11.0, f_icon, tint, Some(filter_pill));
+    }
     dl.text_vcentered(
         atlas,
         sx + 14.0,

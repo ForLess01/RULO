@@ -149,11 +149,12 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
     // Keep the left sidebar header pure Apple glass (traffic lights + sidebar toggle only).
     // Quiet hardware telemetry sits unobtrusively to the left of the right-side toolbar icons,
     // revealing full CPU/RAM/GPU/thermal breakdown on hover.
-    let _ = (chrome, sidebar_w, toggle_rect);
+    let _ = (sidebar_w, toggle_rect);
     let base_right_controls_w = 104.0f32;
     let mut right_controls_w = base_right_controls_w;
     let avail_right = width - base_right_controls_w - 8.0;
-    let min_tabs_reserve = term_card_rect.x.max(108.0) + 180.0;
+    let tab_count = strip_tab_indices(view, chrome).len();
+    let min_tabs_reserve = term_card_rect.x.max(108.0) + 14.0 + tabs_reserve(tab_count);
     let (metrics_avail_right, metrics_avail_w) =
         (avail_right, (avail_right - min_tabs_reserve).max(0.0));
 
@@ -359,6 +360,28 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
     f.deferred_tooltip = deferred_tooltip;
 }
 
+/// Tabs the strip can show: the active project's, or every tab with "All tabs" on.
+fn strip_tab_indices(view: &WorkspaceView, chrome: &UiChromeState) -> Vec<usize> {
+    let space = if chrome.show_all_tabs {
+        None
+    } else {
+        view.active_space_id()
+    };
+    view.visible_tab_indices(space)
+}
+
+/// Width the tab strip keeps before telemetry may use the bar: up to three readable tabs
+/// with their overflow counts and the new-tab button.
+fn tabs_reserve(count: usize) -> f32 {
+    let tabs = count.min(3) as f32 * (TAB_MIN_W + TAB_GAP);
+    let overflow = if count > 3 {
+        2.0 * (TAB_OVERFLOW_W + TAB_GAP)
+    } else {
+        0.0
+    };
+    (tabs + overflow + TAB_PLUS_W).max(172.0)
+}
+
 /// Most pane avatars a split tab shows before collapsing the rest into a `+N` count.
 pub(super) const TAB_AVATAR_MAX: usize = 3;
 
@@ -484,13 +507,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     };
     let tab_area_max_x = (width - right_controls_w).max(tab_start_x + 40.0);
 
-    let active_space_id = view.active_space_id();
-    let tab_space_filter = if chrome.show_all_tabs {
-        None
-    } else {
-        active_space_id
-    };
-    let visible_tab_indices = view.visible_tab_indices(tab_space_filter);
+    let visible_tab_indices = strip_tab_indices(view, chrome);
 
     let active_pos = visible_tab_indices
         .iter()
@@ -843,15 +860,19 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         if hover {
             dl.rounded_rect(rect, 6.5, theme.overlay(0.09), Rgba::TRANSPARENT, 0.0, None);
         }
-        dl.icon_centered(
-            icons,
-            rect.x + rect.w * 0.5,
-            topbar_cy,
-            14.5,
-            icon_id,
-            if hover { 1.0 } else { alpha * 0.85 },
-            None,
-        );
+        let icon_x = rect.x + rect.w * 0.5;
+        let icon_alpha = if hover { 1.0 } else { alpha * 0.85 };
+        if icon_id == IconId::Bell {
+            let tint = if config.notifications_enabled {
+                theme.accent_orange
+            } else {
+                theme.text_secondary
+            };
+            let tint = tint.with_alpha(icon_alpha);
+            dl.icon_tinted(icons, icon_x, topbar_cy, 14.5, icon_id, tint, None);
+        } else {
+            dl.icon_centered(icons, icon_x, topbar_cy, 14.5, icon_id, icon_alpha, None);
+        }
         if matches!(target, HitTarget::NotifyToggleBtn)
             && config.notifications_enabled
             && notification_auth.needs_system_settings()
@@ -883,7 +904,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         hits.push(HitRegion { rect, target });
     }
 
-    f.active_space_id = active_space_id;
+    f.active_space_id = view.active_space_id();
     f.hits = hits;
     f.deferred_tooltip = deferred_tooltip;
     f.tab_slots = tab_slots;
