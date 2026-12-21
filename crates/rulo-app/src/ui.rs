@@ -905,6 +905,7 @@ mod hit_tests {
             term_mode: 0,
             semantic_colors: true,
             hyperlinks: Vec::new(),
+            blocks: Vec::new(),
         };
         assert_eq!(last_non_empty_row(&sem_snap, midnight_bg), 2);
 
@@ -924,6 +925,7 @@ mod hit_tests {
             term_mode: 0,
             semantic_colors: false,
             hyperlinks: Vec::new(),
+            blocks: Vec::new(),
         };
         assert_eq!(last_non_empty_row(&leg_snap, midnight_bg), 2);
 

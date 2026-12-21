@@ -30,6 +30,7 @@ pub fn snapshot(lines: &[&str], cols: usize) -> CompactPaneSnapshot {
         term_mode: 0,
         semantic_colors: false,
         hyperlinks: Vec::new(),
+        blocks: Vec::new(),
     }
 }
 

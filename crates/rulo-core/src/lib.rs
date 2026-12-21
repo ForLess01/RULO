@@ -48,11 +48,11 @@ pub use config::{
 pub use git::{GitRepoStats, GitStatsCache};
 pub use ipc::{
     AgentChatGroup, CELL_COLOR_CURSOR, CELL_COLOR_DEFAULT_BG, CELL_COLOR_DEFAULT_FG,
-    CELL_FLAG_WRAPLINE, ClientRequest, CompactCell, CompactHyperlinkSpan, CompactPaneSnapshot,
-    DaemonMessage, IPC_PROTOCOL_VERSION, ProjectChatGroup, ProjectSummary, QuotaView,
-    RemoteControlState, RemoteControlView, SemanticCellColor, SessionView, TabView, TermModifiers,
-    TermMouseAction, TermMouseButton, WorkspaceView, decode_semantic_color, is_default_cell_bg,
-    pack_ansi_color, pack_rgba, resolve_cell_color, unpack_rgba,
+    CELL_FLAG_WRAPLINE, ClientRequest, CompactCell, CompactCommandBlock, CompactHyperlinkSpan,
+    CompactPaneSnapshot, DaemonMessage, IPC_PROTOCOL_VERSION, ProjectChatGroup, ProjectSummary,
+    QuotaView, RemoteControlState, RemoteControlView, SemanticCellColor, SessionView, TabView,
+    TermModifiers, TermMouseAction, TermMouseButton, WorkspaceView, decode_semantic_color,
+    is_default_cell_bg, pack_ansi_color, pack_rgba, resolve_cell_color, unpack_rgba,
 };
 pub use process::{
     LiveProcessInfo, ResourceUsage, compute_cpu_percent, inspect_pty_process, sample_pid_usage,

@@ -1163,6 +1163,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                     if s.pane.display_offset() > 0 {
                         s.pane.scroll_to_bottom();
                     }
+                    s.pane.note_submitted_command(&text);
                     let bytes = s.pane.prepare_paste_bytes(&text);
                     deferred_submit = Some((Arc::clone(&s.pane), s.pane.input(), bytes));
                 }

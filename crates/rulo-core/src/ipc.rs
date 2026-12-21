@@ -263,6 +263,8 @@ pub const MAX_SNAPSHOT_HYPERLINKS: usize = 1024;
 pub const MAX_HYPERLINK_URI_BYTES: usize = 4096;
 /// Hard cap on a single OSC 8 hyperlink `id` length in bytes.
 pub const MAX_HYPERLINK_ID_BYTES: usize = 128;
+/// Hard cap on command execution blocks carried per snapshot.
+pub const MAX_SNAPSHOT_BLOCKS: usize = 64;
 
 /// Run-merged OSC 8 hyperlink span on a visible terminal row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +275,35 @@ pub struct CompactHyperlinkSpan {
     pub uri: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+}
+
+/// Visible Warp-style command execution block projected onto viewport rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactCommandBlock {
+    pub id: u64,
+    /// First visible viewport row (`0..rows`) occupied by this block.
+    pub row_start: usize,
+    /// Inclusive last visible viewport row (`row_start..rows`) occupied by this block.
+    pub row_end: usize,
+    /// First visible viewport row containing command output (if visible in viewport).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_row_start: Option<usize>,
+    /// True when the block began above the current viewport.
+    #[serde(default)]
+    pub top_clipped: bool,
+    /// True when the block continues below the current viewport.
+    #[serde(default)]
+    pub bottom_clipped: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 mod rle_cells {
@@ -384,6 +415,10 @@ pub struct CompactPaneSnapshot {
     /// zero overhead and full compatibility with older clients/daemons.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hyperlinks: Vec<CompactHyperlinkSpan>,
+    /// Visible Warp-style command execution blocks derived from OSC 133 lifecycle markers.
+    /// Omitted on wire when empty for full compatibility with older clients/daemons.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<CompactCommandBlock>,
 }
 
 impl CompactPaneSnapshot {
@@ -401,12 +436,13 @@ impl CompactPaneSnapshot {
             term_mode: s.term_mode,
             semantic_colors: false,
             hyperlinks: s.hyperlinks.clone(),
+            blocks: Vec::new(),
         }
     }
 
     /// A decoded snapshot is trustworthy only when its dimensions are within the clamped
-    /// terminal bounds, its cell count matches them exactly, and any OSC 8 hyperlink spans
-    /// stay within bounds.
+    /// terminal bounds, its cell count matches them exactly, and any OSC 8 hyperlink / block
+    /// spans stay within bounds.
     pub fn is_consistent(&self) -> bool {
         (1..=crate::terminal::MAX_COLS).contains(&self.cols)
             && (1..=crate::terminal::MAX_ROWS).contains(&self.rows)
@@ -421,6 +457,14 @@ impl CompactPaneSnapshot {
                     && h.id
                         .as_deref()
                         .map(|id| id.len() <= MAX_HYPERLINK_ID_BYTES)
+                        .unwrap_or(true)
+            })
+            && self.blocks.len() <= MAX_SNAPSHOT_BLOCKS
+            && self.blocks.iter().all(|b| {
+                b.row_start <= b.row_end
+                    && b.row_end < self.rows
+                    && b.output_row_start
+                        .map(|o| o >= b.row_start && o <= b.row_end)
                         .unwrap_or(true)
             })
     }
@@ -456,6 +500,7 @@ impl CompactPaneSnapshot {
             term_mode: self.term_mode,
             semantic_colors: false,
             hyperlinks: self.hyperlinks.clone(),
+            blocks: self.blocks.clone(),
         }
     }
 
@@ -1973,6 +2018,7 @@ mod tests {
             term_mode: 0,
             semantic_colors: true,
             hyperlinks: Vec::new(),
+            blocks: Vec::new(),
         };
         let legacy = snap.resolve_legacy(&Theme::default());
         assert!(!legacy.semantic_colors);
@@ -2009,6 +2055,7 @@ mod tests {
                 uri: "file:///tmp/demo.rs#L42".to_string(),
                 id: Some("hl-1".to_string()),
             }],
+            blocks: Vec::new(),
         };
         assert!(valid.is_consistent());
         let json = serde_json::to_string(&valid).unwrap();
