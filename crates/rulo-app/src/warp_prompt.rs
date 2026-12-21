@@ -1742,9 +1742,7 @@ impl CommandHistory {
 fn first_command_head(cmd: &str) -> Option<&str> {
     let mut rest = cmd.trim_start();
     while !rest.is_empty() {
-        let tok_end = rest
-            .find(|c: char| c.is_whitespace())
-            .unwrap_or(rest.len());
+        let tok_end = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
         let tok = &rest[..tok_end];
         if tok.contains('=') && !tok.starts_with('=') {
             rest = rest[tok_end..].trim_start();
@@ -1896,8 +1894,8 @@ fn cached_path_commands() -> &'static HashSet<String> {
     CMDS.get_or_init(|| {
         const BUILTINS: &[&str] = &[
             "alias", "bg", "bindkey", "builtin", "case", "cd", "clear", "command", "continue",
-            "dirs", "doas", "echo", "env", "eval", "exec", "exit", "export", "false", "fg",
-            "for", "function", "hash", "history", "if", "jobs", "kill", "la", "ll", "local", "ls",
+            "dirs", "doas", "echo", "env", "eval", "exec", "exit", "export", "false", "fg", "for",
+            "function", "hash", "history", "if", "jobs", "kill", "la", "ll", "local", "ls",
             "nohup", "popd", "printf", "pushd", "pwd", "read", "return", "select", "set", "setopt",
             "shift", "source", "sudo", "test", "time", "trap", "true", "type", "typeset", "ulimit",
             "umask", "unalias", "unset", "until", "wait", "which", "while", "z", "zi", ".",
@@ -2087,7 +2085,10 @@ pub fn tokenize_shell_command(
         let start = i;
         while i < len
             && !bytes[i].is_ascii_whitespace()
-            && !matches!(bytes[i], b'|' | b'&' | b';' | b'>' | b'<' | b'"' | b'\'' | b'`')
+            && !matches!(
+                bytes[i],
+                b'|' | b'&' | b';' | b'>' | b'<' | b'"' | b'\'' | b'`'
+            )
         {
             if bytes[i] == b'\\' && i + 1 < len {
                 i += 2;
@@ -2162,7 +2163,10 @@ pub fn tokenize_shell_command(
             } else {
                 PromptTokenKind::Plain
             }
-        } else if word.contains('/') || word.starts_with('~') || word.starts_with("./") || word == ".."
+        } else if word.contains('/')
+            || word.starts_with('~')
+            || word.starts_with("./")
+            || word == ".."
         {
             PromptTokenKind::Path
         } else if word.bytes().all(|b| b.is_ascii_digit() || b == b'.')
@@ -2243,7 +2247,11 @@ pub fn detect_command_risk(cmd: &str) -> Option<CommandRisk> {
         return Some(CommandRisk::Destructive("SQL drop"));
     }
 
-    if matches!(words[0], "sudo" | "doas") || words.windows(2).any(|w| is_sep(w[0]) && matches!(w[1], "sudo" | "doas")) {
+    if matches!(words[0], "sudo" | "doas")
+        || words
+            .windows(2)
+            .any(|w| is_sep(w[0]) && matches!(w[1], "sudo" | "doas"))
+    {
         return Some(CommandRisk::Privileged("sudo"));
     }
 
@@ -2269,8 +2277,7 @@ fn build_completions(
     let prev_words: Vec<&str> = before_cursor[..before_cursor.len() - token.len()]
         .split_whitespace()
         .collect();
-    let looks_like_path =
-        token.contains('/') || token.starts_with('.') || token.starts_with('~');
+    let looks_like_path = token.contains('/') || token.starts_with('.') || token.starts_with('~');
 
     // 1. Contextual subcommand & Git branch completions
     if !is_first_word && !looks_like_path {
@@ -2278,9 +2285,26 @@ fn build_completions(
             if prev_words.len() == 1 {
                 let subs: &[&str] = match head {
                     "git" => &[
-                        "status", "diff", "add", "commit", "push", "pull", "fetch", "switch",
-                        "checkout", "branch", "log", "rebase", "merge", "stash", "restore",
-                        "reset", "cherry-pick", "worktree", "tag", "clean",
+                        "status",
+                        "diff",
+                        "add",
+                        "commit",
+                        "push",
+                        "pull",
+                        "fetch",
+                        "switch",
+                        "checkout",
+                        "branch",
+                        "log",
+                        "rebase",
+                        "merge",
+                        "stash",
+                        "restore",
+                        "reset",
+                        "cherry-pick",
+                        "worktree",
+                        "tag",
+                        "clean",
                     ],
                     "cargo" => &[
                         "build", "check", "test", "run", "clippy", "fmt", "doc", "bench", "clean",
@@ -2310,7 +2334,16 @@ fn build_completions(
             } else if head == "git"
                 && matches!(
                     prev_words.get(1).copied(),
-                    Some("checkout" | "switch" | "merge" | "rebase" | "branch" | "diff" | "log" | "reset")
+                    Some(
+                        "checkout"
+                            | "switch"
+                            | "merge"
+                            | "rebase"
+                            | "branch"
+                            | "diff"
+                            | "log"
+                            | "reset"
+                    )
                 )
             {
                 for branch in list_git_branches(cwd) {

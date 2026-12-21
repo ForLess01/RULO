@@ -297,9 +297,7 @@ impl RuloApp {
                     .get(&pid)
                     .is_some_and(|p| p.has_open_palette())
                 {
-                    self.warp_prompts
-                        .get_mut(&pid)
-                        .dismiss_palette_keep_text();
+                    self.warp_prompts.get_mut(&pid).dismiss_palette_keep_text();
                     self.request_redraw();
                 }
             }
@@ -1014,10 +1012,8 @@ impl RuloApp {
                         .unwrap_or_default();
                     self.warp_blocks.clear_selection();
                     self.warp_blocks.record_submission(&pane_id, &cmd, &cwd_s);
-                    self.client.send(ClientRequest::SubmitText {
-                        pane_id,
-                        text: cmd,
-                    });
+                    self.client
+                        .send(ClientRequest::SubmitText { pane_id, text: cmd });
                 }
             }
             HitTarget::WarpPaletteCard(_) => {}
@@ -1075,10 +1071,8 @@ impl RuloApp {
                     self.warp_prompts.history.push(&cmd);
                     self.warp_blocks.clear_selection();
                     self.warp_blocks.record_submission(&pane_id, &cmd, &cwd_s);
-                    self.client.send(ClientRequest::SubmitText {
-                        pane_id,
-                        text: cmd,
-                    });
+                    self.client
+                        .send(ClientRequest::SubmitText { pane_id, text: cmd });
                 }
             }
         }

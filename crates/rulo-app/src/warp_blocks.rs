@@ -126,8 +126,10 @@ impl WarpBlockStore {
     }
 
     pub fn retain_panes(&mut self, active_ids: &HashSet<&str>) {
-        self.submissions.retain(|k, _| active_ids.contains(k.as_str()));
-        self.visible_cache.retain(|k, _| active_ids.contains(k.as_str()));
+        self.submissions
+            .retain(|k, _| active_ids.contains(k.as_str()));
+        self.visible_cache
+            .retain(|k, _| active_ids.contains(k.as_str()));
         if let Some((ref pid, _)) = self.selected
             && !active_ids.contains(pid.as_str())
         {
@@ -176,7 +178,11 @@ fn row_text(compact: &CompactPaneSnapshot, row: usize) -> String {
 }
 
 /// Extracts clean text from `[row_start..=row_end]`, joining soft-wrapped lines cleanly.
-pub fn extract_rows_text(compact: &CompactPaneSnapshot, row_start: usize, row_end: usize) -> String {
+pub fn extract_rows_text(
+    compact: &CompactPaneSnapshot,
+    row_start: usize,
+    row_end: usize,
+) -> String {
     if compact.rows == 0 || compact.cols == 0 || row_start > row_end {
         return String::new();
     }
@@ -640,7 +646,12 @@ pub fn draw_warp_blocks_underlay(
                     Rgba::new(1.0, 1.0, 1.0, 0.024)
                 };
                 dl.rect(
-                    Rect::new(card.x + 1.0, card.y + 1.0, (card.w - 2.0).max(0.0), header_h),
+                    Rect::new(
+                        card.x + 1.0,
+                        card.y + 1.0,
+                        (card.w - 2.0).max(0.0),
+                        header_h,
+                    ),
                     wash,
                     Some(card),
                 );
@@ -815,7 +826,11 @@ pub fn draw_warp_blocks_overlay(
                 dl.rounded_rect(
                     erect,
                     6.0,
-                    if eh { theme.pill_active_bg } else { pill_surface },
+                    if eh {
+                        theme.pill_active_bg
+                    } else {
+                        pill_surface
+                    },
                     if eh {
                         theme.accent_orange.with_alpha(0.45)
                     } else {
@@ -877,7 +892,11 @@ pub fn draw_warp_blocks_overlay(
             dl.rounded_rect(
                 crect,
                 6.0,
-                if ch { theme.pill_active_bg } else { pill_surface },
+                if ch {
+                    theme.pill_active_bg
+                } else {
+                    pill_surface
+                },
                 if ch {
                     theme.accent_orange.with_alpha(0.45)
                 } else {

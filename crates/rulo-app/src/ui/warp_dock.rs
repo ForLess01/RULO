@@ -468,7 +468,12 @@ pub(super) fn draw_warp_command_dock(
         } else if hover {
             (hover_pill_bg, keycap_border, theme.text_primary, 0.94)
         } else {
-            (keycap_bg, keycap_border.with_alpha(0.65), theme.text_muted, 0.72)
+            (
+                keycap_bg,
+                keycap_border.with_alpha(0.65),
+                theme.text_muted,
+                0.72,
+            )
         };
         dl.rounded_rect(hist_rect, 5.5, fill, border, 1.0, Some(dock_rect));
         if show_key {
@@ -692,7 +697,13 @@ pub(super) fn draw_warp_command_dock(
                     header_cy,
                     git_icon_w,
                     IconId::GitBranch,
-                    if hover { 0.96 } else if focused { 0.78 } else { 0.50 },
+                    if hover {
+                        0.96
+                    } else if focused {
+                        0.78
+                    } else {
+                        0.50
+                    },
                     Some(git_rect),
                 );
                 let bx = git_rect.x + pad + git_icon_w + 5.0;
@@ -835,7 +846,11 @@ pub(super) fn draw_warp_command_dock(
         dl.rounded_rect(
             Rect::new(bar_x, text_origin_y + 2.0, 2.5, (bar_h - 2.0).max(8.0)),
             bar_r,
-            primary_accent.with_alpha(if history_mode || risk.is_some() { 0.92 } else { 0.72 }),
+            primary_accent.with_alpha(if history_mode || risk.is_some() {
+                0.92
+            } else {
+                0.72
+            }),
             Rgba::TRANSPARENT,
             0.0,
             Some(dock_rect),
@@ -1234,7 +1249,15 @@ pub(super) fn draw_warp_palette_popover(
         DockPalette::HistorySearch(_) => IconId::History,
         DockPalette::Completions(_) => IconId::Shell,
     };
-    dl.icon_centered(icons, lx + 6.0, header_cy, 12.0, header_icon, 0.86, Some(card));
+    dl.icon_centered(
+        icons,
+        lx + 6.0,
+        header_cy,
+        12.0,
+        header_icon,
+        0.86,
+        Some(card),
+    );
     lx += 19.0;
     dl.text_vcentered(
         atlas,
@@ -1441,7 +1464,14 @@ pub(super) fn draw_warp_palette_popover(
                     1.0,
                     Some(row_rect),
                 );
-                dl.text_centered_in(atlas, badge_r, badge, FontFace::UiTiny, kind_col, Some(badge_r));
+                dl.text_centered_in(
+                    atlas,
+                    badge_r,
+                    badge,
+                    FontFace::UiTiny,
+                    kind_col,
+                    Some(badge_r),
+                );
 
                 let mut right_limit = row_rect.x + row_rect.w - 10.0;
                 if let Some(ref detail) = item.detail {
@@ -1491,8 +1521,8 @@ pub(super) fn draw_warp_palette_popover(
         let track_y = list_top + 2.0;
         let track_h = (visible_rows as f32 * row_h - 4.0).max(16.0);
         let max_scroll = item_count.saturating_sub(PALETTE_VISIBLE_ROWS).max(1);
-        let thumb_h = ((PALETTE_VISIBLE_ROWS as f32 / item_count as f32) * track_h)
-            .clamp(20.0, track_h);
+        let thumb_h =
+            ((PALETTE_VISIBLE_ROWS as f32 / item_count as f32) * track_h).clamp(20.0, track_h);
         let frac = (scroll as f32 / max_scroll as f32).clamp(0.0, 1.0);
         let thumb_y = track_y + frac * (track_h - thumb_h);
         dl.rounded_rect(
