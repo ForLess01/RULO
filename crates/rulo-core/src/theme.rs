@@ -41,7 +41,36 @@ impl Rgba {
             self.a,
         )
     }
+
+    /// WCAG relative luminance, ignoring alpha.
+    fn luminance(self) -> f32 {
+        let lin = |c: f32| {
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
+    }
+
+    /// WCAG contrast ratio (1.0..=21.0), treating both colours as opaque.
+    pub fn contrast(self, other: Rgba) -> f32 {
+        let (a, b) = (self.luminance(), other.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// `self`, moved toward `ink` only as far as text on `surface` needs to be readable.
+    pub fn readable_on(self, surface: Rgba, ink: Rgba) -> Rgba {
+        (0..=50)
+            .map(|step| self.mix(ink, step as f32 / 50.0))
+            .find(|c| c.contrast(surface) >= MIN_TEXT_CONTRAST)
+            .unwrap_or(ink.with_alpha(self.a))
+    }
 }
+
+/// WCAG AA ratio for body text; every text level and status colour meets it on the sidebar.
+pub const MIN_TEXT_CONTRAST: f32 = 4.5;
 
 /// UI + Terminal color palette tuned to the reference screenshot & Kanagawa Wave.
 #[derive(Debug, Clone)]
@@ -186,7 +215,7 @@ impl Default for Theme {
             text_primary: Rgba::from_hex(0xECECF1),
             text_secondary: Rgba::from_hex(0xA1A1AA),
             text_muted: Rgba::from_hex(0x8A8A94),
-            text_dim: Rgba::from_hex(0x52525B),
+            text_dim: Rgba::from_hex(0x7C7C86),
 
             status_done: Rgba::from_hex(0x4ADE80),
             status_working: Rgba::from_hex(0xA1A1AA),

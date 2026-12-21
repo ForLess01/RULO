@@ -3,7 +3,7 @@
 //! a compact [`Palette`] so the ~80 chrome colours stay consistent; the default theme keeps its
 //! hand-tuned values from [`Theme::default`].
 
-use crate::theme::{Rgba, Theme};
+use crate::theme::{MIN_TEXT_CONTRAST, Rgba, Theme};
 
 /// Stable name of the default theme (the original RULO palette).
 pub const DEFAULT_THEME: &str = "rulo-dark";
@@ -207,12 +207,21 @@ fn build(p: &Palette) -> Theme {
     // dark (lighter) and light (darker) themes.
     let s = |k: f32| bg.mix(fg, k);
     let tint = |c: Rgba, k: f32| bg.mix(c, k);
+    let sidebar_bg = s(0.035);
+    // The faintest text level is the first step of the ramp that is still readable; the levels
+    // above it split the remaining distance to the foreground so the hierarchy survives.
+    let dim = (36..100)
+        .map(|k| k as f32 / 100.0)
+        .find(|&k| s(k).contrast(sidebar_bg) >= MIN_TEXT_CONTRAST)
+        .unwrap_or(1.0);
+    let level = |base: f32, share: f32| s(base.max(dim + (1.0 - dim) * share));
+    let status = |c: Rgba| c.readable_on(sidebar_bg, fg);
     let (shadow, scrim) = if light { (0.20, 0.38) } else { (0.42, 0.62) };
 
     Theme {
         window_bg: bg,
         topbar_bg: s(0.035),
-        sidebar_bg: s(0.035),
+        sidebar_bg,
         terminal_bg: bg,
         terminal_fg: fg,
         border: s(0.10),
@@ -233,14 +242,14 @@ fn build(p: &Palette) -> Theme {
         row_hover_bg: s(0.06),
 
         text_primary: fg,
-        text_secondary: bg.mix(fg, 0.70),
-        text_muted: bg.mix(fg, 0.58),
-        text_dim: bg.mix(fg, 0.36),
+        text_secondary: level(0.70, 0.66),
+        text_muted: level(0.58, 0.33),
+        text_dim: s(dim),
 
-        status_done: ansi[10],
-        status_working: bg.mix(fg, 0.70),
-        status_waiting: ansi[11],
-        status_failed: ansi[9],
+        status_done: status(ansi[10]),
+        status_working: level(0.70, 0.66),
+        status_waiting: status(ansi[11]),
+        status_failed: status(ansi[9]),
         accent_orange: accent,
         cursor_bg: Rgba::from_hex(p.cursor),
         cursor_fg: bg,
@@ -359,6 +368,43 @@ mod tests {
             assert!(r >= 4.5, "{} terminal_fg: {r:.2}", info.name);
             let r = contrast(t.text_on_accent, t.accent_orange);
             assert!(r >= 3.0, "{} text_on_accent: {r:.2}", info.name);
+        }
+    }
+
+    #[test]
+    fn supporting_and_status_text_meet_wcag_aa_in_every_theme() {
+        let mut failures = Vec::new();
+        for info in theme_infos() {
+            let t = theme_by_name(info.name);
+            for (what, c) in [
+                ("text_secondary", t.text_secondary),
+                ("text_muted", t.text_muted),
+                ("text_dim", t.text_dim),
+                ("status_done", t.status_done),
+                ("status_waiting", t.status_waiting),
+                ("status_failed", t.status_failed),
+            ] {
+                let r = contrast(c, t.sidebar_bg);
+                if r < 4.5 {
+                    failures.push(format!("{} {what} {r:.2}", info.name));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "below 4.5:1: {failures:#?}");
+    }
+
+    #[test]
+    fn text_levels_stay_ordered_by_contrast_in_every_theme() {
+        for info in theme_infos() {
+            let t = theme_by_name(info.name);
+            let r = |c| contrast(c, t.sidebar_bg);
+            assert!(
+                r(t.text_primary) > r(t.text_secondary)
+                    && r(t.text_secondary) > r(t.text_muted)
+                    && r(t.text_muted) > r(t.text_dim),
+                "{}",
+                info.name
+            );
         }
     }
 

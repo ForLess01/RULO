@@ -102,6 +102,31 @@ pub struct DrawList {
     pub ops: Vec<DrawOp>,
 }
 
+/// `text`, or its longest prefix that fits `max_width` together with an ellipsis.
+pub fn truncated_text<'a>(
+    atlas: &mut GlyphAtlas,
+    face: FontFace,
+    text: &'a str,
+    max_width: f32,
+) -> std::borrow::Cow<'a, str> {
+    if atlas.measure_text(face, text) <= max_width + 0.05 {
+        return text.into();
+    }
+    let budget = (max_width - atlas.measure_text(face, "…")).max(0.0);
+    let mut acc = String::new();
+    let mut w = 0.0;
+    for ch in text.chars() {
+        let cw = atlas.get_or_rasterize(face, ch).advance;
+        if w + cw > budget {
+            break;
+        }
+        acc.push(ch);
+        w += cw;
+    }
+    acc.push('…');
+    acc.into()
+}
+
 impl DrawList {
     pub fn new() -> Self {
         Self {
@@ -653,19 +678,7 @@ impl DrawList {
             self.text_vcentered(atlas, x, center_y, text, face, color, clip);
             return;
         }
-        let ellipsis_w = atlas.measure_text(face, "…");
-        let budget = (max_width - ellipsis_w).max(0.0);
-        let mut acc = String::new();
-        let mut w = 0.0;
-        for ch in text.chars() {
-            let cw = atlas.get_or_rasterize(face, ch).advance;
-            if w + cw > budget {
-                break;
-            }
-            acc.push(ch);
-            w += cw;
-        }
-        acc.push('…');
+        let acc = truncated_text(atlas, face, text, max_width);
         self.text_vcentered(atlas, x, center_y, &acc, face, color, clip);
     }
 

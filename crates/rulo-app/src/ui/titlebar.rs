@@ -492,22 +492,40 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     };
     let visible_tab_indices = view.visible_tab_indices(tab_space_filter);
 
-    let tab_count = visible_tab_indices.len().max(1);
-    let avail_for_tabs = (tab_area_max_x - tab_start_x - 32.0).max(80.0);
-    let tab_w = (avail_for_tabs / tab_count as f32).clamp(132.0, 268.0);
+    let active_pos = visible_tab_indices
+        .iter()
+        .position(|&idx| idx == view.active_tab)
+        .unwrap_or(0);
+    let strip = tab_strip(
+        visible_tab_indices.len(),
+        active_pos,
+        tab_area_max_x - tab_start_x,
+    );
+    let hidden_after = visible_tab_indices.len() - strip.first - strip.shown;
 
-    // Precompute centered floating pill slots inside the 38px unified toolbar
-    let mut tab_slots: Vec<(usize, Rect)> = Vec::with_capacity(visible_tab_indices.len());
+    // Centered floating pill slots inside the 38px unified toolbar
     let mut cur_tab_x = tab_start_x;
-    for idx in visible_tab_indices {
-        if cur_tab_x + 70.0 > tab_area_max_x {
-            break;
-        }
-        let w = tab_w.min(tab_area_max_x - cur_tab_x - 30.0).max(70.0);
-        let tab_top = 6.0;
-        let tab_h = 26.0;
-        tab_slots.push((idx, Rect::new(cur_tab_x, tab_top, w, tab_h)));
-        cur_tab_x += w + 4.0;
+    let mut overflow_btns: Vec<(Rect, String, usize)> = Vec::new();
+    if strip.first > 0 {
+        overflow_btns.push((
+            Rect::new(cur_tab_x, 6.0, TAB_OVERFLOW_W, 26.0),
+            format!("\u{2039}{}", strip.first),
+            visible_tab_indices[strip.first - 1],
+        ));
+        cur_tab_x += TAB_OVERFLOW_W + TAB_GAP;
+    }
+    let mut tab_slots: Vec<(usize, Rect)> = Vec::with_capacity(strip.shown);
+    for &idx in &visible_tab_indices[strip.first..strip.first + strip.shown] {
+        tab_slots.push((idx, Rect::new(cur_tab_x, 6.0, strip.tab_w, 26.0)));
+        cur_tab_x += strip.tab_w + TAB_GAP;
+    }
+    if hidden_after > 0 {
+        overflow_btns.push((
+            Rect::new(cur_tab_x, 6.0, TAB_OVERFLOW_W, 26.0),
+            format!("{hidden_after}\u{203a}"),
+            visible_tab_indices[strip.first + strip.shown],
+        ));
+        cur_tab_x += TAB_OVERFLOW_W + TAB_GAP;
     }
 
     let tab_accent_for =
@@ -741,9 +759,40 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         });
     }
 
+    // Counts of the tabs that do not fit; clicking one activates the nearest hidden tab.
+    for (rect, label, target) in overflow_btns {
+        let hover = !settings_open && rect.contains(mx, my);
+        if hover {
+            dl.rounded_rect(
+                rect,
+                6.5,
+                Rgba::new(1.0, 1.0, 1.0, 0.09),
+                Rgba::TRANSPARENT,
+                0.0,
+                None,
+            );
+        }
+        dl.text_centered_in(
+            atlas,
+            rect,
+            &label,
+            FontFace::UiSmall,
+            if hover {
+                theme.text_primary
+            } else {
+                theme.text_muted
+            },
+            None,
+        );
+        hits.push(HitRegion {
+            rect,
+            target: HitTarget::Tab(target),
+        });
+    }
+
     // '+' New Tab Button (dead-center optical glyph!)
-    let plus_rect = Rect::new(cur_tab_x + 2.0, topbar_cy - 12.0, 24.0, 24.0);
-    if plus_rect.x + plus_rect.w < width - right_controls_w {
+    let plus_rect = Rect::new(cur_tab_x, topbar_cy - 12.0, TAB_PLUS_W, 24.0);
+    {
         if !settings_open && plus_rect.contains(mx, my) {
             dl.rounded_rect(
                 plus_rect,
@@ -855,9 +904,79 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     f.needs_smooth_anim = needs_smooth_anim;
 }
 
+const TAB_GAP: f32 = 4.0;
+const TAB_PLUS_W: f32 = 24.0;
+const TAB_OVERFLOW_W: f32 = 28.0;
+const TAB_MIN_W: f32 = 112.0;
+const TAB_MAX_W: f32 = 268.0;
+
+/// Which tabs the top bar shows, and how wide each one is.
+#[derive(Debug, PartialEq)]
+struct TabStrip {
+    first: usize,
+    shown: usize,
+    tab_w: f32,
+}
+
+/// Fits `count` tabs plus the new-tab button into `avail` points. Tabs shrink down to
+/// `TAB_MIN_W`; past that only a run containing the active tab is shown, leaving room for the
+/// overflow counts at both ends.
+fn tab_strip(count: usize, active: usize, avail: f32) -> TabStrip {
+    let room = avail - TAB_PLUS_W;
+    let width_for = |n: usize, room: f32| room / n.max(1) as f32 - TAB_GAP;
+    if count == 0 || width_for(count, room) >= TAB_MIN_W {
+        return TabStrip {
+            first: 0,
+            shown: count,
+            tab_w: width_for(count, room).min(TAB_MAX_W),
+        };
+    }
+    let room = room - 2.0 * (TAB_OVERFLOW_W + TAB_GAP);
+    let shown = ((room / (TAB_MIN_W + TAB_GAP)) as usize).clamp(1, count);
+    TabStrip {
+        first: (active + 1).saturating_sub(shown).min(count - shown),
+        shown,
+        tab_w: width_for(shown, room).clamp(40.0, TAB_MAX_W),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Right edge of the new-tab button, with an overflow count at each end that needs one.
+    fn strip_end(s: &TabStrip, count: usize) -> f32 {
+        let ends = usize::from(s.first > 0) + usize::from(s.first + s.shown < count);
+        s.shown as f32 * (s.tab_w + TAB_GAP) + ends as f32 * (TAB_OVERFLOW_W + TAB_GAP) + TAB_PLUS_W
+    }
+
+    #[test]
+    fn tab_strip_always_leaves_room_for_the_new_tab_button_and_shows_the_active_tab() {
+        for avail in [180.0, 240.0, 456.0, 700.0, 1500.0] {
+            for count in 1..=14 {
+                for active in 0..count {
+                    let s = tab_strip(count, active, avail);
+                    let at = format!("{count} tabs, active {active}, {avail} pt: {s:?}");
+                    assert!(strip_end(&s, count) <= avail + 0.01, "{at}");
+                    assert!((s.first..s.first + s.shown).contains(&active), "{at}");
+                    assert!(s.first + s.shown <= count, "{at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tabs_that_fit_are_all_shown_and_never_wider_than_the_maximum() {
+        let s = tab_strip(2, 0, 1500.0);
+        assert_eq!((s.first, s.shown, s.tab_w), (0, 2, TAB_MAX_W));
+        assert_eq!(tab_strip(3, 2, 456.0).shown, 3);
+    }
+
+    #[test]
+    fn an_empty_space_has_no_tabs() {
+        assert_eq!(tab_strip(0, 0, 400.0).shown, 0);
+        assert_eq!(tab_strip(0, 0, 40.0).shown, 0);
+    }
 
     #[test]
     fn avatar_stack_shows_every_pane_up_to_the_cap() {

@@ -533,6 +533,17 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     st.footer_top = footer_top;
 }
 
+/// Status text of a session row. An idle shell reports its own name as the status, which only
+/// repeats the row's title, so it reads "Idle" instead.
+fn row_status_label<'a>(session: &'a SessionView, shown_title: &str) -> &'a str {
+    let detail = session.display_status_detail();
+    if session.status == AgentStatus::Idle && detail.eq_ignore_ascii_case(shown_title) {
+        "Idle"
+    } else {
+        detail
+    }
+}
+
 fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let view = f.inp.view;
     let chrome = f.inp.chrome;
@@ -1223,10 +1234,12 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     Some(list_rect),
                 );
 
+                let status_label = row_status_label(s, &display_title);
+
                 // Line 2: TUI Nerd Font / animated Braille spinner + semantic status on left,
                 //         live background subagent/process pill when active, and quiet git branch on right
                 let sub_color = match s.status {
-                    AgentStatus::Done => theme.status_done.with_alpha(0.82),
+                    AgentStatus::Done => theme.status_done,
                     AgentStatus::Blocked => theme.status_waiting,
                     AgentStatus::Failed | AgentStatus::RateLimited => theme.status_failed,
                     AgentStatus::Working => theme.accent_orange.with_alpha(0.95),
@@ -1267,9 +1280,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     } else {
                         s.background_detail.as_str()
                     };
-                    let status_w = atlas
-                        .measure_text(FontFace::UiTiny, s.display_status_detail())
-                        .min(72.0);
+                    let status_w = atlas.measure_text(FontFace::UiTiny, status_label).min(72.0);
                     let pill_x = status_text_x + status_w + 6.0;
                     let avail = (row_right - pill_x).max(0.0);
                     let full_w =
@@ -1292,9 +1303,8 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 if let Some(ref branch) = s.git_branch {
                     if !branch.is_empty() && row_rect.w >= 160.0 {
                         let max_branch_w = (row_rect.w * 0.36).clamp(36.0, 78.0);
-                        let bw = atlas
-                            .measure_text(FontFace::UiTiny, branch)
-                            .min(max_branch_w);
+                        let branch = truncated_text(atlas, FontFace::UiTiny, branch, max_branch_w);
+                        let bw = atlas.measure_text(FontFace::UiTiny, &branch);
                         let branch_x = row_right - bw;
                         let fits_after_bg = bg_pill_info
                             .as_ref()
@@ -1305,7 +1315,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                                 branch_x,
                                 bot_line_cy,
                                 max_branch_w,
-                                branch,
+                                &branch,
                                 FontFace::UiTiny,
                                 theme.text_dim,
                                 Some(list_rect),
@@ -1334,7 +1344,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     status_text_x,
                     bot_line_cy,
                     status_max_w,
-                    s.display_status_detail(),
+                    status_label,
                     FontFace::UiTiny,
                     sub_color,
                     Some(list_rect),
