@@ -28,6 +28,17 @@ pub enum IconId {
     Folder,
     PathLink,
     OpenExternal,
+    Rerun,
+    BlockEdit,
+    BlockSuccess,
+    BlockError,
+    GitBranch,
+    History,
+    ReturnKey,
+    ShieldAlert,
+    PromptChevron,
+    ClearX,
+    User,
     FilterAll,
     Hourglass0,
     Hourglass1,
@@ -125,6 +136,44 @@ impl IconId {
                 IconId::OpenExternal,
                 include_bytes!("../assets/icons/open-external.svg"),
             ),
+            (IconId::Rerun, include_bytes!("../assets/icons/rerun.svg")),
+            (
+                IconId::BlockEdit,
+                include_bytes!("../assets/icons/block-edit.svg"),
+            ),
+            (
+                IconId::BlockSuccess,
+                include_bytes!("../assets/icons/check-circle.svg"),
+            ),
+            (
+                IconId::BlockError,
+                include_bytes!("../assets/icons/x-circle.svg"),
+            ),
+            (
+                IconId::GitBranch,
+                include_bytes!("../assets/icons/git-branch.svg"),
+            ),
+            (
+                IconId::History,
+                include_bytes!("../assets/icons/history.svg"),
+            ),
+            (
+                IconId::ReturnKey,
+                include_bytes!("../assets/icons/corner-down-left.svg"),
+            ),
+            (
+                IconId::ShieldAlert,
+                include_bytes!("../assets/icons/shield-alert.svg"),
+            ),
+            (
+                IconId::PromptChevron,
+                include_bytes!("../assets/icons/chevron-right.svg"),
+            ),
+            (
+                IconId::ClearX,
+                include_bytes!("../assets/icons/x-close.svg"),
+            ),
+            (IconId::User, include_bytes!("../assets/icons/user.svg")),
             (
                 IconId::FilterAll,
                 include_bytes!("../assets/icons/filter-all.svg"),

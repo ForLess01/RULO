@@ -309,6 +309,67 @@ pub(super) fn draw_settings_modal(
                 );
                 hits.push(HitRegion { rect: r, target });
             }
+            y += 38.0;
+
+            // Command Bar Style: Docked (flush, default) vs Floating capsule
+            let ds_seg = Rect::new(right_edge - im_w, y, im_w, 28.0);
+            let ds_cy = ds_seg.y + ds_seg.h * 0.5;
+            draw_settings_row_label(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                ds_cy,
+                NF_COLUMNS,
+                "Command Bar Style",
+            );
+            dl.rounded_rect(ds_seg, 6.0, theme.input_bg, theme.border, 1.0, None);
+            let docked_r = Rect::new(ds_seg.x + 2.0, ds_seg.y + 2.0, im_w * 0.5 - 3.0, 24.0);
+            let float_r = Rect::new(
+                ds_seg.x + im_w * 0.5 + 1.0,
+                ds_seg.y + 2.0,
+                im_w * 0.5 - 3.0,
+                24.0,
+            );
+            for (r, label, active, target) in [
+                (
+                    docked_r,
+                    "Docked",
+                    config.warp_dock_style == WarpDockStyle::Docked,
+                    HitTarget::SettingsDockDocked,
+                ),
+                (
+                    float_r,
+                    "Floating",
+                    config.warp_dock_style == WarpDockStyle::Floating,
+                    HitTarget::SettingsDockFloating,
+                ),
+            ] {
+                if active {
+                    dl.rounded_rect(
+                        r,
+                        5.0,
+                        theme.pill_active_bg,
+                        theme.control_active_border,
+                        1.0,
+                        None,
+                    );
+                }
+                dl.text_centered_in(
+                    atlas,
+                    r,
+                    label,
+                    FontFace::UiSmall,
+                    if active {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    },
+                    Some(r),
+                );
+                hits.push(HitRegion { rect: r, target });
+            }
         }
         SettingsTab::Appearance => {
             let scroll = settings_scroll.clamp(0.0, appearance_max_scroll());
