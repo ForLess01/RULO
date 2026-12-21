@@ -326,6 +326,323 @@ struct AiOverlayState {
     started_at: Instant,
 }
 
+const MAX_TRACKED_BLOCKS: usize = 256;
+const SCROLLING_HISTORY_LIMIT: usize = 4_000;
+
+#[derive(Debug, Clone)]
+struct TrackedBlock {
+    id: u64,
+    abs_start: i64,
+    abs_output_start: i64,
+    abs_end: i64,
+    command: String,
+    cwd: String,
+    exit_code: Option<i32>,
+    running: bool,
+    started_at: Instant,
+    duration_ms: Option<u64>,
+}
+
+struct CommandBlockTracker {
+    next_id: u64,
+    evicted_lines: i64,
+    current_cwd: String,
+    pending_prompt_abs: Option<i64>,
+    pending_submitted_cmd: Option<String>,
+    blocks: Vec<TrackedBlock>,
+}
+
+impl CommandBlockTracker {
+    fn new(cwd: &std::path::Path) -> Self {
+        Self {
+            next_id: 1,
+            evicted_lines: 0,
+            current_cwd: cwd.display().to_string(),
+            pending_prompt_abs: None,
+            pending_submitted_cmd: None,
+            blocks: Vec::new(),
+        }
+    }
+
+    fn note_submitted_command(&mut self, cmd: &str) {
+        let trimmed = cmd.trim();
+        if !trimmed.is_empty() {
+            self.pending_submitted_cmd = Some(trimmed.to_string());
+        }
+    }
+
+    fn set_cwd(&mut self, cwd: &std::path::Path) {
+        self.current_cwd = cwd.display().to_string();
+    }
+
+    #[inline]
+    fn cursor_abs(&self, term: &Term<TermEventProxy>) -> i64 {
+        let grid = term.grid();
+        self.evicted_lines + grid.history_size() as i64 + grid.cursor.point.line.0 as i64
+    }
+
+    fn advance_slice(
+        &mut self,
+        term: &mut Term<TermEventProxy>,
+        parser: &mut ansi::Processor,
+        slice: &[u8],
+    ) {
+        if slice.is_empty() {
+            return;
+        }
+        let alt_before = term.mode().contains(TermMode::ALT_SCREEN);
+        let prev_hist = term.grid().history_size();
+        let prev_cursor_line = term.grid().cursor.point.line.0;
+        let screen_lines = term.grid().screen_lines() as i32;
+
+        parser.advance(term, slice);
+
+        let alt_after = term.mode().contains(TermMode::ALT_SCREEN);
+        if alt_before || alt_after {
+            return;
+        }
+        let new_hist = term.grid().history_size();
+        if new_hist == 0 && prev_hist > 0 {
+            self.blocks.clear();
+            self.pending_prompt_abs = None;
+            self.evicted_lines = 0;
+            return;
+        }
+        if prev_hist >= SCROLLING_HISTORY_LIMIT && new_hist >= SCROLLING_HISTORY_LIMIT {
+            let lfs = slice.iter().filter(|&&b| b == b'\n').count() as i32;
+            let overflow = (prev_cursor_line + lfs).saturating_sub(screen_lines - 1);
+            if overflow > 0 {
+                self.evicted_lines += overflow as i64;
+            }
+        }
+        let cur_abs = self.cursor_abs(term);
+        if let Some(last) = self.blocks.last_mut()
+            && last.running
+            && cur_abs > last.abs_end
+        {
+            last.abs_end = cur_abs;
+        }
+    }
+
+    fn on_prompt_event(&mut self, term: &Term<TermEventProxy>, st: ShellPromptState) {
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return;
+        }
+        let cur_abs = self.cursor_abs(term);
+        match st {
+            ShellPromptState::Prompt => {
+                if let Some(last) = self.blocks.last_mut()
+                    && last.running
+                {
+                    last.running = false;
+                    last.duration_ms = Some(last.started_at.elapsed().as_millis() as u64);
+                    last.abs_end = trim_trailing_blank(
+                        term,
+                        self.evicted_lines,
+                        cur_abs.saturating_sub(1),
+                        last.abs_start,
+                    );
+                }
+                self.pending_prompt_abs = Some(cur_abs);
+            }
+            ShellPromptState::CommandInput => {
+                if self.pending_prompt_abs.is_none() {
+                    self.pending_prompt_abs = Some(cur_abs);
+                }
+            }
+            ShellPromptState::Running => {
+                if let Some(last) = self.blocks.last_mut()
+                    && last.running
+                {
+                    last.running = false;
+                    last.duration_ms = Some(last.started_at.elapsed().as_millis() as u64);
+                }
+                let abs_start = self
+                    .pending_prompt_abs
+                    .take()
+                    .unwrap_or(cur_abs)
+                    .min(cur_abs);
+                let command = self
+                    .pending_submitted_cmd
+                    .take()
+                    .unwrap_or_else(|| self.extract_command_text(term, abs_start, cur_abs));
+                let id = self.next_id;
+                self.next_id = self.next_id.wrapping_add(1).max(1);
+                self.blocks.push(TrackedBlock {
+                    id,
+                    abs_start,
+                    abs_output_start: cur_abs,
+                    abs_end: cur_abs,
+                    command,
+                    cwd: self.current_cwd.clone(),
+                    exit_code: None,
+                    running: true,
+                    started_at: Instant::now(),
+                    duration_ms: None,
+                });
+                if self.blocks.len() > MAX_TRACKED_BLOCKS {
+                    let drop_n = self.blocks.len() - MAX_TRACKED_BLOCKS;
+                    self.blocks.drain(..drop_n);
+                }
+            }
+            ShellPromptState::CommandDone(exit_code) => {
+                let evicted = self.evicted_lines;
+                let Some(last) = self.blocks.last_mut() else {
+                    return;
+                };
+                if last.running {
+                    last.running = false;
+                    last.exit_code = exit_code;
+                    last.duration_ms = Some(last.started_at.elapsed().as_millis() as u64);
+                    let end_candidate = trim_trailing_blank(term, evicted, cur_abs, last.abs_start);
+                    last.abs_end = end_candidate.max(last.abs_start);
+                }
+            }
+            ShellPromptState::Unknown => {}
+        }
+    }
+
+    fn extract_command_text(
+        &self,
+        term: &Term<TermEventProxy>,
+        abs_start: i64,
+        abs_cmd_end: i64,
+    ) -> String {
+        let grid = term.grid();
+        let hist = grid.history_size() as i64;
+        let screen = grid.screen_lines() as i64;
+        let cols = grid.columns();
+        let scan_end = abs_cmd_end.min(abs_start + 3);
+        let mut fallback = String::new();
+        for abs_row in (abs_start..=scan_end).rev() {
+            let rel = abs_row - self.evicted_lines - hist;
+            if rel < -hist || rel >= screen {
+                continue;
+            }
+            let line = Line(rel as i32);
+            let mut s = String::with_capacity(cols);
+            for c in 0..cols {
+                s.push(grid[Point::new(line, Column(c))].c);
+            }
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(cmd) = extract_command_after_prompt_glyph(trimmed) {
+                return cmd;
+            }
+            if fallback.is_empty() {
+                fallback = trimmed.to_string();
+            }
+        }
+        fallback
+    }
+
+    fn visible_blocks(&self, term: &Term<TermEventProxy>) -> Vec<crate::ipc::CompactCommandBlock> {
+        if self.blocks.is_empty() || term.mode().contains(TermMode::ALT_SCREEN) {
+            return Vec::new();
+        }
+        let grid = term.grid();
+        let hist = grid.history_size() as i64;
+        let rows = grid.screen_lines();
+        if rows == 0 {
+            return Vec::new();
+        }
+        let display_offset = grid.display_offset() as i64;
+        let viewport_top = self.evicted_lines + hist - display_offset;
+        let viewport_bot = viewport_top + rows as i64 - 1;
+        let mut out = Vec::new();
+        for b in &self.blocks {
+            if b.abs_end < viewport_top || b.abs_start > viewport_bot {
+                continue;
+            }
+            let row_start = (b.abs_start - viewport_top).clamp(0, rows as i64 - 1) as usize;
+            let row_end = (b.abs_end - viewport_top).clamp(0, rows as i64 - 1) as usize;
+            if row_start > row_end {
+                continue;
+            }
+            let output_row_start = if b.abs_output_start >= viewport_top
+                && b.abs_output_start <= viewport_bot
+            {
+                let o = (b.abs_output_start - viewport_top) as usize;
+                (o >= row_start && o <= row_end).then_some(o)
+            } else {
+                None
+            };
+            let duration_ms = if b.running {
+                Some(b.started_at.elapsed().as_millis() as u64)
+            } else {
+                b.duration_ms
+            };
+            out.push(crate::ipc::CompactCommandBlock {
+                id: b.id,
+                row_start,
+                row_end,
+                output_row_start,
+                top_clipped: b.abs_start < viewport_top,
+                bottom_clipped: b.abs_end > viewport_bot,
+                command: b.command.clone(),
+                cwd: b.cwd.clone(),
+                exit_code: b.exit_code,
+                running: b.running,
+                duration_ms,
+            });
+            if out.len() >= crate::ipc::MAX_SNAPSHOT_BLOCKS {
+                break;
+            }
+        }
+        out
+    }
+}
+
+fn trim_trailing_blank(
+    term: &Term<TermEventProxy>,
+    evicted_lines: i64,
+    mut candidate: i64,
+    min_abs: i64,
+) -> i64 {
+    let grid = term.grid();
+    let hist = grid.history_size() as i64;
+    let screen = grid.screen_lines() as i64;
+    let cols = grid.columns();
+    while candidate > min_abs {
+        let rel = candidate - evicted_lines - hist;
+        if rel < -hist || rel >= screen {
+            break;
+        }
+        let line = Line(rel as i32);
+        let non_empty = (0..cols).any(|c| {
+            let ch = grid[Point::new(line, Column(c))].c;
+            ch != ' ' && ch != '\0'
+        });
+        if non_empty {
+            break;
+        }
+        candidate -= 1;
+    }
+    candidate
+}
+
+fn extract_command_after_prompt_glyph(line: &str) -> Option<String> {
+    for glyph in ['❯', '➜', '›', 'λ'] {
+        if let Some(idx) = line.rfind(glyph) {
+            let after = line[idx + glyph.len_utf8()..].trim();
+            if !after.is_empty() {
+                return Some(after.to_string());
+            }
+        }
+    }
+    for sep in ["% ", "$ ", "# "] {
+        if let Some(idx) = line.find(sep) {
+            let after = line[idx + sep.len()..].trim();
+            if !after.is_empty() {
+                return Some(after.to_string());
+            }
+        }
+    }
+    None
+}
+
 pub struct TerminalPane {
     term: Arc<Mutex<Term<TermEventProxy>>>,
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
@@ -335,6 +652,7 @@ pub struct TerminalPane {
     title: Arc<Mutex<String>>,
     osc7_cwd: Arc<Mutex<(Option<PathBuf>, u64)>>,
     prompt_state: Arc<Mutex<ShellPromptState>>,
+    blocks: Arc<Mutex<CommandBlockTracker>>,
     cwd: PathBuf,
     command_hint: String,
     child_pid: Option<u32>,
@@ -505,11 +823,13 @@ impl TerminalPane {
         };
 
         let mut config = TermConfig::default();
-        config.scrolling_history = 4_000;
+        config.scrolling_history = SCROLLING_HISTORY_LIMIT;
         let dims = TermDimensions { cols, rows };
         let term = Arc::new(Mutex::new(Term::new(config, &dims, proxy.clone())));
         let master: Arc<Mutex<Box<dyn MasterPty + Send>>> = Arc::new(Mutex::new(pair.master));
         let ai_overlay: Arc<Mutex<Option<AiOverlayState>>> = Arc::new(Mutex::new(None));
+        let blocks: Arc<Mutex<CommandBlockTracker>> =
+            Arc::new(Mutex::new(CommandBlockTracker::new(&cwd)));
         let size = Arc::new(Mutex::new((cols, rows)));
 
         // Background PTY reader thread
@@ -519,6 +839,7 @@ impl TerminalPane {
             let ai_overlay = Arc::clone(&ai_overlay);
             let osc7_cwd = Arc::clone(&osc7_cwd);
             let prompt_state = Arc::clone(&prompt_state);
+            let blocks = Arc::clone(&blocks);
             let size = Arc::clone(&size);
             let wake = Arc::clone(&wake);
             let exited = Arc::clone(&exited);
@@ -529,7 +850,7 @@ impl TerminalPane {
                 .spawn(move || {
                     let mut parser: ansi::Processor = ansi::Processor::new();
                     let mut osc_scanner = OscScanner::new();
-                    let mut osc_events = Vec::new();
+                    let mut osc_events: Vec<(usize, OscEvent)> = Vec::new();
                     let mut buf = [0u8; 16384];
                     loop {
                         match reader.read(&mut buf) {
@@ -537,21 +858,7 @@ impl TerminalPane {
                             Ok(n) => {
                                 let chunk = &buf[..n];
                                 osc_events.clear();
-                                osc_scanner.feed(chunk, &mut osc_events);
-                                for ev in osc_events.drain(..) {
-                                    match ev {
-                                        OscEvent::Cwd(path) => {
-                                            let mut guard = osc7_cwd.lock();
-                                            if guard.0.as_ref() != Some(&path) {
-                                                guard.0 = Some(path);
-                                                guard.1 = guard.1.wrapping_add(1).max(1);
-                                            }
-                                        }
-                                        OscEvent::Prompt(st) => {
-                                            *prompt_state.lock() = st;
-                                        }
-                                    }
-                                }
+                                osc_scanner.feed_with_offsets(chunk, &mut osc_events);
                                 // If an inline AI CLI overlay buffer is active, track the live
                                 // foreground PGID (`tcgetpgrp`, ~1us) and seamlessly restore the
                                 // saved shell buffer the instant the AI CLI exits back to the shell!
@@ -589,7 +896,40 @@ impl TerminalPane {
                                             parser = ansi::Processor::new();
                                         }
                                     }
-                                    parser.advance(&mut *guard, chunk);
+                                    let mut tracker = blocks.lock();
+                                    let mut pos = 0usize;
+                                    for (end_off, ev) in osc_events.drain(..) {
+                                        let end_clamped = end_off.min(chunk.len());
+                                        if end_clamped > pos {
+                                            tracker.advance_slice(
+                                                &mut *guard,
+                                                &mut parser,
+                                                &chunk[pos..end_clamped],
+                                            );
+                                            pos = end_clamped;
+                                        }
+                                        match ev {
+                                            OscEvent::Cwd(path) => {
+                                                tracker.set_cwd(&path);
+                                                let mut cwd_guard = osc7_cwd.lock();
+                                                if cwd_guard.0.as_ref() != Some(&path) {
+                                                    cwd_guard.0 = Some(path);
+                                                    cwd_guard.1 = cwd_guard.1.wrapping_add(1).max(1);
+                                                }
+                                            }
+                                            OscEvent::Prompt(st) => {
+                                                *prompt_state.lock() = st;
+                                                tracker.on_prompt_event(&*guard, st);
+                                            }
+                                        }
+                                    }
+                                    if pos < chunk.len() {
+                                        tracker.advance_slice(
+                                            &mut *guard,
+                                            &mut parser,
+                                            &chunk[pos..],
+                                        );
+                                    }
                                 }
                                 *last_output.lock() = Instant::now();
                                 dirty_gen.fetch_add(1, Ordering::Release);
@@ -615,6 +955,7 @@ impl TerminalPane {
             title,
             osc7_cwd,
             prompt_state,
+            blocks,
             cwd,
             command_hint: initial_command.unwrap_or("zsh").to_string(),
             child_pid,
@@ -743,6 +1084,10 @@ impl TerminalPane {
 
     pub fn input(&self) -> PtyInput {
         self.writer.clone()
+    }
+
+    pub fn note_submitted_command(&self, cmd: &str) {
+        self.blocks.lock().note_submitted_command(cmd);
     }
 
     pub fn write_bytes(&self, bytes: &[u8]) {
@@ -1250,6 +1595,7 @@ impl TerminalPane {
         let cursor_row = (cursor_point.line.0.max(0) as usize).min(rows.saturating_sub(1));
         let cursor_col = cursor_point.column.0.min(cols.saturating_sub(1));
         let term_mode = term.mode().bits();
+        let blocks = self.blocks.lock().visible_blocks(&*term);
         drop(term);
 
         crate::ipc::CompactPaneSnapshot {
@@ -1265,6 +1611,7 @@ impl TerminalPane {
             term_mode,
             semantic_colors: true,
             hyperlinks,
+            blocks,
         }
     }
 
@@ -2247,5 +2594,46 @@ mod tests {
             0,
             "expected WRAPLINE bit on soft-wrapped row"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn osc133_command_blocks_track_prompt_output_and_exit_code() {
+        let cwd = std::env::temp_dir();
+        let pane = TerminalPane::spawn_service(
+            cwd,
+            "printf '\\033]133;A\\007❯ echo ok\\r\\n\\033]133;C\\007ok-line\\r\\n\\033]133;D;0\\007\\033]133;A\\007❯ false\\r\\n\\033]133;C\\007boom\\r\\n\\033]133;D;2\\007\\033]133;A\\007❯ '",
+            40,
+            10,
+            Arc::new(|| {}),
+        )
+        .expect("spawn service pane");
+
+        assert!(
+            wait_for(|| {
+                let snap = pane.snapshot_compact_semantic();
+                snap.blocks.len() == 2 && !snap.blocks[1].running
+            }),
+            "expected two completed OSC 133 command blocks"
+        );
+        let snap = pane.snapshot_compact_semantic();
+        assert!(snap.is_consistent());
+        assert_eq!(snap.blocks.len(), 2);
+
+        let b0 = &snap.blocks[0];
+        assert_eq!(b0.command, "echo ok");
+        assert_eq!(b0.exit_code, Some(0));
+        assert!(!b0.running);
+        assert_eq!(b0.row_start, 0);
+        assert_eq!(b0.output_row_start, Some(1));
+        assert_eq!(b0.row_end, 1);
+
+        let b1 = &snap.blocks[1];
+        assert_eq!(b1.command, "false");
+        assert_eq!(b1.exit_code, Some(2));
+        assert!(!b1.running);
+        assert_eq!(b1.row_start, 2);
+        assert_eq!(b1.output_row_start, Some(3));
+        assert_eq!(b1.row_end, 3);
     }
 }

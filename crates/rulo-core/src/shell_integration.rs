@@ -75,7 +75,17 @@ impl OscScanner {
 
     /// Feeds a chunk of raw PTY output and appends any decoded events to `out`.
     pub fn feed(&mut self, bytes: &[u8], out: &mut Vec<OscEvent>) {
-        for &b in bytes {
+        let mut with_offsets = Vec::new();
+        self.feed_with_offsets(bytes, &mut with_offsets);
+        out.extend(with_offsets.into_iter().map(|(_, ev)| ev));
+    }
+
+    /// Feeds a chunk of raw PTY output and appends `(byte_end_offset, OscEvent)` pairs to `out`.
+    /// Each `byte_end_offset` is the byte index immediately following the OSC terminator,
+    /// allowing callers to advance the terminal grid up to the exact event boundary.
+    pub fn feed_with_offsets(&mut self, bytes: &[u8], out: &mut Vec<(usize, OscEvent)>) {
+        let mut pending = Vec::new();
+        for (idx, &b) in bytes.iter().enumerate() {
             match self.state {
                 ScanState::Ground => {
                     if b == 0x1b {
@@ -94,7 +104,11 @@ impl OscScanner {
                 }
                 ScanState::OscBody => match b {
                     0x07 => {
-                        self.finish_osc(out);
+                        pending.clear();
+                        self.finish_osc(&mut pending);
+                        for ev in pending.drain(..) {
+                            out.push((idx + 1, ev));
+                        }
                         self.state = ScanState::Ground;
                     }
                     0x1b => {
@@ -116,7 +130,11 @@ impl OscScanner {
                 },
                 ScanState::OscEsc => match b {
                     b'\\' => {
-                        self.finish_osc(out);
+                        pending.clear();
+                        self.finish_osc(&mut pending);
+                        for ev in pending.drain(..) {
+                            out.push((idx + 1, ev));
+                        }
                         self.state = ScanState::Ground;
                     }
                     b']' => {
