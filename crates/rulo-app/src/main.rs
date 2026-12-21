@@ -16,8 +16,10 @@ mod menu;
 mod orbital;
 mod path_preview;
 mod platform;
+mod preview_media;
 mod renderer;
 mod shaders;
+mod syntax;
 mod ui;
 mod warp_prompt;
 
@@ -34,9 +36,9 @@ use crate::input::{
 use crate::interaction::{DividerDrag, InteractionState, SessionDrag, TabDrag};
 use crate::menu::{MenuAction, NativeMenuBar};
 use crate::path_preview::{
-    DetectedPath, FilePreviewData, PathPreviewCache, copy_to_clipboard, detect_url_at,
-    extract_selection_from_snapshot, open_path, open_target, read_file_for_copy, reveal_in_finder,
-    select_line_bounds_in_snapshot, select_word_bounds_in_snapshot,
+    DetectedPath, FilePreviewData, PathPreviewCache, build_file_preview, copy_to_clipboard,
+    detect_url_at, extract_selection_from_snapshot, open_path, open_target, read_file_for_copy,
+    reveal_in_finder, select_line_bounds_in_snapshot, select_word_bounds_in_snapshot,
 };
 use crate::platform::{
     ClipboardPayload, activate_app, begin_window_drag, configure_macos_window,
@@ -91,13 +93,33 @@ enum AppEvent {
         ext: &'static str,
         result: Result<PathBuf, String>,
     },
+    /// A hovered file/directory preview finished loading off the UI thread.
+    PathPreviewLoaded {
+        request_id: u64,
+        path: PathBuf,
+        line_number: Option<usize>,
+        end_line: Option<usize>,
+        data: FilePreviewData,
+    },
+    /// A preview "Copy" file/directory read finished off the UI thread.
+    PreviewCopyFinished {
+        is_dir: bool,
+        result: Result<String, String>,
+    },
 }
 
 struct ActivePathPreview {
     detected: DetectedPath,
     anchor_rect: Rect,
     popover_rect: Option<Rect>,
-    data: FilePreviewData,
+    /// `None` while the preview is loading asynchronously on a worker thread.
+    data: Option<FilePreviewData>,
+    /// First visible line index inside `data.lines` when scrolled.
+    scroll_offset: usize,
+    /// Hover dwell deadline before the floating card opens.
+    show_after: Instant,
+    /// Monotonic id matching the in-flight worker load.
+    request_id: u64,
     left_at: Option<Instant>,
 }
 
@@ -153,6 +175,7 @@ struct RuloApp {
     protocol_warned: bool,
     path_cache: PathPreviewCache,
     active_preview: Option<ActivePathPreview>,
+    preview_request_seq: u64,
     toast: Option<(String, Instant)>,
     anim_epoch: Instant,
     arc_anim: orbital::ArcAnimator,
@@ -234,6 +257,7 @@ impl RuloApp {
             protocol_warned: false,
             path_cache: PathPreviewCache::new(),
             active_preview: None,
+            preview_request_seq: 0,
             toast: None,
             anim_epoch: Instant::now(),
             arc_anim: orbital::ArcAnimator::default(),
@@ -381,6 +405,25 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 ext,
                 result,
             } => self.finish_clipboard_media(pane_id, ext, result),
+            AppEvent::PathPreviewLoaded {
+                request_id,
+                path,
+                line_number,
+                end_line,
+                data,
+            } => self.finish_path_preview_loaded(request_id, path, line_number, end_line, data),
+            AppEvent::PreviewCopyFinished { is_dir, result } => match result {
+                Ok(content) => {
+                    if copy_to_clipboard(&content) {
+                        self.show_toast(if is_dir {
+                            "Copied folder list"
+                        } else {
+                            "Copied file content"
+                        });
+                    }
+                }
+                Err(err) => self.show_toast(err),
+            },
         }
     }
 

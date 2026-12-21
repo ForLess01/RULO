@@ -14,12 +14,26 @@ impl RuloApp {
             .selection
             .as_ref()
             .map(|(pid, a, b)| (pid.as_str(), *a, *b));
+        let now = Instant::now();
+        if let Some(img) = self
+            .active_preview
+            .as_ref()
+            .filter(|p| !self.settings_open && now >= p.show_after)
+            .and_then(|p| p.data.as_ref())
+            .and_then(|d| d.preview_image())
+        {
+            renderer.set_preview_image(img.key, img.width, img.height, &img.pixels);
+        } else {
+            renderer.clear_preview_image();
+        }
         let preview_ref = self.active_preview.as_ref().map(|p| HoverPreviewView {
             detected: &p.detected,
-            data: &p.data,
+            card: (now >= p.show_after)
+                .then_some(p.data.as_ref())
+                .flatten()
+                .map(|data| (data, p.scroll_offset)),
             anchor_rect: p.anchor_rect,
         });
-        let now = Instant::now();
         let toast_ref = self
             .toast
             .as_ref()
@@ -42,7 +56,7 @@ impl RuloApp {
             .interaction
             .hovered_url
             .as_ref()
-            .map(|u| (u.pane_id.as_str(), u.row, u.col_start, u.col_end));
+            .map(|u| (u.pane_id.as_str(), u.spans.as_slice()));
         let frame = build_ui_frame(UiFrameInput {
             dl: &mut self.draw_list,
             view: &self.view,
@@ -169,6 +183,15 @@ impl RuloApp {
                     next_wakeup = Some(match next_wakeup {
                         Some(cur) => cur.min(close_at),
                         None => close_at,
+                    });
+                }
+            } else if preview.popover_rect.is_none() && preview.data.is_some() {
+                if now >= preview.show_after {
+                    need_redraw = true;
+                } else {
+                    next_wakeup = Some(match next_wakeup {
+                        Some(cur) => cur.min(preview.show_after),
+                        None => preview.show_after,
                     });
                 }
             }

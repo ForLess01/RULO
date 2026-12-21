@@ -26,6 +26,8 @@ pub struct WgpuRenderer {
     color_glyph_pipeline: wgpu::RenderPipeline,
     quad_bind_group_layout: wgpu::BindGroupLayout,
     glyph_bind_group_layout: wgpu::BindGroupLayout,
+    tex_bind_group_layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
     viewport_buf: wgpu::Buffer,
     quad_buf: wgpu::Buffer,
     quad_cap: usize,
@@ -39,11 +41,16 @@ pub struct WgpuRenderer {
     color_buf: wgpu::Buffer,
     color_cap: usize,
     color_bind_group: wgpu::BindGroup,
+    preview_buf: wgpu::Buffer,
+    preview_cap: usize,
+    preview_bind_group: wgpu::BindGroup,
     atlas_texture: wgpu::Texture,
     atlas_tex_bind_group: wgpu::BindGroup,
     color_atlas_texture: wgpu::Texture,
     color_tex_bind_group: wgpu::BindGroup,
     icon_tex_bind_group: wgpu::BindGroup,
+    preview_tex_bind_group: Option<wgpu::BindGroup>,
+    preview_texture_key: u64,
     pub atlas: GlyphAtlas,
     pub icons: IconAtlas,
     font_family: String,
@@ -353,6 +360,18 @@ impl WgpuRenderer {
             make_tex_bg(&device, &tex_bind_group_layout, &icon_view, &sampler);
 
         let atlas = GlyphAtlas::new(scale, font_family, font_size);
+        let preview_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("preview-image-instances"),
+            size: 1024,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let preview_bind_group = make_instance_bg(
+            &device,
+            &glyph_bind_group_layout,
+            &viewport_buf,
+            &preview_buf,
+        );
 
         Ok(Self {
             device,
@@ -365,6 +384,8 @@ impl WgpuRenderer {
             color_glyph_pipeline,
             quad_bind_group_layout,
             glyph_bind_group_layout,
+            tex_bind_group_layout,
+            sampler,
             viewport_buf,
             quad_buf,
             quad_cap: initial_cap,
@@ -378,11 +399,16 @@ impl WgpuRenderer {
             color_buf,
             color_cap: initial_cap,
             color_bind_group,
+            preview_buf,
+            preview_cap: 1024,
+            preview_bind_group,
             atlas_texture,
             atlas_tex_bind_group,
             color_atlas_texture,
             color_tex_bind_group,
             icon_tex_bind_group,
+            preview_tex_bind_group: None,
+            preview_texture_key: 0,
             atlas,
             icons,
             font_family: font_family.to_string(),
@@ -426,6 +452,69 @@ impl WgpuRenderer {
 
     pub fn logical_size(&self) -> (f32, f32) {
         self.logical_size
+    }
+
+    pub fn set_preview_image(&mut self, key: u64, width: u32, height: u32, pixels: &[u8]) {
+        if key == 0 || width == 0 || height == 0 {
+            self.clear_preview_image();
+            return;
+        }
+        if self.preview_texture_key == key && self.preview_tex_bind_group.is_some() {
+            return;
+        }
+        let expected = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
+        if pixels.len() < expected {
+            return;
+        }
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("preview-image-rgba8"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &pixels[..expected],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        self.preview_tex_bind_group = Some(make_tex_bg(
+            &self.device,
+            &self.tex_bind_group_layout,
+            &view,
+            &self.sampler,
+        ));
+        self.preview_texture_key = key;
+    }
+
+    pub fn clear_preview_image(&mut self) {
+        self.preview_tex_bind_group = None;
+        self.preview_texture_key = 0;
     }
 
     pub fn sample_gpu_metrics(&mut self, _elapsed_secs: f64) -> (f32, u64) {
@@ -662,6 +751,26 @@ impl WgpuRenderer {
             self.queue.write_buffer(&self.icon_buf, 0, icons_bytes);
         }
 
+        let preview_bytes: &[u8] = bytemuck::cast_slice(&draw_list.preview_images);
+        if !preview_bytes.is_empty() {
+            if preview_bytes.len() > self.preview_cap {
+                self.preview_cap = preview_bytes.len().next_power_of_two().max(1024);
+                self.preview_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("preview-image-instances"),
+                    size: self.preview_cap as u64,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.preview_bind_group = make_instance_bg(
+                    &self.device,
+                    &self.glyph_bind_group_layout,
+                    &self.viewport_buf,
+                    &self.preview_buf,
+                );
+            }
+            self.queue.write_buffer(&self.preview_buf, 0, preview_bytes);
+        }
+
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -721,7 +830,19 @@ impl WgpuRenderer {
                             pass.set_bind_group(0, &self.icon_bind_group, &[]);
                             pass.set_bind_group(1, &self.icon_tex_bind_group, &[]);
                         }
+                        DrawBatchKind::PreviewImage => {
+                            let Some(ref bg) = self.preview_tex_bind_group else {
+                                active_kind = None;
+                                continue;
+                            };
+                            pass.set_pipeline(&self.color_glyph_pipeline);
+                            pass.set_bind_group(0, &self.preview_bind_group, &[]);
+                            pass.set_bind_group(1, bg, &[]);
+                        }
                     }
+                }
+                if op.kind == DrawBatchKind::PreviewImage && self.preview_tex_bind_group.is_none() {
+                    continue;
                 }
                 let start = op.start as u32;
                 let end = (op.start + op.len) as u32;

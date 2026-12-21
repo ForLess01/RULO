@@ -27,6 +27,7 @@ pub enum IconId {
     Copy,
     Folder,
     PathLink,
+    OpenExternal,
     FilterAll,
     Hourglass0,
     Hourglass1,
@@ -119,6 +120,10 @@ impl IconId {
             (
                 IconId::PathLink,
                 include_bytes!("../assets/icons/path-link.svg"),
+            ),
+            (
+                IconId::OpenExternal,
+                include_bytes!("../assets/icons/open-external.svg"),
             ),
             (
                 IconId::FilterAll,

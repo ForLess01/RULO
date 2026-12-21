@@ -288,6 +288,7 @@ impl RuloApp {
         if !matches!(
             target,
             HitTarget::PreviewCard
+                | HitTarget::PreviewOpenFile
                 | HitTarget::PreviewCopyContent
                 | HitTarget::PreviewCopyPath
                 | HitTarget::PreviewOpenFinder
@@ -696,24 +697,33 @@ impl RuloApp {
                 });
             }
             HitTarget::PreviewCard => {}
-            HitTarget::PreviewCopyContent => {
+            HitTarget::PreviewOpenFile => {
                 if let Some(path) = self
+                    .active_preview
+                    .as_ref()
+                    .map(|p| p.detected.resolved_path.clone())
+                {
+                    if open_path(&path) {
+                        self.active_preview = None;
+                        let label = path
+                            .file_name()
+                            .map(|n| format!("Opened {}", n.to_string_lossy()))
+                            .unwrap_or_else(|| "Opened path".to_string());
+                        self.show_toast(label);
+                    }
+                }
+            }
+            HitTarget::PreviewCopyContent => {
+                if let Some((path, is_dir)) = self
                     .active_preview
                     .as_ref()
                     .map(|p| (p.detected.resolved_path.clone(), p.detected.is_dir))
                 {
-                    match read_file_for_copy(&path.0) {
-                        Ok(content) => {
-                            if copy_to_clipboard(&content) {
-                                self.show_toast(if path.1 {
-                                    "Copied folder list"
-                                } else {
-                                    "Copied file content"
-                                });
-                            }
-                        }
-                        Err(err) => self.show_toast(err),
-                    }
+                    let proxy = self.proxy.clone();
+                    thread::spawn(move || {
+                        let result = read_file_for_copy(&path);
+                        let _ = proxy.send_event(AppEvent::PreviewCopyFinished { is_dir, result });
+                    });
                 }
             }
             HitTarget::PreviewCopyPath => {
@@ -1201,6 +1211,34 @@ impl RuloApp {
             .clamp(12.0, 26.0);
 
         let (mx, my) = self.mouse_pos;
+        if let Some(ref mut preview) = self.active_preview {
+            if let Some(pop) = preview.popover_rect {
+                if pop.contains(mx, my) {
+                    if let Some(ref data) = preview.data {
+                        let max_scroll = data
+                            .scrollable_len()
+                            .saturating_sub(data.visible_capacity());
+                        let delta_lines: isize = match delta {
+                            MouseScrollDelta::LineDelta(_, y) => (-y * 3.0).round() as isize,
+                            MouseScrollDelta::PixelDelta(pos) => {
+                                let logical = -pos.y / scale;
+                                (logical / 14.0).round() as isize
+                            }
+                        };
+                        if delta_lines != 0 && max_scroll > 0 {
+                            let next = (preview.scroll_offset as isize + delta_lines)
+                                .clamp(0, max_scroll as isize)
+                                as usize;
+                            if next != preview.scroll_offset {
+                                preview.scroll_offset = next;
+                                self.request_redraw();
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
         if let Some(srect) = self.sidebar_list_rect {
             if srect.contains(mx, my) {
                 let px_delta = match delta {
