@@ -536,9 +536,9 @@ fn draw_rail_list(f: &mut Frame<'_>, st: &mut RailState) {
                         } else {
                             s.background_detail.clone()
                         };
-                        format!("{} ({bg})", s.status_detail)
+                        format!("{} ({bg})", s.display_status_detail())
                     } else {
-                        s.status_detail.clone()
+                        s.display_status_detail().to_string()
                     };
                     let l2 = format!(
                         "{NF_CPU} {}   {NF_RAM} {}   ·  {}",

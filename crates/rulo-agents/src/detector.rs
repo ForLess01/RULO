@@ -57,7 +57,7 @@ fn approval_hint_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?im)(?:\b(?:do you want to (?:proceed|allow|run|make this edit)|allow once|allow always|yes, allow|waiting for approval|approve this|approval required|press enter to confirm)\b|\[\s*[yY]\s*/\s*[nN]\s*\])",
+            r"(?im)(?:\b(?:do you want to (?:proceed|allow|run|make this edit)|allow once|allow always|yes, allow|waiting for approval|approve this|approval required|permission required|press enter to confirm)\b|\[\s*[yY]\s*/\s*[nN]\s*\])",
         )
         .expect("valid regex")
     })
@@ -254,7 +254,7 @@ pub fn detect_agent_kind(process_cmdline: &str, title: &str, screen_text: &str) 
     if t.contains("antigravity") || cmd_has_agent_token(&t, "agy") {
         return AgentKind::Agy;
     }
-    if t.contains("opencode") {
+    if t.contains("opencode") || t.starts_with("oc |") || t.starts_with("oc|") || t == "oc" {
         return AgentKind::OpenCode;
     }
     if t.contains("gemini") {
@@ -295,11 +295,59 @@ pub fn last_n_lines(text: &str, n: usize) -> Vec<&str> {
     }
 }
 
+fn is_opencode_spinner_glyph(c: char) -> bool {
+    matches!(
+        c,
+        '■' | '□'
+            | '▪'
+            | '▫'
+            | '⬝'
+            | '⬞'
+            | '◼'
+            | '◻'
+            | '◾'
+            | '◽'
+            | '⬛'
+            | '⬜'
+            | '▀'
+            | '▄'
+            | '█'
+            | '▌'
+            | '▐'
+            | '░'
+            | '▒'
+            | '▓'
+            | '▖'..='▟'
+    )
+}
+
+/// Detects OpenCode's animated Knight-Rider square/block progress bar (`■■■□□□`, `⬝⬝▪▪▪⬝⬝⬝`,
+/// `▪▪▪▪▪▪▪▪`, `⬝⬝⬝⬝⬝⬝⬝⬝`) on a line without matching ASCII banners.
+fn has_opencode_spinner_bar(text: &str) -> bool {
+    text.lines().any(|line| {
+        let mut run = 0usize;
+        for ch in line.chars() {
+            if matches!(
+                ch,
+                '■' | '□' | '▪' | '▫' | '⬝' | '⬞' | '◼' | '◻' | '◾' | '◽'
+            ) {
+                run += 1;
+                if run >= 3 {
+                    return true;
+                }
+            } else {
+                run = 0;
+            }
+        }
+        false
+    })
+}
+
 fn strip_box_and_block_art(s: &str) -> String {
     let cleaned: String = s
         .chars()
         .map(|c| {
-            if "─━═│┃┌┐└┘├┤┬┴┼╭╮╰╯▀▄█▌▐░▒▓■□▪▫".contains(c)
+            if "─━═│┃┌┐└┘├┤┬┴┼╭╮╰╯".contains(c) || is_opencode_spinner_glyph(c)
             {
                 ' '
             } else {
@@ -317,6 +365,8 @@ fn is_banner_or_chrome_line(cleaned: &str) -> bool {
     let lower = cleaned.to_ascii_lowercase();
     if lower.contains("esc to cancel")
         || lower.contains("esc to dismiss")
+        || lower.contains("esc interrupt")
+        || lower.contains("esc again to interrupt")
         || lower.contains("ctrl+c to interrupt")
         || lower.contains("? for shortcuts")
         || lower.contains("accept-edits")
@@ -325,7 +375,9 @@ fn is_banner_or_chrome_line(cleaned: &str) -> bool {
         || lower.contains("narrator off")
         || lower.contains("shift+tab to cycle")
         || lower.contains("shift+tab agents")
+        || lower.contains("tab agents")
         || lower.contains("ctrl+p commands")
+        || lower.contains("ctrl+x")
         || lower.contains("ctrl+f fullscreen")
         || lower.starts_with("antigravity cli")
         || lower.starts_with("claude code")
@@ -440,7 +492,9 @@ fn codex_interrupt_re() -> &'static Regex {
 
 fn opencode_interrupt_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"(?im)\besc interrupt\b").expect("valid regex"))
+    RE.get_or_init(|| {
+        Regex::new(r"(?im)\besc\s+(?:again\s+to\s+)?interrupt\b").expect("valid regex")
+    })
 }
 
 pub fn agent_is_accepting_input(agent: AgentKind, text: &str) -> bool {
@@ -476,7 +530,7 @@ pub fn agent_is_accepting_input(agent: AgentKind, text: &str) -> bool {
         AgentKind::OpenCode => {
             if opencode_interrupt_re().is_match(&tail)
                 || working_hint_re().is_match(&tail)
-                || (tail.contains("■■") && tail.contains('□'))
+                || has_opencode_spinner_bar(&tail)
             {
                 return false;
             }
@@ -522,7 +576,8 @@ pub fn infer_agent_status(
     }
 
     let working_hint = working_hint_re().is_match(&tail)
-        || (agent == AgentKind::OpenCode && tail.contains("■■") && tail.contains('□'));
+        || (agent == AgentKind::OpenCode
+            && (has_opencode_spinner_bar(&tail) || opencode_interrupt_re().is_match(&tail)));
 
     let approval_surface = strip_prompt_footer_chrome(&tail).join("\n");
     if !working_hint
@@ -861,8 +916,9 @@ fn clean_native_status_label(raw: &str) -> Option<String> {
             s = s[..idx].trim();
         }
     }
-    // Strip inline `esc interrupt` / `esc to cancel` suffix without parens
+    // Strip inline `esc interrupt` / `esc again to interrupt` / `esc to cancel` suffix without parens
     for marker in [
+        "esc again to interrupt",
         "esc to interrupt",
         "esc to cancel",
         "ctrl+c to interrupt",
@@ -873,9 +929,14 @@ fn clean_native_status_label(raw: &str) -> Option<String> {
         }
     }
     let s = s
-        .trim_end_matches(|c: char| matches!(c, '.' | '…' | '·' | '•' | '-' | ' '))
+        .trim_matches(|c: char| {
+            matches!(c, '.' | '…' | '·' | '•' | '-' | ' ' | '│' | '┃')
+                || is_opencode_spinner_glyph(c)
+                || is_braille_spinner(c)
+        })
         .trim();
-    if s.len() < 2 || is_banner_or_chrome_line(s) {
+    // Never accept pure symbol / spinner-bar strings (e.g. `⬝⬝⬝⬝⬝⬝⬝⬝` or `▪▪▪▪▪▪▪▪`).
+    if s.chars().filter(|c| c.is_alphanumeric()).count() < 2 || is_banner_or_chrome_line(s) {
         return None;
     }
     Some(truncate_chars(s, 28))
@@ -933,18 +994,18 @@ pub fn extract_native_agent_status(agent: AgentKind, screen_text: &str) -> Optio
                 }
             }
             AgentKind::OpenCode => {
-                let lower = trimmed.to_ascii_lowercase();
-                if (trimmed.contains("■■") && trimmed.contains('□'))
-                    || lower.contains("esc interrupt")
-                {
+                if has_opencode_spinner_bar(trimmed) || opencode_interrupt_re().is_match(trimmed) {
                     let without_blocks: String = trimmed
                         .chars()
-                        .filter(|&c| !matches!(c, '■' | '□' | '▪' | '▫'))
+                        .filter(|&c| !is_opencode_spinner_glyph(c) && !is_braille_spinner(c))
                         .collect();
                     if let Some(label) = clean_native_status_label(&without_blocks) {
                         return Some(label);
                     }
-                    return Some("Working".to_string());
+                    // No explicit label next to the spinner bar: let `classify_working_activity`
+                    // inspect recent tool lines (Edit, Read, Bash, Thinking, ...) before falling
+                    // back to `"Working"`.
+                    return None;
                 }
             }
             AgentKind::Gemini => {
@@ -966,9 +1027,9 @@ pub fn classify_working_activity(screen_text: &str) -> Option<String> {
     let lines = strip_prompt_footer_chrome(screen_text);
     for raw in lines.iter().rev().take(16) {
         let cleaned = raw
-            .trim_start_matches(|c: char| "●•◦○▸▹▶⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✳✻✽✶· ".contains(c))
+            .trim_start_matches(|c: char| "●•◦○▸▹▶→←✱⚙⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏✳✻✽✶· ".contains(c))
             .trim();
-        if cleaned.len() < 3
+        if cleaned.chars().filter(|c| c.is_alphanumeric()).count() < 2
             || cleaned.starts_with('>')
             || cleaned.starts_with('❯')
             || cleaned.starts_with('›')
@@ -992,6 +1053,11 @@ pub fn classify_working_activity(screen_text: &str) -> Option<String> {
             || lower.contains("compiling ")
             || lower.contains("building ")
             || lower.contains("bundling ")
+            || lower.contains("pdflatex")
+            || lower.contains("latexmk")
+            || lower.contains("xelatex")
+            || lower.contains("lualatex")
+            || lower.contains("tectonic")
         {
             return Some("Building".to_string());
         }
@@ -1002,6 +1068,7 @@ pub fn classify_working_activity(screen_text: &str) -> Option<String> {
             || lower.contains("running shell")
             || lower.contains("running 1 shell")
             || lower.starts_with("bash(")
+            || lower.starts_with("bash ")
             || lower.starts_with("shell(")
             || lower.starts_with("exec(")
             || lower.starts_with("ran ")
@@ -1018,7 +1085,10 @@ pub fn classify_working_activity(screen_text: &str) -> Option<String> {
             || lower.contains("replace_file")
             || lower.contains("apply_patch")
             || lower.starts_with("edit(")
+            || lower.starts_with("edit ")
             || lower.starts_with("write(")
+            || lower.starts_with("write ")
+            || lower.starts_with("patch ")
             || lower.starts_with("editing ")
             || lower.starts_with("edited ")
             || lower.starts_with("writing ")
@@ -1040,6 +1110,7 @@ pub fn classify_working_activity(screen_text: &str) -> Option<String> {
             || lower.starts_with("read(")
             || lower.starts_with("reading ")
             || lower.starts_with("read ")
+            || lower.starts_with("list ")
             || lower.starts_with("explored ")
             || lower.starts_with("exploring ")
             || lower.starts_with("viewing ")
@@ -1054,6 +1125,7 @@ pub fn classify_working_activity(screen_text: &str) -> Option<String> {
         // 5. Searching codebase or web
         if lower.contains("search_web")
             || lower.contains("web search")
+            || lower.contains("webfetch")
             || lower.contains("fetching ")
             || lower.contains("browsing ")
         {
@@ -1062,6 +1134,7 @@ pub fn classify_working_activity(screen_text: &str) -> Option<String> {
         if lower.contains("grep")
             || lower.contains("ripgrep")
             || lower.contains("glob(")
+            || lower.starts_with("glob ")
             || lower.contains("find_by_name")
             || lower.starts_with("searching ")
             || lower.starts_with("search(")
@@ -2377,5 +2450,53 @@ Done, the fix is in place.
             None,
         );
         assert_eq!(sub_branch, "🔐 Approval required · feat/notify");
+    }
+
+    #[test]
+    fn opencode_square_spinner_never_leaks_and_classifies_live_tools() {
+        // OpenCode's 8-square Knight-Rider spinner (`⬝`/`▪`) must never leak into status_detail.
+        let bare_spinner = "  ⬝⬝⬝⬝⬝⬝⬝⬝  esc interrupt";
+        assert!(!agent_is_accepting_input(AgentKind::OpenCode, bare_spinner));
+        assert_eq!(
+            infer_agent_status(AgentKind::OpenCode, bare_spinner, false, AgentStatus::Idle),
+            AgentStatus::Working
+        );
+        assert_eq!(
+            extract_live_status_line(AgentKind::OpenCode, AgentStatus::Working, bare_spinner),
+            "Working"
+        );
+
+        let small_squares = "  ▪▪▪▪▪▪▪▪  esc again to interrupt";
+        assert_eq!(
+            extract_live_status_line(AgentKind::OpenCode, AgentStatus::Working, small_squares),
+            "Working"
+        );
+
+        // When a real OpenCode tool line sits above the bare spinner, surface that activity!
+        let editing_latex = "← Edit informe.tex\n  ⬝⬝▪▪▪⬝⬝⬝  esc interrupt";
+        assert_eq!(
+            extract_live_status_line(AgentKind::OpenCode, AgentStatus::Working, editing_latex),
+            "Editing informe.tex"
+        );
+
+        let building_pdf =
+            "$ pdflatex -interaction=nonstopmode informe.tex\n  ⬝⬝▪▪▪⬝⬝⬝  esc interrupt";
+        assert_eq!(
+            extract_live_status_line(AgentKind::OpenCode, AgentStatus::Working, building_pdf),
+            "Building"
+        );
+
+        // Permission required prompt transitions to Blocked.
+        let perm = "Permission required\nAllow once   Allow always   Reject";
+        assert_eq!(
+            infer_agent_status(AgentKind::OpenCode, perm, false, AgentStatus::Working),
+            AgentStatus::Blocked
+        );
+
+        // `OC | ...` OSC title fallback identifies OpenCode.
+        assert_eq!(
+            detect_agent_kind("", "OC | Proyecto PDF 1 en LaTeX", ""),
+            AgentKind::OpenCode
+        );
     }
 }

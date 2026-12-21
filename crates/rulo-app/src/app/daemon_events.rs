@@ -29,6 +29,20 @@ impl RuloApp {
                     self.interaction.last_hover_cell = None;
                 }
                 view.apply_delta_cache(&mut self.view.visible_panes);
+                // Re-classify unreadable status strings (e.g. OpenCode's raw `⬝⬝⬝⬝⬝⬝⬝⬝` spinner
+                // emitted by an older running daemon) directly from the live pane snapshot so
+                // upgrading the GUI alone immediately surfaces real activity labels.
+                for s in &mut view.sessions {
+                    if s.has_unreadable_status_detail() {
+                        if let Some(snap) = view.visible_panes.get(&s.pane_id) {
+                            let screen = extract_plain_screen_from_snapshot(snap);
+                            s.status_detail =
+                                rulo_agents::extract_live_status_line(s.agent, s.status, &screen);
+                        } else {
+                            s.status_detail = s.display_status_detail().to_string();
+                        }
+                    }
+                }
                 let (_, waiting, _, _) = view.counts();
                 if waiting != self.last_waiting_badge {
                     self.last_waiting_badge = waiting;
@@ -332,4 +346,26 @@ impl RuloApp {
             Some(&custom_sound),
         );
     }
+}
+
+fn extract_plain_screen_from_snapshot(snap: &rulo_core::CompactPaneSnapshot) -> String {
+    const WIDE_SPACER_FLAG: u8 = 1 << 5;
+    let mut out = String::with_capacity(snap.rows.saturating_mul(snap.cols + 1));
+    for row in 0..snap.rows {
+        let start = row * snap.cols;
+        let end = (start + snap.cols).min(snap.cells.len());
+        if start >= end {
+            break;
+        }
+        let mut line = String::with_capacity(snap.cols);
+        for cell in &snap.cells[start..end] {
+            if (cell.3 & WIDE_SPACER_FLAG) != 0 {
+                continue;
+            }
+            line.push(cell.0);
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
 }

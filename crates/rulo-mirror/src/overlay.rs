@@ -104,7 +104,7 @@ impl SessionPicker {
                     agent: s.agent,
                     status: s.status,
                     title: s.display_title().to_string(),
-                    detail: s.status_detail.clone(),
+                    detail: s.display_status_detail().to_string(),
                     is_focused: s.pane_id == focused,
                 });
             }
