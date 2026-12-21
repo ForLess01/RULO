@@ -808,7 +808,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                 dl.rounded_rect(
                     *full_rect,
                     SPLIT_PANE_RADIUS,
-                    Rgba::new(0.0, 0.0, 0.0, config.unfocused_split_dim),
+                    theme.well(config.unfocused_split_dim),
                     Rgba::TRANSPARENT,
                     0.0,
                     Some(*full_rect),
@@ -845,7 +845,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                 dl.rounded_rect(
                     handle,
                     1.5,
-                    Rgba::new(1.0, 1.0, 1.0, 0.48),
+                    theme.overlay(0.48),
                     Rgba::TRANSPARENT,
                     0.0,
                     None,
@@ -878,7 +878,7 @@ fn pane_accent(theme: &Theme, agent: AgentKind, status: AgentStatus) -> Rgba {
         AgentStatus::Blocked => theme.status_waiting,
         _ if agent.is_ai_agent() => {
             let [r, g, b] = agent.brand_rgb();
-            Rgba::new(r, g, b, 1.0)
+            theme.visible_mark(Rgba::new(r, g, b, 1.0))
         }
         _ => theme.tab_shell_accent,
     }
@@ -968,7 +968,7 @@ fn draw_split_pane_surface(
             animating = true;
             (anim_time_secs * 2.4).sin() * 0.5 + 0.5
         };
-        let tint = accent.mix(Rgba::new(1.0, 1.0, 1.0, 1.0), 0.35);
+        let tint = accent.mix(theme.overlay(1.0), 0.35);
         tint.with_alpha(if is_focused {
             0.16 + 0.16 * wave
         } else {
@@ -976,14 +976,12 @@ fn draw_split_pane_surface(
         })
     } else if is_focused {
         if show_focus_accent {
-            accent
-                .mix(Rgba::new(1.0, 1.0, 1.0, 1.0), 0.55)
-                .with_alpha(0.24)
+            accent.mix(theme.overlay(1.0), 0.55).with_alpha(0.24)
         } else {
-            Rgba::new(1.0, 1.0, 1.0, 0.14)
+            theme.overlay(0.14)
         }
     } else {
-        Rgba::new(1.0, 1.0, 1.0, 0.06)
+        theme.overlay(0.06)
     };
     dl.rounded_rect(full, SPLIT_PANE_RADIUS, fill, rim, 1.0, None);
     // Subtle 1px machined-glass top specular edge on the focused split viewport
@@ -1048,7 +1046,7 @@ fn draw_pane_header(
             (header.w - 24.0).max(0.0),
             1.0,
         ),
-        Rgba::new(1.0, 1.0, 1.0, if is_focused { 0.05 } else { 0.03 }),
+        theme.overlay(if is_focused { 0.05 } else { 0.03 }),
         Some(header),
     );
 

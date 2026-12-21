@@ -1990,7 +1990,7 @@ fn draw_icon_orbital_halo(
         AgentStatus::Working => {
             let color = if agent.is_ai_agent() {
                 let [r, g, b] = agent.brand_rgb();
-                Rgba::new(r, g, b, 1.0)
+                theme.visible_mark(Rgba::new(r, g, b, 1.0))
             } else {
                 theme.accent_orange
             };

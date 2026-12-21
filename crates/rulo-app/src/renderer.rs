@@ -100,6 +100,8 @@ pub struct DrawList {
     pub icons: Vec<GlyphInstance>,
     pub preview_images: Vec<GlyphInstance>,
     pub ops: Vec<DrawOp>,
+    /// Darkens neutral icons, whose artwork is light grey, on light themes.
+    pub light_surface: bool,
 }
 
 /// `text`, or its longest prefix that fits `max_width` together with an ellipsis.
@@ -136,6 +138,7 @@ impl DrawList {
             icons: Vec::with_capacity(64),
             preview_images: Vec::new(),
             ops: Vec::with_capacity(24),
+            light_surface: false,
         }
     }
 
@@ -494,6 +497,11 @@ impl DrawList {
         alpha: f32,
         clip: Option<Rect>,
     ) {
+        let ink = if self.light_surface && id.is_neutral() {
+            0.38
+        } else {
+            1.0
+        };
         let uv = icons.uv(id);
         let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
         let x = (cx - size * 0.5).round();
@@ -501,7 +509,7 @@ impl DrawList {
         self.push_icon(GlyphInstance {
             rect: [x, y, size, size],
             uv: [uv.u, uv.v, uv.w, uv.h],
-            color: [1.0, 1.0, 1.0, alpha],
+            color: [ink, ink, ink, alpha],
             clip_rect: clip_arr,
         });
     }
@@ -1679,11 +1687,12 @@ pub(crate) mod offscreen {
             att.setTexture(Some(&target));
             att.setLoadAction(MTLLoadAction::Clear);
             att.setStoreAction(MTLStoreAction::Store);
-            // Opaque stand-in for the dark macOS vibrancy material behind the window.
+            // Opaque stand-in for the macOS vibrancy material behind the window.
+            let grey = if dl.light_surface { 0.92 } else { 0.13 };
             att.setClearColor(MTLClearColor {
-                red: 0.13,
-                green: 0.13,
-                blue: 0.14,
+                red: grey,
+                green: grey,
+                blue: grey,
                 alpha: 1.0,
             });
             let cmd = self.queue.commandBuffer().expect("command buffer");

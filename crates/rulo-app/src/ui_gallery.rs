@@ -345,6 +345,15 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.config.theme = "daylight".into();
     s.settings = Some(SettingsTab::General);
     out.push(("light-settings", s));
+    let mut s = scene(false);
+    s.config.theme = "paper".into();
+    s.config.input_mode = TerminalInputMode::Warp;
+    s.view.active_tab = 2;
+    s.view.visible_panes.clear();
+    s.view.visible_panes.insert("p3".into(), shell_screen());
+    s.mouse = (640.0, 18.0);
+    s.toast = Some("Copied");
+    out.push(("light-warp", s));
     out
 }
 

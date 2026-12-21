@@ -284,6 +284,36 @@ impl Default for Theme {
 }
 
 impl Theme {
+    pub fn is_light(&self) -> bool {
+        self.window_bg.luminance() > 0.4
+    }
+
+    /// Translucent fill or hairline that lifts a surface: white over dark themes, black over
+    /// light ones.
+    pub fn overlay(&self, alpha: f32) -> Rgba {
+        if self.is_light() {
+            Rgba::new(0.0, 0.0, 0.0, alpha * 0.7)
+        } else {
+            Rgba::new(1.0, 1.0, 1.0, alpha)
+        }
+    }
+
+    /// Brand colour for a non-text mark, or plain ink when it would vanish into the background
+    /// (a white logo colour on a light theme).
+    pub fn visible_mark(&self, brand: Rgba) -> Rgba {
+        if brand.contrast(self.window_bg) < 1.6 {
+            self.text_secondary.with_alpha(brand.a)
+        } else {
+            brand
+        }
+    }
+
+    /// Translucent black fill for shadows and recessed tracks and fields, lighter on light themes.
+    pub fn well(&self, alpha: f32) -> Rgba {
+        let k = if self.is_light() { 0.3 } else { 1.0 };
+        Rgba::new(0.0, 0.0, 0.0, alpha * k)
+    }
+
     pub fn resolve_color(&self, color: Color, is_fg: bool) -> Rgba {
         match color {
             Color::Spec(rgb) => Rgba::new(

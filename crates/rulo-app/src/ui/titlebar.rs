@@ -50,7 +50,7 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
     let sidebar_border_active =
         chrome.sidebar_dragging || (!settings_open && sidebar_border_grab.contains(mx, my));
     let seam_col = if cfg!(target_os = "macos") {
-        Rgba::new(1.0, 1.0, 1.0, 0.08)
+        theme.overlay(0.08)
     } else {
         theme.border
     };
@@ -96,7 +96,7 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
         dl.rounded_rect(
             toggle_rect,
             6.5,
-            Rgba::new(1.0, 1.0, 1.0, 0.09),
+            theme.overlay(0.09),
             Rgba::TRANSPARENT,
             0.0,
             None,
@@ -239,8 +239,8 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
             dl.rounded_rect(
                 metrics_rect,
                 6.5,
-                Rgba::new(1.0, 1.0, 1.0, 0.08),
-                Rgba::new(1.0, 1.0, 1.0, 0.10),
+                theme.overlay(0.08),
+                theme.overlay(0.10),
                 1.0,
                 None,
             );
@@ -535,7 +535,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
                 AgentStatus::Blocked => theme.status_waiting,
                 _ if agent.is_ai_agent() => {
                     let [r, g, b] = agent.brand_rgb();
-                    Rgba::new(r, g, b, 1.0)
+                    theme.visible_mark(Rgba::new(r, g, b, 1.0))
                 }
                 _ => theme.tab_shell_accent,
             };
@@ -565,7 +565,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         theme.terminal_bg
     };
     let top_hairline = if cfg!(target_os = "macos") {
-        Rgba::new(1.0, 1.0, 1.0, 0.07)
+        theme.overlay(0.07)
     } else {
         theme.tab_neutral_border
     };
@@ -600,7 +600,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
                 1.0,
             )
         } else if is_hover {
-            (Rgba::new(1.0, 1.0, 1.0, 0.06), Rgba::TRANSPARENT, 0.0)
+            (theme.overlay(0.06), Rgba::TRANSPARENT, 0.0)
         } else {
             (Rgba::TRANSPARENT, Rgba::TRANSPARENT, 0.0)
         };
@@ -685,7 +685,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         let (agent, title, status, is_zoomed, git_branch, git_added, git_deleted) =
             view.tab_display_info(tab);
         let pill_bg = if cfg!(target_os = "macos") {
-            Rgba::new(1.0, 1.0, 1.0, if is_being_dragged { 0.15 } else { 0.11 })
+            theme.overlay(if is_being_dragged { 0.15 } else { 0.11 })
         } else {
             theme.tab_hover_bg
         };
@@ -697,7 +697,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         ) {
             tab_accent_for(agent, status, true, false).with_alpha(0.45)
         } else {
-            Rgba::new(1.0, 1.0, 1.0, 0.13)
+            theme.overlay(0.13)
         };
         dl.rounded_rect(tab_rect, 7.5, pill_bg, border_col, 1.0, None);
         // Subtle 1px machined-glass top specular edge highlight (Apple Liquid Glass cue)
@@ -763,14 +763,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     for (rect, label, target) in overflow_btns {
         let hover = !settings_open && rect.contains(mx, my);
         if hover {
-            dl.rounded_rect(
-                rect,
-                6.5,
-                Rgba::new(1.0, 1.0, 1.0, 0.09),
-                Rgba::TRANSPARENT,
-                0.0,
-                None,
-            );
+            dl.rounded_rect(rect, 6.5, theme.overlay(0.09), Rgba::TRANSPARENT, 0.0, None);
         }
         dl.text_centered_in(
             atlas,
@@ -797,7 +790,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             dl.rounded_rect(
                 plus_rect,
                 6.5,
-                Rgba::new(1.0, 1.0, 1.0, 0.09),
+                theme.overlay(0.09),
                 Rgba::TRANSPARENT,
                 0.0,
                 None,
@@ -848,14 +841,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     ] {
         let hover = !settings_open && rect.contains(mx, my);
         if hover {
-            dl.rounded_rect(
-                rect,
-                6.5,
-                Rgba::new(1.0, 1.0, 1.0, 0.09),
-                Rgba::TRANSPARENT,
-                0.0,
-                None,
-            );
+            dl.rounded_rect(rect, 6.5, theme.overlay(0.09), Rgba::TRANSPARENT, 0.0, None);
         }
         dl.icon_centered(
             icons,
