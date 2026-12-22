@@ -26,6 +26,7 @@ mod thermometer;
 mod ui;
 #[cfg(all(test, target_os = "macos", not(feature = "wgpu-backend")))]
 mod ui_gallery;
+mod update;
 mod warp_blocks;
 mod warp_prompt;
 
@@ -114,6 +115,12 @@ enum AppEvent {
     PreviewCopyFinished {
         is_dir: bool,
         result: Result<String, String>,
+    },
+    UpdateCheckDue,
+    UpdateChecked {
+        /// The user asked for this check and expects an answer.
+        asked: bool,
+        result: Result<Option<String>, String>,
     },
 }
 
@@ -441,6 +448,8 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 }
                 Err(err) => self.show_toast(err),
             },
+            AppEvent::UpdateCheckDue => self.check_for_updates(false),
+            AppEvent::UpdateChecked { asked, result } => self.finish_update_check(asked, result),
         }
     }
 
@@ -724,6 +733,7 @@ fn main() {
     event_loop.set_control_flow(ControlFlow::Wait);
 
     let proxy = event_loop.create_proxy();
+    app::updates::start_update_timer(proxy.clone());
     let mut app = RuloApp::new(proxy);
     event_loop.run_app(&mut app).expect("event loop error");
 }

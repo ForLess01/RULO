@@ -413,6 +413,23 @@ fn scenes() -> Vec<(&'static str, Scene)> {
         s.chrome.attention.tick(i as f32 * 0.6, false);
     }
     out.push(("asking", s));
+    let mut s = scene(false);
+    s.chrome.update = Some("0.3.0".into());
+    out.push(("update", s));
+    let mut s = scene(false);
+    s.chrome.update = Some("0.3.0".into());
+    s.chrome.sidebar_expanded = false;
+    s.config.theme = "daylight".into();
+    s.menu = Some(open_menu(
+        context_menu::update_menu_entries("0.3.0", true),
+        (30.0, 640.0),
+        1,
+    ));
+    out.push(("update-light-compact", s));
+    let mut s = scene(false);
+    s.settings = Some(SettingsTab::General);
+    s.size = (720.0, 480.0);
+    out.push(("settings-general-small", s));
     let mut s = asking();
     s.config.theme = "daylight".into();
     s.chrome.control_focus = Some(ChromeControl::Answer(0));
@@ -662,7 +679,15 @@ fn readme_scenes() -> Vec<(&'static str, Scene)> {
     light.chrome.sidebar_expanded = false;
     light.size = size;
 
+    let mut answers = asking();
+    answers.config.theme = "midnight".into();
+    answers.size = size;
+    for i in 1..=8 {
+        answers.chrome.attention.tick(i as f32 * 0.6, false);
+    }
+
     vec![
+        ("readme-answers", answers),
         ("readme-empty", empty),
         ("readme-agents", agents),
         ("readme-menu", menu),
@@ -1478,6 +1503,49 @@ fn a_missing_quota_does_not_read_as_zero() {
         assert!(digits(&s) >= 1, "{count} rings: a used-up quota reads 0");
         s.view.quotas.clear();
         assert_eq!(digits(&s), 0, "{count} rings: no reading, no number");
+    }
+}
+
+#[test]
+fn a_new_version_shows_above_the_footer_until_it_is_dealt_with() {
+    for expanded in [true, false] {
+        let mut s = scene(false);
+        s.chrome.sidebar_expanded = expanded;
+        let notice = |s: &Scene| hits_of(&frame(s).1, |t| *t == HitTarget::UpdateNotice);
+        assert!(notice(&s).is_empty(), "expanded {expanded}");
+        s.chrome.update = Some("9.9.9".into());
+        let out = frame(&s).1;
+        let list = out.sidebar_list_rect.expect("session list");
+        let [row] = notice(&s)[..] else {
+            panic!("expanded {expanded}: one notice");
+        };
+        assert!(
+            row.y >= list.y + list.h,
+            "expanded {expanded}: over the list"
+        );
+        for ring in hits_of(&out, |t| matches!(t, HitTarget::QuickAgent(_))) {
+            assert!(
+                row.y + row.h <= ring.y || ring.y + ring.h <= row.y,
+                "expanded {expanded}: over a quota ring"
+            );
+        }
+    }
+}
+
+#[test]
+fn general_settings_fit_the_smallest_window() {
+    let mut s = scene(false);
+    s.settings = Some(SettingsTab::General);
+    s.size = (720.0, 480.0);
+    let out = frame(&s).1;
+    let footer = hits_of(&out, |t| *t == HitTarget::SettingsCheckUpdates)[0];
+    assert_eq!(
+        hits_of(&out, |t| *t == HitTarget::SettingsToggleUpdates).len(),
+        1
+    );
+    for chip in hits_of(&out, |t| matches!(t, HitTarget::SettingsToggleQuota(_))) {
+        // The hint line goes between the chips and the footer.
+        assert!(chip.y + chip.h + 22.0 <= footer.y, "{chip:?} {footer:?}");
     }
 }
 

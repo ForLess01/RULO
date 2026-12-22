@@ -10,3 +10,4 @@ mod keyboard;
 mod menu_input;
 pub(crate) mod pane_size_sync;
 mod pointer;
+pub(crate) mod updates;

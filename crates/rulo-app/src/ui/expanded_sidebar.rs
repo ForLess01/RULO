@@ -1,5 +1,6 @@
 use super::sidebar::{draw_remote_button, draw_sound_button, remote_button_width};
 use super::*;
+use crate::icons::LineIcon;
 
 struct ExpandedState {
     list_rect: Rect,
@@ -34,6 +35,7 @@ pub(super) fn draw_expanded_sidebar(f: &mut Frame<'_>) {
     draw_sidebar_search(f, &mut st);
     draw_sidebar_filters(f, &mut st);
     draw_sidebar_sessions(f, &mut st);
+    draw_update_row(f, st.footer_top);
     draw_sidebar_footer(f, &mut st);
 }
 
@@ -347,7 +349,14 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     };
     let footer_top = (height - archived_h - toolbar_h).max(y + 40.0);
 
-    let list_rect = Rect::new(0.0, y, sidebar_w - 1.0, (footer_top - y).max(0.0));
+    let notice_h = if f.inp.chrome.update.is_some() {
+        UPDATE_ROW_H
+    } else {
+        0.0
+    };
+
+    let list_h = (footer_top - notice_h - y).max(0.0);
+    let list_rect = Rect::new(0.0, y, sidebar_w - 1.0, list_h);
     sidebar_list_rect = Some(list_rect);
 
     f.sidebar_list_rect = sidebar_list_rect;
@@ -1417,6 +1426,58 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
     f.hits.push(HitRegion {
         rect: arch_rect,
         target: HitTarget::ArchivedToggle,
+    });
+}
+
+const UPDATE_ROW_H: f32 = 40.0;
+
+/// Row above the footer while a newer version is out. It stays until the user updates or skips.
+fn draw_update_row(f: &mut Frame<'_>, footer_top: f32) {
+    let Some(version) = &f.inp.chrome.update else {
+        return;
+    };
+    let theme = f.inp.theme;
+    let dl = &mut *f.inp.dl;
+    let row = Rect::new(
+        8.0,
+        footer_top - UPDATE_ROW_H + 3.0,
+        f.sidebar_w - 17.0,
+        UPDATE_ROW_H - 8.0,
+    );
+    let hover = !f.inp.settings_open && row.contains(f.mx, f.my);
+    dl.rounded_rect(
+        row,
+        8.0,
+        theme
+            .accent_orange
+            .with_alpha(if hover { 0.20 } else { 0.12 }),
+        theme.accent_orange.with_alpha(0.35),
+        1.0,
+        None,
+    );
+    let cy = row.y + row.h * 0.5;
+    dl.icon_tinted(
+        f.inp.icons,
+        row.x + 16.0,
+        cy,
+        14.0,
+        IconId::Line(LineIcon::Download),
+        theme.accent_orange,
+        Some(row),
+    );
+    dl.text_vcentered_truncated(
+        f.inp.atlas,
+        row.x + 30.0,
+        cy,
+        row.w - 40.0,
+        &format!("RULO {version} is available"),
+        FontFace::UiSmall,
+        theme.text_primary,
+        Some(row),
+    );
+    f.hits.push(HitRegion {
+        rect: row,
+        target: HitTarget::UpdateNotice,
     });
 }
 

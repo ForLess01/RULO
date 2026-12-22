@@ -47,6 +47,8 @@ pub enum Command {
     OpenSettings,
     ReloadConfig,
     TestNotification,
+    CheckForUpdates,
+    SkipUpdate,
     FontSizeIncrease,
     FontSizeDecrease,
     FontSizeReset,
@@ -87,6 +89,7 @@ impl From<MenuAction> for Command {
             MenuAction::OpenSettings => Command::OpenSettings,
             MenuAction::ReloadConfig => Command::ReloadConfig,
             MenuAction::TestNotification => Command::TestNotification,
+            MenuAction::CheckForUpdates => Command::CheckForUpdates,
             MenuAction::NewSession => Command::NewSession,
             MenuAction::SplitVertical => Command::SplitVertical,
             MenuAction::SplitHorizontal => Command::SplitHorizontal,
@@ -353,6 +356,8 @@ impl RuloApp {
                 self.set_agent_sound(agent, preset);
                 return;
             }
+            Command::CheckForUpdates => self.check_for_updates(true),
+            Command::SkipUpdate => self.skip_update(),
             Command::TestNotification => {
                 self.send_test_notification();
             }

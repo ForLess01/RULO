@@ -187,6 +187,11 @@ pub struct AppConfig {
     pub notify_on_failed: bool,
     pub notify_on_rate_limit: bool,
 
+    /// Asks GitHub for the latest release now and then.
+    pub check_for_updates: bool,
+    /// Version the user chose not to hear about again; empty for none.
+    pub skipped_update: String,
+
     // Agent Quota Rings
     pub quota_ring_mode: QuotaRingMode,
     /// Agents whose quota ring shows in the sidebar, in the order of [`QUOTA_AGENTS`].
@@ -237,6 +242,8 @@ impl Default for AppConfig {
             answer_balloon_secs: 12,
             notify_on_failed: true,
             notify_on_rate_limit: true,
+            check_for_updates: true,
+            skipped_update: String::new(),
             quota_ring_mode: QuotaRingMode::Remaining,
             // OpenCode only reports its quota through a browser cookie, so it is opt-in.
             sidebar_quotas: vec![AgentKind::Claude, AgentKind::Codex, AgentKind::Agy],
@@ -689,6 +696,12 @@ impl AppConfig {
                         cfg.notify_on_rate_limit = b;
                     }
                 }
+                "check-for-updates" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.check_for_updates = b;
+                    }
+                }
+                "skipped-update" => cfg.skipped_update = val.to_string(),
                 "quota-ring-mode" => match val.to_ascii_lowercase().as_str() {
                     "used" => cfg.quota_ring_mode = QuotaRingMode::Used,
                     "remaining" => cfg.quota_ring_mode = QuotaRingMode::Remaining,
@@ -864,6 +877,11 @@ impl AppConfig {
             "notify-on-rate-limit = {}\n",
             self.notify_on_rate_limit
         ));
+        out.push_str("# Looks for a newer RULO on github.com a few times a day.\n");
+        out.push_str(&format!("check-for-updates = {}\n", self.check_for_updates));
+        if !self.skipped_update.is_empty() {
+            out.push_str(&format!("skipped-update = {}\n", self.skipped_update));
+        }
         out.push_str(&format!(
             "quota-ring-mode = {}\n",
             match self.quota_ring_mode {
@@ -1265,6 +1283,20 @@ keybind = super+alt+digit_2=select_agent:2
         let cfg = AppConfig::parse_ghostty_config("notify-focused-approvals = false");
         assert!(
             !AppConfig::parse_ghostty_config(&cfg.to_ghostty_config()).notify_focused_approvals
+        );
+    }
+
+    #[test]
+    fn update_preferences_persist() {
+        let saved = |text: &str| {
+            let cfg = AppConfig::parse_ghostty_config(text);
+            let cfg = AppConfig::parse_ghostty_config(&cfg.to_ghostty_config());
+            (cfg.check_for_updates, cfg.skipped_update)
+        };
+        assert_eq!(saved(""), (true, String::new()));
+        assert_eq!(
+            saved("check-for-updates = false\nskipped-update = 1.2.3"),
+            (false, "1.2.3".to_string())
         );
     }
 

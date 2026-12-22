@@ -74,6 +74,8 @@ pub struct UiChromeState {
     pub collapsed_projects: HashSet<String>,
     pub sidebar_scroll: f32,
     pub attention: Attention,
+    /// Newer version of RULO to tell the user about.
+    pub update: Option<String>,
 }
 
 impl UiChromeState {
@@ -93,6 +95,7 @@ impl UiChromeState {
             collapsed_projects: HashSet::new(),
             sidebar_scroll: 0.0,
             attention: Attention::default(),
+            update: None,
         }
     }
 
@@ -300,6 +303,10 @@ pub enum HitTarget {
     SettingsTintDec,
     SettingsTintInc,
     SettingsAppIcon(String),
+    SettingsToggleUpdates,
+    SettingsCheckUpdates,
+    /// Row or rail button that says a newer version is out.
+    UpdateNotice,
     // Panes Settings
     SettingsDimDec,
     SettingsDimInc,
