@@ -582,6 +582,11 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
+            HitTarget::SettingsToggleFocusedApprovals => {
+                self.config.notify_focused_approvals = !self.config.notify_focused_approvals;
+                self.apply_config_and_save();
+                return;
+            }
             HitTarget::SettingsToggleBlocked => {
                 self.config.notify_on_blocked = !self.config.notify_on_blocked;
                 self.apply_config_and_save();

@@ -1,7 +1,8 @@
 use crate::detector::{
-    BannerContext, agent_is_accepting_input, build_prompt_plan, compose_banner,
-    detect_terminal_failure, detect_terminal_rate_limit, drop_stock_question,
-    extract_smart_preview, has_no_messages, last_n_lines, strip_prompt_footer_chrome,
+    BannerContext, agent_is_accepting_input, build_prompt_plan, claude_permission_menu,
+    compose_banner, detect_terminal_failure, detect_terminal_rate_limit, drop_stock_question,
+    extract_smart_preview, has_no_messages, last_n_lines, menu_fingerprint,
+    strip_prompt_footer_chrome,
 };
 use crate::types::{
     AgentKind, AgentNotificationEvent, AgentStatus, NotificationTransition, PaneAgentSnapshot,
@@ -91,6 +92,7 @@ pub struct AgentMonitor {
     pending_alerts: HashMap<String, PendingAlert>,
     last_notified: HashMap<String, LastNotified>,
     active_notifications: HashSet<String>,
+    active_menus: HashMap<String, u64>,
 }
 
 impl AgentMonitor {
@@ -106,9 +108,26 @@ impl AgentMonitor {
     ) -> Vec<MonitorEffect> {
         let mut effects = Vec::new();
         let pane_id = &snap.pane_id;
+        let menu = if snap.status == AgentStatus::Blocked {
+            menu_fingerprint(&snap.screen_text)
+        } else {
+            None
+        };
+        let changed_menu = match menu {
+            Some(hash) => self
+                .active_menus
+                .insert(pane_id.clone(), hash)
+                .is_some_and(|old| old != hash),
+            None => {
+                self.active_menus.remove(pane_id).is_some() && snap.status == AgentStatus::Blocked
+            }
+        };
 
-        // Auto-dismiss as soon as the user actively looks at this pane
-        if is_actively_viewed && self.active_notifications.remove(pane_id) {
+        // A focused menu may have an actionable banner. Keep it until the
+        // decision is resolved or replaced, even if RULO stays frontmost.
+        if ((is_actively_viewed && menu.is_none()) || changed_menu)
+            && self.active_notifications.remove(pane_id)
+        {
             effects.push(MonitorEffect::Dismiss(pane_id.clone()));
         }
 
@@ -130,7 +149,10 @@ impl AgentMonitor {
             return effects;
         }
 
-        let old_status = self.previous_status.insert(pane_id.clone(), snap.status);
+        let old_status = self
+            .previous_status
+            .insert(pane_id.clone(), snap.status)
+            .or_else(|| menu.map(|_| AgentStatus::Idle));
 
         // First observation of this pane
         let Some(old_status) = old_status else {
@@ -194,7 +216,7 @@ impl AgentMonitor {
         // Transition into Blocked or RateLimited -> debounce briefly before firing so
         // 1-tick TUI redraw flickers never ring.
         if matches!(snap.status, AgentStatus::Blocked | AgentStatus::RateLimited)
-            && old_status != snap.status
+            && (old_status != snap.status || changed_menu)
         {
             let (started_at, worked_secs) =
                 if let Some(p) = self.pending_completions.remove(pane_id) {
@@ -226,13 +248,15 @@ impl AgentMonitor {
                     .started_at
                     .map(|start| now.saturating_duration_since(start).as_secs_f64());
                 let transition = if snap.status == AgentStatus::RateLimited
-                    || detect_terminal_rate_limit(&snap.screen_text)
+                    || (detect_terminal_rate_limit(&snap.screen_text)
+                        && !(snap.agent == AgentKind::Claude
+                            && claude_permission_menu(&snap.screen_text)))
                 {
                     NotificationTransition::RateLimited
                 } else {
                     NotificationTransition::Blocked
                 };
-                let hash = screen_tail_hash(&snap.screen_text);
+                let hash = menu.unwrap_or_else(|| screen_tail_hash(&snap.screen_text));
                 let is_duplicate = self.last_notified.get(pane_id).is_some_and(|prev| {
                     prev.transition == transition
                         && prev.screen_hash == hash
@@ -251,7 +275,7 @@ impl AgentMonitor {
                     let mut event = self.build_event(snap, transition, duration);
                     event.sound_only = is_actively_viewed;
                     effects.push(MonitorEffect::Notify(event));
-                    if !is_actively_viewed {
+                    if !is_actively_viewed || menu.is_some() {
                         self.active_notifications.insert(pane_id.clone());
                     }
                 }
@@ -356,6 +380,7 @@ impl AgentMonitor {
     }
 
     pub fn remove_pane(&mut self, pane_id: &str) -> Option<MonitorEffect> {
+        self.active_menus.remove(pane_id);
         self.previous_status.remove(pane_id);
         self.working_started.remove(pane_id);
         self.pending_completions.remove(pane_id);
@@ -577,6 +602,102 @@ mod tests {
             settle(AgentStatus::Done, &format!("Hello.\n\n{input}")).len(),
             1
         );
+    }
+
+    #[test]
+    fn claude_auto_mode_approval_reaches_the_banner_with_three_distinct_choices() {
+        let screen = "A quote after an opening brace in this command can't be checked before it runs\n\n\
+            Do you want to proceed?\n❯ 1. Yes\n  2. Yes, and switch to auto mode · auto mode handles these prompts for you\n  3. No\n\
+            ↑ 662 more lines\ntab to amend · ctrl+x r to report unwanted prompt · esc to cancel";
+        let status =
+            crate::infer_agent_status(AgentKind::Claude, screen, true, AgentStatus::Working);
+        assert_eq!(status, AgentStatus::Blocked);
+        let effects = settle(status, screen);
+        let [MonitorEffect::Notify(ev)] = &effects[..] else {
+            panic!("{effects:?}")
+        };
+        assert_eq!(ev.transition, NotificationTransition::Blocked);
+        assert!(!ev.sound_only);
+        assert!(ev.body.contains("opening brace"), "{}", ev.body);
+        assert!(!ev.body.contains("662"));
+        assert_eq!(
+            ev.plan
+                .actions
+                .iter()
+                .map(|a| a.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Yes", "Yes + auto mode", "No"]
+        );
+        assert!(ev.plan.reply_placeholder.is_none());
+        assert_eq!(ev.plan.actions[2].keys, ["down", "down", "enter"]);
+        let moved = screen.replace("❯ 1.", "  1.").replace("  2.", "❯ 2.");
+        assert_eq!(settle_action(&moved, 2), ["down", "enter"]);
+        fn settle_action(screen: &str, index: usize) -> Vec<String> {
+            let status =
+                crate::infer_agent_status(AgentKind::Claude, screen, false, AgentStatus::Working);
+            let Some(MonitorEffect::Notify(ev)) = settle(status, screen).pop() else {
+                panic!()
+            };
+            ev.plan.actions[index].keys.clone()
+        }
+        let resumed = format!("{screen}\n✻ Working… (esc to interrupt)");
+        assert_eq!(
+            crate::infer_agent_status(AgentKind::Claude, &resumed, true, AgentStatus::Blocked),
+            AgentStatus::Working
+        );
+    }
+
+    #[test]
+    fn approval_stays_live_on_focus_and_is_rechecked_before_sending_keys() {
+        let text = "Do you want to proceed?\n❯ 1. Yes\n  2. Yes, and switch to auto mode\n  3. No\ntab to amend · esc to cancel";
+        let mut m = AgentMonitor::new();
+        let t = Instant::now();
+        let pane = snap(AgentStatus::Blocked, text);
+        assert!(m.evaluate_pane(&pane, true, t).is_empty());
+        let alerts = m.evaluate_pane(&pane, true, t + Duration::from_secs(1));
+        let [MonitorEffect::Notify(ev)] = &alerts[..] else {
+            panic!()
+        };
+        let action = &ev.plan.actions[2];
+        let live = |screen| {
+            crate::detector::live_menu_keys(
+                AgentKind::Claude,
+                screen,
+                &action.id,
+                action.menu.unwrap(),
+            )
+        };
+        assert_eq!(live(text).unwrap(), ["down", "down", "enter"]);
+        let moved = text.replace("❯ 1.", "  1.").replace("  2.", "❯ 2.");
+        assert_eq!(live(&moved).unwrap(), ["down", "enter"]);
+        assert!(
+            m.evaluate_pane(
+                &snap(AgentStatus::Blocked, &moved),
+                true,
+                t + Duration::from_secs(2)
+            )
+            .is_empty()
+        );
+        assert!(live("Working…\nesc to interrupt").is_none());
+        let other = format!("another command\n{text}");
+        assert!(live(&other).is_none());
+        let next = snap(AgentStatus::Blocked, &other);
+        assert!(matches!(
+            &m.evaluate_pane(&next, true, t + Duration::from_secs(3))[..],
+            [MonitorEffect::Dismiss(_)]
+        ));
+        assert!(matches!(
+            &m.evaluate_pane(&next, true, t + Duration::from_secs(4))[..],
+            [MonitorEffect::Notify(_)]
+        ));
+        assert!(matches!(
+            &m.evaluate_pane(
+                &snap(AgentStatus::Working, "Working…"),
+                true,
+                t + Duration::from_secs(5)
+            )[..],
+            [MonitorEffect::Dismiss(_)]
+        ));
     }
 
     #[test]

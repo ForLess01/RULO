@@ -997,7 +997,27 @@ pub(super) fn draw_settings_modal(
                     mouse_pos,
                 );
             }
-            y += 2.0 * EVENT_ROW_H + SETTINGS_GROUP_GAP;
+            y += 2.0 * EVENT_ROW_H;
+            draw_toggle_row(
+                dl,
+                hits,
+                if config.notify_on_blocked {
+                    events_theme
+                } else {
+                    &resting
+                },
+                atlas,
+                body_clip,
+                grid_x,
+                right_edge,
+                y,
+                NF_HAND,
+                "Show approval menus in the focused pane",
+                config.notify_focused_approvals,
+                HitTarget::SettingsToggleFocusedApprovals,
+                mouse_pos,
+            );
+            y += 34.0 + SETTINGS_GROUP_GAP;
 
             draw_toggle_row(
                 dl,
@@ -1516,7 +1536,7 @@ fn notifications_content_h(notification_auth: rulo_notify::NotificationAuthStatu
     };
     perm_banner_h - SETTINGS_ROWS_LEAD
         + 34.0 // notifications
-        + 2.0 * EVENT_ROW_H + SETTINGS_GROUP_GAP
+        + 2.0 * EVENT_ROW_H + 34.0 + SETTINGS_GROUP_GAP
         + 34.0 * 3.0 + SETTINGS_GROUP_GAP // sounds, volume, repeat
         + 18.0 // agent sounds header
         + agent_rows * AGENT_SOUND_ROW_H

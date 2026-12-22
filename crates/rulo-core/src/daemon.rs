@@ -1185,9 +1185,29 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                 }
                 need_broadcast = false;
             }
-            ClientRequest::SendNamedKeys { pane_id, keys } => {
+            ClientRequest::SendNamedKeys {
+                pane_id,
+                keys,
+                menu_choice,
+            } => {
                 if let Some(s) = st.workspace.session(&pane_id) {
-                    deferred_named_keys = Some((s.pane.input(), keys));
+                    let live_keys = match menu_choice {
+                        Some((id, hash))
+                            if !s.archived && s.status == rulo_agents::AgentStatus::Blocked =>
+                        {
+                            rulo_agents::detector::live_menu_keys(
+                                s.agent,
+                                &s.pane.extract_screen_text(),
+                                &id,
+                                hash,
+                            )
+                        }
+                        Some(_) => None,
+                        None => Some(keys),
+                    };
+                    if let Some(keys) = live_keys {
+                        deferred_named_keys = Some((s.pane.input(), keys));
+                    }
                 }
                 need_broadcast = false;
             }

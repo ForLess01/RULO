@@ -1302,6 +1302,9 @@ pub enum ClientRequest {
     SendNamedKeys {
         pane_id: String,
         keys: Vec<String>,
+        /// Recompute relative navigation from the current menu selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        menu_choice: Option<(String, u64)>,
     },
     ScrollLines {
         pane_id: String,

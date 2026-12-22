@@ -70,7 +70,10 @@ impl RuloApp {
                 if self.should_notify(event.transition) {
                     self.enrich_notification_from_view(&mut event);
                     let custom_sound = self.config.sound_for_agent(event.agent.id()).to_string();
-                    if event.sound_only {
+                    let focused_approval = self.config.notify_focused_approvals
+                        && event.transition == NotificationTransition::Blocked
+                        && event.plan.actions.iter().any(|a| a.menu.is_some());
+                    if event.sound_only && !focused_approval {
                         if self.config.sound_enabled {
                             play_sound_configured(
                                 event.agent,
@@ -139,23 +142,37 @@ impl RuloApp {
                 action,
                 is_blocked_plan,
             } => {
-                if is_blocked_plan {
-                    if let Some(s) = self.view.session(&pane_id) {
-                        if s.status != AgentStatus::Blocked {
-                            tracing::info!(
-                                "skipped stale blocked action for pane {} (status={:?})",
-                                pane_id,
-                                s.status
-                            );
-                            return;
-                        }
-                    }
+                if is_blocked_plan
+                    && !self
+                        .view
+                        .session(&pane_id)
+                        .is_some_and(|s| !s.archived && s.status == AgentStatus::Blocked)
+                {
+                    return;
                 }
                 match action.mode {
-                    ActionMode::Keys => self.client.send(ClientRequest::SendNamedKeys {
-                        pane_id: pane_id.clone(),
-                        keys: action.keys,
-                    }),
+                    ActionMode::Keys => {
+                        if let Some(hash) = action.menu {
+                            self.client.send(ClientRequest::SendNamedKeys {
+                                pane_id: pane_id.clone(),
+                                keys: Vec::new(),
+                                menu_choice: Some((action.id, hash)),
+                            });
+                        } else if is_blocked_plan {
+                            // An older daemon or a redraw without a cursor cannot verify a choice.
+                            self.client.send(ClientRequest::FocusPane {
+                                pane_id: pane_id.clone(),
+                            });
+                            self.show_toast("Review this choice in the terminal");
+                            activate_app();
+                        } else {
+                            self.client.send(ClientRequest::SendNamedKeys {
+                                pane_id: pane_id.clone(),
+                                keys: action.keys,
+                                menu_choice: None,
+                            });
+                        }
+                    }
                     ActionMode::Text => self.client.send(ClientRequest::SendText {
                         pane_id: pane_id.clone(),
                         text: action.text,
@@ -173,12 +190,13 @@ impl RuloApp {
                 prefix_keys,
                 is_blocked_plan,
             } => {
-                if is_blocked_plan {
-                    if let Some(s) = self.view.session(&pane_id) {
-                        if s.status != AgentStatus::Blocked {
-                            return;
-                        }
-                    }
+                if is_blocked_plan
+                    && !self
+                        .view
+                        .session(&pane_id)
+                        .is_some_and(|s| !s.archived && s.status == AgentStatus::Blocked)
+                {
+                    return;
                 }
                 if prefix_keys.is_empty() {
                     self.client.send(ClientRequest::SubmitText {
@@ -189,6 +207,7 @@ impl RuloApp {
                     self.client.send(ClientRequest::SendNamedKeys {
                         pane_id: pane_id.clone(),
                         keys: prefix_keys,
+                        menu_choice: None,
                     });
                     // Give the TUI a moment to react to the keys without blocking the UI thread.
                     let proxy = self.proxy.clone();
@@ -283,20 +302,23 @@ impl RuloApp {
                 actions: vec![
                     NotificationAction {
                         id: "opt_1".to_string(),
+                        menu: None,
                         label: "Yes".to_string(),
                         mode: ActionMode::Keys,
                         keys: vec!["enter".to_string()],
                         text: String::new(),
                     },
                     NotificationAction {
-                        id: "opt_3".to_string(),
-                        label: "Always allow".to_string(),
+                        id: "opt_2".to_string(),
+                        menu: None,
+                        label: "Yes + auto mode".to_string(),
                         mode: ActionMode::Keys,
                         keys: vec!["enter".to_string()],
                         text: String::new(),
                     },
                     NotificationAction {
-                        id: "opt_2".to_string(),
+                        id: "opt_3".to_string(),
+                        menu: None,
                         label: "No".to_string(),
                         mode: ActionMode::Keys,
                         keys: vec!["down".to_string(), "enter".to_string()],
