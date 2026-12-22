@@ -28,10 +28,14 @@ use rulo_core::ipc::{
 use rulo_core::workspace::{SplitDirection, SplitNode};
 use rulo_core::{AppConfig, CompactCell, CompactPaneSnapshot, Rect, SessionView, WorkspaceView};
 
+mod readme;
+
 const SCALE: f32 = 2.0;
 
 struct Scene {
     history_query: Option<&'static str>,
+    /// Text in the command bar of `p3`.
+    typed: &'static str,
     view: WorkspaceView,
     chrome: UiChromeState,
     config: AppConfig,
@@ -253,6 +257,7 @@ fn workspace(split: bool) -> WorkspaceView {
 fn scene(split: bool) -> Scene {
     Scene {
         history_query: None,
+        typed: "",
         view: workspace(split),
         chrome: UiChromeState::new(260.0),
         config: AppConfig::default(),
@@ -300,6 +305,7 @@ fn build_cached(
     let theme = theme_from_config(&scene.config);
     let mut prompts = WarpPromptStore::new();
     prompts.history = Default::default();
+    prompts.get_mut("p3").insert_str(scene.typed);
     if let Some(query) = scene.history_query {
         if !query.is_empty() {
             prompts.history.push("git status");
@@ -618,82 +624,8 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.mouse = (640.0, 18.0);
     s.toast = Some("Copied");
     out.push(("light-warp", s));
-    out.extend(readme_scenes());
+    out.extend(readme::scenes());
     out
-}
-
-/// The screenshots in `docs/screenshots`, one per `readme-*.png`.
-fn readme_scenes() -> Vec<(&'static str, Scene)> {
-    let size = (1280.0, 760.0);
-    let mut empty = midnight_split();
-    empty.config.input_mode = TerminalInputMode::Classic;
-    empty.view = workspace(false);
-    empty.view.sessions = vec![session(
-        1,
-        "gateway-api",
-        "gateway-api",
-        AgentKind::Shell,
-        AgentStatus::Idle,
-        "",
-        4.0,
-        ("main", 0, 0),
-    )];
-    empty.view.tabs.truncate(1);
-    let prompt = [
-        ("~/dev/gateway-api main", pack_ansi_color(4)),
-        ("❯ ", CELL_COLOR_DEFAULT_FG),
-    ];
-    empty.view.visible_panes.clear();
-    empty
-        .view
-        .visible_panes
-        .insert("p1".into(), snapshot(&prompt, 120, 50));
-    empty.size = size;
-
-    let mut agents = midnight_split();
-    agents.config.input_mode = TerminalInputMode::Classic;
-    agents.size = size;
-
-    let mut menu = midnight_split();
-    menu.config.input_mode = TerminalInputMode::Classic;
-    menu.size = size;
-    menu.menu = Some(open_menu(
-        context_menu::pane_menu_entries(None, true),
-        (560.0, 230.0),
-        1,
-    ));
-
-    let mut command_bar = scene(false);
-    command_bar.config.theme = "midnight".into();
-    command_bar.config.input_mode = TerminalInputMode::Warp;
-    command_bar.view.active_tab = 2;
-    command_bar.view.visible_panes.clear();
-    command_bar
-        .view
-        .visible_panes
-        .insert("p3".into(), shell_screen());
-    command_bar.size = size;
-
-    let mut light = scene(true);
-    light.config.theme = "daylight".into();
-    light.chrome.sidebar_expanded = false;
-    light.size = size;
-
-    let mut answers = asking();
-    answers.config.theme = "midnight".into();
-    answers.size = size;
-    for i in 1..=8 {
-        answers.chrome.attention.tick(i as f32 * 0.6, false);
-    }
-
-    vec![
-        ("readme-answers", answers),
-        ("readme-empty", empty),
-        ("readme-agents", agents),
-        ("readme-menu", menu),
-        ("readme-command-bar", command_bar),
-        ("readme-light-rail", light),
-    ]
 }
 
 #[test]
