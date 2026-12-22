@@ -329,6 +329,37 @@ struct AiOverlayState {
 const MAX_TRACKED_BLOCKS: usize = 256;
 const SCROLLING_HISTORY_LIMIT: usize = 4_000;
 
+/// `CSI ? 2026 h`, which opens a synchronized update.
+const SYNC_START_LEN: usize = 8;
+/// Smallest read that suggests the program is still writing: macOS hands PTY output over in
+/// 1 KiB pieces, Linux in 4 KiB ones. A typed key's echo is far below this.
+const BURST_CHUNK: usize = 1024;
+/// How long to wait for the rest of a burst before announcing what has arrived.
+const BURST_GAP: Duration = Duration::from_millis(1);
+/// A burst that keeps going is announced at the latest after this long.
+const BURST_LIMIT: Duration = Duration::from_millis(8);
+/// Bursts are only gathered after a quiet moment: right after an announcement the daemon is
+/// already coalescing output for one frame.
+const BURST_QUIET: Duration = Duration::from_millis(16);
+
+/// Bytes the parser is holding back for an open synchronized update; `None` outside of one.
+fn buffered_sync_bytes(parser: &ansi::Processor) -> Option<usize> {
+    parser
+        .sync_timeout()
+        .sync_timeout()
+        .map(|_| parser.sync_bytes_count())
+}
+
+/// Whether a chunk of `len` bytes got past the synchronized-update buffer and may have
+/// changed the grid. `before` and `after` are the buffered bytes around parsing it.
+fn chunk_reached_screen(len: usize, before: Option<usize>, after: Option<usize>) -> bool {
+    match (before, after) {
+        (_, None) => true,
+        (None, Some(held)) => len > held + SYNC_START_LEN,
+        (Some(old), Some(held)) => held != old + len,
+    }
+}
+
 #[derive(Debug, Clone)]
 struct TrackedBlock {
     id: u64,
@@ -851,13 +882,42 @@ impl TerminalPane {
                     let mut osc_scanner = OscScanner::new();
                     let mut osc_events: Vec<(usize, OscEvent)> = Vec::new();
                     let mut buf = [0u8; 16384];
+                    let pty_fd = pty_poll_fd(&**master.lock());
+                    // Start of the output that no client has been told about yet.
+                    let mut unannounced: Option<Instant> = None;
+                    let mut last_announced: Option<Instant> = None;
                     loop {
+                        let sync_deadline = parser.sync_timeout().sync_timeout();
+                        let wait = match (unannounced, sync_deadline) {
+                            (Some(_), _) => Some(BURST_GAP),
+                            (None, Some(at)) => Some(at.saturating_duration_since(Instant::now())),
+                            (None, None) => None,
+                        };
+                        if let (Some(fd), Some(wait)) = (pty_fd, wait)
+                            && !pty_readable(fd, wait)
+                        {
+                            // A program that never closes its synchronized update must not
+                            // freeze the pane.
+                            if sync_deadline.is_some_and(|at| Instant::now() >= at) {
+                                parser.stop_sync(&mut *term.lock());
+                                dirty_gen.fetch_add(1, Ordering::Release);
+                                unannounced = Some(Instant::now());
+                            }
+                            if unannounced.take().is_some() {
+                                last_announced = Some(Instant::now());
+                                (wake)();
+                            }
+                            continue;
+                        }
                         match reader.read(&mut buf) {
                             Ok(0) => break,
                             Ok(n) => {
                                 let chunk = &buf[..n];
+                                let mut reached_screen = false;
+                                let held_before = buffered_sync_bytes(&parser);
                                 osc_events.clear();
                                 osc_scanner.feed_with_offsets(chunk, &mut osc_events);
+                                let had_events = !osc_events.is_empty();
                                 // If an inline AI CLI overlay buffer is active, track the live
                                 // foreground PGID (`tcgetpgrp`, ~1us) and seamlessly restore the
                                 // saved shell buffer the instant the AI CLI exits back to the shell!
@@ -893,6 +953,7 @@ impl TerminalPane {
                                                 Some(chunk),
                                             );
                                             parser = ansi::Processor::new();
+                                            reached_screen = true;
                                         }
                                     }
                                     let mut tracker = blocks.lock();
@@ -931,9 +992,30 @@ impl TerminalPane {
                                         );
                                     }
                                 }
-                                *last_output.lock() = Instant::now();
+                                let now = Instant::now();
+                                *last_output.lock() = now;
+                                reached_screen |= had_events
+                                    || chunk_reached_screen(
+                                        n,
+                                        held_before,
+                                        buffered_sync_bytes(&parser),
+                                    );
+                                if !reached_screen {
+                                    continue;
+                                }
                                 dirty_gen.fetch_add(1, Ordering::Release);
-                                (wake)();
+                                let since = *unannounced.get_or_insert(now);
+                                let more_coming = pty_fd.is_some()
+                                    && n >= BURST_CHUNK
+                                    && now.saturating_duration_since(since) < BURST_LIMIT
+                                    && last_announced.is_none_or(|at| {
+                                        now.saturating_duration_since(at) >= BURST_QUIET
+                                    });
+                                if !more_coming {
+                                    unannounced = None;
+                                    last_announced = Some(now);
+                                    (wake)();
+                                }
                             }
                             Err(_) => break,
                         }
@@ -2025,6 +2107,39 @@ fn overlay_entry_allowed(fg: Option<i32>, shell: Option<u32>) -> bool {
     matches!((fg, shell), (Some(fg), Some(sh)) if fg > 0 && fg as u32 == sh)
 }
 
+/// Descriptor the PTY reader can wait on; `None` where the platform has none.
+fn pty_poll_fd(master: &(dyn MasterPty + Send)) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        master.as_raw_fd()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = master;
+        None
+    }
+}
+
+/// Waits up to `wait` for PTY output (or its end). Errors count as readable so the caller's
+/// `read` reports them.
+fn pty_readable(fd: i32, wait: Duration) -> bool {
+    #[cfg(unix)]
+    {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = wait.as_micros().div_ceil(1000).min(1000) as i32;
+        unsafe { libc::poll(&mut pfd, 1, ms) != 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (fd, wait);
+        true
+    }
+}
+
 /// Foreground process group of the PTY. Only Unix PTYs expose `tcgetpgrp`; on Windows
 /// (ConPTY) there is no equivalent, so callers fall back to "unknown".
 fn foreground_pgid(master: &(dyn MasterPty + Send)) -> Option<i32> {
@@ -2104,6 +2219,62 @@ mod tests {
             "service pane must exit with its command"
         );
         assert!(pane.extract_screen_text().contains("service-done"));
+    }
+
+    #[test]
+    fn a_synchronized_update_changes_the_screen_only_when_it_ends() {
+        struct Screen;
+        impl ansi::Handler for Screen {}
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        let mut feed = |chunk: &[u8]| {
+            let before = buffered_sync_bytes(&parser);
+            parser.advance(&mut Screen, chunk);
+            chunk_reached_screen(chunk.len(), before, buffered_sync_bytes(&parser))
+        };
+        assert!(feed(b"plain text"));
+        assert!(!feed(b"\x1b[?2026h"));
+        assert!(!feed(b"first half"));
+        assert!(feed(b"second half\x1b[?2026l"));
+        assert!(!feed(b"\x1b[?2026hhalf"));
+        assert!(feed(b"end\x1b[?2026l\x1b[?2026hnext frame"));
+        assert!(feed(b"\x1b[?2026l"));
+        assert!(feed(b"text before\x1b[?2026hhalf"));
+    }
+
+    #[cfg(unix)]
+    fn counted_service(cmd: &str) -> (TerminalPane, Arc<AtomicU64>) {
+        let wakes = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&wakes);
+        let pane = TerminalPane::spawn_service(
+            std::env::temp_dir(),
+            cmd,
+            80,
+            24,
+            Arc::new(move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }),
+        )
+        .expect("spawn service pane");
+        (pane, wakes)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_burst_of_output_is_announced_as_one_change() {
+        // 8 KiB reach the reader in 1 KiB chunks on macOS.
+        let (pane, wakes) =
+            counted_service("dd if=/dev/zero bs=8192 count=1 2>/dev/null | tr '\\0' x; sleep 30");
+        assert!(wait_for(|| pane.extract_screen_text().contains("xxxx")));
+        std::thread::sleep(Duration::from_millis(300));
+        let n = wakes.load(Ordering::Relaxed);
+        assert!((1..8).contains(&n), "{n} wakes for one burst");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unfinished_synchronized_update_still_shows_up() {
+        let (pane, _) = counted_service("printf '\\033[?2026hstuck'; sleep 30");
+        assert!(wait_for(|| pane.extract_screen_text().contains("stuck")));
     }
 
     #[cfg(unix)]
