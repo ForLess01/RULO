@@ -369,6 +369,21 @@ fn scenes() -> Vec<(&'static str, Scene)> {
         out.push((name, s));
     }
     let mut s = scene(false);
+    s.config.theme = "daylight".into();
+    s.settings = Some(SettingsTab::Notifications);
+    s.config.sound_enabled = false;
+    s.config.notify_on_rate_limit = false;
+    s.config.set_sound_for_agent("claude", "RULO-Sonar");
+    out.push(("light-settings-notifications", s));
+    let mut s = scene(false);
+    s.settings = Some(SettingsTab::Notifications);
+    s.menu = Some(open_menu(
+        context_menu::sound_menu_entries(AgentKind::Claude, "RULO-Sonar"),
+        (850.0, 474.0),
+        5,
+    ));
+    out.push(("settings-sound-menu", s));
+    let mut s = scene(false);
     s.settings = Some(SettingsTab::Appearance);
     s.size = (720.0, 480.0);
     s.scroll = 1000.0;
@@ -713,13 +728,51 @@ fn frame(s: &Scene) -> (DrawList, UiFrameOutput, IconAtlas) {
 }
 
 #[test]
+fn the_sound_menu_fits_the_smallest_window() {
+    let mut s = scene(false);
+    s.size = (720.0, 480.0);
+    s.settings = Some(SettingsTab::Notifications);
+    s.menu = Some(open_menu(
+        context_menu::sound_menu_entries(AgentKind::Claude, "default"),
+        (600.0, 400.0),
+        0,
+    ));
+    let out = frame(&s).1;
+    let items = hits_of(&out, |t| matches!(t, HitTarget::ContextMenuItem(_)));
+    assert_eq!(items.len(), rulo_notify::AVAILABLE_SOUND_PRESETS.len());
+    for (i, r) in items.iter().enumerate() {
+        assert!(r.x >= 0.0 && r.x + r.w <= 720.0, "{r:?}");
+        assert!(r.y >= 0.0 && r.y + r.h <= 480.0, "{r:?}");
+        let overlaps =
+            |o: &Rect| r.x < o.x + o.w && o.x < r.x + r.w && r.y < o.y + o.h && o.y < r.y + r.h;
+        assert!(!items[i + 1..].iter().any(overlaps), "{r:?}");
+    }
+}
+
+#[test]
+fn every_notification_event_has_its_own_switch() {
+    let mut s = scene(false);
+    s.settings = Some(SettingsTab::Notifications);
+    let out = frame(&s).1;
+    for want in [
+        HitTarget::SettingsToggleComplete,
+        HitTarget::SettingsToggleBlocked,
+        HitTarget::SettingsToggleFailed,
+        HitTarget::SettingsToggleRateLimit,
+    ] {
+        let found = hits_of(&out, |t| *t == want);
+        assert_eq!(found.len(), 1, "{want:?}");
+    }
+}
+
+#[test]
 fn every_settings_tab_scrolls_exactly_to_its_last_control() {
     use crate::ui::HitTarget;
     let last_icon = crate::app_icon::VARIANTS.last().expect("app icons").name;
     let is_last = |tab: SettingsTab, t: &HitTarget| match tab {
         SettingsTab::Appearance => matches!(t, HitTarget::SettingsAppIcon(n) if n == last_icon),
         SettingsTab::Notifications => {
-            matches!(t, HitTarget::SettingsCycleAgentSound(AgentKind::Gemini))
+            matches!(t, HitTarget::SettingsPickAgentSound(AgentKind::Gemini))
         }
         _ => matches!(t, HitTarget::SettingsStartRebind(a) if a == "reload_config"),
     };

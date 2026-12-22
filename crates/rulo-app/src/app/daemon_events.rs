@@ -209,57 +209,21 @@ impl RuloApp {
         }
     }
 
-    /// Ensures notifications always carry project + chat/branch context even when
-    /// connected to an older daemon build that sent a thinner title/subtitle.
+    /// Words the banner from the live session, so it reads the same whatever build the running
+    /// daemon is.
     fn enrich_notification_from_view(&self, event: &mut AgentNotificationEvent) {
         let Some(session) = self.view.session(&event.pane_id) else {
             return;
         };
-        let project = session.project.trim();
-        if !project.is_empty() && project != "~" && !event.title.contains(project) {
-            event.title = format!("{} · {}", event.agent.display_name(), project);
-        }
-
-        let agent_lower = event.agent.display_name().to_ascii_lowercase();
-        let proj_lower = project.to_ascii_lowercase();
-        let chat_ctx = {
-            let t = session.title.trim();
-            let t_lower = t.to_ascii_lowercase();
-            if !t.is_empty()
-                && t_lower != proj_lower
-                && t_lower != agent_lower
-                && t_lower != event.agent.id()
-            {
-                Some(t)
-            } else {
-                session
-                    .git_branch
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|b| !b.is_empty())
-            }
-        };
-        if let Some(ctx) = chat_ctx {
-            if !event.subtitle.contains(ctx) {
-                let short: String = if ctx.chars().count() > 30 {
-                    format!("{}…", ctx.chars().take(29).collect::<String>())
-                } else {
-                    ctx.to_string()
-                };
-                if event.subtitle.is_empty() {
-                    event.subtitle = short;
-                } else {
-                    event.subtitle = format!("{} · {short}", event.subtitle);
-                }
-            }
-        }
-        if event.transition == NotificationTransition::Complete
-            && session.background_tasks > 0
-            && !session.background_detail.is_empty()
-            && !event.subtitle.contains(&session.background_detail)
-        {
-            event.subtitle = format!("{} · {} running", event.subtitle, session.background_detail);
-        }
+        (event.title, event.subtitle) = compose_banner(&BannerContext {
+            transition: event.transition,
+            agent: event.agent,
+            project: &session.project,
+            chat: &session.title,
+            still_working: session.background_tasks > 0,
+            needs_approval: event.plan.kind.needs_approval(),
+            body: &event.body,
+        });
     }
 
     pub(crate) fn send_test_notification(&mut self) {
@@ -281,7 +245,7 @@ impl RuloApp {
             }
             NotificationAuthStatus::Unknown | NotificationAuthStatus::Authorized => {}
         }
-        let (agent, project, chat_title, git_branch) = self
+        let (agent, project) = self
             .view
             .focused_session()
             .map(|s| {
@@ -290,21 +254,20 @@ impl RuloApp {
                 } else {
                     AgentKind::Claude
                 };
-                (a, s.project.clone(), s.title.clone(), s.git_branch.clone())
+                (a, s.project.clone())
             })
-            .unwrap_or((AgentKind::Claude, "RULO".to_string(), String::new(), None));
+            .unwrap_or((AgentKind::Claude, "RULO".to_string()));
 
-        let subtitle = rulo_agents::format_rich_subtitle(
-            NotificationTransition::Test,
+        // Looks like a real approval, the banner with the most to show.
+        let (title, _) = compose_banner(&BannerContext {
+            transition: NotificationTransition::Blocked,
             agent,
-            None,
-            None,
-            None,
-            Some(&chat_title),
-            Some(&project),
-            git_branch.as_deref(),
-            None,
-        );
+            project: &project,
+            chat: "",
+            still_working: false,
+            needs_approval: true,
+            body: "",
+        });
 
         // Use a dedicated synthetic pane id so clicking test buttons or sending a test
         // quick-reply never injects keystrokes into a real terminal or blocked agent.
@@ -312,26 +275,29 @@ impl RuloApp {
             pane_id: TEST_NOTIFICATION_PANE_ID.to_string(),
             agent,
             transition: NotificationTransition::Test,
-            title: format!("{} · {}", agent.display_name(), project),
-            subtitle,
-            body: format!(
-                "{} preview for {}.\nClick to focus RULO, or try Quick Reply and action buttons.",
-                agent.display_name(),
-                project
-            ),
+            title,
+            subtitle: "Test notification".to_string(),
+            body: "cargo test --workspace".to_string(),
             plan: PromptPlan {
                 kind: PromptPlanKind::TuiMenu,
                 actions: vec![
                     NotificationAction {
                         id: "opt_1".to_string(),
-                        label: "1. Yes".to_string(),
+                        label: "Yes".to_string(),
+                        mode: ActionMode::Keys,
+                        keys: vec!["enter".to_string()],
+                        text: String::new(),
+                    },
+                    NotificationAction {
+                        id: "opt_3".to_string(),
+                        label: "Always allow".to_string(),
                         mode: ActionMode::Keys,
                         keys: vec!["enter".to_string()],
                         text: String::new(),
                     },
                     NotificationAction {
                         id: "opt_2".to_string(),
-                        label: "2. No".to_string(),
+                        label: "No".to_string(),
                         mode: ActionMode::Keys,
                         keys: vec!["down".to_string(), "enter".to_string()],
                         text: String::new(),

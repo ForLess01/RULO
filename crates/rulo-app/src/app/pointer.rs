@@ -525,11 +525,13 @@ impl RuloApp {
             HitTarget::SettingsVolDec => {
                 self.config.sound_volume -= 0.1;
                 self.apply_config_and_save();
+                self.play_finish_sound(AgentKind::Claude);
                 return;
             }
             HitTarget::SettingsVolInc => {
                 self.config.sound_volume += 0.1;
                 self.apply_config_and_save();
+                self.play_finish_sound(AgentKind::Claude);
                 return;
             }
             HitTarget::SettingsRepeatDec => {
@@ -542,24 +544,10 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
-            HitTarget::SettingsCycleAgentSound(agent) => {
+            HitTarget::SettingsPickAgentSound(agent) => {
                 let current = self.config.sound_for_agent(agent.id());
-                let idx = AVAILABLE_SOUND_PRESETS
-                    .iter()
-                    .position(|p| p.eq_ignore_ascii_case(current))
-                    .unwrap_or(0);
-                let next = AVAILABLE_SOUND_PRESETS[(idx + 1) % AVAILABLE_SOUND_PRESETS.len()];
-                self.config.set_sound_for_agent(agent.id(), next);
-                self.apply_config_and_save();
-                if self.config.sound_enabled && !next.eq_ignore_ascii_case("none") {
-                    play_sound_configured(
-                        agent,
-                        NotificationTransition::Complete,
-                        self.config.sound_volume,
-                        1,
-                        Some(next),
-                    );
-                }
+                let entries = crate::context_menu::sound_menu_entries(agent, current);
+                self.show_context_menu(entries, None);
                 return;
             }
             HitTarget::SettingsPreviewAgentSound(agent) => {
@@ -600,9 +588,12 @@ impl RuloApp {
                 return;
             }
             HitTarget::SettingsToggleFailed => {
-                let next = !(self.config.notify_on_failed || self.config.notify_on_rate_limit);
-                self.config.notify_on_failed = next;
-                self.config.notify_on_rate_limit = next;
+                self.config.notify_on_failed = !self.config.notify_on_failed;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsToggleRateLimit => {
+                self.config.notify_on_rate_limit = !self.config.notify_on_rate_limit;
                 self.apply_config_and_save();
                 return;
             }

@@ -72,6 +72,10 @@ pub enum Command {
     NewTabInProject(String),
     KillProjectProcesses(String),
     CloseProject(String),
+    SetAgentSound {
+        agent: AgentKind,
+        preset: &'static str,
+    },
 }
 
 impl From<MenuAction> for Command {
@@ -316,6 +320,10 @@ impl RuloApp {
                         w.set_fullscreen(Some(Fullscreen::Borderless(None)));
                     }
                 }
+            }
+            Command::SetAgentSound { agent, preset } => {
+                self.set_agent_sound(agent, preset);
+                return;
             }
             Command::TestNotification => {
                 self.send_test_notification();

@@ -50,13 +50,17 @@ pub enum ContextEntry {
         label: String,
         command: Command,
         enabled: bool,
-        icon: IconId,
+        icon: Option<IconId>,
+        /// The current value in a list of choices.
+        checked: bool,
         /// The user's key binding for `command`, filled in when the menu opens.
         shortcut: Option<String>,
         /// Ends processes; drawn in the failure colour.
         danger: bool,
     },
     Separator,
+    /// The entries after it go in a new column to the right.
+    ColumnBreak,
 }
 
 fn item(label: impl Into<String>, icon: IconId, command: Command) -> ContextEntry {
@@ -64,7 +68,8 @@ fn item(label: impl Into<String>, icon: IconId, command: Command) -> ContextEntr
         label: label.into(),
         command,
         enabled: true,
-        icon,
+        icon: Some(icon),
+        checked: false,
         shortcut: None,
         danger: false,
     }
@@ -75,7 +80,8 @@ fn danger(label: &str, icon: IconId, command: Command) -> ContextEntry {
         label: label.to_string(),
         command,
         enabled: true,
-        icon,
+        icon: Some(icon),
+        checked: false,
         shortcut: None,
         danger: true,
     }
@@ -238,6 +244,42 @@ pub fn agent_menu_entries(agent: AgentKind) -> Vec<ContextEntry> {
     ]
 }
 
+/// Full name of a sound preset, as shown in Settings.
+pub fn sound_label(preset: &str) -> &str {
+    let is = |name: &str| preset.eq_ignore_ascii_case(name);
+    if is("default") {
+        "Default"
+    } else if is("none") {
+        "Muted"
+    } else if is("RULO-Agy") {
+        AgentKind::Agy.display_name()
+    } else {
+        preset.strip_prefix("RULO-").unwrap_or(preset)
+    }
+}
+
+/// Sounds an agent can finish with: RULO's own on the left, the system's on the right.
+pub fn sound_menu_entries(agent: AgentKind, current: &str) -> Vec<ContextEntry> {
+    let choice = |preset: &'static str| ContextEntry::Item {
+        label: sound_label(preset).to_string(),
+        command: Command::SetAgentSound { agent, preset },
+        enabled: true,
+        icon: None,
+        checked: preset.eq_ignore_ascii_case(current),
+        shortcut: None,
+        danger: false,
+    };
+    let (own, system): (Vec<&str>, Vec<&str>) = rulo_notify::AVAILABLE_SOUND_PRESETS
+        .iter()
+        .filter(|p| !matches!(**p, "default" | "none"))
+        .partition(|p| p.starts_with("RULO-"));
+    let mut out = vec![choice("default"), choice("none"), ContextEntry::Separator];
+    out.extend(own.into_iter().map(choice));
+    out.push(ContextEntry::ColumnBreak);
+    out.extend(system.into_iter().map(choice));
+    out
+}
+
 /// Distance the menu keeps from the window edges.
 const WINDOW_MARGIN: f32 = 6.0;
 
@@ -343,12 +385,37 @@ impl ContextMenu {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_sound_menu_marks_the_current_sound_and_names_them_in_full() {
+        let e = sound_menu_entries(AgentKind::Claude, "rulo-sonar");
+        let names = labels(&e);
+        assert_eq!(names.len(), rulo_notify::AVAILABLE_SOUND_PRESETS.len());
+        assert_eq!(&names[..3], ["Default", "Muted", "Antigravity"]);
+        let checked: Vec<&str> = e
+            .iter()
+            .filter_map(|e| match e {
+                ContextEntry::Item {
+                    label,
+                    checked: true,
+                    ..
+                } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(checked, ["Sonar"]);
+        assert!(e.iter().any(|e| matches!(
+            e,
+            ContextEntry::Item { command: Command::SetAgentSound { agent: AgentKind::Claude, preset: "none" }, label, .. }
+                if label == "Muted"
+        )));
+    }
+
     fn labels(entries: &[ContextEntry]) -> Vec<&str> {
         entries
             .iter()
             .filter_map(|e| match e {
                 ContextEntry::Item { label, .. } => Some(label.as_str()),
-                ContextEntry::Separator => None,
+                ContextEntry::Separator | ContextEntry::ColumnBreak => None,
             })
             .collect()
     }
@@ -509,7 +576,7 @@ mod tests {
                     ..
                 }
             ),
-            ContextEntry::Separator => true,
+            ContextEntry::Separator | ContextEntry::ColumnBreak => true,
         }));
     }
 

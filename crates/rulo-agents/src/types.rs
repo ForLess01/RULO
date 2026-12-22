@@ -163,6 +163,11 @@ impl PromptPlanKind {
     pub fn is_blocked_kind(self) -> bool {
         matches!(self, Self::TuiMenu | Self::BinaryYn | Self::OpenBlocked)
     }
+
+    /// The agent offers fixed choices, so the banner carries them as buttons.
+    pub fn needs_approval(self) -> bool {
+        matches!(self, Self::TuiMenu | Self::BinaryYn)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
