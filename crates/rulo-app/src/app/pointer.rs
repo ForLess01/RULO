@@ -603,6 +603,24 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
+            HitTarget::SettingsToggleBalloons => {
+                self.config.answer_balloons = !self.config.answer_balloons;
+                self.apply_config_and_save();
+                self.sync_attention();
+                return;
+            }
+            HitTarget::SettingsBalloonDec => {
+                self.config.answer_balloon_secs = self.config.answer_balloon_secs.saturating_sub(2);
+                self.apply_config_and_save();
+                self.sync_attention();
+                return;
+            }
+            HitTarget::SettingsBalloonInc => {
+                self.config.answer_balloon_secs = self.config.answer_balloon_secs.saturating_add(2);
+                self.apply_config_and_save();
+                self.sync_attention();
+                return;
+            }
             HitTarget::SettingsToggleBlocked => {
                 self.config.notify_on_blocked = !self.config.notify_on_blocked;
                 self.apply_config_and_save();

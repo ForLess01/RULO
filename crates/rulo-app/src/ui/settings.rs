@@ -1,4 +1,5 @@
 use super::*;
+use crate::icons::LineIcon;
 
 pub(super) fn glass_available() -> bool {
     #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
@@ -51,14 +52,14 @@ pub(super) fn draw_settings_modal(
         target: HitTarget::SettingsCard,
     });
 
-    // Header (optically centered at card.y + 23) with Nerd Font Gear icon
+    // Header (optically centered at card.y + 23)
     let header_cy = card.y + 23.0;
-    let gear_box = Rect::new(card.x + 18.0, header_cy - 8.0, 16.0, 16.0);
-    dl.glyph_centered_in(
-        atlas,
-        gear_box,
-        NF_GEAR,
-        FontFace::UiSmall,
+    dl.icon_tinted(
+        icons,
+        card.x + 27.0,
+        header_cy,
+        17.0,
+        IconId::Line(LineIcon::Gear),
         theme.accent_orange,
         Some(card),
     );
@@ -82,11 +83,12 @@ pub(super) fn draw_settings_modal(
             None,
         );
     }
-    dl.glyph_centered_in(
-        atlas,
-        close_rect,
-        '×',
-        FontFace::UiMedium,
+    dl.icon_tinted(
+        icons,
+        close_rect.x + 12.0,
+        header_cy,
+        14.0,
+        IconId::Line(LineIcon::Close),
         theme.text_secondary,
         Some(card),
     );
@@ -95,7 +97,7 @@ pub(super) fn draw_settings_modal(
         target: HitTarget::SettingsClose,
     });
 
-    // Tab bar with Nerd Font icons: General | Appearance | Panes | Notifications | Shortcuts
+    // Tab bar: General | Appearance | Panes | Notifications | Shortcuts
     let left_x = card.x + 20.0;
     let right_edge = card.x + card.w - 20.0;
     let tab_bar_w = right_edge - left_x;
@@ -103,14 +105,14 @@ pub(super) fn draw_settings_modal(
     dl.rounded_rect(tab_bar, 7.0, theme.input_bg, theme.border, 1.0, None);
 
     let tabs = [
-        (SettingsTab::General, NF_GEAR, "General"),
-        (SettingsTab::Appearance, NF_PAINT, "Appearance"),
-        (SettingsTab::Panes, NF_COLUMNS, "Panes"),
-        (SettingsTab::Notifications, NF_BELL, "Notifications"),
-        (SettingsTab::Shortcuts, NF_KEYBOARD, "Shortcuts"),
+        (SettingsTab::General, LineIcon::Gear, "General"),
+        (SettingsTab::Appearance, LineIcon::Palette, "Appearance"),
+        (SettingsTab::Panes, LineIcon::Panes, "Panes"),
+        (SettingsTab::Notifications, LineIcon::Bell, "Notifications"),
+        (SettingsTab::Shortcuts, LineIcon::Keyboard, "Shortcuts"),
     ];
     let seg_w = (tab_bar.w - 6.0) / tabs.len() as f32;
-    for (i, (st, icon_ch, label)) in tabs.iter().enumerate() {
+    for (i, (st, icon, label)) in tabs.iter().enumerate() {
         let r = Rect::new(
             tab_bar.x + 3.0 + i as f32 * seg_w,
             tab_bar.y + 3.0,
@@ -130,21 +132,22 @@ pub(super) fn draw_settings_modal(
         } else if r.contains(mx, my) {
             dl.rounded_rect(r, 5.5, theme.pill_hover_bg, Rgba::TRANSPARENT, 0.0, None);
         }
-        let gw = atlas.get_or_rasterize(FontFace::UiTiny, *icon_ch).advance;
+        let gw = 14.0;
         let lw = atlas.measure_text(FontFace::UiSmall, label);
         let gap = 5.0;
         let total = gw + gap + lw;
         let sx = r.x + (r.w - total) * 0.5;
         let cy = r.y + r.h * 0.5;
-        dl.glyph_centered_in(
-            atlas,
-            Rect::new(sx, cy - 7.0, gw, 14.0),
-            *icon_ch,
-            FontFace::UiTiny,
+        dl.icon_tinted(
+            icons,
+            sx + gw * 0.5,
+            cy,
+            gw,
+            IconId::Line(*icon),
             if active {
                 theme.accent_orange
             } else {
-                theme.text_dim
+                theme.text_secondary
             },
             Some(r),
         );
@@ -187,11 +190,12 @@ pub(super) fn draw_settings_modal(
             draw_settings_row_label(
                 dl,
                 atlas,
+                icons,
                 theme,
                 body_clip,
                 left_x,
                 row_cy,
-                NF_FONT,
+                LineIcon::Font,
                 "Font Family",
             );
             dl.rounded_rect(
@@ -225,11 +229,12 @@ pub(super) fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
+                icons,
                 body_clip,
                 left_x,
                 right_edge,
                 y,
-                NF_TEXT_HEIGHT,
+                LineIcon::FontSize,
                 "Font Size",
                 &format!("{:.1} pt", config.font_size),
                 HitTarget::SettingsFontDec,
@@ -243,11 +248,12 @@ pub(super) fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
+                icons,
                 body_clip,
                 left_x,
                 right_edge,
                 y,
-                NF_SIDEBAR_W,
+                LineIcon::Sidebar,
                 "Sidebar Width",
                 &format!("{:.0} px", config.sidebar_width),
                 HitTarget::SettingsSidebarDec,
@@ -263,11 +269,12 @@ pub(super) fn draw_settings_modal(
             draw_settings_row_label(
                 dl,
                 atlas,
+                icons,
                 theme,
                 body_clip,
                 left_x,
                 im_cy,
-                NF_TERMINAL,
+                LineIcon::TerminalWindow,
                 "Input Mode",
             );
             dl.rounded_rect(im_seg, 6.0, theme.input_bg, theme.border, 1.0, None);
@@ -324,11 +331,12 @@ pub(super) fn draw_settings_modal(
             draw_settings_row_label(
                 dl,
                 atlas,
+                icons,
                 theme,
                 body_clip,
                 left_x,
                 ds_cy,
-                NF_COLUMNS,
+                LineIcon::PanelBottom,
                 "Command Bar Style",
             );
             dl.rounded_rect(ds_seg, 6.0, theme.input_bg, theme.border, 1.0, None);
@@ -808,11 +816,12 @@ pub(super) fn draw_settings_modal(
                     hits,
                     theme,
                     atlas,
+                    icons,
                     body_clip,
                     left_x,
                     right_edge,
                     y,
-                    NF_PAINT,
+                    LineIcon::Droplet,
                     "Terminal Background Tint",
                     &format!("{:.0}%", config.terminal_bg_tint * 100.0),
                     HitTarget::SettingsTintDec,
@@ -897,11 +906,12 @@ pub(super) fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
+                icons,
                 body_clip,
                 left_x,
                 right_edge,
                 y,
-                NF_SLIDERS,
+                LineIcon::Contrast,
                 "Unfocused Pane Dimming",
                 &format!("{:.0}%", config.unfocused_split_dim * 100.0),
                 HitTarget::SettingsDimDec,
@@ -915,11 +925,12 @@ pub(super) fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
+                icons,
                 body_clip,
                 left_x,
                 right_edge,
                 y,
-                NF_MOUSE,
+                LineIcon::Pointer,
                 "Focus Follows Mouse Hover",
                 config.focus_follows_mouse,
                 HitTarget::SettingsToggleFocusMouse,
@@ -932,11 +943,12 @@ pub(super) fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
+                icons,
                 body_clip,
                 left_x,
                 right_edge,
                 y,
-                NF_COPY,
+                LineIcon::Copy,
                 "Copy Selection to Clipboard",
                 config.copy_on_select,
                 HitTarget::SettingsToggleCopySelect,
@@ -949,11 +961,12 @@ pub(super) fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
+                icons,
                 body_clip,
                 left_x,
                 right_edge,
                 y,
-                NF_BORDER,
+                LineIcon::ActivePane,
                 "Active Split Accent Indicator",
                 config.active_pane_border,
                 HitTarget::SettingsToggleActiveBorder,
@@ -966,11 +979,12 @@ pub(super) fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
+                icons,
                 body_clip,
                 left_x,
                 right_edge,
                 y,
-                NF_COLUMNS,
+                LineIcon::Padding,
                 "Pane Inner Padding",
                 &format!("{:.0} px", config.pane_padding),
                 HitTarget::SettingsPaddingDec,
@@ -985,11 +999,12 @@ pub(super) fn draw_settings_modal(
             draw_settings_row_label(
                 dl,
                 atlas,
+                icons,
                 theme,
                 body_clip,
                 left_x,
                 rc_seg.y + 14.0,
-                NF_MOUSE,
+                LineIcon::Mouse,
                 "Right-Click Action",
             );
             dl.rounded_rect(rc_seg, 6.0, theme.input_bg, theme.border, 1.0, None);
@@ -1143,11 +1158,12 @@ pub(super) fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
+                icons,
                 body_clip,
                 left_x,
                 right_edge,
                 y,
-                NF_BELL,
+                LineIcon::Bell,
                 if cfg!(target_os = "macos") {
                     "macOS Notifications"
                 } else if cfg!(target_os = "windows") {
@@ -1170,25 +1186,25 @@ pub(super) fn draw_settings_modal(
             };
             let events = [
                 (
-                    NF_CHECK,
+                    LineIcon::CheckCircle,
                     "Finished",
                     config.notify_on_complete,
                     HitTarget::SettingsToggleComplete,
                 ),
                 (
-                    NF_HAND,
+                    LineIcon::Hand,
                     "Needs you",
                     config.notify_on_blocked,
                     HitTarget::SettingsToggleBlocked,
                 ),
                 (
-                    NF_WARNING,
+                    LineIcon::TriangleAlert,
                     "Failed",
                     config.notify_on_failed,
                     HitTarget::SettingsToggleFailed,
                 ),
                 (
-                    NF_HOURGLASS,
+                    LineIcon::Gauge,
                     "Rate limit",
                     config.notify_on_rate_limit,
                     HitTarget::SettingsToggleRateLimit,
@@ -1203,6 +1219,7 @@ pub(super) fn draw_settings_modal(
                     hits,
                     events_theme,
                     atlas,
+                    icons,
                     body_clip,
                     x,
                     x + col_w,
@@ -1224,11 +1241,12 @@ pub(super) fn draw_settings_modal(
                     &resting
                 },
                 atlas,
+                icons,
                 body_clip,
                 grid_x,
                 right_edge,
                 y,
-                NF_HAND,
+                LineIcon::AppWindow,
                 "Show approval menus in the focused pane",
                 config.notify_focused_approvals,
                 HitTarget::SettingsToggleFocusedApprovals,
@@ -1239,13 +1257,54 @@ pub(super) fn draw_settings_modal(
             draw_toggle_row(
                 dl,
                 hits,
-                events_theme,
+                theme,
                 atlas,
+                icons,
                 body_clip,
                 left_x,
                 right_edge,
                 y,
-                NF_MUSIC,
+                LineIcon::Message,
+                "Answer Balloons in the Sidebar",
+                config.answer_balloons,
+                HitTarget::SettingsToggleBalloons,
+                mouse_pos,
+            );
+            y += 34.0;
+            draw_stepper_row(
+                dl,
+                hits,
+                if config.answer_balloons {
+                    theme
+                } else {
+                    &resting
+                },
+                atlas,
+                icons,
+                body_clip,
+                left_x + SETTINGS_INDENT,
+                right_edge,
+                y,
+                LineIcon::Timer,
+                "Time on Screen",
+                &format!("{} s", config.answer_balloon_secs),
+                HitTarget::SettingsBalloonDec,
+                HitTarget::SettingsBalloonInc,
+                mouse_pos,
+            );
+            y += 34.0 + SETTINGS_GROUP_GAP;
+
+            draw_toggle_row(
+                dl,
+                hits,
+                events_theme,
+                atlas,
+                icons,
+                body_clip,
+                left_x,
+                right_edge,
+                y,
+                LineIcon::Music,
                 "Sounds",
                 config.sound_enabled,
                 HitTarget::SettingsToggleSound,
@@ -1264,11 +1323,12 @@ pub(super) fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
+                icons,
                 body_clip,
                 left_x + SETTINGS_INDENT,
                 right_edge,
                 y,
-                NF_VOLUME,
+                LineIcon::Volume,
                 "Volume",
                 &format!("{:.0}%", config.sound_volume * 100.0),
                 HitTarget::SettingsVolDec,
@@ -1282,11 +1342,12 @@ pub(super) fn draw_settings_modal(
                 hits,
                 theme,
                 atlas,
+                icons,
                 body_clip,
                 left_x + SETTINGS_INDENT,
                 right_edge,
                 y,
-                NF_REPEAT,
+                LineIcon::Repeat,
                 "Repeat",
                 &format!("{}\u{d7}", config.sound_repeat),
                 HitTarget::SettingsRepeatDec,
@@ -1383,11 +1444,12 @@ pub(super) fn draw_settings_modal(
                     },
                     Some(item_vis),
                 );
-                dl.glyph_centered_in(
-                    atlas,
-                    Rect::new(name_r.x + name_r.w - 20.0, name_r.y, 14.0, name_r.h),
-                    NF_CHEVRON_DOWN,
-                    FontFace::UiTiny,
+                dl.icon_tinted(
+                    icons,
+                    name_r.x + name_r.w - 13.0,
+                    ic_cy,
+                    13.0,
+                    IconId::Line(LineIcon::ChevronDown),
                     if name_hover {
                         theme.text_primary
                     } else {
@@ -1395,15 +1457,16 @@ pub(super) fn draw_settings_modal(
                     },
                     Some(item_vis),
                 );
-                dl.glyph_centered_in(
-                    atlas,
-                    play_r,
-                    NF_PLAY,
-                    FontFace::UiTiny,
+                dl.icon_tinted(
+                    icons,
+                    play_r.x + play_r.w * 0.5,
+                    ic_cy,
+                    13.0,
+                    IconId::Line(LineIcon::Play),
                     if play_hover {
                         theme.accent_orange
                     } else {
-                        theme.text_dim
+                        theme.text_secondary
                     },
                     Some(item_vis),
                 );
@@ -1470,15 +1533,16 @@ pub(super) fn draw_settings_modal(
                 1.0,
                 Some(body_clip),
             );
-            let rgw = atlas.get_or_rasterize(FontFace::UiTiny, NF_RESET).advance;
+            let rgw = 12.0;
             let rlw = atlas.measure_text(FontFace::UiTiny, "Reset Defaults");
             let rsx = reset_r.x + (reset_r.w - (rgw + 4.0 + rlw)) * 0.5;
             let rcy = reset_r.y + reset_r.h * 0.5;
-            dl.glyph_centered_in(
-                atlas,
-                Rect::new(rsx, rcy - 6.0, rgw, 12.0),
-                NF_RESET,
-                FontFace::UiTiny,
+            dl.icon_tinted(
+                icons,
+                rsx + rgw * 0.5,
+                rcy,
+                rgw,
+                IconId::Line(LineIcon::Reset),
                 if reset_hover {
                     theme.accent_orange
                 } else {
@@ -1515,13 +1579,13 @@ pub(super) fn draw_settings_modal(
             let row_h = SHORTCUT_ROW_H;
             let mut sy = list_top - scroll;
 
-            for (icon_ch, desc, action) in EDITABLE_SHORTCUTS {
+            for (icon, desc, action) in EDITABLE_SHORTCUTS {
                 let row_r = Rect::new(left_x, sy, right_edge - left_x, row_h);
                 if row_r.y + row_r.h >= list_clip.y && row_r.y <= list_clip.y + list_clip.h {
                     let is_capturing = capturing_shortcut == Some(action);
                     let row_cy = row_r.y + row_r.h * 0.5;
                     draw_settings_row_label(
-                        dl, atlas, theme, list_clip, left_x, row_cy, icon_ch, desc,
+                        dl, atlas, icons, theme, list_clip, left_x, row_cy, icon, desc,
                     );
 
                     let current_display = if is_capturing {
@@ -1617,14 +1681,15 @@ pub(super) fn draw_settings_modal(
             1.0,
             None,
         );
-        let bgw = atlas.get_or_rasterize(FontFace::UiTiny, NF_BELL).advance;
+        let bgw = 14.0;
         let blw = atlas.measure_text(FontFace::UiSmall, "Test Notification");
         let bsx = test_btn.x + (test_btn.w - (bgw + 5.0 + blw)) * 0.5;
-        dl.glyph_centered_in(
-            atlas,
-            Rect::new(bsx, footer_cy - 6.0, bgw, 12.0),
-            NF_BELL,
-            FontFace::UiTiny,
+        dl.icon_tinted(
+            icons,
+            bsx + bgw * 0.5,
+            footer_cy,
+            bgw,
+            IconId::Line(LineIcon::Bell),
             theme.accent_orange,
             Some(test_btn),
         );
@@ -1711,32 +1776,52 @@ const EVENT_ROW_H: f32 = 30.0;
 const AGENT_SOUND_ROW_H: f32 = 30.0;
 
 /// Shortcuts the user can rebind: icon, label, action.
-const EDITABLE_SHORTCUTS: [(char, &str, &str); 21] = [
-    (NF_TERMINAL, "New Tab", "new_tab"),
-    (NF_COLUMNS, "Close Active Pane", "close_pane"),
-    (NF_COLUMNS, "Close Tab", "close_tab"),
-    (NF_COLUMNS, "Split Right (Vertical)", "split_vertical"),
-    (NF_COLUMNS, "Split Down (Horizontal)", "split_horizontal"),
-    (NF_BORDER, "Toggle Pane Zoom", "toggle_zoom"),
-    (NF_BORDER, "Toggle Focus", "toggle_focus"),
-    (NF_BELL, "Activity / Return to workspace", "toggle_activity"),
+const EDITABLE_SHORTCUTS: [(LineIcon, &str, &str); 21] = [
+    (LineIcon::SquarePlus, "New Tab", "new_tab"),
+    (LineIcon::SquareX, "Close Active Pane", "close_pane"),
+    (LineIcon::XCircle, "Close Tab", "close_tab"),
     (
-        NF_BORDER,
+        LineIcon::SplitRight,
+        "Split Right (Vertical)",
+        "split_vertical",
+    ),
+    (
+        LineIcon::SplitDown,
+        "Split Down (Horizontal)",
+        "split_horizontal",
+    ),
+    (LineIcon::Maximize, "Toggle Pane Zoom", "toggle_zoom"),
+    (LineIcon::Target, "Toggle Focus", "toggle_focus"),
+    (
+        LineIcon::Activity,
+        "Activity / Return to workspace",
+        "toggle_activity",
+    ),
+    (
+        LineIcon::Message,
         "Answers, Hidden Tabs and Quotas",
         "focus_controls",
     ),
-    (NF_SLIDERS, "Equalize Split Sizes", "equalize_splits"),
-    (NF_COLUMNS, "Cycle Split Next", "cycle_pane_next"),
-    (NF_COLUMNS, "Cycle Split Previous", "cycle_pane_prev"),
-    (NF_TERMINAL, "Previous Tab", "prev_tab"),
-    (NF_TERMINAL, "Next Tab", "next_tab"),
-    (NF_SIDEBAR_W, "Toggle Left Sidebar", "toggle_sidebar"),
-    (NF_BOLT, "Jump to Waiting AI Agent", "jump_waiting_agent"),
-    (NF_TERMINAL, "New Project / Space", "new_project"),
-    (NF_SLIDERS, "Focus Sidebar Search", "focus_search"),
-    (NF_TERMINAL, "Clear Terminal", "clear_terminal"),
-    (NF_GEAR, "Open Settings", "open_settings"),
-    (NF_RESET, "Reload Config", "reload_config"),
+    (LineIcon::Columns, "Equalize Split Sizes", "equalize_splits"),
+    (LineIcon::ArrowRight, "Cycle Split Next", "cycle_pane_next"),
+    (
+        LineIcon::ArrowLeft,
+        "Cycle Split Previous",
+        "cycle_pane_prev",
+    ),
+    (LineIcon::ToStart, "Previous Tab", "prev_tab"),
+    (LineIcon::ToEnd, "Next Tab", "next_tab"),
+    (LineIcon::Sidebar, "Toggle Left Sidebar", "toggle_sidebar"),
+    (
+        LineIcon::Zap,
+        "Jump to Waiting AI Agent",
+        "jump_waiting_agent",
+    ),
+    (LineIcon::FolderPlus, "New Project / Space", "new_project"),
+    (LineIcon::Search, "Focus Sidebar Search", "focus_search"),
+    (LineIcon::Eraser, "Clear Terminal", "clear_terminal"),
+    (LineIcon::Gear, "Open Settings", "open_settings"),
+    (LineIcon::Refresh, "Reload Config", "reload_config"),
 ];
 const SHORTCUT_ROW_H: f32 = 28.0;
 const SHORTCUT_ROW_GAP: f32 = 4.0;
@@ -1768,6 +1853,7 @@ fn notifications_content_h(notification_auth: rulo_notify::NotificationAuthStatu
     perm_banner_h - SETTINGS_ROWS_LEAD
         + 34.0 // notifications
         + 2.0 * EVENT_ROW_H + 34.0 + SETTINGS_GROUP_GAP
+        + 34.0 * 2.0 + SETTINGS_GROUP_GAP // balloons
         + 34.0 * 3.0 + SETTINGS_GROUP_GAP // sounds, volume, repeat
         + 18.0 // agent sounds header
         + agent_rows * AGENT_SOUND_ROW_H
@@ -1842,20 +1928,22 @@ fn draw_settings_section_header(
 fn draw_settings_row_label(
     dl: &mut DrawList,
     atlas: &mut GlyphAtlas,
+    icons: &IconAtlas,
     theme: &Theme,
     clip: Rect,
     x: f32,
     cy: f32,
-    icon: char,
+    icon: LineIcon,
     label: &str,
 ) {
-    let icon_box = Rect::new(x, cy - 7.0, 15.0, 14.0);
-    dl.glyph_centered_in(
-        atlas,
-        icon_box,
-        icon,
-        FontFace::UiTiny,
-        theme.text_dim,
+    let ink = theme.text_secondary;
+    dl.icon_tinted(
+        icons,
+        x + 7.5,
+        cy,
+        15.0,
+        IconId::Line(icon),
+        ink,
         Some(clip),
     );
     dl.text_vcentered(
@@ -1875,11 +1963,12 @@ fn draw_stepper_row(
     hits: &mut Vec<HitRegion>,
     theme: &Theme,
     atlas: &mut GlyphAtlas,
+    icons: &IconAtlas,
     clip: Rect,
     left_x: f32,
     right_edge: f32,
     y: f32,
-    icon: char,
+    icon: LineIcon,
     label: &str,
     value: &str,
     dec_target: HitTarget,
@@ -1889,7 +1978,7 @@ fn draw_stepper_row(
     let (mx, my) = mouse_pos;
     let row_h = 28.0;
     let row_cy = y + row_h * 0.5;
-    draw_settings_row_label(dl, atlas, theme, clip, left_x, row_cy, icon, label);
+    draw_settings_row_label(dl, atlas, icons, theme, clip, left_x, row_cy, icon, label);
     let dec = Rect::new(right_edge - 122.0, y, 28.0, row_h);
     let val_r = Rect::new(right_edge - 92.0, y, 62.0, row_h);
     let inc = Rect::new(right_edge - 28.0, y, 28.0, row_h);
@@ -1938,11 +2027,12 @@ fn draw_toggle_row(
     hits: &mut Vec<HitRegion>,
     theme: &Theme,
     atlas: &mut GlyphAtlas,
+    icons: &IconAtlas,
     clip: Rect,
     left_x: f32,
     right_edge: f32,
     y: f32,
-    icon: char,
+    icon: LineIcon,
     label: &str,
     enabled: bool,
     target: HitTarget,
@@ -1950,7 +2040,7 @@ fn draw_toggle_row(
 ) {
     let (mx, my) = mouse_pos;
     let row_cy = y + 14.0;
-    draw_settings_row_label(dl, atlas, theme, clip, left_x, row_cy, icon, label);
+    draw_settings_row_label(dl, atlas, icons, theme, clip, left_x, row_cy, icon, label);
     let pill = Rect::new(right_edge - 44.0, row_cy - 11.0, 44.0, 22.0);
     let Some(vis) = intersect_rect(pill, clip) else {
         return;
@@ -2316,6 +2406,12 @@ mod tests {
     }
 
     #[test]
+    fn every_shortcut_has_its_own_icon() {
+        let icons: HashSet<_> = EDITABLE_SHORTCUTS.iter().map(|(icon, ..)| *icon).collect();
+        assert_eq!(icons.len(), EDITABLE_SHORTCUTS.len());
+    }
+
+    #[test]
     fn accent_presets_are_valid_hex_colours() {
         for hex in ACCENT_PRESETS {
             assert!(rulo_core::parse_hex_color(hex).is_some(), "{hex}");
@@ -2323,12 +2419,12 @@ mod tests {
     }
 
     #[test]
-    fn notifications_scroll_unlocks_on_compact_windows() {
+    fn notifications_scroll_further_when_less_fits() {
         use rulo_notify::NotificationAuthStatus::*;
         let notifications_max_scroll =
             |h, auth| settings_max_scroll(SettingsTab::Notifications, h, auth);
-        assert_eq!(notifications_max_scroll(840.0, Authorized), 0.0);
-        assert!(notifications_max_scroll(480.0, Authorized) > 0.0);
+        let full_height = notifications_max_scroll(840.0, Authorized);
+        assert!(notifications_max_scroll(480.0, Authorized) > full_height);
         assert!(
             notifications_max_scroll(480.0, Unbundled)
                 > notifications_max_scroll(480.0, Authorized)

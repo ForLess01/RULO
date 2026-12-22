@@ -3,8 +3,73 @@ use resvg::usvg::{Options, Tree};
 use rulo_agents::AgentKind;
 use std::collections::HashMap;
 
-pub const ICON_ATLAS_SIZE: usize = 512;
+pub const ICON_ATLAS_SIZE: usize = 704;
 const ICON_CELL_PX: u32 = 64;
+
+macro_rules! line_icons {
+    ($($name:ident $file:literal),* $(,)?) => {
+        /// Outline icons that always take the colour of the text they go with.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum LineIcon { $($name),* }
+
+        const LINE_ICONS: &[(IconId, &[u8])] = &[$((
+            IconId::Line(LineIcon::$name),
+            include_bytes!(concat!("../assets/icons/", $file, ".svg")),
+        )),*];
+    };
+}
+
+line_icons! {
+    ActivePane "active-pane",
+    Activity "activity",
+    AppWindow "app-window",
+    ArrowLeft "arrow-left",
+    ArrowRight "arrow-right",
+    Bell "bell",
+    CheckCircle "check-circle",
+    ChevronDown "chevron-down",
+    Close "close",
+    Columns "columns",
+    Contrast "contrast",
+    Copy "copy",
+    Droplet "droplet",
+    Eraser "eraser",
+    FolderPlus "folder-plus",
+    Font "font",
+    FontSize "font-size",
+    Gauge "gauge",
+    Gear "gear",
+    Hand "hand",
+    Keyboard "keyboard",
+    Maximize "maximize",
+    Message "message",
+    Mouse "mouse",
+    Music "music",
+    Padding "padding",
+    Palette "palette",
+    PanelBottom "panel-bottom",
+    Panes "panes",
+    Play "play",
+    Pointer "pointer",
+    Refresh "refresh",
+    Repeat "repeat",
+    Reset "reset",
+    Search "search",
+    Sidebar "sidebar",
+    SplitDown "split-horiz",
+    SplitRight "split-vert",
+    SquarePlus "square-plus",
+    SquareX "square-x",
+    Target "target",
+    TerminalWindow "terminal-window",
+    Timer "timer",
+    ToEnd "to-end",
+    ToStart "to-start",
+    TriangleAlert "triangle-alert",
+    Volume "sound-on",
+    XCircle "x-circle",
+    Zap "zap",
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IconId {
@@ -57,6 +122,7 @@ pub enum IconId {
     Close,
     /// Preview of the app-icon variant at this index of `app_icon::VARIANTS`.
     AppIcon(u8),
+    Line(LineIcon),
 }
 
 impl IconId {
@@ -84,6 +150,7 @@ impl IconId {
                 | Self::Power
                 | Self::Close
                 | Self::AppIcon(_)
+                | Self::Line(_)
         )
     }
 
@@ -255,6 +322,17 @@ impl IconId {
     }
 }
 
+/// Every icon of the atlas, in the order of its cells.
+fn atlas_entries() -> Vec<(IconId, &'static [u8])> {
+    let app_icons = crate::app_icon::VARIANTS
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (IconId::AppIcon(i as u8), v.svg.as_bytes()));
+    let line = LINE_ICONS.iter().copied();
+    let all = IconId::all().iter().copied();
+    all.chain(app_icons).chain(line).collect()
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct IconUv {
     pub u: f32,
@@ -275,14 +353,9 @@ impl IconAtlas {
         let cols = (ICON_ATLAS_SIZE as u32) / ICON_CELL_PX;
         let opts = Options::default();
 
-        let app_icons: Vec<(IconId, &'static [u8])> = crate::app_icon::VARIANTS
-            .iter()
-            .enumerate()
-            .map(|(i, v)| (IconId::AppIcon(i as u8), v.svg.as_bytes()))
-            .collect();
-        let entries = IconId::all().iter().copied().chain(app_icons);
-        debug_assert!(entries.clone().count() <= (cols * cols) as usize);
-        for (idx, (id, svg_bytes)) in entries.enumerate() {
+        let entries = atlas_entries();
+        assert!(entries.len() <= (cols * cols) as usize);
+        for (idx, (id, svg_bytes)) in entries.into_iter().enumerate() {
             let cell_col = (idx as u32) % cols;
             let cell_row = (idx as u32) / cols;
             let dst_x = (cell_col * ICON_CELL_PX) as usize;
@@ -304,6 +377,12 @@ impl IconAtlas {
                         let transform = Transform::from_scale(scale, scale).post_translate(tx, ty);
                         resvg::render(&tree, transform, &mut pixmap.as_mut());
 
+                        if matches!(id, IconId::Line(_)) {
+                            // White, so that the tint is exactly the colour asked for.
+                            for px in pixmap.data_mut().chunks_exact_mut(4) {
+                                px.fill(px[3]);
+                            }
+                        }
                         let src = pixmap.data();
                         for row in 0..ICON_CELL_PX as usize {
                             let src_off = row * (ICON_CELL_PX as usize) * 4;
@@ -362,7 +441,7 @@ mod tests {
     fn all_embedded_svgs_rasterize_with_visible_pixels() {
         let atlas = IconAtlas::build();
         let cols = (ICON_ATLAS_SIZE as u32) / ICON_CELL_PX;
-        for (idx, (id, _)) in IconId::all().iter().enumerate() {
+        for (idx, (id, _)) in atlas_entries().iter().enumerate() {
             let cell_col = (idx as u32) % cols;
             let cell_row = (idx as u32) / cols;
             let ox = (cell_col * ICON_CELL_PX) as usize;

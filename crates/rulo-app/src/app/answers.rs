@@ -9,10 +9,11 @@ impl RuloApp {
     }
 
     pub(crate) fn sync_attention(&mut self) {
-        let offer = self.config.should_notify(NotificationTransition::Blocked);
+        let secs = self.config.answer_balloons;
+        let secs = secs.then_some(f32::from(self.config.answer_balloon_secs));
         let now = self.anim_now();
         let looking = self.window_focused && !self.settings_open;
-        self.chrome.attention.sync(&self.view, looking, offer, now);
+        self.chrome.attention.sync(&self.view, looking, secs, now);
     }
 
     /// Marks the session an alert is about, whether or not a banner or sound goes with it.

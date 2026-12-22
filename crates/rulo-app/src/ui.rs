@@ -33,30 +33,7 @@ const NF_TEMP: char = '\u{f2c9}';
 const NF_GIT_BRANCH: char = '\u{f418}';
 
 // Settings panel Nerd Font icons
-const NF_GEAR: char = '\u{f013}';
-const NF_COLUMNS: char = '\u{f0db}';
-const NF_BELL: char = '\u{f0f3}';
-const NF_KEYBOARD: char = '\u{f11c}';
-const NF_FONT: char = '\u{f031}';
-const NF_TEXT_HEIGHT: char = '\u{f034}';
-const NF_SIDEBAR_W: char = '\u{f0c9}';
-const NF_TERMINAL: char = '\u{f120}';
-const NF_SLIDERS: char = '\u{f1de}';
-const NF_MOUSE: char = '\u{f245}';
-const NF_COPY: char = '\u{f0c5}';
-const NF_BORDER: char = '\u{f2d0}';
-const NF_VOLUME: char = '\u{f028}';
-const NF_REPEAT: char = '\u{f01e}';
-const NF_MUSIC: char = '\u{f001}';
-const NF_PLAY: char = '\u{f04b}';
-const NF_RESET: char = '\u{f0e2}';
-const NF_BOLT: char = '\u{f0e7}';
-const NF_PAINT: char = '\u{f1fc}';
-const NF_CHEVRON_DOWN: char = '\u{f078}';
 const NF_CHECK: char = '\u{f00c}';
-const NF_HAND: char = '\u{f256}';
-const NF_WARNING: char = '\u{f071}';
-const NF_HOURGLASS: char = '\u{f253}';
 
 #[derive(Debug, Clone)]
 struct WorkspaceOrigin {
@@ -345,6 +322,9 @@ pub enum HitTarget {
     SettingsToggleComplete,
     SettingsToggleBlocked,
     SettingsToggleFocusedApprovals,
+    SettingsToggleBalloons,
+    SettingsBalloonDec,
+    SettingsBalloonInc,
     SettingsToggleFailed,
     SettingsToggleRateLimit,
     /// Shows or hides an agent's quota ring in the sidebar.
