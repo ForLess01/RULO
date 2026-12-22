@@ -28,7 +28,8 @@ impl RuloApp {
                 if !view.visible_panes.is_empty() {
                     self.interaction.last_hover_cell = None;
                     for pid in view.visible_panes.keys() {
-                        self.pane_cell_cache.mark_pane_dirty(pid);
+                        let replaced = self.view.visible_panes.remove(pid).map(|old| old.cells);
+                        self.pane_cell_cache.mark_pane_dirty(pid, replaced);
                     }
                 }
                 view.apply_delta_cache(&mut self.view.visible_panes);
@@ -55,7 +56,8 @@ impl RuloApp {
                     view.sessions.iter().map(|s| s.pane_id.as_str()).collect();
                 self.warp_prompts.retain_panes(&live_ids);
                 self.warp_blocks.retain_panes(&live_ids);
-                self.pane_cell_cache.retain_panes(&live_ids);
+                self.pane_cell_cache
+                    .retain_panes(&live_ids, |id| view.visible_panes.contains_key(id));
                 self.view = view;
                 self.request_redraw();
             }
