@@ -145,10 +145,11 @@ impl QuotaTracker {
     }
 
     /// Reads local CLI telemetry once and starts the background `codexbar` poller, which runs
-    /// until the process exits. Call it once per tracker, from the real daemon only.
-    pub fn start(&mut self) {
+    /// until the process exits. Every round asks `wanted` which agents to look up; the rest are
+    /// left alone. Call it once per tracker, from the real daemon only.
+    pub fn start(&mut self, wanted: impl Fn() -> Vec<AgentKind> + Send + 'static) {
         self.poll_disk_sources(Instant::now());
-        spawn_codexbar_poller(Arc::clone(&self.quotas));
+        spawn_codexbar_poller(Arc::clone(&self.quotas), wanted);
     }
 
     pub fn get(&self, agent: AgentKind) -> AgentQuota {
@@ -249,7 +250,41 @@ fn find_codexbar_binary() -> Option<PathBuf> {
     None
 }
 
-fn spawn_codexbar_poller(quotas: Arc<Mutex<HashMap<AgentKind, AgentQuota>>>) {
+/// Names `codexbar` knows an agent by, in the order to try them.
+fn codexbar_providers(agent: AgentKind) -> &'static [&'static str] {
+    match agent {
+        AgentKind::Claude => &["claude"],
+        AgentKind::Codex => &["codex"],
+        AgentKind::Agy => &["antigravity"],
+        AgentKind::Gemini => &["gemini"],
+        AgentKind::OpenCode => &["opencode", "opencodego"],
+        AgentKind::Shell => &[],
+    }
+}
+
+/// Looks up the quota of each of `agents`. `run` returns what `codexbar` prints for a provider.
+/// Asking by name keeps it from touching the browser cookies of providers nobody wants to see.
+fn poll_providers(
+    agents: &[AgentKind],
+    mut run: impl FnMut(&str) -> String,
+) -> Vec<(AgentKind, AgentQuota)> {
+    let mut found = Vec::new();
+    for agent in agents {
+        for provider in codexbar_providers(*agent) {
+            let parsed = parse_codexbar_json(&run(provider), Instant::now());
+            if !parsed.is_empty() {
+                found.extend(parsed);
+                break;
+            }
+        }
+    }
+    found
+}
+
+fn spawn_codexbar_poller(
+    quotas: Arc<Mutex<HashMap<AgentKind, AgentQuota>>>,
+    wanted: impl Fn() -> Vec<AgentKind> + Send + 'static,
+) {
     let Some(bin) = find_codexbar_binary() else {
         return;
     };
@@ -259,56 +294,25 @@ fn spawn_codexbar_poller(quotas: Arc<Mutex<HashMap<AgentKind, AgentQuota>>>) {
     let enriched_path = format!(
         "/opt/homebrew/bin:/usr/local/bin:{home}/.local/bin:{home}/.opencode/bin:{existing_path}:/usr/bin:/bin"
     );
+    let run = move |provider: &str| {
+        // codexbar may exit with status 1 and still print valid JSON, so the status is ignored.
+        Command::new(&bin)
+            .args(["usage", "--provider", provider, "--json-only"])
+            .env("PATH", &enriched_path)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .unwrap_or_default()
+    };
 
     thread::Builder::new()
         .name("rulo-codexbar-quota".to_string())
         .spawn(move || {
             loop {
-                let mut got_codex = false;
-                if let Ok(output) = Command::new(&bin)
-                    .args(["usage", "--json-only"])
-                    .env("PATH", &enriched_path)
-                    .stdin(Stdio::null())
-                    .stderr(Stdio::null())
-                    .output()
-                {
-                    // NOTE: codexbar exits with status 1 when ANY single provider fails (e.g. OpenCode HTTP 410)
-                    // while still emitting valid JSON for all healthy providers (Codex, Antigravity, Claude) on stdout!
-                    if !output.stdout.is_empty() {
-                        let stdout = String::from_utf8_lossy(&output.stdout);
-                        let parsed = parse_codexbar_json(&stdout, Instant::now());
-                        if !parsed.is_empty() {
-                            let mut map = quotas.lock();
-                            for (agent, q) in parsed {
-                                if agent == AgentKind::Codex {
-                                    got_codex = true;
-                                }
-                                map.insert(agent, q);
-                            }
-                        }
-                    }
-                }
-
-                // Targeted fallback if Codex was omitted or failed in the multi-provider batch
-                if !got_codex {
-                    if let Ok(output) = Command::new(&bin)
-                        .args(["usage", "--provider", "codex", "--json-only"])
-                        .env("PATH", &enriched_path)
-                        .stdin(Stdio::null())
-                        .stderr(Stdio::null())
-                        .output()
-                    {
-                        if !output.stdout.is_empty() {
-                            let stdout = String::from_utf8_lossy(&output.stdout);
-                            let parsed = parse_codexbar_json(&stdout, Instant::now());
-                            if !parsed.is_empty() {
-                                let mut map = quotas.lock();
-                                for (agent, q) in parsed {
-                                    map.insert(agent, q);
-                                }
-                            }
-                        }
-                    }
+                for agent in wanted() {
+                    let found = poll_providers(&[agent], &run);
+                    quotas.lock().extend(found);
                 }
                 thread::sleep(Duration::from_secs(45));
             }
@@ -1006,6 +1010,28 @@ mod tests {
         let w = w.unwrap();
         assert_eq!(w.used_percent, 40.0);
         assert_eq!(w.resets_at, Some(4_102_444_800));
+    }
+
+    #[test]
+    fn only_the_wanted_providers_are_asked_for() {
+        let mut asked = Vec::new();
+        let got = poll_providers(&[AgentKind::Codex, AgentKind::Agy, AgentKind::Shell], |p| {
+            asked.push(p.to_string());
+            format!(r#"[{{"provider":"{p}","usage":{{"primary":{{"usedPercent":12}}}}}}]"#)
+        });
+        assert_eq!(asked, ["codex", "antigravity"]);
+        let agents: Vec<_> = got.iter().map(|(a, _)| *a).collect();
+        assert_eq!(agents, [AgentKind::Codex, AgentKind::Agy]);
+    }
+
+    #[test]
+    fn opencode_falls_back_to_its_paid_plan() {
+        let mut asked = Vec::new();
+        poll_providers(&[AgentKind::OpenCode], |p| {
+            asked.push(p.to_string());
+            r#"[{"provider":"opencode","error":{"message":"no cookie"}}]"#.into()
+        });
+        assert_eq!(asked, ["opencode", "opencodego"]);
     }
 
     #[test]

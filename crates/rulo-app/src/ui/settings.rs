@@ -364,6 +364,77 @@ pub(super) fn draw_settings_modal(
                 );
                 hits.push(HitRegion { rect: r, target });
             }
+            y += 48.0;
+
+            draw_settings_section_header(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                y,
+                "Quotas in the sidebar",
+            );
+            y += 14.0;
+            let agents = rulo_core::config::QUOTA_AGENTS;
+            let gap = 6.0;
+            let count = agents.len() as f32;
+            let chip_w = (right_edge - left_x - gap * (count - 1.0)) / count;
+            for (i, agent) in agents.into_iter().enumerate() {
+                let r = Rect::new(left_x + i as f32 * (chip_w + gap), y, chip_w, 28.0);
+                let on = config.sidebar_quotas.contains(&agent);
+                dl.rounded_rect(
+                    r,
+                    6.0,
+                    if r.contains(mx, my) {
+                        theme.pill_hover_bg
+                    } else if on {
+                        theme.pill_active_bg
+                    } else {
+                        Rgba::TRANSPARENT
+                    },
+                    if on {
+                        theme.accent_orange
+                    } else {
+                        theme.border
+                    },
+                    1.0,
+                    None,
+                );
+                let name = agent_short_name(agent);
+                let name_w = atlas.measure_text(FontFace::UiSmall, name);
+                let x = r.x + (r.w - name_w - 19.0) * 0.5;
+                let cy = r.y + r.h * 0.5;
+                let icon_alpha = if on { 1.0 } else { 0.45 };
+                dl.agent_icon(icons, x + 6.5, cy, 13.0, agent, icon_alpha, Some(r));
+                dl.text_vcentered(
+                    atlas,
+                    x + 19.0,
+                    cy,
+                    name,
+                    FontFace::UiSmall,
+                    if on {
+                        theme.text_primary
+                    } else {
+                        theme.text_muted
+                    },
+                    Some(r),
+                );
+                hits.push(HitRegion {
+                    rect: r,
+                    target: HitTarget::SettingsToggleQuota(agent),
+                });
+            }
+            y += 42.0;
+            dl.text_vcentered(
+                atlas,
+                left_x,
+                y,
+                "RULO only looks up the quotas shown here. OpenCode needs its browser cookie.",
+                FontFace::UiTiny,
+                theme.text_muted,
+                Some(body_clip),
+            );
         }
         SettingsTab::Appearance => {
             let mut y = y - scroll;
@@ -1029,14 +1100,7 @@ pub(super) fn draw_settings_modal(
                     1.0,
                     Some(item_vis),
                 );
-                let short_name = match agent {
-                    AgentKind::Agy => "Antigravity",
-                    AgentKind::Claude => "Claude",
-                    AgentKind::Codex => "Codex",
-                    AgentKind::OpenCode => "OpenCode",
-                    AgentKind::Gemini => "Gemini",
-                    AgentKind::Shell => "Shell",
-                };
+                let short_name = agent_short_name(*agent);
                 dl.text_vcentered(
                     atlas,
                     item_r.x + 21.0,
@@ -1481,6 +1545,17 @@ pub(crate) fn settings_max_scroll(
         SettingsTab::General | SettingsTab::Panes => 0.0,
     };
     (content_h - visible_h).max(0.0)
+}
+
+fn agent_short_name(agent: AgentKind) -> &'static str {
+    match agent {
+        AgentKind::Agy => "Antigravity",
+        AgentKind::Claude => "Claude",
+        AgentKind::Codex => "Codex",
+        AgentKind::OpenCode => "OpenCode",
+        AgentKind::Gemini => "Gemini",
+        AgentKind::Shell => "Shell",
+    }
 }
 
 /// `theme` for controls whose main switch is off.

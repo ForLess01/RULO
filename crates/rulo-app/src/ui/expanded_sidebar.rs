@@ -502,7 +502,11 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     // Archived drawer on the left, Remote Control and sound on the right.
     let archived_h = 34.0;
     // Quota rings with their numbers underneath.
-    let toolbar_h = 58.0;
+    let toolbar_h = if f.inp.config.sidebar_quotas.is_empty() {
+        6.0
+    } else {
+        58.0
+    };
     let footer_top = (height - archived_h - toolbar_h).max(y + 40.0);
 
     let list_rect = Rect::new(0.0, y, sidebar_w - 1.0, (footer_top - y).max(0.0));
@@ -1386,15 +1390,10 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
         theme.overlay(0.07),
         None,
     );
-    let quick_agents = [
-        AgentKind::Claude,
-        AgentKind::Codex,
-        AgentKind::Agy,
-        AgentKind::OpenCode,
-    ];
-    let (first, stride) = orbital::footer_layout(sidebar_w - 1.0 - pad * 2.0);
+    let shown = &f.inp.config.sidebar_quotas;
+    let (first, stride) = orbital::footer_layout(sidebar_w - 1.0 - pad * 2.0, shown.len());
     let ring_cy = tb_y + 9.0 + orbital::FOOTER_RING_R;
-    for (i, agent) in quick_agents.into_iter().enumerate() {
+    for (i, agent) in shown.iter().copied().enumerate() {
         let cx = pad + first + stride * i as f32;
         let r = Rect::new(cx - 18.0, tb_y + 5.0, 36.0, toolbar_h - 7.0);
         let hover = !settings_open && r.contains(mx, my);

@@ -206,9 +206,16 @@ const FOOTER_RING_HALF: f32 = FOOTER_RING_R + 1.5;
 
 /// Offset of the first footer ring centre and distance between neighbours, so the four rings
 /// span `avail_w` from edge to edge.
-pub fn footer_layout(avail_w: f32) -> (f32, f32) {
-    let stride = (avail_w - 2.0 * FOOTER_RING_HALF) / 3.0;
-    (FOOTER_RING_HALF, stride.max(2.0 * FOOTER_RING_HALF))
+pub fn footer_layout(avail_w: f32, count: usize) -> (f32, f32) {
+    let gaps = count.max(3) - 1;
+    let stride = (avail_w - 2.0 * FOOTER_RING_HALF) / gaps as f32;
+    // Four fit the narrowest sidebar without touching; five get closer instead of overflowing.
+    let least = if count > 4 {
+        0.0
+    } else {
+        2.0 * FOOTER_RING_HALF
+    };
+    (FOOTER_RING_HALF, stride.max(least))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -856,15 +863,19 @@ mod tests {
 
     #[test]
     fn footer_rings_span_the_sidebar_without_touching() {
-        for avail in (150..=420).step_by(5) {
-            let avail = avail as f32;
-            let (first, stride) = footer_layout(avail);
-            assert!(stride >= 2.0 * FOOTER_RING_HALF, "avail {avail}");
-            assert!(
-                (2.0 * first + 3.0 * stride - avail).abs() < 0.01,
-                "avail {avail}"
-            );
+        for count in 3..=5 {
+            let least = (2.0 * FOOTER_RING_HALF * count as f32).ceil() as usize;
+            for avail in (least.max(150)..=420).step_by(5) {
+                let avail = avail as f32;
+                let (first, stride) = footer_layout(avail, count);
+                assert!(stride >= 2.0 * FOOTER_RING_HALF, "{count} in {avail}");
+                let end = 2.0 * first + (count - 1) as f32 * stride;
+                assert!((end - avail).abs() < 0.01, "{count} in {avail}");
+            }
         }
+        // One or two rings keep the spacing of three, from the left.
+        assert_eq!(footer_layout(200.0, 1), footer_layout(200.0, 3));
+        assert_eq!(footer_layout(200.0, 2), footer_layout(200.0, 3));
     }
     use rulo_agents::quota::{QuotaCost, QuotaNamedWindow};
 

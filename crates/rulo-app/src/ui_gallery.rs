@@ -1086,18 +1086,29 @@ fn sidebar_scrolling_stops_at_the_last_session() {
 
 #[test]
 fn footer_rings_keep_their_numbers_and_the_sidebar_margin() {
-    for width in [190.0, 230.0, 260.0, 276.0, 440.0] {
+    let widths = [190.0, 230.0, 260.0, 276.0, 440.0];
+    for (width, count) in widths.into_iter().flat_map(|w| [(w, 4), (w, 5)]) {
         let mut s = scene(false);
+        s.config.sidebar_quotas = rulo_core::config::QUOTA_AGENTS[..count].to_vec();
         s.chrome.sidebar_width = width;
         let (dl, out, _) = frame(&s);
         let rings = hits_of(&out, |t| matches!(t, HitTarget::QuickAgent(_)));
-        assert_eq!(rings.len(), 4);
+        assert_eq!(rings.len(), count);
         assert!(rings[0].x >= 8.0, "width {width}: {:?}", rings[0]);
-        assert!(rings[3].x + rings[3].w <= width - 8.0, "width {width}");
+        let last = rings[count - 1];
+        assert!(
+            last.x + last.w <= width - 8.0,
+            "width {width}, {count} rings"
+        );
         let r = rings[0];
         let around = Rect::new(0.0, r.y, r.x + r.w, r.h + 12.0);
         let numbers = dl.glyphs.iter().filter(|g| inside(around, g.rect)).count();
-        assert!(numbers >= 4, "width {width}: {numbers} digits");
+        // Five rings in the narrowest sidebar only have room for the tighter window's number.
+        let digits = if count == 5 && width < 200.0 { 2 } else { 4 };
+        assert!(
+            numbers >= digits,
+            "width {width}, {count} rings: {numbers} digits"
+        );
     }
 }
 
@@ -1206,5 +1217,47 @@ fn every_floating_surface_is_its_own_glass_panel() {
     );
     for p in 0..2 {
         assert!(!quads(dl.panel_ops(p).to_vec()).into_iter().any(is_scrim));
+    }
+}
+
+#[test]
+fn the_sidebar_shows_only_the_chosen_quotas() {
+    let rings = |s: &Scene| -> Vec<AgentKind> {
+        let hits = frame(s).1.hit_regions;
+        hits.iter()
+            .filter_map(|h| match h.target {
+                HitTarget::QuickAgent(a) => Some(a),
+                _ => None,
+            })
+            .collect()
+    };
+    for mut s in [midnight_split(), compact()] {
+        s.config.sidebar_quotas = vec![AgentKind::Codex, AgentKind::Gemini];
+        assert_eq!(rings(&s), [AgentKind::Codex, AgentKind::Gemini]);
+        let list_h = |s: &Scene| frame(s).1.sidebar_list_rect.expect("list").h;
+        let with_rings = list_h(&s);
+        s.config.sidebar_quotas.clear();
+        assert!(rings(&s).is_empty());
+        assert!(list_h(&s) > with_rings, "the list takes the free space");
+    }
+}
+
+#[test]
+fn settings_has_a_switch_for_every_quota() {
+    let mut s = scene(false);
+    s.size = (720.0, 480.0);
+    s.settings = Some(SettingsTab::General);
+    let out = frame(&s).1;
+    let done = hits_of(&out, |t| matches!(t, HitTarget::SettingsClose))
+        .into_iter()
+        .map(|r| r.y)
+        .fold(0.0, f32::max);
+    for agent in rulo_core::config::QUOTA_AGENTS {
+        let found = hits_of(&out, |t| *t == HitTarget::SettingsToggleQuota(agent));
+        assert_eq!(found.len(), 1, "{agent:?}");
+        assert!(
+            found[0].y + found[0].h < done,
+            "{agent:?} is under the footer"
+        );
     }
 }

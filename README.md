@@ -36,7 +36,8 @@ one is waiting for you, and which one just finished.
   quick reply straight from the notification banner. Banners for the focused pane are
   suppressed and dismissed as soon as you look at it. Each agent has its own sound.
 - **Quota rings.** The sidebar footer shows what is left of each agent's usage windows
-  (5-hour, weekly) as rings with their numbers. Click a ring to launch the agent.
+  (5-hour, weekly) as rings with their numbers. Click a ring to launch the agent. Choose which
+  agents appear in Settings › General. OpenCode is off at first: its quota needs a browser cookie.
 - **Minimized sidebar.** `⌘B` shrinks it to a slim rail that keeps the sessions under their
   project, each with its live status.
 - **Optional command bar.** Switch the input mode in Settings to write commands in a bar at the
