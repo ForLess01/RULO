@@ -481,6 +481,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 self.client
                     .send(ClientRequest::SetClientFocus { frontmost: front });
                 if focused {
+                    self.replay_attention();
                     self.notifier.refresh_authorization_status();
                     if let Some(pid) = self.view.focused_pane_id().map(str::to_string) {
                         self.notifier.dismiss_pane(&pid);

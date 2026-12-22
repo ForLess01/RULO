@@ -77,6 +77,17 @@ pub(crate) struct InteractionState {
 }
 
 impl InteractionState {
+    /// A button is held on something that follows the pointer.
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.dragging_divider.is_some()
+            || self.dragging_tab.is_some()
+            || self.dragging_session.is_some()
+            || self.dragging_sidebar
+            || self.selecting_pane
+            || self.selecting_warp_dock.is_some()
+            || self.mouse_down_in_tui.is_some()
+    }
+
     /// Clears the in-progress pointer gestures (drags, selection drag, TUI motion tracking).
     /// `mouse_down_in_tui` is left to the caller, which owes the TUI a matching release first.
     pub(crate) fn reset_pointer(&mut self) {

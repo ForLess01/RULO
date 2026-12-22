@@ -504,6 +504,14 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
     );
     let focused_pane = view.focused_pane_id().unwrap_or("");
     let mut sy = y - chrome.sidebar_scroll;
+    let mut marks_move = false;
+    let reduce_motion = f.inp.reduce_motion;
+    let mark_of = |s: &SessionView| {
+        chrome
+            .attention
+            .mark(theme, s, anim_time_secs, reduce_motion)
+    };
+    let asking = chrome.attention.balloon().map(|b| b.pane.as_str());
 
     // Project actions remain above the grouped session list.
     if !projects.is_empty() {
@@ -651,12 +659,18 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             && hdr_rect.contains(mx, my)
             && list_rect.contains(mx, my);
 
+        let mut group_mark: Option<attention::Mark> = None;
         let mut group_has_waiting = false;
         let mut group_has_working = false;
         let mut group_rss = 0u64;
         let mut group_cpu = 0.0f32;
         for pid in &group.pane_ids {
             if let Some(s) = view.session(pid) {
+                let mark = mark_of(s);
+                group_mark = match (group_mark, mark) {
+                    (Some(a), Some(b)) => Some(a.stronger(b)),
+                    (a, b) => a.or(b),
+                };
                 group_has_waiting |= s.status.is_waiting();
                 group_has_working |= s.status.is_working();
                 group_rss = group_rss.saturating_add(s.rss_bytes);
@@ -690,6 +704,17 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         })
                 });
 
+            if let Some(mark) = group_mark.filter(|_| is_collapsed) {
+                marks_move |= mark.moving;
+                dl.rounded_rect(
+                    hdr_rect,
+                    7.0,
+                    mark.fill(),
+                    mark.line(),
+                    1.0,
+                    Some(list_rect),
+                );
+            }
             // The header is a label, not a card: weight and colour set it above its sessions.
             if hdr_hover {
                 dl.rounded_rect(
@@ -968,6 +993,14 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     }
                 }
 
+                let mark = mark_of(s).filter(|_| !is_dragged_row);
+                if let Some(mark) = mark {
+                    marks_move |= mark.moving;
+                    let (fill, line) = (mark.fill(), mark.line());
+                    dl.rounded_rect(row_rect, 7.5, fill, line, 1.0, Some(list_rect));
+                }
+                let news = mark.is_some_and(|m| m.pending);
+
                 let row_mid = row_rect.y + row_rect.h * 0.5;
                 let top_line_cy = if one_line { row_mid } else { row_rect.y + 12.5 };
                 let bot_line_cy = row_rect.y + 27.0;
@@ -1053,7 +1086,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 } else {
                     clean_title.to_string()
                 };
-                let title_face = if is_selected {
+                let title_face = if is_selected || news {
                     FontFace::UiMedium
                 } else {
                     FontFace::UiSmall
@@ -1135,7 +1168,12 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         Some(list_rect),
                     );
 
-                    let status_label = row_status_label(s, &display_title);
+                    let finished = news && s.status == AgentStatus::Done;
+                    let status_label = if finished {
+                        "Finished"
+                    } else {
+                        row_status_label(s, &display_title)
+                    };
                     let status_full_w = atlas.measure_text(face, status_label);
                     let status_w = status_full_w.min((row_right - x).max(20.0));
                     // The row names the reason; the question itself is only in the details.
@@ -1150,7 +1188,11 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         status_w + 0.5,
                         status_label,
                         face,
-                        status_text_color(theme, s.status),
+                        if finished {
+                            theme.status_done
+                        } else {
+                            status_text_color(theme, s.status)
+                        },
                         Some(list_rect),
                     );
                     x += status_w;
@@ -1200,7 +1242,8 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     }
                 }
 
-                if show_archive_btn && !archive_hover {
+                // The balloon already tells what this session wants.
+                if show_archive_btn && !archive_hover && asking != Some(pane_id) {
                     let (l1, l2) = session_details(s, &hidden);
                     let (tw, th) = tooltip_size(atlas, &l1, &l2);
                     let ty = (row_mid - th * 0.5)
@@ -1230,6 +1273,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
 
     f.sidebar_max_scroll = (sy - 10.0 + chrome.sidebar_scroll - list_rect.y - list_rect.h).max(0.0);
     f.filter_anim_interval_ms = filter_anim_interval_ms;
+    f.needs_smooth_anim |= marks_move;
     f.hits = hits;
     f.deferred_tooltip = deferred_tooltip;
     f.deferred_remote_popover = deferred_remote_popover;

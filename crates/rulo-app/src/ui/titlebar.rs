@@ -541,6 +541,9 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     let anim_time_secs = f.inp.anim_time_secs;
     let reduce_motion = f.inp.reduce_motion;
     let mut needs_smooth_anim = f.needs_smooth_anim;
+    let (anim, still) = (f.inp.anim_time_secs, f.inp.reduce_motion);
+    let mark_of =
+        |tab: &rulo_core::ipc::TabView| attention::tab_mark(view, chrome, theme, tab, anim, still);
 
     // 3. Top Bar — Apple Unified Toolbar with Floating Glass Pill Tabs (Safari / Xcode style)
     let tab_start_x = if cfg!(target_os = "macos") {
@@ -663,6 +666,11 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         if bg.a > 0.0 || border_w > 0.0 {
             dl.rounded_rect(tab_rect, 7.5, bg, border_col, border_w, None);
         }
+        // The alert of the pane in front already tints the tab; any other one is added here.
+        if let Some(mark) = mark_of(tab).filter(|m| m.moving || !needs_attention) {
+            needs_smooth_anim |= mark.moving;
+            dl.rounded_rect(tab_rect, 7.5, mark.fill(), mark.line(), 1.0, None);
+        }
         let pane_badges = tab_pane_badges(view, tab);
         let shared_git = view.focused_session().is_some_and(|active| {
             view.session(&tab.focused_pane).is_some_and(|s| {
@@ -763,6 +771,10 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             theme.overlay(0.13)
         };
         dl.rounded_rect(tab_rect, 7.5, pill_bg, border_col, 1.0, None);
+        if let Some(mark) = mark_of(tab).filter(|m| m.moving) {
+            needs_smooth_anim = true;
+            dl.rounded_rect(tab_rect, 7.5, mark.fill(), mark.line(), 1.0, None);
+        }
         // Subtle 1px machined-glass top specular edge highlight (Apple Liquid Glass cue)
         dl.rect(
             Rect::new(tab_rect.x + 8.0, tab_rect.y + 0.5, tab_rect.w - 16.0, 1.0),
@@ -825,6 +837,21 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     for (control, rect, label, target) in overflow_btns {
         let focused = chrome.control_focus == Some(control);
         let hover = focused || !settings_open && rect.contains(mx, my);
+        let hidden = if control == ChromeControl::TabsBefore {
+            &visible_tab_indices[..strip.first]
+        } else {
+            &visible_tab_indices[strip.first + strip.shown..]
+        };
+        let mark = hidden
+            .iter()
+            .filter_map(|&i| view.tabs.get(i))
+            .filter_map(mark_of)
+            .reduce(attention::Mark::stronger);
+        if let Some(mark) = mark {
+            needs_smooth_anim |= mark.moving;
+            let pill = Rect::new(rect.x + 1.0, rect.y + 1.0, rect.w - 2.0, rect.h - 2.0);
+            dl.rounded_rect(pill, 6.0, mark.fill(), mark.line(), 1.0, None);
+        }
         if hover {
             let (line, line_w) = if focused {
                 (Rgba::TRANSPARENT, 0.0)

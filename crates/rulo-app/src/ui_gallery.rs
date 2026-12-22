@@ -357,8 +357,70 @@ fn open_menu(entries: Vec<context_menu::ContextEntry>, at: (f32, f32), lit: usiz
     menu
 }
 
+fn command_prompt() -> rulo_agents::PendingPrompt {
+    let line = |text: &str, code| rulo_agents::PromptLine {
+        text: text.into(),
+        code,
+    };
+    let option = |n: usize, label: &str, detail: &str| rulo_agents::PromptOption {
+        id: format!("opt_{n}"),
+        label: label.into(),
+        detail: detail.into(),
+    };
+    rulo_agents::PendingPrompt {
+        menu: 7,
+        lines: vec![
+            line("Bash command", false),
+            line("Run shell command", false),
+            line("cd ~/dev/gateway-api; S=/tmp/scratch", true),
+            line(
+                "grep -A6 'retry.*recorded' $S/build.log | head; sed -n 262,350p tests/retry_policy.rs",
+                true,
+            ),
+            line(
+                "A variable in this command can't be checked before it runs",
+                false,
+            ),
+            line("Do you want to proceed?", false),
+        ],
+        clipped: false,
+        options: vec![
+            option(1, "Yes", ""),
+            option(
+                2,
+                "Yes, and switch to auto mode",
+                "auto mode handles these prompts for you",
+            ),
+            option(3, "No", ""),
+        ],
+    }
+}
+
+/// An agent in another tab asks to run a command, and another one has just finished.
+fn asking() -> Scene {
+    let mut s = scene(false);
+    s.view.sessions[1].prompt = Some(command_prompt());
+    s.chrome.attention.sync(&s.view, true, true, 0.0);
+    s.chrome.attention.alert("p2", 0.4, false);
+    s.chrome.attention.alert("p4", 0.4, false);
+    s
+}
+
 fn scenes() -> Vec<(&'static str, Scene)> {
     let mut out = vec![("main", scene(false)), ("split", scene(true))];
+    let mut s = asking();
+    for i in 1..=12 {
+        s.chrome.attention.tick(i as f32 * 0.6, false);
+    }
+    out.push(("asking", s));
+    let mut s = asking();
+    s.config.theme = "daylight".into();
+    s.chrome.control_focus = Some(ChromeControl::Answer(0));
+    out.push(("asking-light", s));
+    let mut s = asking();
+    s.chrome.sidebar_expanded = false;
+    s.size = (820.0, 420.0);
+    out.push(("asking-compact", s));
     let mut s = scene(true);
     s.chrome.toggle_focus(&s.view);
     out.push(("focus", s));
@@ -1563,5 +1625,116 @@ fn settings_has_a_switch_for_every_quota() {
             found[0].y + found[0].h < done,
             "{agent:?} is under the footer"
         );
+    }
+}
+
+fn balloon_hits(out: &UiFrameOutput) -> Vec<(Rect, HitTarget)> {
+    out.hit_regions
+        .iter()
+        .filter(|h| h.target.is_balloon())
+        .map(|h| (h.rect, h.target.clone()))
+        .collect()
+}
+
+#[test]
+fn a_question_from_another_session_can_be_answered_from_the_sidebar() {
+    for (expanded, size) in [
+        (true, (1280.0, 800.0)),
+        (false, (820.0, 420.0)),
+        (true, (640.0, 400.0)),
+    ] {
+        let mut s = asking();
+        s.chrome.sidebar_expanded = expanded;
+        s.size = size;
+        let (_, out, _) = frame(&s);
+        let hits = balloon_hits(&out);
+        let card = hits[0].0;
+        assert_eq!(hits[0].1, HitTarget::AnswerCard);
+        assert!(card.y >= 38.0 && card.y + card.h <= size.1, "{card:?}");
+        assert!(card.x + card.w <= size.0, "{card:?}");
+        let options: Vec<_> = hits
+            .iter()
+            .filter_map(|(r, t)| match t {
+                HitTarget::AnswerOption { pane, menu, id } => {
+                    assert_eq!((pane.as_str(), *menu), ("p2", 7));
+                    assert!(r.y + r.h <= card.y + card.h, "{id} is outside the balloon");
+                    Some(id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(options, ["opt_1", "opt_2", "opt_3"]);
+        // The keyboard starts on the answers.
+        assert_eq!(out.controls[0].0, ChromeControl::Answer(0));
+    }
+}
+
+#[test]
+fn a_balloon_only_shows_the_current_question_of_a_session_out_of_view() {
+    let shown = |s: &Scene| !balloon_hits(&frame(s).1).is_empty();
+    let sync = |s: &mut Scene| s.chrome.attention.sync(&s.view, true, true, 1.0);
+    let mut s = asking();
+    assert!(shown(&s));
+
+    // Another question takes its place at once, before anything is drawn for the old one.
+    s.view.sessions[1].prompt.as_mut().unwrap().menu = 8;
+    assert!(!shown(&s));
+    sync(&mut s);
+    assert_eq!(s.chrome.attention.balloon().unwrap().menu, 8);
+
+    // It does not come back by itself once dismissed, only when asked for.
+    s.chrome.attention.close_balloon();
+    sync(&mut s);
+    assert!(!shown(&s));
+    assert!(s.chrome.attention.peek(&s.view, "p2", 1.0));
+    assert!(shown(&s));
+
+    // Opening the chat, or an answer given there, closes it.
+    let mut opened = asking();
+    opened.view.active_tab = 1;
+    sync(&mut opened);
+    assert!(opened.chrome.attention.balloon().is_none());
+    s.view.sessions[1].prompt = None;
+    sync(&mut s);
+    assert!(s.chrome.attention.balloon().is_none());
+
+    let mut quiet = asking();
+    quiet.chrome.attention = Default::default();
+    quiet.chrome.attention.sync(&quiet.view, true, false, 1.0);
+    assert!(!shown(&quiet), "alerts for approvals are off");
+}
+
+#[test]
+fn alerts_move_for_a_moment_and_then_leave_a_still_mark() {
+    let tinted = |s: &Scene, anim: f32, r: Rect| {
+        let mut atlas = GlyphAtlas::new(SCALE, &s.config.font_family, s.config.font_size);
+        let mut dl = DrawList::new();
+        let icons = IconAtlas::build();
+        let out = build(s, &mut dl, &mut atlas, &icons, anim);
+        let n = dl
+            .quads
+            .iter()
+            .filter(|q| q.rect == [r.x, r.y, r.w, r.h] && q.color[3] > 0.0)
+            .count();
+        (n, out.filter_anim_interval_ms)
+    };
+    let mut s = scene(false);
+    set_status(&mut s, AgentStatus::Done);
+    let (_, out, _) = frame(&s);
+    let row = row_of(&out, "p2");
+    let tab = out.tab_rects.iter().find(|(i, _)| *i == 1).unwrap().1;
+    for at in [row, tab] {
+        s.chrome.attention = Default::default();
+        assert_eq!(tinted(&s, 1.0, at), (0, None));
+        s.chrome.attention.alert("p2", 0.5, false);
+        assert_eq!(tinted(&s, 1.0, at), (1, Some(crate::ui::AMBIENT_ANIM_MS)));
+        assert_eq!(tinted(&s, 60.0, at), (1, None), "still, but marked");
+        s.reduce_motion = true;
+        assert_eq!(tinted(&s, 1.0, at), (1, None));
+        s.reduce_motion = false;
+        s.view.active_tab = 1;
+        s.chrome.attention.sync(&s.view, true, true, 61.0);
+        s.view.active_tab = 0;
+        assert_eq!(tinted(&s, 61.0, at), (0, None), "seen");
     }
 }

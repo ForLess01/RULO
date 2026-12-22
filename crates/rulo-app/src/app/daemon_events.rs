@@ -1,5 +1,7 @@
 use crate::*;
 
+/// How long an alert stays in the window when macOS does not show its banner.
+const ALERT_TOAST: Duration = Duration::from_secs(5);
 const TEST_NOTIFICATION_PANE_ID: &str = "__rulo_test__";
 
 impl RuloApp {
@@ -60,6 +62,7 @@ impl RuloApp {
                     .retain_panes(&live_ids, |id| view.visible_panes.contains_key(id));
                 self.chrome.project_changed(&self.view, &view);
                 self.view = view;
+                self.sync_attention();
                 self.request_redraw();
             }
             DaemonMessage::Selection { text } => {
@@ -68,6 +71,7 @@ impl RuloApp {
                 }
             }
             DaemonMessage::Notify(mut event) => {
+                self.mark_alert(&event.pane_id);
                 if self.should_notify(event.transition) {
                     self.enrich_notification_from_view(&mut event);
                     let custom_sound = self.config.sound_for_agent(event.agent.id()).to_string();
@@ -92,6 +96,10 @@ impl RuloApp {
                             self.config.sound_repeat,
                             Some(&custom_sound),
                         );
+                        // Without a banner the sound alone would not say what happened.
+                        if self.notifier.auth_status().blocks_banners() {
+                            self.toast = Some((event.title, Instant::now() + ALERT_TOAST));
+                        }
                     }
                 }
             }

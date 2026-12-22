@@ -74,6 +74,8 @@ pub enum ChromeControl {
     TabsAfter,
     /// Quota ring of an agent.
     Quota(AgentKind),
+    /// Choice of the question in the sidebar balloon.
+    Answer(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +96,7 @@ pub struct UiChromeState {
     /// Project ids (Space id, or project name for orphans) whose session rows are collapsed.
     pub collapsed_projects: HashSet<String>,
     pub sidebar_scroll: f32,
+    pub attention: Attention,
 }
 
 impl UiChromeState {
@@ -112,6 +115,7 @@ impl UiChromeState {
             archived_expanded: false,
             collapsed_projects: HashSet::new(),
             sidebar_scroll: 0.0,
+            attention: Attention::default(),
         }
     }
 
@@ -354,6 +358,27 @@ pub enum HitTarget {
     PreviewCopyContent,
     PreviewCopyPath,
     PreviewOpenFinder,
+    // Balloon with the question of a waiting session
+    AnswerCard,
+    AnswerClose,
+    AnswerOpenChat(String),
+    AnswerOption {
+        pane: String,
+        menu: u64,
+        id: String,
+    },
+}
+
+impl HitTarget {
+    pub fn is_balloon(&self) -> bool {
+        matches!(
+            self,
+            Self::AnswerCard
+                | Self::AnswerClose
+                | Self::AnswerOpenChat(_)
+                | Self::AnswerOption { .. }
+        )
+    }
 }
 
 const FLAG_BOLD: u8 = 1 << 0;
@@ -612,9 +637,11 @@ pub struct UiFrameOutput {
     pub warp_palette_rect: Option<(String, Rect)>,
 }
 
+pub use attention::Attention;
 pub use panes::PaneCellCache;
 pub use remote_control::{RemoteUiState, keeps_global_list_open};
 
+mod attention;
 mod compact_rail;
 mod expanded_sidebar;
 mod menu_view;
@@ -760,6 +787,7 @@ pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
     sidebar::draw_sidebar(&mut f);
     panes::draw_panes(&mut f);
     overlays::draw_overlays(&mut f);
+    attention::draw_balloon(&mut f);
     if let Some(menu) = f.inp.context_menu {
         menu_view::draw_context_menu(&mut f, menu);
     }
