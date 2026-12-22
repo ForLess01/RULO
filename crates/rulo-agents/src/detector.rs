@@ -4,6 +4,7 @@ use crate::types::{
 };
 use regex::Regex;
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::OnceLock;
 
 fn resolved_prose_re() -> &'static Regex {
@@ -587,6 +588,11 @@ pub fn infer_agent_status(
 
     let tail = last_n_lines(screen_text, 18).join("\n");
 
+    // Claude's permission sheet ends in "esc to cancel", also used during
+    // generation. Only a live, selected menu may override that working hint.
+    if agent == AgentKind::Claude && claude_permission_menu(&tail) {
+        return AgentStatus::Blocked;
+    }
     if detect_terminal_rate_limit(&tail) {
         return AgentStatus::RateLimited;
     }
@@ -1563,6 +1569,9 @@ fn sanitize_action_label(raw: &str, existing: &mut HashSet<String>, max_len: usi
 fn humanize_tui_option_label(raw: &str) -> String {
     let raw = raw.trim();
     let lower = raw.to_ascii_lowercase().replace('’', "'");
+    if lower.starts_with("yes, and switch to auto mode") {
+        return "Yes + auto mode".to_string();
+    }
     if lower.starts_with("yes, and don't ask again")
         || lower.starts_with("yes, always")
         || lower.starts_with("allow always")
@@ -1641,6 +1650,67 @@ fn has_selectable_tui_menu(text: &str) -> bool {
     items.len() >= 2 && items.iter().any(|(_, marker, _)| *marker)
 }
 
+pub(crate) fn claude_permission_menu(tail: &str) -> bool {
+    let footer = tail
+        .trim_end()
+        .lines()
+        .next_back()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !footer.contains("esc to cancel") {
+        return false;
+    }
+    let Some((_, menu)) = tail.rsplit_once("Do you want to ") else {
+        return false;
+    };
+    let Some((question, choices)) = menu.split_once('\n') else {
+        return false;
+    };
+    question.trim_end().ends_with('?') && has_selectable_tui_menu(choices)
+}
+
+/// Bind an approval to the visible question and options. Moving the selection
+/// should change the navigation keys, not invalidate the question.
+pub(crate) fn menu_fingerprint(text: &str) -> Option<u64> {
+    let lines = last_n_lines(text, 24);
+    let mut h = DefaultHasher::new();
+    let mut selected = false;
+    for line in lines {
+        let line = line.trim();
+        if let Some(caps) = numbered_option_re().captures(line) {
+            selected |= caps.get(1).is_some();
+            caps[2].hash(&mut h);
+            caps[3].hash(&mut h);
+        } else if !line.is_empty() && !line.starts_with('↑') && !is_banner_or_chrome_line(line) {
+            line.hash(&mut h);
+        }
+    }
+    selected.then(|| h.finish())
+}
+
+/// Never deliver stale relative arrows to another prompt or a shell.
+pub fn live_menu_keys(
+    agent: AgentKind,
+    text: &str,
+    choice: &str,
+    expected: u64,
+) -> Option<Vec<String>> {
+    if infer_agent_status(agent, text, false, AgentStatus::Blocked) != AgentStatus::Blocked
+        || menu_fingerprint(text) != Some(expected)
+    {
+        return None;
+    }
+    let items = collect_numbered_menu(text);
+    if items.iter().filter(|(_, marked, _)| *marked).count() != 1 {
+        return None;
+    }
+    extract_tui_numbered_menu(text)?
+        .actions
+        .into_iter()
+        .find(|a| a.id == choice)
+        .map(|a| a.keys)
+}
+
 pub fn extract_tui_numbered_menu(text: &str) -> Option<PromptPlan> {
     let items = collect_numbered_menu(text);
 
@@ -1649,6 +1719,7 @@ pub fn extract_tui_numbered_menu(text: &str) -> Option<PromptPlan> {
     }
 
     let selected_idx = items.iter().position(|(_, m, _)| *m).unwrap_or(0);
+    let menu = menu_fingerprint(text);
     let mut seen = HashSet::new();
     let mut actions = Vec::new();
     for (idx, (num, _, raw)) in items.iter().take(4).enumerate() {
@@ -1656,6 +1727,7 @@ pub fn extract_tui_numbered_menu(text: &str) -> Option<PromptPlan> {
         let label = sanitize_action_label(&pretty, &mut seen, 30);
         actions.push(NotificationAction {
             id: format!("opt_{num}"),
+            menu,
             label,
             mode: ActionMode::Keys,
             keys: nav_keys(selected_idx, idx),
@@ -1666,7 +1738,7 @@ pub fn extract_tui_numbered_menu(text: &str) -> Option<PromptPlan> {
     Some(PromptPlan {
         kind: PromptPlanKind::TuiMenu,
         actions,
-        reply_placeholder: Some("Type your reply...".to_string()),
+        reply_placeholder: None,
         reply_prefix_keys: Vec::new(),
         timeout_secs: 300,
     })
@@ -1682,6 +1754,7 @@ pub fn extract_binary_yn_prompt(text: &str) -> Option<PromptPlan> {
         actions: vec![
             NotificationAction {
                 id: "yes".to_string(),
+                menu: None,
                 label: "Yes".to_string(),
                 mode: ActionMode::TextSubmit,
                 keys: Vec::new(),
@@ -1689,6 +1762,7 @@ pub fn extract_binary_yn_prompt(text: &str) -> Option<PromptPlan> {
             },
             NotificationAction {
                 id: "no".to_string(),
+                menu: None,
                 label: "No".to_string(),
                 mode: ActionMode::TextSubmit,
                 keys: Vec::new(),

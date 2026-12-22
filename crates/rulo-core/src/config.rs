@@ -147,6 +147,7 @@ pub struct AppConfig {
     pub agent_sounds: BTreeMap<String, String>,
     pub notify_on_complete: bool,
     pub notify_on_blocked: bool,
+    pub notify_focused_approvals: bool,
     pub notify_on_failed: bool,
     pub notify_on_rate_limit: bool,
 
@@ -194,6 +195,7 @@ impl Default for AppConfig {
             agent_sounds: BTreeMap::new(),
             notify_on_complete: true,
             notify_on_blocked: true,
+            notify_focused_approvals: true,
             notify_on_failed: true,
             notify_on_rate_limit: true,
             quota_ring_mode: QuotaRingMode::Remaining,
@@ -569,6 +571,11 @@ impl AppConfig {
                         cfg.notify_on_complete = b;
                     }
                 }
+                "notify-focused-approvals" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.notify_focused_approvals = b;
+                    }
+                }
                 "notify-on-blocked" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.notify_on_blocked = b;
@@ -737,6 +744,10 @@ impl AppConfig {
             self.notify_on_complete
         ));
         out.push_str(&format!("notify-on-blocked = {}\n", self.notify_on_blocked));
+        out.push_str(&format!(
+            "notify-focused-approvals = {}\n",
+            self.notify_focused_approvals
+        ));
         out.push_str(&format!("notify-on-failed = {}\n", self.notify_on_failed));
         out.push_str(&format!(
             "notify-on-rate-limit = {}\n",
@@ -1113,6 +1124,15 @@ keybind = super+alt+digit_2=select_agent:2
         }
         let reparsed = AppConfig::parse_ghostty_config(&cfg.to_ghostty_config());
         assert!(reparsed.sidebar_quotas.is_empty());
+    }
+
+    #[test]
+    fn focused_approval_preference_persists() {
+        assert!(AppConfig::default().notify_focused_approvals);
+        let cfg = AppConfig::parse_ghostty_config("notify-focused-approvals = false");
+        assert!(
+            !AppConfig::parse_ghostty_config(&cfg.to_ghostty_config()).notify_focused_approvals
+        );
     }
 
     #[test]

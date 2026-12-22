@@ -226,6 +226,7 @@ pub enum HitTarget {
     SettingsPreviewAgentSound(AgentKind),
     SettingsToggleComplete,
     SettingsToggleBlocked,
+    SettingsToggleFocusedApprovals,
     SettingsToggleFailed,
     SettingsToggleRateLimit,
     /// Shows or hides an agent's quota ring in the sidebar.

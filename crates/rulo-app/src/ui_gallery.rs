@@ -757,6 +757,7 @@ fn every_notification_event_has_its_own_switch() {
     for want in [
         HitTarget::SettingsToggleComplete,
         HitTarget::SettingsToggleBlocked,
+        HitTarget::SettingsToggleFocusedApprovals,
         HitTarget::SettingsToggleFailed,
         HitTarget::SettingsToggleRateLimit,
     ] {

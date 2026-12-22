@@ -141,6 +141,9 @@ pub enum ActionMode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationAction {
     pub id: String,
+    /// Only selected TUI menus can be revalidated against the live terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu: Option<u64>,
     pub label: String,
     pub mode: ActionMode,
     #[serde(default)]
