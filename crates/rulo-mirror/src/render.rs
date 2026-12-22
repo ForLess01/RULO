@@ -6,7 +6,8 @@
 
 use crate::layout::ScreenLayout;
 use crate::overlay::{
-    ActiveOverlay, LauncherItem, OverlayHit, OverlayHitAction, PickerRow, SessionPicker,
+    ActiveOverlay, HELP_ENTRIES, LauncherItem, OverlayHit, OverlayHitAction, PickerRow,
+    QuickLauncher, SessionPicker,
 };
 use alacritty_terminal::term::TermMode;
 use rulo_agents::{AgentKind, AgentStatus};
@@ -117,14 +118,14 @@ impl Renderer {
             );
         }
 
-        let scrolled_up = focused_snap.is_some_and(|s| s.display_offset > 0);
+        let scroll_offset = focused_snap.map(|s| s.display_offset).unwrap_or(0);
         let (status_line, status_hits) = status_row(
             view,
             layout,
             cols,
             prefix_pending,
-            scrolled_up,
-            active_overlay.is_some(),
+            scroll_offset,
+            active_overlay.as_ref(),
         );
         frame_layout.status_hits = status_hits;
         lines.push(status_line);
@@ -243,9 +244,9 @@ fn render_pane_row(
     while c < cols {
         if let Some((glyph, touches_focused)) = layout.divider_at(c, r) {
             if touches_focused {
-                line.push_str("\x1b[0;38;2;96;165;250;48;2;14;16;22m");
+                line.push_str("\x1b[0;38;2;217;119;87;48;2;11;11;14m");
             } else {
-                line.push_str("\x1b[0;38;2;64;70;86;48;2;14;16;22m");
+                line.push_str("\x1b[0;38;2;49;49;64;48;2;11;11;14m");
             }
             line.push(glyph);
             c += 1;
@@ -486,83 +487,190 @@ fn plain_row(text: &str, cols: usize) -> String {
 
 // --- Interactive Status Bar ---------------------------------------------------------------------
 
-const BAR_BG: &str = "\x1b[0;48;2;20;22;30;38;2;214;218;230m";
-const BTN_BG: &str = "\x1b[0;48;2;34;38;52;38;2;226;230;242m";
-const ACCENT_BG: &str = "\x1b[0;1;48;2;45;82;140;38;2;240;246;255m";
-const WARN_BG: &str = "\x1b[0;1;48;2;168;104;24;38;2;255;250;240m";
+const BAR_BG: &str = "\x1b[0;48;2;17;17;20;38;2;204;206;216m";
+const BTN_BG: &str = "\x1b[0;48;2;27;27;35;38;2;236;236;241m";
+const BTN_BG_RGB: (u8, u8, u8) = (27, 27, 35);
+const BAR_BG_RGB: (u8, u8, u8) = (17, 17, 20);
+const ACCENT_BG: &str = "\x1b[0;1;48;2;217;119;87;38;2;11;11;14m";
+const ACCENT_BG_RGB: (u8, u8, u8) = (217, 119, 87);
+const WARN_BG: &str = "\x1b[0;1;48;2;245;158;11;38;2;11;11;14m";
+const LIVE_PILL_BG: &str = "\x1b[0;48;2;27;27;35;38;2;161;161;170m";
 
 struct BarSegment {
     text: String,
     style: &'static str,
     action: Option<StatusBarAction>,
+    /// Higher priority stays visible longer on narrow phone screens; matching group ids drop together.
+    priority: u8,
+    group: u8,
 }
 
-/// Interactive status bar: tappable session switcher on the left, tappable nav/action buttons on
-/// the right, scaling gracefully down to 36-column portrait phone terminals.
+fn rgb_u8(rgb: [f32; 3]) -> (u8, u8, u8) {
+    (
+        (rgb[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+        (rgb[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+        (rgb[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+fn agent_rgb(agent: AgentKind) -> (u8, u8, u8) {
+    if agent.is_ai_agent() {
+        rgb_u8(agent.brand_rgb())
+    } else {
+        (161, 161, 170)
+    }
+}
+
+fn status_rgb(status: AgentStatus, agent: AgentKind) -> (u8, u8, u8) {
+    match status {
+        AgentStatus::Working => {
+            if agent.is_ai_agent() {
+                rgb_u8(agent.brand_rgb())
+            } else {
+                (96, 165, 250)
+            }
+        }
+        AgentStatus::Blocked => (245, 158, 11),
+        AgentStatus::Done => (74, 222, 128),
+        AgentStatus::Failed | AgentStatus::RateLimited => (248, 113, 113),
+        AgentStatus::Idle => (124, 124, 134),
+    }
+}
+
+fn fg_on_bg(fg: (u8, u8, u8), bg: (u8, u8, u8), bold: bool) -> String {
+    if bold {
+        format!(
+            "\x1b[0;1;38;2;{};{};{};48;2;{};{};{}m",
+            fg.0, fg.1, fg.2, bg.0, bg.1, bg.2
+        )
+    } else {
+        format!(
+            "\x1b[0;38;2;{};{};{};48;2;{};{};{}m",
+            fg.0, fg.1, fg.2, bg.0, bg.1, bg.2
+        )
+    }
+}
+
+/// Renders styled runs into `out`, truncating cleanly to `max_width` display columns.
+fn push_styled_runs(out: &mut String, runs: &[(&str, &str)], max_width: usize) -> usize {
+    let mut used = 0usize;
+    for &(style, text) in runs {
+        if used >= max_width {
+            break;
+        }
+        let avail = max_width - used;
+        let (fitted, w) = truncate_to_width(text, avail);
+        if w > 0 {
+            out.push_str(style);
+            out.push_str(&fitted);
+            used += w;
+        }
+    }
+    used
+}
+
+fn segments_width(segs: &[BarSegment]) -> usize {
+    segs.iter()
+        .map(|s| text_width(&s.text) + 1)
+        .sum::<usize>()
+        .saturating_sub(1)
+}
+
+/// Interactive status bar: tappable session switcher on the left, priority-ordered tappable
+/// controls on the right, scaling cleanly down to 36-column portrait phone terminals.
 fn status_row(
     view: Option<&WorkspaceView>,
     layout: &ScreenLayout,
     cols: usize,
     prefix_pending: bool,
-    scrolled_up: bool,
-    overlay_open: bool,
+    scroll_offset: usize,
+    active_overlay: Option<&ActiveOverlay>,
 ) -> (String, Vec<StatusBarHit>) {
     if cols == 0 {
         return (String::new(), Vec::new());
     }
 
+    let picker_open = matches!(active_overlay, Some(ActiveOverlay::Picker(_)));
+    let launcher_open = matches!(active_overlay, Some(ActiveOverlay::Launcher(_)));
+    let help_open = matches!(active_overlay, Some(ActiveOverlay::Help { .. }));
+
     let mut right_segs: Vec<BarSegment> = Vec::new();
     if prefix_pending {
         let hint = if cols >= 64 {
-            " ^B: s list · + new · n/p · z split · x close · d detach "
+            " s list · + new · n/p · w wait · z split · x close · d detach "
         } else if cols >= 38 {
-            " ^B: s + n/p w z x d "
+            " s + n/p w z x d "
         } else {
-            " ^B "
+            " ? "
         };
         right_segs.push(BarSegment {
             text: hint.to_string(),
-            style: WARN_BG,
+            style: BTN_BG,
             action: None,
+            priority: 100,
+            group: 0,
         });
     } else {
-        let waiting = view.map(|v| v.counts().1).unwrap_or(0);
+        let (_, waiting, working, _) = view.map(|v| v.counts()).unwrap_or((0, 0, 0, 0));
         let tab_count = view.map(|v| v.tabs.len()).unwrap_or(0);
 
-        if scrolled_up {
+        if scroll_offset > 0 {
             right_segs.push(BarSegment {
-                text: if cols >= 56 { " ↓ End " } else { " ↓ " }.into(),
+                text: if cols >= 54 {
+                    format!(" ↓ +{scroll_offset} ")
+                } else {
+                    " ↓ ".into()
+                },
                 style: ACCENT_BG,
                 action: Some(StatusBarAction::ScrollToBottom),
+                priority: 90,
+                group: 0,
             });
         }
         if waiting > 0 {
             right_segs.push(BarSegment {
-                text: if cols >= 70 {
-                    format!(" !{waiting} wait ")
+                text: if cols >= 68 {
+                    format!(" ▲ {waiting} wait ")
                 } else {
                     format!(" !{waiting} ")
                 },
                 style: WARN_BG,
                 action: Some(StatusBarAction::NextWaitingAgent),
+                priority: 100,
+                group: 0,
+            });
+        }
+        if working > 0 && cols >= 76 {
+            right_segs.push(BarSegment {
+                text: format!(" ● {working} "),
+                style: LIVE_PILL_BG,
+                action: Some(StatusBarAction::OpenPicker),
+                priority: 25,
+                group: 0,
             });
         }
         if tab_count > 1 {
             right_segs.push(BarSegment {
-                text: " ◀ ".into(),
+                text: " ◂ ".into(),
                 style: BTN_BG,
                 action: Some(StatusBarAction::PrevTab),
+                priority: 40,
+                group: 1,
             });
             right_segs.push(BarSegment {
-                text: " ▶ ".into(),
+                text: " ▸ ".into(),
                 style: BTN_BG,
                 action: Some(StatusBarAction::NextTab),
+                priority: 40,
+                group: 1,
             });
         }
         right_segs.push(BarSegment {
             text: " + ".into(),
-            style: BTN_BG,
+            style: if launcher_open { ACCENT_BG } else { BTN_BG },
             action: Some(StatusBarAction::OpenLauncher),
+            priority: 70,
+            group: 0,
         });
         if layout.has_splits {
             right_segs.push(BarSegment {
@@ -578,77 +686,130 @@ fn status_row(
                     BTN_BG
                 },
                 action: Some(StatusBarAction::ToggleSplits),
+                priority: 60,
+                group: 0,
             });
         }
         right_segs.push(BarSegment {
             text: " ? ".into(),
-            style: if overlay_open { ACCENT_BG } else { BTN_BG },
+            style: if help_open { ACCENT_BG } else { BTN_BG },
             action: Some(StatusBarAction::ToggleHelp),
+            priority: 20,
+            group: 0,
         });
     }
 
-    // Reserve at least 12 cols for the left session pill, dropping optional right buttons if tiny.
+    // Reserve at least 12 cols for the left session pill; drop lowest-priority controls first
+    // so urgent badges (`!N` waiting, `↓` scroll-to-bottom) survive on narrow portrait phones.
     let min_left = cols.min(12);
-    let mut right_w: usize = right_segs
-        .iter()
-        .map(|s| text_width(&s.text) + 1)
-        .sum::<usize>()
-        .saturating_sub(1);
+    let mut right_w = segments_width(&right_segs);
     while right_segs.len() > 1 && right_w + min_left + 1 > cols {
-        right_segs.remove(0);
-        right_w = right_segs
+        let Some((drop_idx, _)) = right_segs
             .iter()
-            .map(|s| text_width(&s.text) + 1)
-            .sum::<usize>()
-            .saturating_sub(1);
+            .enumerate()
+            .min_by_key(|(_, seg)| seg.priority)
+        else {
+            break;
+        };
+        let drop_group = right_segs[drop_idx].group;
+        if drop_group != 0 {
+            right_segs.retain(|s| s.group != drop_group);
+        } else {
+            right_segs.remove(drop_idx);
+        }
+        right_w = segments_width(&right_segs);
     }
 
     let left_budget = cols.saturating_sub(right_w + usize::from(!right_segs.is_empty()));
-    let left_text = match view {
-        Some(v) => {
-            let tab_pos = format!("{}/{}", v.active_tab + 1, v.tabs.len().max(1));
-            let label = match v.focused_session() {
-                Some(s) if s.agent == AgentKind::Shell => {
-                    if left_budget >= 32 {
-                        format!("{} · {}", s.display_title(), s.project)
-                    } else {
-                        s.project.clone()
-                    }
-                }
-                Some(s) => {
-                    let glyph = status_glyph(s.status);
-                    if left_budget >= 38 {
-                        format!(
-                            "{} {} {} · {}",
-                            s.agent.display_name(),
-                            glyph,
-                            s.status.label(),
-                            s.project
-                        )
-                    } else {
-                        format!("{} {} {}", s.agent.display_name(), glyph, s.project)
-                    }
-                }
-                None => "RULO".to_string(),
-            };
-            format!(" ☰ {tab_pos} {label} ")
-        }
-        None => " ☰ RULO ".to_string(),
-    };
-
-    let (left_fitted, left_w) = truncate_to_width(&left_text, left_budget);
     let mut line = String::new();
     let mut hits = Vec::new();
     let mut col = 0usize;
 
-    if left_w > 0 {
-        line.push_str(if overlay_open { ACCENT_BG } else { BTN_BG });
-        line.push_str(&left_fitted);
-        hits.push(StatusBarHit {
-            col_start: 0,
-            col_end: left_w,
-            action: StatusBarAction::OpenPicker,
-        });
+    if left_budget > 0 {
+        let left_w = if prefix_pending {
+            let (fitted, w) = truncate_to_width(" ^B ", left_budget);
+            line.push_str(ACCENT_BG);
+            line.push_str(&fitted);
+            w
+        } else {
+            let pill_bg = if picker_open {
+                ACCENT_BG_RGB
+            } else {
+                BTN_BG_RGB
+            };
+            let primary_style = if picker_open {
+                fg_on_bg((11, 11, 14), pill_bg, true)
+            } else {
+                fg_on_bg((236, 236, 241), pill_bg, false)
+            };
+            let muted_style = if picker_open {
+                fg_on_bg((28, 20, 16), pill_bg, false)
+            } else {
+                fg_on_bg((156, 158, 170), pill_bg, false)
+            };
+            match view {
+                Some(v) => {
+                    let tab_pos = format!("{}/{}", v.active_tab + 1, v.tabs.len().max(1));
+                    let lead = format!(" ≡ {tab_pos} ");
+                    match v.focused_session() {
+                        Some(s) if s.agent == AgentKind::Shell => {
+                            let label = if left_budget >= 32 {
+                                format!("{} · {} ", s.display_title(), s.project)
+                            } else {
+                                format!("{} ", s.project)
+                            };
+                            push_styled_runs(
+                                &mut line,
+                                &[(&muted_style, &lead), (&primary_style, &label)],
+                                left_budget,
+                            )
+                        }
+                        Some(s) => {
+                            let glyph = format!("{} ", status_glyph(s.status));
+                            let glyph_style = if picker_open {
+                                fg_on_bg((11, 11, 14), pill_bg, true)
+                            } else {
+                                fg_on_bg(status_rgb(s.status, s.agent), pill_bg, true)
+                            };
+                            let agent_style = if picker_open {
+                                fg_on_bg((11, 11, 14), pill_bg, true)
+                            } else {
+                                fg_on_bg(agent_rgb(s.agent), pill_bg, true)
+                            };
+                            let agent_name = s.agent.display_name().to_string();
+                            let tail = if left_budget >= 40 {
+                                format!(" · {} · {} ", s.status.label(), s.project)
+                            } else {
+                                format!(" · {} ", s.project)
+                            };
+                            push_styled_runs(
+                                &mut line,
+                                &[
+                                    (&muted_style, &lead),
+                                    (&glyph_style, &glyph),
+                                    (&agent_style, &agent_name),
+                                    (&primary_style, &tail),
+                                ],
+                                left_budget,
+                            )
+                        }
+                        None => push_styled_runs(
+                            &mut line,
+                            &[(&primary_style, " ≡ RULO ")],
+                            left_budget,
+                        ),
+                    }
+                }
+                None => push_styled_runs(&mut line, &[(&primary_style, " ≡ RULO ")], left_budget),
+            }
+        };
+        if left_w > 0 && !prefix_pending {
+            hits.push(StatusBarHit {
+                col_start: 0,
+                col_end: left_w,
+                action: StatusBarAction::OpenPicker,
+            });
+        }
         col = left_w;
     }
 
@@ -687,18 +848,56 @@ fn status_row(
         line.extend(std::iter::repeat_n(' ', cols - col));
     }
     line.push_str("\x1b[0m");
+    let _ = BAR_BG_RGB;
     (line, hits)
 }
 
 // --- Interactive Overlays -----------------------------------------------------------------------
 
-const CARD_BG: &str = "\x1b[0;48;2;18;20;28;38;2;226;230;242m";
-const CARD_DIM: &str = "\x1b[0;48;2;18;20;28;38;2;128;136;156m";
-const CARD_BORDER: &str = "\x1b[0;48;2;18;20;28;38;2;96;165;250m";
-const CARD_HEADER: &str = "\x1b[0;1;48;2;18;20;28;38;2;147;197;253m";
-const CARD_SEL_BG: &str = "\x1b[0;1;48;2;38;52;82;38;2;245;248;255m";
-const CARD_BTN: &str = "\x1b[0;48;2;34;38;52;38;2;226;230;242m";
-const CARD_DANGER: &str = "\x1b[0;1;48;2;145;38;48;38;2;255;242;242m";
+const CARD_BG_RGB: (u8, u8, u8) = (11, 11, 14);
+const CARD_SEL_RGB: (u8, u8, u8) = (28, 28, 38);
+const CARD_BG: &str = "\x1b[0;48;2;11;11;14;38;2;236;236;241m";
+const CARD_DIM: &str = "\x1b[0;48;2;11;11;14;38;2;124;124;134m";
+const CARD_MUTED: &str = "\x1b[0;48;2;11;11;14;38;2;161;161;170m";
+const CARD_BORDER: &str = "\x1b[0;48;2;11;11;14;38;2;49;49;64m";
+const CARD_HEADER: &str = "\x1b[0;1;48;2;11;11;14;38;2;236;236;241m";
+const CARD_ACCENT: &str = "\x1b[0;1;48;2;11;11;14;38;2;217;119;87m";
+const CARD_SEL_BG: &str = "\x1b[0;1;48;2;28;28;38;38;2;244;244;248m";
+const CARD_SEL_ACCENT: &str = "\x1b[0;1;48;2;28;28;38;38;2;217;119;87m";
+const CARD_SEL_MUTED: &str = "\x1b[0;48;2;28;28;38;38;2;168;170;182m";
+const CARD_BTN: &str = "\x1b[0;48;2;27;27;35;38;2;236;236;241m";
+const CARD_DANGER: &str = "\x1b[0;1;48;2;153;38;46;38;2;255;242;242m";
+const SCRIM_BG: &str = "\x1b[0;48;2;7;7;10m";
+
+pub(crate) fn picker_body_rows(pane_rows: usize, row_count: usize) -> usize {
+    let desired_h = (row_count + 7).clamp(9, 24);
+    let ch = pane_rows
+        .saturating_sub(1)
+        .min(desired_h)
+        .max(5.min(pane_rows));
+    let chrome = if ch >= 7 { 6 } else { 4 };
+    ch.saturating_sub(chrome).max(1)
+}
+
+pub(crate) fn launcher_body_rows(pane_rows: usize) -> usize {
+    let desired_h = LauncherItem::ALL.len() + 4;
+    let ch = pane_rows
+        .saturating_sub(1)
+        .min(desired_h)
+        .max(5.min(pane_rows));
+    let chrome = if ch >= 6 { 4 } else { 3 };
+    ch.saturating_sub(chrome).max(1)
+}
+
+pub(crate) fn help_body_rows(pane_rows: usize) -> usize {
+    let desired_h = HELP_ENTRIES.len() + 4;
+    let ch = pane_rows
+        .saturating_sub(1)
+        .min(desired_h)
+        .max(5.min(pane_rows));
+    let chrome = if ch >= 6 { 4 } else { 3 };
+    ch.saturating_sub(chrome).max(1)
+}
 
 fn draw_overlay_into_lines(
     lines: &mut [String],
@@ -716,20 +915,13 @@ fn draw_overlay_into_lines(
             render_picker(lines, view, cols, pane_rows, picker, frame_layout);
         }
         ActiveOverlay::Launcher(launcher) => {
-            render_launcher(
-                lines,
-                view,
-                cols,
-                pane_rows,
-                launcher.selected,
-                frame_layout,
-            );
+            render_launcher(lines, view, cols, pane_rows, launcher, frame_layout);
         }
         ActiveOverlay::ConfirmClose { pane_id, label } => {
             render_confirm_close(lines, cols, pane_rows, pane_id, label, frame_layout);
         }
-        ActiveOverlay::Help => {
-            render_help(lines, cols, pane_rows, frame_layout);
+        ActiveOverlay::Help { scroll } => {
+            render_help(lines, cols, pane_rows, scroll, frame_layout);
         }
     }
 }
@@ -753,23 +945,30 @@ fn card_rect(
 fn overlay_full_row(left_pad: usize, card_ansi: &str, right_pad: usize) -> String {
     let mut row = String::new();
     if left_pad > 0 {
-        row.push_str("\x1b[0;48;2;10;11;15m");
+        row.push_str(SCRIM_BG);
         row.extend(std::iter::repeat_n(' ', left_pad));
     }
     row.push_str(card_ansi);
     if right_pad > 0 {
-        row.push_str("\x1b[0;48;2;10;11;15m");
+        row.push_str(SCRIM_BG);
         row.extend(std::iter::repeat_n(' ', right_pad));
     }
     row.push_str("\x1b[0m");
     row
 }
 
-fn top_border(title: &str, w: usize) -> String {
+fn top_border(title: &str, right_tag: Option<&str>, w: usize) -> String {
     let inner = w.saturating_sub(2);
-    let title_budget = inner.saturating_sub(2);
+    let (rt, rtw) = match right_tag {
+        Some(tag) if inner > text_width(tag) + 6 => {
+            let (t, tw) = truncate_to_width(tag, inner / 2);
+            (t, tw)
+        }
+        _ => (String::new(), 0),
+    };
+    let title_budget = inner.saturating_sub(rtw + 2 + usize::from(rtw > 0));
     let (t, tw) = truncate_to_width(title, title_budget);
-    let dashes = inner.saturating_sub(tw + 1);
+    let dashes = inner.saturating_sub(1 + tw + rtw + usize::from(rtw > 0));
     let mut s = String::new();
     s.push_str(CARD_BORDER);
     s.push('╭');
@@ -778,7 +977,37 @@ fn top_border(title: &str, w: usize) -> String {
     s.push_str(&t);
     s.push_str(CARD_BORDER);
     s.extend(std::iter::repeat_n('─', dashes));
+    if rtw > 0 {
+        s.push_str(CARD_ACCENT);
+        s.push_str(&rt);
+        s.push_str(CARD_BORDER);
+        s.push('─');
+    }
     s.push('╮');
+    s
+}
+
+fn divider_row(right_hint: Option<&str>, w: usize) -> String {
+    let inner = w.saturating_sub(2);
+    let (hint, hw) = match right_hint {
+        Some(h) if inner > text_width(h) + 3 => {
+            let (t, tw) = truncate_to_width(h, inner.saturating_sub(3));
+            (t, tw)
+        }
+        _ => (String::new(), 0),
+    };
+    let left_dashes = inner.saturating_sub(hw + usize::from(hw > 0));
+    let mut s = String::new();
+    s.push_str(CARD_BORDER);
+    s.push('├');
+    s.extend(std::iter::repeat_n('─', left_dashes));
+    if hw > 0 {
+        s.push_str(CARD_DIM);
+        s.push_str(&hint);
+        s.push_str(CARD_BORDER);
+        s.push('─');
+    }
+    s.push('┤');
     s
 }
 
@@ -816,38 +1045,68 @@ fn render_picker(
 ) {
     let entries = SessionPicker::entries(view, &picker.filter);
     let rows = SessionPicker::rows(&entries);
-    let desired_h = (rows.len() + 5).clamp(8, 22);
+    let desired_h = (rows.len() + 7).clamp(9, 24);
     let (cx, cy, cw, ch) = card_rect(cols, pane_rows, 76, desired_h);
     let inner_w = cw.saturating_sub(2);
-    let body_rows = ch.saturating_sub(4).max(1);
+    let has_dividers = ch >= 7;
+    let body_rows = ch.saturating_sub(if has_dividers { 6 } else { 4 }).max(1);
     picker.clamp_selection(entries.len(), body_rows, &rows);
 
     let right_pad = cols.saturating_sub(cx + cw);
     frame_layout.overlay_card = Some((cx, cy, cw, ch));
 
-    // Top border
+    // Top border with compact live summary on the right
     let title = format!(" Sessions ({}) ", entries.len());
-    lines[cy] = overlay_full_row(cx, &top_border(&title, cw), right_pad);
+    let (_, waiting, working, _) = view.map(|v| v.counts()).unwrap_or((0, 0, 0, 0));
+    let summary = match (working, waiting) {
+        (0, 0) => None,
+        (w, 0) => Some(format!(" ● {w} ")),
+        (0, b) => Some(format!(" ▲ {b} ")),
+        (w, b) => Some(format!(" ● {w} · ▲ {b} ")),
+    };
+    lines[cy] = overlay_full_row(cx, &top_border(&title, summary.as_deref(), cw), right_pad);
 
     // Row 1: Filter bar
     let filter_row = cy + 1;
-    let filter_text = if picker.filter.is_empty() {
-        " Filter: type to search · 1-9 jump · tap row".to_string()
+    let mut f_inner = String::new();
+    let fw = if picker.filter.is_empty() {
+        let prompt = if inner_w >= 44 {
+            "Type to filter · 1-9 jump · tap row"
+        } else {
+            "Type to filter · 1-9"
+        };
+        push_styled_runs(
+            &mut f_inner,
+            &[(CARD_ACCENT, " / "), (CARD_DIM, prompt)],
+            inner_w,
+        )
     } else {
-        format!(" Filter: {}_", picker.filter)
+        let hint = if inner_w >= 40 { "  (^U clear)" } else { "" };
+        push_styled_runs(
+            &mut f_inner,
+            &[
+                (CARD_ACCENT, " / "),
+                (CARD_HEADER, &picker.filter),
+                (CARD_ACCENT, "▎"),
+                (CARD_DIM, hint),
+            ],
+            inner_w,
+        )
     };
-    let (ft, fw) = truncate_to_width(&filter_text, inner_w);
-    let f_style = if picker.filter.is_empty() {
-        CARD_DIM
-    } else {
-        CARD_BG
-    };
-    let f_inner = format!("{f_style}{ft}");
     lines[filter_row] = overlay_full_row(cx, &framed_line(&f_inner, cw, fw, CARD_BG), right_pad);
+
+    let body_start = if has_dividers {
+        let above = picker.scroll;
+        let above_hint = (above > 0).then(|| format!(" ▲ {above} above "));
+        lines[cy + 2] = overlay_full_row(cx, &divider_row(above_hint.as_deref(), cw), right_pad);
+        cy + 3
+    } else {
+        cy + 2
+    };
 
     // Body rows
     for vis in 0..body_rows {
-        let screen_r = cy + 2 + vis;
+        let screen_r = body_start + vis;
         if screen_r >= lines.len() {
             break;
         }
@@ -865,42 +1124,73 @@ fn render_picker(
 
         match row_item {
             PickerRow::ProjectHeader { project, count } => {
-                let hdr = format!(" {project} ({count})");
-                let (t, tw) = truncate_to_width(&hdr, inner_w);
-                let inner = format!("{CARD_HEADER}{t}");
+                let mut inner = String::new();
+                let count_s = format!(" {count}");
+                let tw = push_styled_runs(
+                    &mut inner,
+                    &[
+                        (CARD_ACCENT, " ▾ "),
+                        (CARD_HEADER, project),
+                        (CARD_DIM, &count_s),
+                    ],
+                    inner_w,
+                );
                 lines[screen_r] =
                     overlay_full_row(cx, &framed_line(&inner, cw, tw, CARD_BG), right_pad);
             }
             PickerRow::Session { entry_idx, number } => {
                 let e = &entries[*entry_idx];
                 let selected = *entry_idx == picker.selected;
-                let row_style = if selected { CARD_SEL_BG } else { CARD_BG };
-                let pointer = if selected { "▸" } else { " " };
+                let bg_rgb = if selected { CARD_SEL_RGB } else { CARD_BG_RGB };
+                let row_fill = if selected { CARD_SEL_BG } else { CARD_BG };
+                let muted_fill = if selected { CARD_SEL_MUTED } else { CARD_MUTED };
+                let bar = if selected { "▎" } else { " " };
+                let bar_style = if selected { CARD_SEL_ACCENT } else { CARD_BG };
                 let num_tag = if *number <= 9 && picker.filter.is_empty() {
-                    format!("{number}.")
+                    format!("{number} ")
                 } else {
                     "· ".to_string()
                 };
-                let glyph = status_glyph(e.status);
+                let glyph = format!("{} ", status_glyph(e.status));
+                let glyph_style = fg_on_bg(status_rgb(e.status, e.agent), bg_rgb, true);
+                let agent_style = fg_on_bg(
+                    agent_rgb(e.agent),
+                    bg_rgb,
+                    selected || e.agent.is_ai_agent(),
+                );
+                let name = if inner_w >= 46 {
+                    format!("{:<8} ", e.agent.display_name())
+                } else {
+                    format!("{} ", e.agent.display_name())
+                };
                 let detail = if !e.detail.is_empty() {
                     e.detail.as_str()
                 } else {
                     e.title.as_str()
                 };
-                let active_mark = if e.is_focused { " [now]" } else { "" };
-                let name = e.agent.display_name();
-                let raw = if inner_w >= 46 {
-                    format!(
-                        " {pointer} {num_tag} {name:<8} {glyph} {:<7} {detail}{active_mark}",
-                        e.status.label()
-                    )
+                let active_mark = if e.is_focused { " · active" } else { "" };
+                let status_txt = if inner_w >= 54 {
+                    format!("{:<8} ", e.status.label())
                 } else {
-                    format!(" {pointer}{num_tag} {name} {glyph} {detail}{active_mark}")
+                    String::new()
                 };
-                let (t, tw) = truncate_to_width(&raw, inner_w);
-                let inner = format!("{row_style}{t}");
+                let mut inner = String::new();
+                let tw = push_styled_runs(
+                    &mut inner,
+                    &[
+                        (bar_style, bar),
+                        (muted_fill, "  "),
+                        (muted_fill, &num_tag),
+                        (&glyph_style, &glyph),
+                        (&agent_style, &name),
+                        (&glyph_style, &status_txt),
+                        (muted_fill, detail),
+                        (bar_style, active_mark),
+                    ],
+                    inner_w,
+                );
                 lines[screen_r] =
-                    overlay_full_row(cx, &framed_line(&inner, cw, tw, row_style), right_pad);
+                    overlay_full_row(cx, &framed_line(&inner, cw, tw, row_fill), right_pad);
                 frame_layout.overlay_hits.push(OverlayHit {
                     row: screen_r,
                     col_start: cx + 1,
@@ -911,13 +1201,20 @@ fn render_picker(
         }
     }
 
+    if has_dividers {
+        let below = rows.len().saturating_sub(picker.scroll + body_rows);
+        let below_hint = (below > 0).then(|| format!(" ▼ {below} more "));
+        lines[cy + ch - 3] =
+            overlay_full_row(cx, &divider_row(below_hint.as_deref(), cw), right_pad);
+    }
+
     // Footer buttons row
     let footer_row = cy + ch - 2;
     if footer_row < lines.len() {
         let buttons: [(&str, &str, OverlayHitAction); 4] = [
             (" + New ", CARD_BTN, OverlayHitAction::OpenLauncher),
             (" ✕ Close ", CARD_BTN, OverlayHitAction::AskCloseSelected),
-            (" ⏻ Detach ", CARD_BTN, OverlayHitAction::Detach),
+            (" ← Detach ", CARD_BTN, OverlayHitAction::Detach),
             (" Esc ", CARD_BTN, OverlayHitAction::Dismiss),
         ];
         lines[footer_row] = build_footer_buttons_row(
@@ -942,13 +1239,16 @@ fn render_launcher(
     view: Option<&WorkspaceView>,
     cols: usize,
     pane_rows: usize,
-    selected: usize,
+    launcher: &mut QuickLauncher,
     frame_layout: &mut FrameLayout,
 ) {
     let items = LauncherItem::ALL;
     let desired_h = items.len() + 4;
-    let (cx, cy, cw, ch) = card_rect(cols, pane_rows, 52, desired_h);
+    let (cx, cy, cw, ch) = card_rect(cols, pane_rows, 54, desired_h);
     let inner_w = cw.saturating_sub(2);
+    let has_divider = ch >= 6;
+    let body_rows = ch.saturating_sub(if has_divider { 4 } else { 3 }).max(1);
+    launcher.clamp_scroll(body_rows);
     let right_pad = cols.saturating_sub(cx + cw);
     frame_layout.overlay_card = Some((cx, cy, cw, ch));
 
@@ -956,31 +1256,57 @@ fn render_launcher(
         .and_then(|v| v.focused_session())
         .map(|s| s.project.as_str())
         .unwrap_or("RULO");
-    let title = format!(" New in {project} (1-8 or tap) ");
-    lines[cy] = overlay_full_row(cx, &top_border(&title, cw), right_pad);
+    let title = format!(" New in {project} ");
+    lines[cy] = overlay_full_row(cx, &top_border(&title, Some(" 1-8 "), cw), right_pad);
 
-    let body_rows = ch.saturating_sub(3);
-    for (idx, item) in items.iter().enumerate().take(body_rows) {
-        let screen_r = cy + 1 + idx;
+    for vis in 0..body_rows {
+        let screen_r = cy + 1 + vis;
         if screen_r >= lines.len() {
             break;
         }
-        let is_sel = idx == selected;
-        let style = if is_sel { CARD_SEL_BG } else { CARD_BG };
-        let pointer = if is_sel { "▸" } else { " " };
-        let raw = if inner_w >= 34 {
-            format!(
-                " {pointer} {}. {:<12} {}",
-                idx + 1,
-                item.label(),
-                item.subtitle()
-            )
-        } else {
-            format!(" {pointer} {}. {}", idx + 1, item.label())
+        let idx = launcher.scroll + vis;
+        let Some(item) = items.get(idx) else {
+            lines[screen_r] = overlay_full_row(cx, &framed_line("", cw, 0, CARD_BG), right_pad);
+            continue;
         };
-        let (t, tw) = truncate_to_width(&raw, inner_w);
-        let inner = format!("{style}{t}");
-        lines[screen_r] = overlay_full_row(cx, &framed_line(&inner, cw, tw, style), right_pad);
+        let is_sel = idx == launcher.selected;
+        let bg_rgb = if is_sel { CARD_SEL_RGB } else { CARD_BG_RGB };
+        let fill = if is_sel { CARD_SEL_BG } else { CARD_BG };
+        let muted = if is_sel { CARD_SEL_MUTED } else { CARD_DIM };
+        let bar = if is_sel { "▎" } else { " " };
+        let bar_style = if is_sel { CARD_SEL_ACCENT } else { CARD_BG };
+        let (dot, dot_rgb) = match item {
+            LauncherItem::SpawnShell => ("❯ ", (161, 161, 170)),
+            LauncherItem::SpawnAgent(a) => ("● ", agent_rgb(*a)),
+            LauncherItem::SplitVertical => ("│ ", (217, 119, 87)),
+            LauncherItem::SplitHorizontal => ("─ ", (217, 119, 87)),
+        };
+        let dot_style = fg_on_bg(dot_rgb, bg_rgb, true);
+        let label_style = fg_on_bg(
+            if is_sel { (244, 244, 248) } else { dot_rgb },
+            bg_rgb,
+            is_sel || matches!(item, LauncherItem::SpawnAgent(_)),
+        );
+        let num = format!(" {}. ", idx + 1);
+        let label = if inner_w >= 34 {
+            format!("{:<12} ", item.label())
+        } else {
+            item.label().to_string()
+        };
+        let sub = if inner_w >= 34 { item.subtitle() } else { "" };
+        let mut inner = String::new();
+        let tw = push_styled_runs(
+            &mut inner,
+            &[
+                (bar_style, bar),
+                (muted, &num),
+                (&dot_style, dot),
+                (&label_style, &label),
+                (muted, sub),
+            ],
+            inner_w,
+        );
+        lines[screen_r] = overlay_full_row(cx, &framed_line(&inner, cw, tw, fill), right_pad);
         frame_layout.overlay_hits.push(OverlayHit {
             row: screen_r,
             col_start: cx + 1,
@@ -989,10 +1315,21 @@ fn render_launcher(
         });
     }
 
+    if has_divider {
+        let below = items.len().saturating_sub(launcher.scroll + body_rows);
+        let hint = match (launcher.scroll > 0, below > 0) {
+            (true, true) => Some(" ▲▼ scroll ".to_string()),
+            (true, false) => Some(" ▲ more above ".to_string()),
+            (false, true) => Some(format!(" ▼ {below} more ")),
+            (false, false) => None,
+        };
+        lines[cy + ch - 3] = overlay_full_row(cx, &divider_row(hint.as_deref(), cw), right_pad);
+    }
+
     let footer_row = cy + ch - 2;
     if footer_row < lines.len() {
         let buttons = [
-            (" ☰ Sessions ", CARD_BTN, OverlayHitAction::OpenPicker),
+            (" ≡ Sessions ", CARD_BTN, OverlayHitAction::OpenPicker),
             (" Esc ", CARD_BTN, OverlayHitAction::Dismiss),
         ];
         lines[footer_row] = build_footer_buttons_row(
@@ -1019,17 +1356,25 @@ fn render_confirm_close(
     label: &str,
     frame_layout: &mut FrameLayout,
 ) {
-    let (cx, cy, cw, ch) = card_rect(cols, pane_rows, 46, 5);
+    let (cx, cy, cw, ch) = card_rect(cols, pane_rows, 48, 6);
     let inner_w = cw.saturating_sub(2);
     let right_pad = cols.saturating_sub(cx + cw);
     frame_layout.overlay_card = Some((cx, cy, cw, ch));
 
-    lines[cy] = overlay_full_row(cx, &top_border(" Close Pane? ", cw), right_pad);
+    lines[cy] = overlay_full_row(cx, &top_border(" Close Pane? ", None, cw), right_pad);
 
     let msg = format!(" Close {label}?");
     let (t, tw) = truncate_to_width(&msg, inner_w);
-    let inner = format!("{CARD_BG}{t}");
+    let inner = format!("{CARD_HEADER}{t}");
     lines[cy + 1] = overlay_full_row(cx, &framed_line(&inner, cw, tw, CARD_BG), right_pad);
+
+    if ch >= 6 {
+        let (sub, sw) = truncate_to_width(" Running process in this pane will end.", inner_w);
+        let sub_inner = format!("{CARD_DIM}{sub}");
+        lines[cy + 2] = overlay_full_row(cx, &framed_line(&sub_inner, cw, sw, CARD_BG), right_pad);
+    }
+
+    lines[cy + ch - 3] = overlay_full_row(cx, &divider_row(None, cw), right_pad);
 
     let footer_row = cy + ch - 2;
     if footer_row < lines.len() {
@@ -1061,49 +1406,65 @@ fn render_help(
     lines: &mut [String],
     cols: usize,
     pane_rows: usize,
+    scroll: &mut usize,
     frame_layout: &mut FrameLayout,
 ) {
-    let entries = [
-        ("Tap bar / ^B s", "Session picker (filter, 1-9 jump)"),
-        ("Tap +   / ^B +", "New Shell, Agent, or Split pane"),
-        ("Tap ◀ ▶ / ^B n p", "Previous / next tab (^B 1-9 direct)"),
-        ("Tap !N  / ^B w", "Jump to next waiting agent"),
-        ("Tap ⊞   / ^B z", "Toggle Split View vs Single Pane"),
-        ("^B % / ^B \"", "Split right / Split down"),
-        ("^B o   / ^B x", "Next pane / Close pane"),
-        ("Wheel  / ^B [ ]", "Scroll back / forward"),
-        ("^B d   / ^B ^B", "Detach / send literal Ctrl+B"),
-    ];
-    let desired_h = entries.len() + 4;
-    let (cx, cy, cw, ch) = card_rect(cols, pane_rows, 62, desired_h);
+    let desired_h = HELP_ENTRIES.len() + 4;
+    let (cx, cy, cw, ch) = card_rect(cols, pane_rows, 64, desired_h);
     let inner_w = cw.saturating_sub(2);
+    let has_divider = ch >= 6;
+    let body_rows = ch.saturating_sub(if has_divider { 4 } else { 3 }).max(1);
+    let max_scroll = HELP_ENTRIES.len().saturating_sub(body_rows);
+    *scroll = (*scroll).min(max_scroll);
     let right_pad = cols.saturating_sub(cx + cw);
     frame_layout.overlay_card = Some((cx, cy, cw, ch));
 
-    lines[cy] = overlay_full_row(cx, &top_border(" RULO Mirror Keys ", cw), right_pad);
+    lines[cy] = overlay_full_row(
+        cx,
+        &top_border(" RULO Mirror Keys ", Some(" ^B "), cw),
+        right_pad,
+    );
 
-    let body_rows = ch.saturating_sub(3);
-    for (idx, (k, desc)) in entries.iter().enumerate().take(body_rows) {
-        let screen_r = cy + 1 + idx;
+    for vis in 0..body_rows {
+        let screen_r = cy + 1 + vis;
         if screen_r >= lines.len() {
             break;
         }
-        let raw = if inner_w >= 40 {
-            format!(" {k:<17} {desc}")
-        } else {
-            format!(" {k} {desc}")
+        let Some(&(k, desc)) = HELP_ENTRIES.get(*scroll + vis) else {
+            lines[screen_r] = overlay_full_row(cx, &framed_line("", cw, 0, CARD_BG), right_pad);
+            continue;
         };
-        let (t, tw) = truncate_to_width(&raw, inner_w);
-        let inner = format!("{CARD_BG}{t}");
+        let mut inner = String::new();
+        let key_col = if inner_w >= 40 {
+            format!(" {k:<17} ")
+        } else {
+            format!(" {k} ")
+        };
+        let tw = push_styled_runs(
+            &mut inner,
+            &[(CARD_ACCENT, &key_col), (CARD_MUTED, desc)],
+            inner_w,
+        );
         lines[screen_r] = overlay_full_row(cx, &framed_line(&inner, cw, tw, CARD_BG), right_pad);
+    }
+
+    if has_divider {
+        let below = HELP_ENTRIES.len().saturating_sub(*scroll + body_rows);
+        let hint = match (*scroll > 0, below > 0) {
+            (true, true) => Some(" ▲▼ scroll ".to_string()),
+            (true, false) => Some(" ▲ more above ".to_string()),
+            (false, true) => Some(format!(" ▼ {below} more ")),
+            (false, false) => None,
+        };
+        lines[cy + ch - 3] = overlay_full_row(cx, &divider_row(hint.as_deref(), cw), right_pad);
     }
 
     let footer_row = cy + ch - 2;
     if footer_row < lines.len() {
         let buttons = [
-            (" ☰ Sessions ", CARD_BTN, OverlayHitAction::OpenPicker),
+            (" ≡ Sessions ", CARD_BTN, OverlayHitAction::OpenPicker),
             (" + New ", CARD_BTN, OverlayHitAction::OpenLauncher),
-            (" ⏻ Detach ", CARD_BTN, OverlayHitAction::Detach),
+            (" ← Detach ", CARD_BTN, OverlayHitAction::Detach),
             (" Close ", CARD_BTN, OverlayHitAction::Dismiss),
         ];
         lines[footer_row] = build_footer_buttons_row(
@@ -1133,8 +1494,13 @@ fn build_footer_buttons_row(
     let inner_w = cw.saturating_sub(2);
     let mut inner = String::new();
     let mut used = 0usize;
-    for (label, style, action) in buttons {
-        let gap = usize::from(used > 0);
+    if inner_w > 2 {
+        inner.push_str(CARD_BG);
+        inner.push(' ');
+        used = 1;
+    }
+    for (idx, (label, style, action)) in buttons.iter().enumerate() {
+        let gap = usize::from(idx > 0);
         let lw = text_width(label);
         if used + gap + lw > inner_w {
             break;
@@ -1365,5 +1731,134 @@ mod tests {
         );
         assert!(line.contains("38;2;"), "{line:?}");
         assert!(line.contains("48;2;"), "{line:?}");
+    }
+
+    #[test]
+    fn every_overlay_frames_all_rows_without_bleed_through_at_all_sizes() {
+        let bleed_lines: Vec<&str> = vec!["BLEED_MARKER_0123456789_BLEED_MARKER"; 24];
+        let view = view_with(snapshot(&bleed_lines, 80));
+
+        for (cols, rows) in [(80usize, 24usize), (38, 18), (56, 8)] {
+            let (pc, pr) = pane_size(cols, rows);
+            let layout = ScreenLayout::compute(Some(&view), pc, pr, SplitViewMode::Auto);
+            let overlays: [(&str, ActiveOverlay); 4] = [
+                (
+                    "picker",
+                    ActiveOverlay::Picker(SessionPicker::open_for(Some(&view))),
+                ),
+                (
+                    "launcher",
+                    ActiveOverlay::Launcher(QuickLauncher::default()),
+                ),
+                (
+                    "confirm_close",
+                    ActiveOverlay::ConfirmClose {
+                        pane_id: "p1".into(),
+                        label: "Claude · RULO".into(),
+                    },
+                ),
+                ("help", ActiveOverlay::Help { scroll: 0 }),
+            ];
+            for (name, mut ov) in overlays {
+                let mut lines: Vec<String> = (0..pr)
+                    .map(|r| render_pane_row(Some(&view), &layout, r, cols))
+                    .collect();
+                let mut fl = FrameLayout::default();
+                draw_overlay_into_lines(&mut lines, Some(&view), cols, pr, &mut ov, &mut fl);
+                let (cx, cy, cw, ch) = fl.overlay_card.expect("card bounds");
+                assert!(cy + ch <= pr, "{name} overflows {cols}x{rows}");
+
+                for (r, row_str) in lines.iter().enumerate().skip(cy).take(ch) {
+                    let plain = strip_escapes(row_str);
+                    assert!(
+                        !plain.contains("BLEED"),
+                        "{name} ({cols}x{rows}) row {r} leaked underlying pane text: {plain:?}"
+                    );
+                    assert_eq!(
+                        text_width(&plain),
+                        cols,
+                        "{name} ({cols}x{rows}) row {r} width mismatch: {plain:?}"
+                    );
+                    let chars: Vec<char> = plain.chars().collect();
+                    let left_ch = chars[cx];
+                    let right_ch = chars[cx + cw - 1];
+                    if r == cy {
+                        assert_eq!((left_ch, right_ch), ('╭', '╮'), "{name} top {cols}x{rows}");
+                    } else if r == cy + ch - 1 {
+                        assert_eq!(
+                            (left_ch, right_ch),
+                            ('╰', '╯'),
+                            "{name} bottom {cols}x{rows}"
+                        );
+                    } else {
+                        assert!(
+                            matches!((left_ch, right_ch), ('│', '│') | ('├', '┤')),
+                            "{name} mid row {r} ({cols}x{rows}) bad border ({left_ch:?}, {right_ch:?})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_status_bar_keeps_urgent_waiting_and_scroll_buttons() {
+        let mut view = view_with(snapshot(&["x"], 38));
+        view.visible_panes.get_mut("p1").unwrap().display_offset = 42;
+        view.tabs[0].root = SplitNode::Split {
+            direction: SplitDirection::Vertical,
+            ratio: 0.5,
+            first: Box::new(SplitNode::Leaf("p1".into())),
+            second: Box::new(SplitNode::Leaf("p2".into())),
+        };
+        let layout = ScreenLayout::compute(Some(&view), 38, 17, SplitViewMode::Auto);
+        let mut overlay = None;
+        let (_, fl) = Renderer::default().render(Some(&view), &layout, 38, 18, false, &mut overlay);
+        assert!(
+            fl.status_hits
+                .iter()
+                .any(|h| h.action == StatusBarAction::NextWaitingAgent),
+            "waiting badge dropped on narrow phone: {:?}",
+            fl.status_hits
+        );
+        assert!(
+            fl.status_hits
+                .iter()
+                .any(|h| h.action == StatusBarAction::ScrollToBottom),
+            "scroll-to-bottom button dropped on narrow phone: {:?}",
+            fl.status_hits
+        );
+    }
+
+    #[test]
+    fn launcher_scrolls_to_bottom_items_on_short_landscape_screens() {
+        let view = view_with(snapshot(&["x"], 56));
+        let layout = ScreenLayout::compute(Some(&view), 56, 7, SplitViewMode::Auto);
+        let launcher = QuickLauncher {
+            selected: LauncherItem::ALL.len() - 1,
+            ..Default::default()
+        };
+        let mut overlay = Some(ActiveOverlay::Launcher(launcher));
+        let (_, fl) = Renderer::default().render(Some(&view), &layout, 56, 8, false, &mut overlay);
+        assert!(
+            fl.overlay_hits
+                .iter()
+                .any(|h| h.action == OverlayHitAction::Launch(LauncherItem::SplitHorizontal)),
+            "bottom launcher item unreachable on short screen: {:?}",
+            fl.overlay_hits
+        );
+    }
+
+    #[test]
+    fn all_chrome_glyphs_are_unambiguously_single_cell_wide() {
+        for ch in "≡◂▸▾▎●▲▼✓✕○❯⊞▢╭╮╰╯│─├┤←↓".chars()
+        {
+            assert_eq!(
+                ch.width(),
+                Some(1),
+                "glyph {ch:?} (U+{:04X}) must be 1 cell wide to avoid Mosh/iOS border drift",
+                ch as u32
+            );
+        }
     }
 }

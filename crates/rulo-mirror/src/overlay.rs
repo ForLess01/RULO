@@ -14,14 +14,30 @@ pub enum OverlayKey {
     Char(char),
     Up,
     Down,
+    PageUp,
+    PageDown,
     Enter,
     Esc,
     Backspace,
     Tab,
+    CtrlU,
     CtrlW,
     CtrlC,
     CtrlD,
 }
+
+/// Shared shortcut rows shown in the Help sheet (single source of truth for layout + scrolling).
+pub const HELP_ENTRIES: [(&str, &str); 9] = [
+    ("Tap bar / ^B s", "Session picker (filter, 1-9 jump)"),
+    ("Tap +   / ^B +", "New Shell, Agent, or Split pane"),
+    ("Tap ◂ ▸ / ^B n p", "Previous / next tab (^B 1-9 direct)"),
+    ("Tap !N  / ^B w", "Jump to next waiting agent"),
+    ("Tap ⊞   / ^B z", "Toggle Split View vs Single Pane"),
+    ("^B % / ^B \"", "Split right / Split down"),
+    ("^B o   / ^B x", "Next pane / Close pane"),
+    ("Wheel  / ^B [ ]", "Scroll back / forward"),
+    ("^B d   / ^B ^B", "Detach / send literal Ctrl+B"),
+];
 
 /// High-level action an overlay asks the mirror event loop to perform.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +57,17 @@ pub enum ActiveOverlay {
     Picker(SessionPicker),
     Launcher(QuickLauncher),
     ConfirmClose { pane_id: String, label: String },
-    Help,
+    Help { scroll: usize },
+}
+
+/// Dismisses modal state that targets a pane which already closed in the background.
+pub fn sync_with_view(overlay: &mut Option<ActiveOverlay>, view: Option<&WorkspaceView>) {
+    if let Some(ActiveOverlay::ConfirmClose { pane_id, .. }) = overlay.as_ref()
+        && let Some(v) = view
+        && v.session(pane_id).is_none()
+    {
+        *overlay = None;
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -62,11 +88,25 @@ pub enum PickerRow {
     Session { entry_idx: usize, number: usize },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionPicker {
     pub filter: String,
     pub selected: usize,
     pub scroll: usize,
+    /// When true (keyboard navigation / filter change), rendering keeps `selected` in view.
+    /// Cleared by manual touch/wheel scrolling so the user can freely inspect the list.
+    pub follow_selection: bool,
+}
+
+impl Default for SessionPicker {
+    fn default() -> Self {
+        Self {
+            filter: String::new(),
+            selected: 0,
+            scroll: 0,
+            follow_selection: true,
+        }
+    }
 }
 
 impl SessionPicker {
@@ -146,6 +186,7 @@ impl SessionPicker {
             filter: String::new(),
             selected,
             scroll: 0,
+            follow_selection: true,
         }
     }
 
@@ -158,21 +199,24 @@ impl SessionPicker {
         if self.selected >= entry_count {
             self.selected = entry_count - 1;
         }
-        let sel_row = rows
-            .iter()
-            .position(|r| matches!(r, PickerRow::Session { entry_idx, .. } if *entry_idx == self.selected))
-            .unwrap_or(0);
         let vis = body_rows.max(1);
-        if sel_row < self.scroll {
-            // Keep the project header directly above visible when jumping upward.
-            self.scroll =
-                if sel_row > 0 && matches!(rows[sel_row - 1], PickerRow::ProjectHeader { .. }) {
+        if self.follow_selection {
+            let sel_row = rows
+                .iter()
+                .position(|r| matches!(r, PickerRow::Session { entry_idx, .. } if *entry_idx == self.selected))
+                .unwrap_or(0);
+            if sel_row < self.scroll {
+                // Keep the project header directly above visible when jumping upward.
+                self.scroll = if sel_row > 0
+                    && matches!(rows[sel_row - 1], PickerRow::ProjectHeader { .. })
+                {
                     sel_row - 1
                 } else {
                     sel_row
                 };
-        } else if sel_row >= self.scroll + vis {
-            self.scroll = sel_row + 1 - vis;
+            } else if sel_row >= self.scroll + vis {
+                self.scroll = sel_row + 1 - vis;
+            }
         }
         let max_scroll = rows.len().saturating_sub(vis);
         if self.scroll > max_scroll {
@@ -181,6 +225,7 @@ impl SessionPicker {
     }
 
     pub fn scroll_by(&mut self, delta: i32, total_rows: usize, body_rows: usize) {
+        self.follow_selection = false;
         let max_scroll = total_rows.saturating_sub(body_rows.max(1));
         if delta > 0 {
             self.scroll = self.scroll.saturating_sub(delta as usize);
@@ -255,9 +300,52 @@ impl LauncherItem {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuickLauncher {
     pub selected: usize,
+    pub scroll: usize,
+    pub follow_selection: bool,
+}
+
+impl Default for QuickLauncher {
+    fn default() -> Self {
+        Self {
+            selected: 0,
+            scroll: 0,
+            follow_selection: true,
+        }
+    }
+}
+
+impl QuickLauncher {
+    pub fn clamp_scroll(&mut self, body_rows: usize) {
+        let count = LauncherItem::ALL.len();
+        if self.selected >= count {
+            self.selected = count - 1;
+        }
+        let vis = body_rows.max(1);
+        if self.follow_selection {
+            if self.selected < self.scroll {
+                self.scroll = self.selected;
+            } else if self.selected >= self.scroll + vis {
+                self.scroll = self.selected + 1 - vis;
+            }
+        }
+        let max_scroll = count.saturating_sub(vis);
+        if self.scroll > max_scroll {
+            self.scroll = max_scroll;
+        }
+    }
+
+    pub fn scroll_by(&mut self, delta: i32, body_rows: usize) {
+        self.follow_selection = false;
+        let max_scroll = LauncherItem::ALL.len().saturating_sub(body_rows.max(1));
+        if delta > 0 {
+            self.scroll = self.scroll.saturating_sub(delta as usize);
+        } else {
+            self.scroll = (self.scroll + delta.unsigned_abs() as usize).min(max_scroll);
+        }
+    }
 }
 
 /// Interactive hit target inside an active overlay, recorded by the renderer.
@@ -314,12 +402,28 @@ pub fn handle_key(
                         } else {
                             picker.selected - 1
                         };
+                        picker.follow_selection = true;
                     }
                     OverlayEffect::Redraw
                 }
                 OverlayKey::Down | OverlayKey::Tab => {
                     if count > 0 {
                         picker.selected = (picker.selected + 1) % count;
+                        picker.follow_selection = true;
+                    }
+                    OverlayEffect::Redraw
+                }
+                OverlayKey::PageUp => {
+                    if count > 0 {
+                        picker.selected = picker.selected.saturating_sub(5);
+                        picker.follow_selection = true;
+                    }
+                    OverlayEffect::Redraw
+                }
+                OverlayKey::PageDown => {
+                    if count > 0 {
+                        picker.selected = (picker.selected + 5).min(count - 1);
+                        picker.follow_selection = true;
                     }
                     OverlayEffect::Redraw
                 }
@@ -334,8 +438,18 @@ pub fn handle_key(
                     }
                 }
                 OverlayKey::Backspace => {
-                    picker.filter.pop();
-                    picker.selected = 0;
+                    if picker.filter.pop().is_some() {
+                        picker.selected = 0;
+                        picker.follow_selection = true;
+                    }
+                    OverlayEffect::Redraw
+                }
+                OverlayKey::CtrlU => {
+                    if !picker.filter.is_empty() {
+                        picker.filter.clear();
+                        picker.selected = 0;
+                        picker.follow_selection = true;
+                    }
                     OverlayEffect::Redraw
                 }
                 OverlayKey::CtrlW => {
@@ -353,7 +467,7 @@ pub fn handle_key(
                 OverlayKey::Char(ch) => {
                     // Instant 1-key shortcuts when the filter box is empty.
                     if picker.filter.is_empty() {
-                        if let Some(d) = ch.to_digit(10).filter(|&d| d >= 1 && d <= 9) {
+                        if let Some(d) = ch.to_digit(10).filter(|d| (1..=9).contains(d)) {
                             let idx = (d - 1) as usize;
                             if let Some(entry) = entries.get(idx) {
                                 let id = entry.pane_id.clone();
@@ -370,6 +484,7 @@ pub fn handle_key(
                     if !ch.is_control() {
                         picker.filter.push(ch);
                         picker.selected = 0;
+                        picker.follow_selection = true;
                     }
                     OverlayEffect::Redraw
                 }
@@ -388,10 +503,22 @@ pub fn handle_key(
                     } else {
                         launcher.selected - 1
                     };
+                    launcher.follow_selection = true;
                     OverlayEffect::Redraw
                 }
                 OverlayKey::Down | OverlayKey::Tab => {
                     launcher.selected = (launcher.selected + 1) % count;
+                    launcher.follow_selection = true;
+                    OverlayEffect::Redraw
+                }
+                OverlayKey::PageUp => {
+                    launcher.selected = launcher.selected.saturating_sub(4);
+                    launcher.follow_selection = true;
+                    OverlayEffect::Redraw
+                }
+                OverlayKey::PageDown => {
+                    launcher.selected = (launcher.selected + 4).min(count - 1);
+                    launcher.follow_selection = true;
                     OverlayEffect::Redraw
                 }
                 OverlayKey::Enter => {
@@ -412,10 +539,12 @@ pub fn handle_key(
                             } else {
                                 launcher.selected - 1
                             };
+                            launcher.follow_selection = true;
                             OverlayEffect::Redraw
                         }
                         'j' => {
                             launcher.selected = (launcher.selected + 1) % count;
+                            launcher.follow_selection = true;
                             OverlayEffect::Redraw
                         }
                         'q' => {
@@ -442,7 +571,23 @@ pub fn handle_key(
                 _ => OverlayEffect::None,
             }
         }
-        ActiveOverlay::Help => match key {
+        ActiveOverlay::Help { scroll } => match key {
+            OverlayKey::Up | OverlayKey::Char('k') => {
+                *scroll = scroll.saturating_sub(1);
+                OverlayEffect::Redraw
+            }
+            OverlayKey::Down | OverlayKey::Char('j') => {
+                *scroll = (*scroll + 1).min(HELP_ENTRIES.len().saturating_sub(1));
+                OverlayEffect::Redraw
+            }
+            OverlayKey::PageUp => {
+                *scroll = scroll.saturating_sub(4);
+                OverlayEffect::Redraw
+            }
+            OverlayKey::PageDown => {
+                *scroll = (*scroll + 4).min(HELP_ENTRIES.len().saturating_sub(1));
+                OverlayEffect::Redraw
+            }
             OverlayKey::Char('s') => {
                 *overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(view)));
                 OverlayEffect::Redraw
@@ -542,7 +687,10 @@ pub fn decode_overlay_keys(bytes: &[u8]) -> Vec<OverlayKey> {
     while i < bytes.len() {
         let b = bytes[i];
         if b == 0x1b {
-            if bytes[i..].starts_with(b"\x1b[A") || bytes[i..].starts_with(b"\x1bOA") {
+            if bytes[i..].starts_with(b"\x1b[A")
+                || bytes[i..].starts_with(b"\x1bOA")
+                || bytes[i..].starts_with(b"\x1b[Z")
+            {
                 keys.push(OverlayKey::Up);
                 i += 3;
                 continue;
@@ -550,6 +698,16 @@ pub fn decode_overlay_keys(bytes: &[u8]) -> Vec<OverlayKey> {
             if bytes[i..].starts_with(b"\x1b[B") || bytes[i..].starts_with(b"\x1bOB") {
                 keys.push(OverlayKey::Down);
                 i += 3;
+                continue;
+            }
+            if bytes[i..].starts_with(b"\x1b[5~") {
+                keys.push(OverlayKey::PageUp);
+                i += 4;
+                continue;
+            }
+            if bytes[i..].starts_with(b"\x1b[6~") {
+                keys.push(OverlayKey::PageDown);
+                i += 4;
                 continue;
             }
             if bytes[i..].starts_with(b"\x1b[") {
@@ -561,6 +719,10 @@ pub fn decode_overlay_keys(bytes: &[u8]) -> Vec<OverlayKey> {
                 if i < bytes.len() {
                     i += 1;
                 }
+                continue;
+            }
+            if bytes[i..].starts_with(b"\x1bO") && i + 2 < bytes.len() {
+                i += 3;
                 continue;
             }
             keys.push(OverlayKey::Esc);
@@ -588,6 +750,10 @@ pub fn decode_overlay_keys(bytes: &[u8]) -> Vec<OverlayKey> {
                 keys.push(OverlayKey::CtrlD);
                 i += 1;
             }
+            0x15 => {
+                keys.push(OverlayKey::CtrlU);
+                i += 1;
+            }
             0x17 => {
                 keys.push(OverlayKey::CtrlW);
                 i += 1;
@@ -606,10 +772,16 @@ pub fn decode_overlay_keys(bytes: &[u8]) -> Vec<OverlayKey> {
                 i += 1;
             }
             _ => {
-                // Decode one UTF-8 character safely.
-                if let Ok(s) = std::str::from_utf8(&bytes[i..])
-                    && let Some(ch) = s.chars().next()
-                {
+                // Decode one UTF-8 character safely even when invalid/trailing bytes follow.
+                let slice = &bytes[i..];
+                let valid = match std::str::from_utf8(slice) {
+                    Ok(s) => s,
+                    Err(e) if e.valid_up_to() > 0 => {
+                        std::str::from_utf8(&slice[..e.valid_up_to()]).unwrap_or("")
+                    }
+                    Err(_) => "",
+                };
+                if let Some(ch) = valid.chars().next() {
                     keys.push(OverlayKey::Char(ch));
                     i += ch.len_utf8();
                 } else {
@@ -695,10 +867,14 @@ mod tests {
     #[test]
     fn decode_overlay_keys_handles_arrows_utf8_and_escape() {
         assert_eq!(
-            decode_overlay_keys(b"\x1b[A\x1b[B\r\x1b"),
+            decode_overlay_keys(b"\x1b[A\x1b[B\x1b[Z\x1b[5~\x1b[6~\x15\r\x1b"),
             vec![
                 OverlayKey::Up,
                 OverlayKey::Down,
+                OverlayKey::Up,
+                OverlayKey::PageUp,
+                OverlayKey::PageDown,
+                OverlayKey::CtrlU,
                 OverlayKey::Enter,
                 OverlayKey::Esc
             ]
@@ -707,5 +883,53 @@ mod tests {
             decode_overlay_keys("ñ".as_bytes()),
             vec![OverlayKey::Char('ñ')]
         );
+        // Valid UTF-8 before a stray invalid trailing byte is still preserved.
+        assert_eq!(
+            decode_overlay_keys(&[0xC3, 0xA1, 0xFF]),
+            vec![OverlayKey::Char('á')]
+        );
+    }
+
+    #[test]
+    fn picker_manual_scroll_survives_clamp_until_keyboard_navigation() {
+        let mut view = view_with(snapshot(&["hi"], 10));
+        for i in 3..=10 {
+            view.sessions.push(session(
+                &format!("p{i}"),
+                AgentKind::Claude,
+                AgentStatus::Idle,
+            ));
+        }
+        let entries = SessionPicker::entries(Some(&view), "");
+        let rows = SessionPicker::rows(&entries);
+        let mut picker = SessionPicker::open_for(Some(&view));
+        assert_eq!(picker.selected, 0);
+
+        // Swipe/wheel scroll down by 4 rows must NOT snap back to row 0 on render clamp.
+        picker.scroll_by(-4, rows.len(), 4);
+        assert_eq!(picker.scroll, 4);
+        picker.clamp_selection(entries.len(), 4, &rows);
+        assert_eq!(picker.scroll, 4);
+
+        // Moving with keyboard re-engages follow_selection.
+        let mut overlay = Some(ActiveOverlay::Picker(picker));
+        handle_key(&mut overlay, OverlayKey::Down, Some(&view));
+        let Some(ActiveOverlay::Picker(mut picker)) = overlay else {
+            panic!("picker closed");
+        };
+        assert!(picker.follow_selection);
+        picker.clamp_selection(entries.len(), 4, &rows);
+        assert!(picker.scroll <= 2);
+    }
+
+    #[test]
+    fn confirm_close_auto_dismisses_when_target_pane_disappears() {
+        let view = view_with(snapshot(&["hi"], 10));
+        let mut overlay = Some(ActiveOverlay::ConfirmClose {
+            pane_id: "gone".into(),
+            label: "Claude · RULO".into(),
+        });
+        sync_with_view(&mut overlay, Some(&view));
+        assert!(overlay.is_none());
     }
 }

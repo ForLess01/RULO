@@ -11,8 +11,8 @@ socket.
 
 ## How it behaves
 
-- **Tappable bottom bar**: tap `☰` on the left to open the interactive **Session Picker**
-  (grouped by project with live search, `1–9` jump, close & detach), tap `◀` / `▶` to switch
+- **Tappable bottom bar**: tap `≡` on the left to open the interactive **Session Picker**
+  (grouped by project with live search, `1–9` jump, close & detach), tap `◂` / `▸` to switch
   tabs, tap `!N` to jump to the next waiting agent, tap `+` to launch a new Shell, AI agent
   (`Claude`, `Agy`, `Codex`, `Gemini`, `OpenCode`) or split, tap `⊞` / `▢` to toggle
   **Split View**, or tap `?` for shortcuts.
@@ -24,7 +24,7 @@ socket.
   Because a PTY has one size at a time, **the device you used last sets it**: when you mirror
   or type on the phone, panes resize to the phone; when you type on the Mac again (or detach),
   the Mac gets its layout back.
-- **Persistent sessions**: detaching (`Ctrl+B` then `d`, or tapping `⏻ Detach`) or losing the
+- **Persistent sessions**: detaching (`Ctrl+B` then `d`, or tapping `← Detach`) or losing the
   network never stops anything. All agents keep running in the daemon.
 
 ## Keys

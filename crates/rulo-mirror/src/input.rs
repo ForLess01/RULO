@@ -144,13 +144,7 @@ impl InputParser {
         let mut key_buf = Vec::new();
         let mut i = 0;
         while i < data.len() {
-            if data[i..].len() < MOUSE_REPORT.len()
-                && MOUSE_REPORT.starts_with(&data[i..])
-                && data[i..].len() > 1
-            {
-                self.pending = data[i..].to_vec();
-                break;
-            } else if data[i..].starts_with(MOUSE_REPORT) {
+            if data[i..].starts_with(MOUSE_REPORT) {
                 match parse_sgr_mouse(&data[i..]) {
                     MouseParse::Complete { len, event } => {
                         flush_overlay_keys(&mut key_buf, &mut out);
@@ -173,6 +167,9 @@ impl InputParser {
                         i += 1;
                     }
                 }
+            } else if is_incomplete_csi(&data[i..]) || is_incomplete_utf8(&data[i..]) {
+                self.pending = data[i..].to_vec();
+                break;
             } else {
                 key_buf.push(data[i]);
                 i += 1;
@@ -189,6 +186,34 @@ impl InputParser {
         rest.len() < MOUSE_REPORT.len()
             && MOUSE_REPORT.starts_with(rest)
             && (rest.len() > 1 || self.prefix)
+    }
+}
+
+/// True when `rest` starts with `ESC [` (or `ESC O`) and has not yet received its final byte,
+/// so holding it prevents split arrow/PageUp/mouse sequences from leaking stray characters.
+/// Never matches a lone `ESC` (length 1) so pressing Escape closes overlays immediately.
+fn is_incomplete_csi(rest: &[u8]) -> bool {
+    if rest.len() < 2 || rest.len() >= 24 || rest[0] != 0x1b {
+        return false;
+    }
+    if rest[1] == b'O' {
+        return rest.len() == 2;
+    }
+    if rest[1] != b'[' {
+        return false;
+    }
+    rest[2..].iter().all(|&b| (0x20..=0x3f).contains(&b))
+}
+
+/// True when `rest` (1..=3 bytes at the end of a read) is a valid incomplete leading UTF-8
+/// sequence split across SSH packets.
+fn is_incomplete_utf8(rest: &[u8]) -> bool {
+    if rest.is_empty() || rest.len() > 3 || rest[0] < 0x80 {
+        return false;
+    }
+    match std::str::from_utf8(rest) {
+        Ok(_) => false,
+        Err(e) => e.valid_up_to() == 0 && e.error_len().is_none(),
     }
 }
 
@@ -434,6 +459,30 @@ mod tests {
                 OverlayInput::Click { col: 9, row: 4 },
                 OverlayInput::Key(OverlayKey::Enter),
             ]
+        );
+    }
+
+    #[test]
+    fn split_csi_and_utf8_in_overlay_mode_do_not_leak_garbage() {
+        let mut p = InputParser::default();
+        // PageUp split across two SSH packets must not leak '~' into the filter box.
+        assert!(p.feed_overlay(b"\x1b[5").is_empty());
+        assert_eq!(
+            p.feed_overlay(b"~"),
+            vec![OverlayInput::Key(OverlayKey::PageUp)]
+        );
+
+        // UTF-8 'ñ' (0xC3 0xB1) split across two reads decodes intact.
+        assert!(p.feed_overlay(&[0xC3]).is_empty());
+        assert_eq!(
+            p.feed_overlay(&[0xB1]),
+            vec![OverlayInput::Key(OverlayKey::Char('ñ'))]
+        );
+
+        // A lone Escape key still fires immediately without waiting.
+        assert_eq!(
+            p.feed_overlay(b"\x1b"),
+            vec![OverlayInput::Key(OverlayKey::Esc)]
         );
     }
 }

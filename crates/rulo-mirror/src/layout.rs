@@ -99,12 +99,11 @@ impl ScreenLayout {
         let has_splits = pane_count > 1;
 
         let try_splits = has_splits
+            && !tab.zoomed
             && match mode {
                 SplitViewMode::Single => false,
                 SplitViewMode::Auto => {
-                    !tab.zoomed
-                        && cols >= AUTO_MIN_VIEWPORT_COLS
-                        && pane_rows >= AUTO_MIN_VIEWPORT_ROWS
+                    cols >= AUTO_MIN_VIEWPORT_COLS && pane_rows >= AUTO_MIN_VIEWPORT_ROWS
                 }
                 SplitViewMode::Splits => true,
             };
@@ -518,5 +517,22 @@ mod tests {
         assert!(layout.has_splits);
         assert_eq!(layout.panes.len(), 1);
         assert_eq!(layout.panes[0].pane_id, "p2");
+    }
+
+    #[test]
+    fn zoomed_tab_never_renders_unstreamed_split_panes() {
+        let root = SplitNode::Split {
+            direction: SplitDirection::Vertical,
+            ratio: 0.5,
+            first: Box::new(SplitNode::Leaf("p1".into())),
+            second: Box::new(SplitNode::Leaf("p2".into())),
+        };
+        let mut tab = tab_with(root, "p1");
+        tab.zoomed = true;
+        let layout = ScreenLayout::for_tab(&tab, 120, 40, SplitViewMode::Splits);
+        assert!(!layout.is_split_active);
+        assert!(layout.has_splits);
+        assert_eq!(layout.panes.len(), 1);
+        assert_eq!(layout.panes[0].pane_id, "p1");
     }
 }
