@@ -30,7 +30,7 @@ pub(super) fn draw_settings_modal(
     let card_y = ((height - card_h) * 0.5).round();
     let card = Rect::new(card_x, card_y, card_w, card_h);
 
-    dl.rounded_rect(card, 12.0, theme.dialog_bg, theme.dialog_border, 1.0, None);
+    popover_surface(dl, theme, card, SHEET_RADIUS);
     hits.push(HitRegion {
         rect: card,
         target: HitTarget::SettingsCard,
@@ -501,7 +501,7 @@ pub(super) fn draw_settings_modal(
                     .unwrap_or(theme.accent_orange);
                 if selected {
                     dl.circle(cx, cy, 12.0, theme.text_primary, Some(body_clip));
-                    dl.circle(cx, cy, 10.5, theme.dialog_bg, Some(body_clip));
+                    dl.circle(cx, cy, 10.5, theme.card_bg, Some(body_clip));
                 }
                 dl.circle(cx, cy, 8.5, col, Some(body_clip));
                 hits.push(HitRegion {

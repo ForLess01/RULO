@@ -33,8 +33,14 @@ RULO replaces the multi-layer stack of **Ghostty + Herdr + external Python notif
     - Session title + right-aligned relative elapsed time (`27s`, `3m`, `21m`).
     - Live status subtitle: quiet `Done` with a green check, amber `Waiting for approval`, red `Failed` / `Rate limited`, or live truncated action line (`Converting screenshot to PNG`, `Working`, etc.). Background tasks follow as plain text (`Done · 1 sub · 1 bg`). An idle shell takes a single line.
 - **Bottom Footer**:
-  - Compact icon toolbar: quick-launch agent presets, sound/notification mute toggle, split layout toggle, theme/settings.
-  - Collapsible `Archived` drawer row with count badge on the right.
+  - Four agent quota rings (left arc 5-hour, right arc weekly) with what is left of each underneath as plain numbers. Click launches the agent, hover opens the quota details, right-click offers splits.
+  - `Archived <N>` on the left, only while something is archived or the drawer is open; Remote Control and sound on the right.
+- **Minimized Rail** (48 pt): each project's initials head its own sessions. Tiles have no box: selection is a fill, a working agent has a light running along its outline, and a dot marks sessions that finished, wait or failed. Same-agent sessions of a project carry their number. Quota rings show the lowest remaining value.
+- The sidebar is translucent on macOS: never paint an opaque `sidebar_bg` patch on top of it.
+
+### 2.2.1 Menus & Popovers
+- Right-click menus are drawn by RULO (`context_menu.rs` entries and state, `ui/menu_view.rs` drawing, `app/menu_input.rs` input) for panes, pane headers, tabs, sessions, projects and quota rings. Items show the user's key bindings; the ones that end processes use the failure colour. Arrows, Enter and Esc work, and press-drag-release picks an item.
+- Menus, tooltips, popovers, previews, palettes, toasts and Settings share `ui/surface.rs::popover_surface`.
 
 ### 2.3 Main Terminal Canvas & Split Panes
 - Deep high-contrast dark canvas (`#0b0b0e` / `#121217` Kanagawa Wave–compatible palette with Display P3 support).
@@ -126,7 +132,7 @@ RULO/
 - `accent-color = "#RRGGBB"` overrides the theme accent (empty = use the theme's accent); `background`, `cursor-color` and `cursor-text` override those colours. On non-default themes a value equal to the stock default is ignored so the theme is not undone.
 - `terminal-bg-tint = 0.00..0.20` blends the terminal background toward the accent colour (default `0`).
 - `app-icon = classic | ocean | sunset | forest | rose | flat | line | paper | neon` (default `classic`, the original artwork). On macOS it changes the running Dock icon and is also written as the app bundle's custom icon, so Finder, Spotlight and the Dock keep it while RULO is closed; `classic` removes the custom icon. The bundle is only rewritten when it does not already match (also re-applied after a reinstall). Adding a custom icon puts an `Icon\r` file in the bundle root, so `codesign --verify` reports unsealed contents; launching is unaffected.
-- `right-click-action = menu | paste | select` (default `menu`): native context menu, paste the clipboard, or select the word under the cursor and copy it. Panes whose app has mouse reporting enabled still receive right-clicks unless Shift is held.
+- `right-click-action = menu | paste | select` (default `menu`): context menu, paste the clipboard, or select the word under the cursor and copy it. Panes whose app has mouse reporting enabled still receive right-clicks unless Shift is held.
 - `shell-integration = true | false` (also accepts `detect`, `zsh`, `none`; default `true`): automatic `zsh` integration via a `ZDOTDIR` bootstrap (preserving user dotfiles) that emits OSC 7 CWD updates and OSC 133 prompt/command lifecycle markers.
 - `keybind = trigger=action`; menu accelerators are generated from the keybind table. Defaults include `super+equal` / `super+shift+equal` font size increase and `super+ctrl+equal` equalize splits (older saved defaults are migrated).
 

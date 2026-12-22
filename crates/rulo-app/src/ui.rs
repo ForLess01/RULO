@@ -1,3 +1,4 @@
+use crate::context_menu::ContextMenu;
 use crate::glyphs::{FontFace, GlyphAtlas};
 use crate::icons::{IconAtlas, IconId};
 use crate::orbital::{self, ArcAnimator, OrbitalModel, Side};
@@ -174,6 +175,10 @@ pub enum HitTarget {
     BlockCopyOutput(String, u64),
     BlockEdit(String, u64),
     BlockRerun(String, u64),
+    // Right-click menu
+    ContextMenuBackdrop,
+    ContextMenuCard,
+    ContextMenuItem(usize),
     // Settings Modal
     SettingsBackdrop,
     SettingsCard,
@@ -434,6 +439,8 @@ pub struct WarpDockLayout {
 pub struct UiFrameOutput {
     pub hit_regions: Vec<HitRegion>,
     pub sidebar_list_rect: Option<Rect>,
+    /// Scroll offset at which the last sidebar row is fully visible.
+    pub sidebar_max_scroll: f32,
     pub action_row_rects: Option<(Rect, Rect)>,
     pub tab_rects: Vec<(usize, Rect)>,
     pub session_row_rects: Vec<(String, String, Rect)>,
@@ -458,17 +465,20 @@ pub use remote_control::{RemoteUiState, keeps_global_list_open};
 
 mod compact_rail;
 mod expanded_sidebar;
+mod menu_view;
 mod overlays;
 mod panes;
 mod remote_control;
 mod settings;
 mod sidebar;
+mod surface;
 mod titlebar;
 mod warp_dock;
 
 pub(crate) use panes::{draw_silk_wave, effective_pane_padding};
 pub(crate) use settings::settings_max_scroll;
 use settings::{draw_folder_tab_content, draw_settings_modal};
+pub(crate) use surface::{SHEET_RADIUS, SURFACE_RADIUS, popover_surface};
 use warp_dock::{
     DeferredWarpPopover, WarpDockInput, WarpDockMetrics, draw_warp_command_dock,
     draw_warp_palette_popover,
@@ -506,6 +516,7 @@ pub struct UiFrameInput<'a> {
     pub warp_blocks: &'a mut crate::warp_blocks::WarpBlockStore,
     pub ime_preedit: Option<&'a str>,
     pub pane_cell_cache: &'a mut PaneCellCache,
+    pub context_menu: Option<&'a ContextMenu>,
 }
 
 /// Per-frame state shared by the section builders (`titlebar`, `sidebar`, `panes`, `overlays`).
@@ -522,6 +533,7 @@ struct Frame<'a> {
     right_controls_w: f32,
     active_space_id: Option<&'a str>,
     sidebar_list_rect: Option<Rect>,
+    sidebar_max_scroll: f32,
     search_ime_anchor: Option<(f32, f32, f32)>,
     action_row_rects: Option<(Rect, Rect)>,
     filter_anim_interval_ms: Option<u64>,
@@ -545,7 +557,11 @@ struct Frame<'a> {
     pane_sizes: Vec<(String, usize, usize)>,
 }
 
-pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
+pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
+    if input.context_menu.is_some() {
+        // Nothing under an open menu reacts to the pointer.
+        input.mouse_pos = (-100.0, -100.0);
+    }
     input.dl.clear();
     input.dl.light_surface = input.theme.is_light();
     let (mx, my) = input.mouse_pos;
@@ -563,6 +579,7 @@ pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
         right_controls_w: 0.0,
         active_space_id: None,
         sidebar_list_rect: None,
+        sidebar_max_scroll: 0.0,
         search_ime_anchor: None,
         action_row_rects: None,
         filter_anim_interval_ms: None,
@@ -589,6 +606,9 @@ pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
     sidebar::draw_sidebar(&mut f);
     panes::draw_panes(&mut f);
     overlays::draw_overlays(&mut f);
+    if let Some(menu) = f.inp.context_menu {
+        menu_view::draw_context_menu(&mut f, menu);
+    }
 
     // Finite interactive transitions (orbital arc easing) run at native display Hz;
     // continuous ambient indicators (silk-waves, breathing split borders) tick at 20 Hz: every
@@ -605,6 +625,7 @@ pub fn build_ui_frame(input: UiFrameInput<'_>) -> UiFrameOutput {
     UiFrameOutput {
         hit_regions: f.hits,
         sidebar_list_rect: f.sidebar_list_rect,
+        sidebar_max_scroll: f.sidebar_max_scroll,
         action_row_rects: f.action_row_rects,
         tab_rects: f.tab_slots,
         session_row_rects: f.session_row_rects,

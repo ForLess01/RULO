@@ -34,39 +34,9 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
         target: HitTarget::SidebarResize,
     });
 
-    // Deferred floating hover tooltips (Apple glass sheet with diffused drop shadow + specular rim)
+    // Deferred floating hover tooltips
     if let Some((tip_rect, line1, line2)) = deferred_tooltip {
-        dl.rounded_rect(
-            Rect::new(
-                tip_rect.x - 1.0,
-                tip_rect.y + 4.0,
-                tip_rect.w + 2.0,
-                tip_rect.h + 2.0,
-            ),
-            11.0,
-            theme.well(0.34),
-            Rgba::TRANSPARENT,
-            0.0,
-            None,
-        );
-        dl.rounded_rect(
-            tip_rect,
-            9.5,
-            theme.tooltip_bg.with_alpha(0.98),
-            theme.overlay(0.14),
-            1.0,
-            None,
-        );
-        dl.rect(
-            Rect::new(
-                tip_rect.x + 9.0,
-                tip_rect.y + 0.5,
-                (tip_rect.w - 18.0).max(0.0),
-                1.0,
-            ),
-            Rgba::new(1.0, 1.0, 1.0, 0.18),
-            Some(tip_rect),
-        );
+        popover_surface(dl, theme, tip_rect, SURFACE_RADIUS);
         dl.text_vcentered_truncated(
             atlas,
             tip_rect.x + 11.0,
@@ -151,12 +121,12 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
     if let (true, Some(anchor)) = (f.inp.remote_ui.global_open, remote_global_anchor) {
         let rows = remote_control::global_rows(&view.remote_controls);
         let (pw, ph) = remote_control::global_size(&rows, view.mirror_clients);
-        let rect = Rect::new(
-            (anchor.x + anchor.w - pw).max(8.0),
-            (anchor.y - ph - 8.0).max(TOPBAR_H + 8.0),
-            pw,
-            ph,
-        );
+        let (px, py) = if f.inp.chrome.sidebar_expanded {
+            ((anchor.x + anchor.w - pw).max(8.0), anchor.y - ph - 8.0)
+        } else {
+            (sidebar_w + 8.0, anchor.y + anchor.h - ph)
+        };
+        let rect = Rect::new(px, py.max(TOPBAR_H + 8.0), pw, ph);
         if remote_control::draw_global_popover(
             dl,
             atlas,
@@ -351,43 +321,7 @@ fn draw_file_preview_popover(
         .round();
     let card = Rect::new(pop_x, pop_y.round(), pop_w, pop_h);
 
-    // Multi-layer Apple floating sheet elevation (wide ambient + tight contact shadow).
-    dl.rounded_rect(
-        Rect::new(card.x - 6.0, card.y + 10.0, card.w + 12.0, card.h + 10.0),
-        18.0,
-        Rgba::new(0.0, 0.0, 0.0, if is_light { 0.14 } else { 0.34 }),
-        Rgba::TRANSPARENT,
-        0.0,
-        None,
-    );
-    dl.rounded_rect(
-        Rect::new(card.x - 1.5, card.y + 3.0, card.w + 3.0, card.h + 3.0),
-        14.0,
-        Rgba::new(0.0, 0.0, 0.0, if is_light { 0.10 } else { 0.28 }),
-        Rgba::TRANSPARENT,
-        0.0,
-        None,
-    );
-
-    let outer_rim = if is_light {
-        Rgba::new(0.0, 0.0, 0.0, 0.14)
-    } else {
-        Rgba::new(1.0, 1.0, 1.0, 0.13)
-    };
-    dl.rounded_rect(
-        card,
-        13.0,
-        theme.card_bg.with_alpha(0.98),
-        outer_rim,
-        1.0,
-        None,
-    );
-    // Crisp top specular edge.
-    dl.rect(
-        Rect::new(card.x + 14.0, card.y + 0.5, (card.w - 28.0).max(0.0), 1.0),
-        Rgba::new(1.0, 1.0, 1.0, if is_light { 0.65 } else { 0.16 }),
-        Some(card),
-    );
+    popover_surface(dl, theme, card, SHEET_RADIUS);
     hits.push(HitRegion {
         rect: card,
         target: HitTarget::PreviewCard,
@@ -1297,28 +1231,7 @@ fn draw_toast(
         ph,
     );
     let cy = rect.y + rect.h * 0.5;
-    // Soft diffused shadow + frosted Apple HUD capsule with specular top edge
-    dl.rounded_rect(
-        Rect::new(rect.x - 1.0, rect.y + 4.0, rect.w + 2.0, rect.h + 2.0),
-        15.0,
-        theme.well(0.32),
-        Rgba::TRANSPARENT,
-        0.0,
-        None,
-    );
-    dl.rounded_rect(
-        rect,
-        14.0,
-        theme.overlay_item_bg.with_alpha(0.92),
-        theme.overlay(0.15),
-        1.0,
-        None,
-    );
-    dl.rect(
-        Rect::new(rect.x + 12.0, rect.y + 0.5, (rect.w - 24.0).max(0.0), 1.0),
-        Rgba::new(1.0, 1.0, 1.0, 0.18),
-        Some(rect),
-    );
+    popover_surface(dl, theme, rect, SURFACE_RADIUS);
     dl.text_vcentered(
         atlas,
         rect.x + 12.0,

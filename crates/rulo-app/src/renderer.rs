@@ -388,55 +388,23 @@ impl DrawList {
 
     /// Light running clockwise along the rounded outline of `r` over a faint track of the same
     /// colour. `phase` is the lap position (0..1). The inside is not painted.
-    pub fn loading_border(&mut self, r: Rect, radius: f32, stroke: f32, color: Rgba, phase: f32) {
-        self.push_quad(QuadInstance {
-            rect: [r.x, r.y, r.w, r.h],
-            color: color.to_array(),
-            border_color: color.with_alpha(color.a * 0.20).to_array(),
-            clip_rect: NO_CLIP,
-            params: [radius, stroke],
-            ring_params: [QUAD_MODE_LOADING_BORDER, phase.rem_euclid(1.0)],
-        });
-    }
-
-    /// Renders an Apple continuous-corner squircle container.
-    pub fn squircle(
+    pub fn loading_border(
         &mut self,
         r: Rect,
-        fill: Rgba,
-        border_color: Rgba,
-        border_width: f32,
-        clip: Option<Rect>,
-    ) {
-        let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
-        self.push_quad(QuadInstance {
-            rect: [r.x, r.y, r.w, r.h],
-            color: fill.to_array(),
-            border_color: border_color.to_array(),
-            clip_rect: clip_arr,
-            params: [0.0, border_width],
-            ring_params: [2.0, 0.0],
-        });
-    }
-
-    /// Renders an Apple continuous-corner squircle with a smooth animated loading border sweep.
-    pub fn squircle_loading(
-        &mut self,
-        r: Rect,
-        fill: Rgba,
-        accent_color: Rgba,
-        border_width: f32,
+        radius: f32,
+        stroke: f32,
+        color: Rgba,
         phase: f32,
         clip: Option<Rect>,
     ) {
         let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
         self.push_quad(QuadInstance {
             rect: [r.x, r.y, r.w, r.h],
-            color: fill.to_array(),
-            border_color: accent_color.to_array(),
+            color: color.to_array(),
+            border_color: color.with_alpha(color.a * 0.20).to_array(),
             clip_rect: clip_arr,
-            params: [0.0, border_width],
-            ring_params: [3.0, phase.rem_euclid(1.0)],
+            params: [radius, stroke],
+            ring_params: [QUAD_MODE_LOADING_BORDER, phase.rem_euclid(1.0)],
         });
     }
 

@@ -60,20 +60,6 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0, 0.0))) - r;
 }
 
-fn sd_squircle(p: vec2<f32>, b: vec2<f32>, n: f32) -> f32 {
-    let nb = max(b, vec2<f32>(0.001, 0.001));
-    let q = abs(p) / nb;
-    let qx = pow(max(q.x, 1e-5), n);
-    let qy = pow(max(q.y, 1e-5), n);
-    let sum = qx + qy;
-    let v = pow(sum, 1.0 / n);
-    let grad = vec2<f32>(
-        pow(max(q.x, 1e-5), n - 1.0) / nb.x,
-        pow(max(q.y, 1e-5), n - 1.0) / nb.y,
-    ) * pow(max(sum, 1e-6), (1.0 / n) - 1.0);
-    return (v - 1.0) / max(length(grad), 1e-4);
-}
-
 // Distance travelled clockwise along a rounded rectangle's outline, from the start of the top
 // edge, for a point near that outline. `s` is the half length of the straight edges.
 fn outline_distance(p: vec2<f32>, s: vec2<f32>, r: f32) -> f32 {
@@ -203,60 +189,6 @@ fn quad_fragment(in: QuadOut) -> @location(0) vec4<f32> {
                 inner_d = -10.0;
             }
             let border_t = smoothstep(-aa, aa, inner_d);
-            col = mix(in.color, in.border_color, border_t);
-        }
-        col.a = col.a * outer_alpha;
-        return col;
-    }
-
-    // Mode 2 & 3: Apple continuous-corner squircle (mode 3 adds animated loading border)
-    if (mode > 1.5) {
-        let d = sd_squircle(p, half_size, 4.6);
-        let aa = 0.65;
-        let outer_alpha = 1.0 - smoothstep(-aa, aa, d);
-        if (outer_alpha <= 0.001) {
-            discard;
-        }
-
-        let stroke = max(border_width, 1.0);
-        let inner_d = d + stroke;
-        let border_t = smoothstep(-aa, aa, inner_d);
-
-        if (mode > 2.5) {
-            var angle = atan2(p.x, -p.y);
-            if (angle < 0.0) {
-                angle = angle + 6.28318530718;
-            }
-            let frac_a = angle / 6.28318530718;
-            let phase = fract(progress);
-
-            let behind = fract(phase - frac_a);
-            let tail = pow(clamp(1.0 - behind / 0.48, 0.0, 1.0), 1.85);
-            let head_cap = smoothstep(0.0, 0.018, behind);
-            let head_spark = exp(-pow(behind / 0.035, 2.0)) * 0.45;
-            let comet = clamp(tail * head_cap + head_spark, 0.0, 1.0);
-
-            let opp_behind = fract(phase + 0.5 - frac_a);
-            let opp_tail = pow(clamp(1.0 - opp_behind / 0.24, 0.0, 1.0), 2.2) * 0.22;
-            let sweep = clamp(comet + opp_tail, 0.0, 1.0);
-
-            let breath = 0.5 + 0.5 * sin(phase * 6.28318530718);
-
-            var fill_col = in.color;
-            let fill_rgb = mix(fill_col.rgb, in.border_color.rgb, 0.05 + 0.055 * breath);
-            fill_col = vec4<f32>(fill_rgb, max(fill_col.a, 0.94));
-
-            let track_col = vec4<f32>(in.border_color.rgb * 0.42, 0.34);
-            let head_col = vec4<f32>(mix(in.border_color.rgb, vec3<f32>(1.0, 1.0, 1.0), 0.32 * comet), 0.98);
-            let edge_col = mix(track_col, head_col, sweep);
-
-            var col = mix(fill_col, edge_col, border_t);
-            col.a = col.a * outer_alpha;
-            return col;
-        }
-
-        var col = in.color;
-        if (border_width > 0.0 && in.border_color.a > 0.001) {
             col = mix(in.color, in.border_color, border_t);
         }
         col.a = col.a * outer_alpha;

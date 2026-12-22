@@ -5,5 +5,6 @@ mod frame;
 pub(crate) mod hover;
 mod ime;
 mod keyboard;
+mod menu_input;
 pub(crate) mod pane_size_sync;
 mod pointer;
