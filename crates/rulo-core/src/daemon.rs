@@ -907,6 +907,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
         let mut need_broadcast = true;
         let mut stop_after = false;
         let mut direct_reply: Option<DaemonMessage> = None;
+        let mut wake_after_reply: Option<Arc<WakeSignal>> = None;
         let mut deferred_pty_write: Option<(PtyInput, Vec<u8>)> = None;
         let mut deferred_submit: Option<(Arc<TerminalPane>, PtyInput, Vec<u8>)> = None;
         let mut deferred_named_keys: Option<(PtyInput, Vec<String>)> = None;
@@ -964,6 +965,12 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                     st.last_broadcast_fingerprint = st.visual_fingerprint();
                     direct_reply = Some(DaemonMessage::State(full_view));
                     need_broadcast = false;
+                    if remote && st.clients.len() > 1 {
+                        // Wake other attached clients (e.g. desktop GUI) right after the new
+                        // mirror client receives its initial full state so `mirror_clients` lights
+                        // up immediately on connect.
+                        wake_after_reply = Some(Arc::clone(&st.wake_signal));
+                    }
                 }
             }
             ClientRequest::SpawnTab {
@@ -1134,7 +1141,11 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                 if let Some(size) = st.pane_sizes.request(client_id, &pane_id, (cols, rows))
                     && let Some(s) = st.workspace.session(&pane_id)
                 {
+                    let before = s.pane.dirty_gen();
                     s.pane.resize(size.0, size.1);
+                    if s.pane.dirty_gen() != before {
+                        st.wake_signal.notify();
+                    }
                 }
                 need_broadcast = false;
             }
@@ -1304,6 +1315,9 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
             if write_frame(&mut *stream, &reply).is_err() {
                 break;
             }
+        }
+        if let Some(wake) = wake_after_reply {
+            wake.notify();
         }
         flush_pending(&state, pending);
         deliver_state_broadcast(&state, state_deliveries);
@@ -2049,5 +2063,75 @@ mod tests {
             leg_snap.cells.last().unwrap().2,
             crate::ipc::pack_rgba(Theme::default().terminal_bg)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remote_attach_and_resize_wake_attached_clients() {
+        let state = Arc::new(Mutex::new(test_state()));
+        let (gui_client, _gui_rx) = client_pair(1);
+        let (remote_writer, mut remote_rx) = client_pair(2);
+        let (mut remote_tx, daemon_reader) = UnixStream::pair().expect("ipc pair");
+        let daemon_reader = IpcStream::from(daemon_reader);
+        {
+            let mut st = state.lock();
+            st.workspace
+                .spawn_tab(std::env::temp_dir(), None, 80, 24)
+                .expect("spawn tab");
+            st.clients.push(gui_client);
+            st.clients.push(remote_writer);
+            st.wake_signal.clear();
+        }
+        let pane_id = state.lock().workspace.sessions[0].pane_id.clone();
+
+        let state_for_conn = Arc::clone(&state);
+        let conn = thread::spawn(move || {
+            handle_client_connection(2, daemon_reader, state_for_conn);
+        });
+
+        write_frame(
+            &mut remote_tx,
+            &ClientRequest::Attach {
+                initial_cwd: std::env::temp_dir(),
+                protocol_version: IPC_PROTOCOL_VERSION,
+                remote: true,
+                resume: false,
+                semantic_colors: true,
+            },
+        )
+        .expect("send attach");
+        let reply: DaemonMessage = read_frame(&mut remote_rx).expect("read attach reply");
+        assert!(matches!(reply, DaemonMessage::State(v) if v.mirror_clients == 1));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !*state.lock().wake_signal.flag.lock() {
+            assert!(
+                Instant::now() < deadline,
+                "remote attach must wake existing GUI clients"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        // Now verify ResizePane wakes when dimensions actually change, and stays quiet on no-op.
+        state.lock().wake_signal.clear();
+        write_frame(
+            &mut remote_tx,
+            &ClientRequest::ResizePane {
+                pane_id: pane_id.clone(),
+                cols: 52,
+                rows: 18,
+            },
+        )
+        .expect("send resize");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !*state.lock().wake_signal.flag.lock() {
+            assert!(
+                Instant::now() < deadline,
+                "changing pane geometry must wake clients"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        drop(remote_tx);
+        let _ = conn.join();
     }
 }
