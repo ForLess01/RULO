@@ -20,6 +20,12 @@ mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources/Sounds" "${A
 cp "${BIN_PATH}" "${APP_DIR}/Contents/MacOS/rulo"
 cp "${ROOT_DIR}/assets/Info.plist" "${APP_DIR}/Contents/Info.plist"
 
+# Cargo.toml holds the version of the app; Info.plist only carries a placeholder.
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "${ROOT_DIR}/Cargo.toml" | head -n 1)"
+for key in CFBundleShortVersionString CFBundleVersion; do
+    /usr/libexec/PlistBuddy -c "Set :${key} ${VERSION}" "${APP_DIR}/Contents/Info.plist"
+done
+
 if [[ -f "${ROOT_DIR}/assets/AppIcon.icns" ]]; then
     cp "${ROOT_DIR}/assets/AppIcon.icns" "${APP_DIR}/Contents/Resources/AppIcon.icns"
 fi
