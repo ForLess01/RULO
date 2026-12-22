@@ -297,29 +297,33 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let view = f.inp.view;
     let chrome = f.inp.chrome;
     let theme = f.inp.theme;
-    let icons = f.inp.icons;
     let width = f.inp.width;
     let height = f.inp.height;
     let settings_open = f.inp.settings_open;
-    let anim_time_secs = f.inp.anim_time_secs;
     let dl = &mut *f.inp.dl;
     let atlas = &mut *f.inp.atlas;
     let mx = f.mx;
     let my = f.my;
     let sidebar_w = f.sidebar_w;
     let sidebar_list_rect;
-    let mut filter_anim_interval_ms = f.filter_anim_interval_ms;
     let mut hits = std::mem::take(&mut f.hits);
     let mut deferred_tooltip = std::mem::take(&mut f.deferred_tooltip);
     let pad = st.pad;
     let inner_w = st.inner_w;
     let mut y = st.y;
 
-    // Three plain filters; only the active one carries a fill.
     let (all_n, waiting_n, working_n, archived_n) = view.counts();
-    let track_rect = Rect::new(pad, y, inner_w, 28.0);
+    let track_rect = Rect::new(pad, y, inner_w, 32.0);
+    dl.rounded_rect(
+        track_rect,
+        8.0,
+        theme.segment_track_bg,
+        theme.border,
+        1.0,
+        None,
+    );
 
-    let seg_pad = 1.0;
+    let seg_pad = 3.0;
     let seg_h = track_rect.h - seg_pad * 2.0;
     let seg_y = track_rect.y + seg_pad;
     let seg_cy = seg_y + seg_h * 0.5;
@@ -336,30 +340,11 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
         seg_h,
     );
 
-    let wait_anim = waiting_n > 0 || (!settings_open && rect_wait.contains(mx, my));
-    let work_anim = working_n > 0 || (!settings_open && rect_work.contains(mx, my));
-    if work_anim {
-        filter_anim_interval_ms = Some(155);
-    } else if wait_anim {
-        filter_anim_interval_ms = Some(625);
-    }
-    let hourglass_icon = IconId::hourglass_frame(if wait_anim {
-        (anim_time_secs * 1.6) as usize
-    } else {
-        0
-    });
-    let walk_icon = IconId::walk_frame(if work_anim {
-        (anim_time_secs * 6.5) as usize
-    } else {
-        0
-    });
-
     let pills = [
         (
             rect_all,
             SessionFilter::All,
             HitTarget::FilterAll,
-            IconId::FilterAll,
             all_n,
             theme.text_primary,
             format!("All sessions · {all_n}"),
@@ -369,21 +354,19 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
             rect_wait,
             SessionFilter::Waiting,
             HitTarget::FilterWaiting,
-            hourglass_icon,
             waiting_n,
             if waiting_n > 0 {
                 theme.status_waiting
             } else {
                 theme.text_secondary
             },
-            format!("Waiting for input · {waiting_n}"),
-            "Blocked, approval, or rate-limited chats",
+            format!("Needs review · {waiting_n}"),
+            "Blocked, failed or rate limited",
         ),
         (
             rect_work,
             SessionFilter::Working,
             HitTarget::FilterWorking,
-            walk_icon,
             working_n,
             if working_n > 0 {
                 theme.accent_orange
@@ -395,11 +378,11 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
         ),
     ];
 
-    for (rect, filter_kind, hit, icon_id, count, num_color, tip_l1, tip_l2) in pills {
+    for (rect, filter_kind, hit, count, num_color, tip_l1, tip_l2) in pills {
         let active = !chrome.archived_expanded && chrome.filter == filter_kind;
         let hover = !settings_open && rect.contains(mx, my);
         let bg = if active {
-            theme.overlay(0.13)
+            theme.pill_active_bg
         } else if hover {
             theme.overlay(0.06)
         } else {
@@ -409,70 +392,25 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
             dl.rounded_rect(rect, 6.5, bg, Rgba::TRANSPARENT, 0.0, None);
         }
 
-        // Animated icon + text label as in the reference ("All 12", "Waiting 2"). When the
-        // segment is too narrow the word is dropped (it stays in the tooltip), never the icon.
         let full_label = format!("{} {count}", filter_label(filter_kind));
-        let count_label = count.to_string();
-        let icon_sz = PILL_ICON_SIZE;
-        let gap = PILL_ICON_GAP;
-        let (show_icon, text_kind) = filter_pill_content(
-            rect.w,
-            atlas.measure_text(FontFace::UiSmall, &full_label),
-            atlas.measure_text(FontFace::UiSmall, &count_label),
-        );
-        let label = match text_kind {
-            PillText::LabelAndCount => full_label,
-            PillText::CountOnly => count_label,
-        };
-        let label_w = atlas.measure_text(FontFace::UiSmall, &label);
-        let content_w = if show_icon {
-            icon_sz + gap + label_w
+        let (label, face) = if atlas.measure_text(FontFace::UiSmall, &full_label) <= rect.w - 6.0 {
+            (full_label, FontFace::UiSmall)
         } else {
-            label_w
-        };
-        let start_x = rect.x + ((rect.w - content_w) * 0.5).max(4.0);
-        let icon_alpha = if active || count > 0 || hover {
-            0.96
-        } else {
-            0.52
-        };
-        let mut text_x = start_x;
-        if show_icon {
-            let icon_x = start_x + icon_sz * 0.5;
-            let tint = match filter_kind {
-                SessionFilter::All => None,
-                SessionFilter::Waiting => Some(theme.status_waiting),
-                SessionFilter::Working => Some(theme.accent_orange),
+            let short = match filter_kind {
+                SessionFilter::All => "All",
+                SessionFilter::Waiting => "Rev",
+                SessionFilter::Working => "Run",
             };
-            match tint {
-                Some(c) => dl.icon_tinted(
-                    icons,
-                    icon_x,
-                    seg_cy,
-                    icon_sz,
-                    icon_id,
-                    c.with_alpha(icon_alpha),
-                    Some(rect),
-                ),
-                None => dl.icon_centered(
-                    icons,
-                    icon_x,
-                    seg_cy,
-                    icon_sz,
-                    icon_id,
-                    icon_alpha,
-                    Some(rect),
-                ),
-            }
-            text_x += icon_sz + gap;
-        }
+            (format!("{short} {count}"), FontFace::UiTiny)
+        };
+        let text_x = rect.x + ((rect.w - atlas.measure_text(face, &label)) * 0.5).max(2.0);
         dl.text_vcentered_truncated(
             atlas,
             text_x,
             seg_cy,
-            (rect.x + rect.w - 4.0 - text_x).max(12.0),
+            (rect.x + rect.w - 1.0 - text_x).max(12.0),
             &label,
-            FontFace::UiSmall,
+            face,
             if active {
                 theme.text_primary
             } else if count > 0 {
@@ -504,6 +442,8 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     // Quota rings with their numbers underneath.
     let toolbar_h = if f.inp.config.sidebar_quotas.is_empty() {
         6.0
+    } else if height > 480.0 {
+        76.0
     } else {
         58.0
     };
@@ -513,7 +453,6 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     sidebar_list_rect = Some(list_rect);
 
     f.sidebar_list_rect = sidebar_list_rect;
-    f.filter_anim_interval_ms = filter_anim_interval_ms;
     f.hits = hits;
     f.deferred_tooltip = deferred_tooltip;
     st.list_rect = list_rect;
@@ -527,6 +466,9 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
 /// Status text of a session row. An idle shell reports its own name as the status, which only
 /// repeats the row's title, so it reads "Idle" instead.
 fn row_status_label<'a>(session: &'a SessionView, shown_title: &str) -> &'a str {
+    if session.status.is_waiting() {
+        return review_reason(session);
+    }
     let detail = session.display_status_detail();
     if session.status == AgentStatus::Idle && detail.eq_ignore_ascii_case(shown_title) {
         "Idle"
@@ -577,10 +519,19 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let focused_pane = view.focused_pane_id().unwrap_or("");
     let mut sy = y - chrome.sidebar_scroll;
 
-    // --- Controls row (no label): `All` tabs toggle + `+` new project ---
+    // Project actions remain above the grouped session list.
     if !projects.is_empty() {
         if sy + 20.0 > list_rect.y && sy < list_rect.y + list_rect.h {
             // Compact `+` button to spawn a new Space/Project (Cmd+N) without Finder popup
+            dl.text_vcentered(
+                atlas,
+                pad + 4.0,
+                sy + 10.0,
+                "Projects",
+                FontFace::UiSmall,
+                theme.text_secondary,
+                Some(list_rect),
+            );
             let add_btn = Rect::new(sidebar_w - pad - 18.0, sy + 1.0, 18.0, 18.0);
             let add_hover =
                 !settings_open && add_btn.contains(mx, my) && list_rect.contains(mx, my);
@@ -606,10 +557,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 },
                 Some(add_btn),
             );
-            hits.push(HitRegion {
-                rect: add_btn,
-                target: HitTarget::NewProjectBtn,
-            });
+            push_hit_clipped(&mut hits, add_btn, list_rect, HitTarget::NewProjectBtn);
 
             if projects.len() > 1 {
                 let all_label = "All tabs";
@@ -639,10 +587,12 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     },
                     Some(all_btn),
                 );
-                hits.push(HitRegion {
-                    rect: all_btn,
-                    target: HitTarget::SelectProject(None),
-                });
+                push_hit_clipped(
+                    &mut hits,
+                    all_btn,
+                    list_rect,
+                    HitTarget::SelectProject(None),
+                );
             }
         }
         sy += 22.0;
@@ -678,6 +628,33 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 "Pick All to see every session",
             )
         };
+        let filtered = !chrome.search_query.is_empty()
+            || chrome.filter != SessionFilter::All
+            || chrome.archived_expanded;
+        if filtered {
+            let clear = Rect::new(pad, sy + 34.0, inner_w, 26.0);
+            dl.rounded_rect(
+                clear,
+                6.0,
+                if clear.contains(mx, my) {
+                    theme.row_selected_bg
+                } else {
+                    theme.pill_active_bg
+                },
+                theme.border,
+                1.0,
+                Some(list_rect),
+            );
+            dl.text_centered_in(
+                atlas,
+                clear,
+                "Clear filter",
+                FontFace::UiSmall,
+                theme.text_primary,
+                Some(list_rect),
+            );
+            push_hit_clipped(&mut hits, clear, list_rect, HitTarget::ClearFilter);
+        }
         dl.text_vcentered_truncated(
             atlas,
             pad + 2.0,
@@ -698,6 +675,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             theme.text_dim,
             Some(list_rect),
         );
+        sy += if filtered { 64.0 } else { 36.0 };
     }
 
     let work_pulse = 0.52 + 0.43 * ((anim_time_secs * 3.2).sin() * 0.5 + 0.5);
@@ -1226,7 +1204,12 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     Some(list_rect),
                 );
 
-                let branch = s.git_branch.as_deref().filter(|b| !b.is_empty());
+                let branch = s.git_branch.as_deref().filter(|b| {
+                    !b.is_empty()
+                        && !view.focused_session().is_some_and(|active| {
+                            active.project == s.project && active.git_branch == s.git_branch
+                        })
+                });
                 if one_line {
                     // An idle shell has no status worth a line; its branch follows the name.
                     if let Some(branch) = branch {
@@ -1250,6 +1233,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     const TUI_SPINNER: [char; 10] =
                         ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
                     let status_glyph: char = match s.status {
+                        AgentStatus::Working if f.inp.reduce_motion => '⠿',
                         AgentStatus::Working => {
                             filter_anim_interval_ms =
                                 Some(filter_anim_interval_ms.map_or(85, |cur| cur.min(85)));
@@ -1391,11 +1375,22 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
         None,
     );
     let shown = &f.inp.config.sidebar_quotas;
+    if toolbar_h > 58.0 {
+        let legend = Rect::new(pad, tb_y + 55.0, sidebar_w - pad * 2.0, 18.0);
+        dl.text_centered_in(
+            atlas,
+            legend,
+            "Remaining %  ·  5h / Week",
+            FontFace::UiTiny,
+            theme.text_secondary,
+            Some(legend),
+        );
+    }
     let (first, stride) = orbital::footer_layout(sidebar_w - 1.0 - pad * 2.0, shown.len());
     let ring_cy = tb_y + 9.0 + orbital::FOOTER_RING_R;
     for (i, agent) in shown.iter().copied().enumerate() {
         let cx = pad + first + stride * i as f32;
-        let r = Rect::new(cx - 18.0, tb_y + 5.0, 36.0, toolbar_h - 7.0);
+        let r = Rect::new(cx - 18.0, tb_y + 5.0, 36.0, 51.0);
         let hover = !settings_open && r.contains(mx, my);
         let quota = view.quota(agent);
         let model = OrbitalModel::from_quota(&quota);
@@ -1511,7 +1506,7 @@ fn status_color(theme: &Theme, status: AgentStatus) -> Rgba {
 
 /// Colour of a session's status words. A settled session stays quiet (its glyph keeps the status
 /// colour), so the coloured text left in the list is what works or needs the user.
-fn status_text_color(theme: &Theme, status: AgentStatus) -> Rgba {
+pub(super) fn status_text_color(theme: &Theme, status: AgentStatus) -> Rgba {
     match status {
         AgentStatus::Done => theme.text_dim,
         _ => status_color(theme, status),
@@ -1520,7 +1515,7 @@ fn status_text_color(theme: &Theme, status: AgentStatus) -> Rgba {
 
 /// Time since a session's last change, in its largest unit: the daemon reports it once per
 /// minute after the first one, so finer units would be stale.
-fn short_elapsed(secs: f64) -> String {
+pub(super) fn short_elapsed(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
     match s {
         0 => "now".to_string(),

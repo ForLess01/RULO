@@ -24,7 +24,7 @@ RULO replaces the multi-layer stack of **Ghostty + Herdr + external Python notif
 - **Search Input**: `Search agents` with magnifying glass icon and `/` shortcut badge (filters sessions in real time by title, project, or agent).
 - **Status Filters** (plain labels; only the active one is filled):
   - `All <N>`
-  - `Waiting <N>` (sessions blocked / awaiting approval or input)
+  - `Review <N>` (blocked, failed or rate limited)
   - `Working <N>` (sessions actively streaming / running tools)
 - **Repository-Grouped Session List**:
   - Grouped under project headers derived from the session's Git root or working directory basename. Sessions are indented on a guide line that hangs from the project's folder icon and lights up next to selected, working and waiting sessions.
@@ -36,7 +36,8 @@ RULO replaces the multi-layer stack of **Ghostty + Herdr + external Python notif
   - Four agent quota rings (left arc 5-hour, right arc weekly) with what is left of each underneath as plain numbers. Click launches the agent, hover opens the quota details, right-click offers splits.
   - `Archived <N>` on the left, only while something is archived or the drawer is open; Remote Control and sound on the right.
 - **Minimized Rail** (48 pt): each project's initials head its own sessions. Tiles have no box: selection is a fill, a working agent has a light running along its outline, and a dot marks sessions that finished, wait or failed. Same-agent sessions of a project carry their number. Quota rings show the lowest remaining value.
-- The sidebar is translucent on macOS: never paint an opaque `sidebar_bg` patch on top of it.
+- Activity lists decisions above finished sessions using live state, with a return path to the original pane.
+- Native Liquid Glass is optional on macOS 26+ with Metal. `glass-style` selects Regular or Clear, `glass-tone` follows the theme or overrides the material's appearance, and `glass-level` controls the opacity of the theme colour over it.
 
 ### 2.2.1 Menus & Popovers
 - Right-click menus are drawn by RULO (`context_menu.rs` entries and state, `ui/menu_view.rs` drawing, `app/menu_input.rs` input) for panes, pane headers, tabs, sessions, projects and quota rings. Items show the user's key bindings; the ones that end processes use the failure colour. Arrows, Enter and Esc work, and press-drag-release picks an item.
@@ -45,7 +46,7 @@ RULO replaces the multi-layer stack of **Ghostty + Herdr + external Python notif
 ### 2.3 Main Terminal Canvas & Split Panes
 - Deep high-contrast dark canvas (`#0b0b0e` / `#121217` Kanagawa Wave–compatible palette with Display P3 support).
 - Vertical and horizontal binary split tree with 1px dividers (`#1c1c22`) and mouse/keyboard focus switching (`Cmd+Alt+Arrows`).
-- A working agent's pane has a light running along its border (static with Reduce Motion). Split pane headers show only the agent icon and title.
+- A working agent's pane has a light running along its square border (static with Reduce Motion). Split headers show the icon, title and state. Focus hides sibling panes locally without changing the split tree or daemon zoom.
 - True GPU-accelerated cell grid via **Metal (`CAMetalLayer`)** + **CoreText** subpixel/Retina glyph atlas (`Cascadia Code` primary with automatic macOS system fallback for CJK/symbols/emoji).
 - Floating **`Jump to bottom (click) ↓`** pill overlaid at the bottom center of a pane whenever the viewport is scrolled up into scrollback history.
 
@@ -79,15 +80,15 @@ Evaluated in-process directly against each pane's live terminal grid and PTY pro
 - **In-Process Delegate (`UNUserNotificationCenterDelegate`)**:
   - Dynamically registers `UNNotificationCategory` entries with up to 4 interactive `UNNotificationAction` buttons plus a `UNTextInputNotificationAction` (`Responder`) directly on the banner.
   - **Prompt Plan Extraction**:
-    - `TuiMenu`: numbered approval/choice lists (`1. Sí`, `2. Siempre`, `3. No`, etc.) dispatched as exact arrow/number + Enter keystrokes.
+    - `TuiMenu`: numbered choices such as `Yes`, `Yes + auto mode`, `No`. Before sending arrows and Enter the daemon checks the menu fingerprint and recalculates navigation from the live selection. There is no free-text reply on a fixed-choice menu.
     - `BinaryYn`: `[y/N]` / `[Y/n]` confirmation prompts.
     - `OpenBlocked` / `OpenComplete`: quick-reply text input directly injected into the target pane's PTY + `\r`.
   - Each banner keeps its own plan (keyed by notification request id) and categories are deduplicated by action signature, so clicking an older banner never runs a newer banner's keys.
   - **Stale-Action Guard**: Before injecting keys for a `Blocked` action, RULO checks the pane's live status in memory so clicking a stale banner never sends stray keystrokes into an active session.
   - **Click-to-Focus**: Clicking the notification body activates `RULO.app` (`NSApplication.activateIgnoringOtherApps`) and switches directly to the exact tab/pane.
   - **Focus-Aware Suppression & Auto-Dismiss**:
-    - Suppresses notifications when RULO is frontmost AND the target pane is currently focused.
-    - Immediately dismisses (`removeDeliveredNotificationsWithIdentifiers:`) any pending notification for a pane as soon as the user focuses that pane or the agent transitions back to `Working`.
+    - Focused panes normally use sound only. `notify-focused-approvals` also shows a banner for selectable menus (default: true). The global notification switch and `notify-on-blocked` still apply.
+    - A changed decision or resumed work dismisses the previous approval. Ordinary alerts dismiss on focus.
   - **Native Audio & Dock Attention**:
     - Plays the bundled per-agent `.aiff` sound at configurable volume (`0.55` default, mute toggle in sidebar footer).
     - Sets macOS Dock badge count to the number of waiting/blocked sessions and requests gentle Dock attention on `Blocked` / `RateLimited` / `Failed`.

@@ -12,6 +12,10 @@ impl RuloApp {
         let Some(renderer) = &mut self.renderer else {
             return;
         };
+        #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+        if let Some(window) = self.window.as_ref() {
+            renderer.configure_glass(window, self.config.glass);
+        }
         let (w, h) = renderer.logical_size();
         let sel_ref = self
             .interaction

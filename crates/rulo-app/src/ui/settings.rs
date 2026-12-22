@@ -1,5 +1,18 @@
 use super::*;
 
+pub(super) fn glass_available() -> bool {
+    #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+    {
+        objc2::runtime::AnyClass::get(c"NSGlassEffectView").is_some()
+    }
+    #[cfg(any(not(target_os = "macos"), feature = "wgpu-backend"))]
+    {
+        false
+    }
+}
+
+const MODE_ROWS_H: f32 = 5.0 * 36.0 + 32.0;
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_settings_modal(
     dl: &mut DrawList,
@@ -438,6 +451,210 @@ pub(super) fn draw_settings_modal(
         }
         SettingsTab::Appearance => {
             let mut y = y - scroll;
+            let glass = config.glass;
+            let supported = glass_available();
+            let light = theme.is_light();
+            let mut row = |name: &str, enabled: bool, options: &[(&str, bool, HitTarget)]| {
+                let w = ((right_edge - left_x) * 0.60).min(288.0);
+                let x = right_edge - w;
+                let face = FontFace::UiSmall;
+                let ink = if enabled {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                };
+                dl.text_vcentered_truncated(
+                    atlas,
+                    left_x,
+                    y + 14.0,
+                    x - left_x - 8.0,
+                    name,
+                    face,
+                    ink,
+                    Some(body_clip),
+                );
+                dl.rounded_rect(
+                    Rect::new(x, y, w, 28.0),
+                    7.0,
+                    theme.input_bg,
+                    theme.border,
+                    1.0,
+                    Some(body_clip),
+                );
+                let step = (w - 4.0) / options.len() as f32;
+                for (i, (label, selected, target)) in options.iter().enumerate() {
+                    let r = Rect::new(x + 2.0 + i as f32 * step, y + 2.0, step, 24.0);
+                    let Some(vis) = intersect_rect(r, body_clip) else {
+                        continue;
+                    };
+                    if *selected || (enabled && r.contains(mx, my)) {
+                        let bg = if *selected {
+                            theme.pill_active_bg
+                        } else {
+                            theme.pill_hover_bg
+                        };
+                        dl.rounded_rect(
+                            r,
+                            5.0,
+                            bg,
+                            if *selected {
+                                theme.control_active_border
+                            } else {
+                                Rgba::TRANSPARENT
+                            },
+                            1.0,
+                            Some(vis),
+                        );
+                    }
+                    dl.text_centered_in(
+                        atlas,
+                        r,
+                        label,
+                        face,
+                        if *selected {
+                            ink
+                        } else if enabled {
+                            theme.text_secondary
+                        } else {
+                            theme.text_muted
+                        },
+                        Some(vis),
+                    );
+                    if enabled {
+                        hits.push(HitRegion {
+                            rect: vis,
+                            target: target.clone(),
+                        });
+                    }
+                }
+                y += 36.0;
+            };
+            use rulo_core::config::GlassConfig;
+            let choice = HitTarget::SettingsGlass;
+            row(
+                "Theme preset",
+                true,
+                &[
+                    ("Light", light, HitTarget::SettingsTheme("daylight".into())),
+                    (
+                        "Dark",
+                        !light,
+                        HitTarget::SettingsTheme(rulo_core::themes::DEFAULT_THEME.into()),
+                    ),
+                ],
+            );
+            row(
+                "Liquid Glass",
+                supported,
+                &[
+                    (
+                        "Off",
+                        !glass.enabled || !supported,
+                        choice(GlassConfig {
+                            enabled: false,
+                            ..glass
+                        }),
+                    ),
+                    (
+                        "On",
+                        glass.enabled && supported,
+                        choice(GlassConfig {
+                            enabled: true,
+                            ..glass
+                        }),
+                    ),
+                ],
+            );
+            let enabled = supported && glass.enabled;
+            row(
+                "Material",
+                enabled,
+                &[
+                    (
+                        "Regular",
+                        !glass.clear,
+                        choice(GlassConfig {
+                            clear: false,
+                            ..glass
+                        }),
+                    ),
+                    (
+                        "Clear",
+                        glass.clear,
+                        choice(GlassConfig {
+                            clear: true,
+                            ..glass
+                        }),
+                    ),
+                ],
+            );
+            row(
+                "Glass strength",
+                enabled,
+                &[
+                    (
+                        "Low",
+                        glass.level == 1,
+                        choice(GlassConfig { level: 1, ..glass }),
+                    ),
+                    (
+                        "Medium",
+                        glass.level == 2,
+                        choice(GlassConfig { level: 2, ..glass }),
+                    ),
+                    (
+                        "High",
+                        glass.level == 3,
+                        choice(GlassConfig { level: 3, ..glass }),
+                    ),
+                ],
+            );
+            row(
+                "Glass tone",
+                enabled,
+                &[
+                    (
+                        "Theme",
+                        glass.light.is_none(),
+                        choice(GlassConfig {
+                            light: None,
+                            ..glass
+                        }),
+                    ),
+                    (
+                        "Light",
+                        glass.light == Some(true),
+                        choice(GlassConfig {
+                            light: Some(true),
+                            ..glass
+                        }),
+                    ),
+                    (
+                        "Dark",
+                        glass.light == Some(false),
+                        choice(GlassConfig {
+                            light: Some(false),
+                            ..glass
+                        }),
+                    ),
+                ],
+            );
+            let note = if supported {
+                "Liquid Glass may increase GPU and battery use."
+            } else {
+                "Liquid Glass requires macOS 26 or later and the Metal renderer."
+            };
+            dl.text_vcentered_truncated(
+                atlas,
+                left_x,
+                y + 6.0,
+                right_edge - left_x,
+                note,
+                FontFace::UiSmall,
+                theme.text_secondary,
+                Some(body_clip),
+            );
+            y += 32.0;
             draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, "Theme");
             y += 20.0;
 
@@ -1386,47 +1603,54 @@ pub(super) fn draw_settings_modal(
     let footer_cy = footer_y + 24.0;
     dl.rect(Rect::new(card.x, footer_y, card.w, 1.0), theme.border, None);
 
-    let test_btn = Rect::new(left_x, footer_cy - 14.0, 152.0, 28.0);
-    dl.rounded_rect(
-        test_btn,
-        6.5,
-        if test_btn.contains(mx, my) {
-            theme.pill_active_bg
-        } else {
-            theme.pill_bg
-        },
-        theme.control_active_border,
-        1.0,
-        None,
-    );
-    let bgw = atlas.get_or_rasterize(FontFace::UiTiny, NF_BELL).advance;
-    let blw = atlas.measure_text(FontFace::UiSmall, "Test Notification");
-    let bsx = test_btn.x + (test_btn.w - (bgw + 5.0 + blw)) * 0.5;
-    dl.glyph_centered_in(
-        atlas,
-        Rect::new(bsx, footer_cy - 6.0, bgw, 12.0),
-        NF_BELL,
-        FontFace::UiTiny,
-        theme.accent_orange,
-        Some(test_btn),
-    );
-    dl.text_vcentered(
-        atlas,
-        bsx + bgw + 5.0,
-        footer_cy,
-        "Test Notification",
-        FontFace::UiSmall,
-        theme.text_primary,
-        Some(test_btn),
-    );
-    hits.push(HitRegion {
-        rect: test_btn,
-        target: HitTarget::NotifyTestBtn,
-    });
+    if tab == SettingsTab::Notifications {
+        let test_btn = Rect::new(left_x, footer_cy - 14.0, 152.0, 28.0);
+        dl.rounded_rect(
+            test_btn,
+            6.5,
+            if test_btn.contains(mx, my) {
+                theme.pill_active_bg
+            } else {
+                theme.pill_bg
+            },
+            theme.control_active_border,
+            1.0,
+            None,
+        );
+        let bgw = atlas.get_or_rasterize(FontFace::UiTiny, NF_BELL).advance;
+        let blw = atlas.measure_text(FontFace::UiSmall, "Test Notification");
+        let bsx = test_btn.x + (test_btn.w - (bgw + 5.0 + blw)) * 0.5;
+        dl.glyph_centered_in(
+            atlas,
+            Rect::new(bsx, footer_cy - 6.0, bgw, 12.0),
+            NF_BELL,
+            FontFace::UiTiny,
+            theme.accent_orange,
+            Some(test_btn),
+        );
+        dl.text_vcentered(
+            atlas,
+            bsx + bgw + 5.0,
+            footer_cy,
+            "Test Notification",
+            FontFace::UiSmall,
+            theme.text_primary,
+            Some(test_btn),
+        );
+        hits.push(HitRegion {
+            rect: test_btn,
+            target: HitTarget::NotifyTestBtn,
+        });
+    }
 
     dl.text_vcentered(
         atlas,
-        left_x + 164.0,
+        left_x
+            + if tab == SettingsTab::Notifications {
+                164.0
+            } else {
+                0.0
+            },
         footer_cy,
         if cfg!(target_os = "macos") {
             "~/.config/rulo/config  ·  ⇧⌘, to reload"
@@ -1487,13 +1711,15 @@ const EVENT_ROW_H: f32 = 30.0;
 const AGENT_SOUND_ROW_H: f32 = 30.0;
 
 /// Shortcuts the user can rebind: icon, label, action.
-const EDITABLE_SHORTCUTS: [(char, &str, &str); 18] = [
+const EDITABLE_SHORTCUTS: [(char, &str, &str); 20] = [
     (NF_TERMINAL, "New Tab", "new_tab"),
     (NF_COLUMNS, "Close Active Pane", "close_pane"),
     (NF_COLUMNS, "Close Tab", "close_tab"),
     (NF_COLUMNS, "Split Right (Vertical)", "split_vertical"),
     (NF_COLUMNS, "Split Down (Horizontal)", "split_horizontal"),
     (NF_BORDER, "Toggle Pane Zoom", "toggle_zoom"),
+    (NF_BORDER, "Toggle Focus", "toggle_focus"),
+    (NF_BELL, "Activity / Return to workspace", "toggle_activity"),
     (NF_SLIDERS, "Equalize Split Sizes", "equalize_splits"),
     (NF_COLUMNS, "Cycle Split Next", "cycle_pane_next"),
     (NF_COLUMNS, "Cycle Split Previous", "cycle_pane_prev"),
@@ -1516,7 +1742,7 @@ const SHORTCUT_HEADER_H: f32 = 18.0;
 fn appearance_content_h() -> f32 {
     let theme_rows = rulo_core::themes::theme_infos().len().div_ceil(2) as f32;
     let icon_rows = crate::app_icon::VARIANTS.len().div_ceil(ICON_COLS) as f32;
-    20.0 + theme_rows * (THEME_CARD_H + THEME_CARD_GAP) + 16.0 // themes
+    MODE_ROWS_H + 20.0 + theme_rows * (THEME_CARD_H + THEME_CARD_GAP) + 16.0 // themes
         + 22.0 + 36.0 + 48.0 // accent + tint
         + 22.0 + icon_rows * (ICON_CELL_H + ICON_CELL_GAP) + 18.0 // app icon
 }

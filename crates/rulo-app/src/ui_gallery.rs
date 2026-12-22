@@ -358,6 +358,13 @@ fn open_menu(entries: Vec<context_menu::ContextEntry>, at: (f32, f32), lit: usiz
 
 fn scenes() -> Vec<(&'static str, Scene)> {
     let mut out = vec![("main", scene(false)), ("split", scene(true))];
+    let mut s = scene(true);
+    s.chrome.toggle_focus(&s.view);
+    out.push(("focus", s));
+    let mut s = scene(true);
+    s.config.theme = "daylight".into();
+    s.chrome.toggle_activity(&s.view);
+    out.push(("activity", s));
     let mut s = scene(false);
     s.chrome.sidebar_expanded = false;
     out.push(("compact", s));
@@ -839,27 +846,35 @@ fn every_settings_tab_scrolls_exactly_to_its_last_control() {
 }
 
 #[test]
-fn filter_icons_use_the_theme_status_colours() {
+fn expanded_filters_use_a_shared_track_and_text_instead_of_moving_icons() {
     let mut s = scene(false);
     s.config.theme = "midnight".into();
     let theme = theme_from_config(&s.config);
-    let (dl, _, icons) = frame(&s);
-    for (id, want) in [
-        (
-            crate::icons::IconId::hourglass_frame(1),
-            theme.status_waiting,
-        ),
-        (crate::icons::IconId::walk_frame(6), theme.accent_orange),
-        (crate::icons::IconId::Bell, theme.accent_orange),
-    ] {
-        let uv = icons.uv(id);
-        let inst = dl
-            .icons
-            .iter()
-            .find(|i| i.uv == [uv.u, uv.v, uv.w, uv.h])
-            .unwrap_or_else(|| panic!("{id:?} not drawn"));
-        assert_eq!(inst.color[..3], [want.r, want.g, want.b], "{id:?}");
+    let (dl, out, icons) = frame(&s);
+    let filters = hits_of(&out, |t| {
+        matches!(
+            t,
+            HitTarget::FilterAll | HitTarget::FilterWaiting | HitTarget::FilterWorking
+        )
+    });
+    assert_eq!(filters.len(), 3);
+    assert!(dl.quads.iter().any(|q| q.rect[0] < filters[0].x
+        && q.rect[1] < filters[0].y
+        && q.rect[0] + q.rect[2] > filters[2].x + filters[2].w
+        && q.rect[3] <= 38.0
+        && q.rect[1] + q.rect[3] > filters[0].y + filters[0].h));
+    for r in filters {
+        assert!(dl.glyphs.iter().filter(|g| inside(r, g.rect)).count() >= 4);
+        assert!(!dl.icons.iter().any(|i| inside(r, i.rect)));
     }
+    let uv = icons.uv(crate::icons::IconId::Bell);
+    let bell = dl
+        .icons
+        .iter()
+        .find(|i| i.uv == [uv.u, uv.v, uv.w, uv.h])
+        .unwrap();
+    let want = theme.accent_orange;
+    assert_eq!(bell.color[..3], [want.r, want.g, want.b]);
 }
 
 #[test]
@@ -918,13 +933,80 @@ fn sessions_hang_from_a_guide_line_under_their_project() {
 }
 
 #[test]
+fn project_scroll_returns_after_switching_spaces() {
+    let mut s = scene(false);
+    let mut other = workspace(false);
+    other.active_tab = 4;
+    s.chrome.sidebar_scroll = 88.0;
+    s.chrome.project_changed(&s.view, &other);
+    s.chrome.sidebar_scroll = 320.0;
+    s.chrome.project_changed(&other, &s.view);
+    assert_eq!(s.chrome.sidebar_scroll, 88.0);
+}
+
+#[test]
+fn appearance_has_both_presets_and_gates_material_controls() {
+    let mut s = scene(false);
+    s.settings = Some(SettingsTab::Appearance);
+    let out = frame(&s).1;
+    for preset in ["daylight", "rulo-dark"] {
+        assert!(
+            out.hit_regions
+                .iter()
+                .any(|h| matches!(&h.target,HitTarget::SettingsTheme(name) if name==preset))
+        );
+    }
+    let buttons =
+        |out: &UiFrameOutput| hits_of(out, |t| matches!(t, HitTarget::SettingsGlass(_))).len();
+    let supported = buttons(&out) > 0;
+    assert_eq!(buttons(&out), if supported { 2 } else { 0 });
+    s.config.glass.enabled = true;
+    assert_eq!(buttons(&frame(&s).1), if supported { 10 } else { 0 });
+}
+
+#[test]
+fn activity_orders_review_before_done_and_restores_the_original_workspace() {
+    let mut s = scene(true);
+    s.chrome.sidebar_scroll = 72.0;
+    s.chrome.sidebar_expanded = false;
+    s.chrome.toggle_activity(&s.view);
+    assert!(s.chrome.sidebar_expanded);
+    assert_eq!(s.chrome.sidebar_scroll, 0.0);
+    let (_, out, _) = frame(&s);
+    let ids: Vec<_> = out
+        .hit_regions
+        .iter()
+        .filter_map(|hit| match &hit.target {
+            HitTarget::ActivityRow(id) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, ["p2", "p5", "p4"]);
+    s.view.active_tab = 2;
+    assert_eq!(s.chrome.toggle_activity(&s.view).as_deref(), Some("p1"));
+    assert_eq!(s.chrome.sidebar_scroll, 72.0);
+    assert!(!s.chrome.sidebar_expanded);
+}
+
+#[test]
+fn focus_is_reversible_without_mutating_the_split() {
+    let mut s = scene(true);
+    s.chrome.toggle_focus(&s.view);
+    assert!(!s.chrome.sidebar_expanded);
+    assert_eq!(frame(&s).1.pane_rects.len(), 1);
+    assert_eq!(s.chrome.toggle_focus(&s.view).as_deref(), Some("p1"));
+    assert!(s.chrome.sidebar_expanded);
+    assert_eq!(frame(&s).1.pane_rects.len(), 2);
+}
+
+#[test]
 fn an_idle_shell_takes_one_line() {
     let (_, out, _) = frame(&scene(false));
     assert!(row_of(&out, "p3").h < row_of(&out, "p1").h - 8.0);
 }
 
 #[test]
-fn pane_headers_show_no_status() {
+fn pane_headers_show_right_aligned_status_and_shell() {
     for status in [
         AgentStatus::Working,
         AgentStatus::Done,
@@ -944,8 +1026,8 @@ fn pane_headers_show_no_status() {
             let r = hit.rect;
             let right = Rect::new(r.x + r.w * 0.6, r.y, r.w * 0.4, r.h);
             assert!(
-                !dl.glyphs.iter().any(|g| inside(right, g.rect)),
-                "{status:?}: text in the header corner"
+                dl.glyphs.iter().any(|g| inside(right, g.rect)),
+                "{status:?}: missing split header detail"
             );
         }
         assert_eq!(headers, 2);
@@ -973,6 +1055,7 @@ fn a_working_pane_has_a_loading_border() {
         };
         let (a, pane) = borders(&s, 1.0);
         assert_eq!(a.len(), 1, "split {split}");
+        assert_eq!(a[0].params[0], 0.0, "square loading border");
         assert!(inside(pane, a[0].rect) && a[0].rect[2] > pane.w - 10.0);
         let (b, _) = borders(&s, 2.0);
         assert_ne!(a[0].ring_params[1], b[0].ring_params[1], "it must move");

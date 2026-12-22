@@ -820,6 +820,7 @@ pub struct MetalRenderer {
     gate: FrameGate,
     /// System glass under the floating elements, on macOS versions that have it.
     glass: Option<GlassHost>,
+    glass_config: rulo_core::config::GlassConfig,
     high_refresh: bool,
     gpu_active_secs: f64,
     pub atlas: GlyphAtlas,
@@ -961,10 +962,6 @@ impl MetalRenderer {
         icons.release_cpu_pixels();
 
         let atlas = GlyphAtlas::new(scale, font_family, font_size);
-        let glass = ns_view_from_window(window)
-            .ok()
-            .and_then(|view| GlassHost::new(&view, device.clone()));
-
         Ok(Self {
             device,
             queue,
@@ -983,7 +980,8 @@ impl MetalRenderer {
             slot_cmd_bufs: [None, None, None],
             frame_slot: 0,
             gate: FrameGate::new(),
-            glass,
+            glass: None,
+            glass_config: Default::default(),
             high_refresh,
             gpu_active_secs: 0.0,
             atlas,
@@ -994,6 +992,21 @@ impl MetalRenderer {
             scale,
             window: window_handle,
         })
+    }
+
+    pub fn configure_glass(&mut self, window: &Window, config: rulo_core::config::GlassConfig) {
+        if self.glass_config == config {
+            return;
+        }
+        self.glass_config = config;
+        self.glass = if config.enabled {
+            ns_view_from_window(window)
+                .ok()
+                .and_then(|view| GlassHost::new(&view, self.device.clone(), config))
+        } else {
+            None
+        };
+        self.invalidate();
     }
 
     pub fn set_font(&mut self, font_family: &str, font_size: f32) {
@@ -1357,7 +1370,7 @@ impl MetalRenderer {
                 };
                 let ops = draw_list.panel_ops(i).iter();
                 let target = panel_drawable.texture();
-                let veil = glass::veil(&draw_list.panels[i]);
+                let veil = glass::veil(&draw_list.panels[i], self.glass_config);
                 if self.encode(
                     &panel_cmd,
                     &target,

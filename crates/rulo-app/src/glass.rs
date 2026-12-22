@@ -10,6 +10,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSAutoresizingMaskOptions, NSColor, NSGlassEffectView, NSGlassEffectViewStyle, NSView,
     NSWindowOrderingMode,
 };
@@ -17,6 +18,7 @@ use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize};
 use objc2_metal::{MTLDevice, MTLPixelFormat, MTLViewport};
 use objc2_quartz_core::CAMetalLayer;
 use rulo_core::Rgba;
+use rulo_core::config::GlassConfig;
 use std::hash::{DefaultHasher, Hasher};
 
 /// Light themes keep this much of their own colour in the glass and over it: light glass turns a
@@ -82,6 +84,8 @@ struct Slot {
 }
 
 pub(crate) struct GlassHost {
+    backdrop: Retained<NSGlassEffectView>,
+    style: NSGlassEffectViewStyle,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     container: Retained<GlassContainer>,
     slots: Vec<Slot>,
@@ -92,11 +96,43 @@ impl GlassHost {
     pub(crate) fn new(
         window_view: &NSView,
         device: Retained<ProtocolObject<dyn MTLDevice>>,
+        config: GlassConfig,
     ) -> Option<Self> {
         AnyClass::get(c"NSGlassEffectView")?;
         let mtm = MainThreadMarker::new()?;
         let parent = unsafe { window_view.superview() }?;
+        let style = if config.clear {
+            NSGlassEffectViewStyle::Clear
+        } else {
+            NSGlassEffectViewStyle::Regular
+        };
+        let appearance = config.light.and_then(|light| {
+            NSAppearance::appearanceNamed(unsafe {
+                if light {
+                    NSAppearanceNameAqua
+                } else {
+                    NSAppearanceNameDarkAqua
+                }
+            })
+        });
+        // Keep the PTY and window controls on the original Metal view. Only the
+        // translucent chrome reveals this material over the existing vibrancy.
+        let backdrop =
+            NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mtm), window_view.frame());
+        backdrop.setStyle(style);
+        backdrop.setAppearance(appearance.as_deref());
+        backdrop.setCornerRadius(0.0);
+        backdrop.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        parent.addSubview_positioned_relativeTo(
+            &backdrop,
+            NSWindowOrderingMode::Below,
+            Some(window_view),
+        );
         let container = GlassContainer::new(mtm, window_view.frame());
+        container.setAppearance(appearance.as_deref());
         container.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -107,6 +143,8 @@ impl GlassHost {
             Some(window_view),
         );
         Some(Self {
+            backdrop,
+            style,
             device,
             container,
             slots: Vec::new(),
@@ -182,7 +220,7 @@ impl GlassHost {
         content.setLayer(Some(&layer));
         content.setWantsLayer(true);
         let glass = NSGlassEffectView::initWithFrame(NSGlassEffectView::alloc(mtm), NSRect::ZERO);
-        glass.setStyle(NSGlassEffectViewStyle::Regular);
+        glass.setStyle(self.style);
         glass.setContentView(Some(&content));
         Slot {
             glass,
@@ -224,16 +262,27 @@ impl GlassHost {
 
 impl Drop for GlassHost {
     fn drop(&mut self) {
+        self.backdrop.removeFromSuperview();
         self.container.removeFromSuperview();
     }
 }
 
 /// What the contents of a panel are drawn on, over its glass (premultiplied).
-pub(crate) fn veil(panel: &GlassPanel) -> Rgba {
-    if !is_light_surface(panel.tint) {
-        return Rgba::TRANSPARENT;
-    }
-    let (t, a) = (panel.tint, LIGHT_VEIL_ALPHA);
+pub(crate) fn veil(panel: &GlassPanel, config: GlassConfig) -> Rgba {
+    let t = panel.tint;
+    let light = is_light_surface(t);
+    let mixed = config.light.is_some_and(|tone| tone != light);
+    let a = match (mixed, light, config.level) {
+        (true, _, 1) => 0.90,
+        (true, _, 2) => 0.82,
+        (true, _, _) => 0.74,
+        (_, true, 1) => 0.72,
+        (_, true, 2) => LIGHT_VEIL_ALPHA,
+        (_, true, _) => 0.42,
+        (_, false, 1) => 0.42,
+        (_, false, _) if config.clear => 0.24,
+        _ => 0.0,
+    };
     Rgba::new(t.r * a, t.g * a, t.b * a, a)
 }
 
@@ -278,10 +327,21 @@ mod tests {
     fn dark_glass_is_bare_and_light_glass_keeps_the_theme_colour() {
         let mut panel = list(0.0, 0.0).panels[0];
         panel.tint = Rgba::new(0.04, 0.05, 0.1, 1.0);
-        assert_eq!(veil(&panel), Rgba::TRANSPARENT);
+        let cfg = GlassConfig::default();
+        assert_eq!(veil(&panel, cfg), Rgba::TRANSPARENT);
+        assert!(
+            veil(
+                &panel,
+                GlassConfig {
+                    light: Some(true),
+                    ..cfg
+                }
+            )
+            .a > 0.7
+        );
         panel.tint = Rgba::new(0.9, 1.0, 0.8, 1.0);
         let a = LIGHT_VEIL_ALPHA;
-        assert_eq!(veil(&panel), Rgba::new(0.9 * a, a, 0.8 * a, a));
+        assert_eq!(veil(&panel, cfg), Rgba::new(0.9 * a, a, 0.8 * a, a));
     }
 
     #[test]

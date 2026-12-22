@@ -111,6 +111,37 @@ pub fn canonical_app_icon(raw: &str) -> Option<&'static str> {
     APP_ICON_NAMES.iter().copied().find(|n| *n == norm)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlassConfig {
+    pub enabled: bool,
+    pub clear: bool,
+    pub level: u8,
+    /// None follows the current palette.
+    pub light: Option<bool>,
+}
+
+impl Default for GlassConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            clear: false,
+            level: 2,
+            light: None,
+        }
+    }
+}
+
+impl GlassConfig {
+    fn tone_name(self) -> &'static str {
+        match self.light {
+            Some(true) => "light",
+            Some(false) => "dark",
+            None => "theme",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -125,6 +156,7 @@ pub struct AppConfig {
     pub accent_color: String,
     /// Built-in theme name (see `themes::theme_infos`); unknown names fall back to the default.
     pub theme: String,
+    pub glass: GlassConfig,
     /// 0.0..=0.2: how far the terminal background is blended toward the accent colour.
     pub terminal_bg_tint: f32,
     /// Dock icon variant (see `APP_ICON_NAMES`); unknown names fall back to `classic`.
@@ -181,6 +213,7 @@ impl Default for AppConfig {
             cursor_text: "#1F1F28".to_string(),
             accent_color: "#E07A3D".to_string(),
             theme: crate::themes::DEFAULT_THEME.to_string(),
+            glass: GlassConfig::default(),
             terminal_bg_tint: 0.0,
             app_icon: DEFAULT_APP_ICON.to_string(),
             unfocused_split_dim: 0.24,
@@ -224,6 +257,8 @@ pub fn default_keybinds() -> Vec<String> {
             "super+alt+up=focus_up".to_string(),
             "super+alt+right=focus_right".to_string(),
             "super+shift+enter=toggle_zoom".to_string(),
+            "super+shift+i=toggle_activity".to_string(),
+            "super+shift+y=toggle_focus".to_string(),
             "super+left_bracket=cycle_pane_prev".to_string(),
             "super+right_bracket=cycle_pane_next".to_string(),
             "super+ctrl+left=resize_split_left".to_string(),
@@ -289,6 +324,8 @@ pub fn default_keybinds() -> Vec<String> {
             "ctrl+alt+up=focus_up".to_string(),
             "ctrl+alt+right=focus_right".to_string(),
             "ctrl+shift+enter=toggle_zoom".to_string(),
+            "ctrl+shift+i=toggle_activity".to_string(),
+            "ctrl+shift+y=toggle_focus".to_string(),
             "ctrl+alt+left_bracket=cycle_pane_prev".to_string(),
             "ctrl+alt+right_bracket=cycle_pane_next".to_string(),
             "ctrl+shift+left=resize_split_left".to_string(),
@@ -505,6 +542,24 @@ impl AppConfig {
                         .unwrap_or(DEFAULT_APP_ICON)
                         .to_string();
                 }
+                "liquid-glass" => {
+                    if let Some(enabled) = parse_bool(val) {
+                        cfg.glass.enabled = enabled;
+                    }
+                }
+                "glass-tone" => {
+                    cfg.glass.light = match val {
+                        "light" => Some(true),
+                        "dark" => Some(false),
+                        _ => None,
+                    }
+                }
+                "glass-level" => {
+                    if let Ok(level) = val.parse::<i32>() {
+                        cfg.glass.level = level.clamp(1, 3) as u8;
+                    }
+                }
+                "glass-style" => cfg.glass.clear = val == "clear",
                 "terminal-bg-tint" => {
                     if let Ok(v) = val.parse::<f32>() {
                         cfg.terminal_bg_tint = v;
@@ -702,6 +757,14 @@ impl AppConfig {
         out.push_str("#   mocha, graphite, rosewood, daylight, paper\n");
         out.push_str(&format!("theme = {}\n", self.theme));
         out.push_str(&format!(
+            "# Native Liquid Glass (macOS 26+). May increase GPU and energy use.\n\
+             liquid-glass = {}\nglass-style = {}\nglass-level = {}\nglass-tone = {}\n",
+            self.glass.enabled,
+            if self.glass.clear { "clear" } else { "regular" },
+            self.glass.level,
+            self.glass.tone_name()
+        ));
+        out.push_str(&format!(
             "terminal-bg-tint = {:.2}\n",
             self.terminal_bg_tint
         ));
@@ -845,6 +908,7 @@ impl AppConfig {
             self.font_size = AppConfig::default().font_size;
         }
         self.font_size = self.font_size.clamp(10.0, 22.0);
+        self.glass.level = self.glass.level.clamp(1, 3);
         self.sidebar_width = self.sidebar_width.clamp(190.0, 440.0);
         self.sound_volume = self.sound_volume.clamp(0.0, 1.0);
         self.sound_repeat = self.sound_repeat.clamp(1, 5);
@@ -1133,6 +1197,25 @@ keybind = super+alt+digit_2=select_agent:2
         assert!(
             !AppConfig::parse_ghostty_config(&cfg.to_ghostty_config()).notify_focused_approvals
         );
+    }
+
+    #[test]
+    fn liquid_glass_is_opt_in_and_round_trips_independent_options() {
+        let parse = AppConfig::parse_ghostty_config;
+        let defaults = parse("");
+        assert!(!defaults.glass.enabled);
+        for tone in ["theme", "dark", "light"] {
+            let cfg = parse(&format!(
+                "liquid-glass = true\nglass-style = clear\nglass-level = 3\nglass-tone = {tone}\n"
+            ));
+            assert!(cfg.glass.enabled && cfg.glass.clear);
+            assert_eq!(cfg.glass.level, 3);
+            assert_eq!(cfg.glass.tone_name(), tone);
+            assert_eq!(parse(&cfg.to_ghostty_config()).glass, cfg.glass);
+        }
+        assert_eq!(parse("glass-level = 0").glass.level, 1);
+        assert_eq!(parse("glass-level = 99").glass.level, 3);
+        assert_eq!(parse("glass-tone = unknown").glass, defaults.glass);
     }
 
     #[test]

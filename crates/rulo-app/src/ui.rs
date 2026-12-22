@@ -59,7 +59,17 @@ const NF_WARNING: char = '\u{f071}';
 const NF_HOURGLASS: char = '\u{f253}';
 
 #[derive(Debug, Clone)]
+struct WorkspaceOrigin {
+    pane: Option<String>,
+    expanded: bool,
+    scroll: f32,
+}
+
+#[derive(Debug, Clone)]
 pub struct UiChromeState {
+    activity: Option<WorkspaceOrigin>,
+    focus: Option<WorkspaceOrigin>,
+    project_scroll: std::collections::HashMap<String, f32>,
     /// True = full expanded sidebar (`sidebar_width`), False = minimized compact icon rail (`SIDEBAR_COMPACT_W`).
     pub sidebar_expanded: bool,
     pub sidebar_width: f32,
@@ -82,6 +92,9 @@ pub struct UiChromeState {
 impl UiChromeState {
     pub fn new(sidebar_width: f32) -> Self {
         Self {
+            activity: None,
+            focus: None,
+            project_scroll: Default::default(),
             sidebar_expanded: true,
             sidebar_width,
             sidebar_dragging: false,
@@ -94,6 +107,80 @@ impl UiChromeState {
             collapsed_projects: HashSet::new(),
             sidebar_scroll: 0.0,
         }
+    }
+
+    fn origin(&self, view: &WorkspaceView) -> WorkspaceOrigin {
+        WorkspaceOrigin {
+            pane: view.focused_pane_id().map(str::to_owned),
+            expanded: self.sidebar_expanded,
+            scroll: self.sidebar_scroll,
+        }
+    }
+
+    fn restore(&mut self, origin: WorkspaceOrigin) -> Option<String> {
+        self.sidebar_expanded = origin.expanded;
+        self.sidebar_scroll = origin.scroll;
+        origin.pane
+    }
+
+    pub fn activity_open(&self) -> bool {
+        self.activity.is_some()
+    }
+
+    pub fn project_changed(&mut self, old: &WorkspaceView, next: &WorkspaceView) {
+        if self.activity_open()
+            || self.focus.is_some()
+            || !self.sidebar_expanded
+            || old.active_space_id() == next.active_space_id()
+        {
+            return;
+        }
+        self.project_scroll
+            .retain(|id, _| next.tabs.iter().any(|tab| &tab.space_id == id));
+        if let Some(id) = old.active_space_id() {
+            self.project_scroll
+                .insert(id.to_owned(), self.sidebar_scroll);
+        }
+        if let Some(&scroll) = next
+            .active_space_id()
+            .and_then(|id| self.project_scroll.get(id))
+        {
+            self.sidebar_scroll = scroll;
+        }
+    }
+
+    pub fn toggle_activity(&mut self, view: &WorkspaceView) -> Option<String> {
+        if let Some(origin) = self.activity.take() {
+            return self.restore(origin);
+        }
+        if let Some(id) = view.active_space_id() {
+            self.project_scroll
+                .insert(id.to_owned(), self.sidebar_scroll);
+        }
+        self.activity = Some(self.origin(view));
+        self.search_focused = false;
+        self.sidebar_expanded = true;
+        self.sidebar_scroll = 0.0;
+        None
+    }
+
+    pub fn toggle_focus(&mut self, view: &WorkspaceView) -> Option<String> {
+        if self.activity_open() {
+            return self.toggle_activity(view);
+        }
+        if let Some(origin) = self.focus.take() {
+            return self.restore(origin);
+        }
+        if view.active_tab().is_some() {
+            if let Some(id) = view.active_space_id() {
+                self.project_scroll
+                    .insert(id.to_owned(), self.sidebar_scroll);
+            }
+            self.focus = Some(self.origin(view));
+            self.search_focused = false;
+            self.sidebar_expanded = false;
+        }
+        None
     }
 
     pub fn effective_sidebar_width(&self, window_w: f32) -> f32 {
@@ -133,9 +220,13 @@ pub enum HitTarget {
     NewSessionBtn,
     SearchBox,
     FilterAll,
+    ClearFilter,
     FilterWaiting,
     FilterWorking,
     FilterCycle,
+    ToggleActivity,
+    ToggleFocus,
+    ActivityRow(String),
     SelectProject(Option<String>),
     NewProjectBtn,
     ToggleProjectGroup(String),
@@ -200,6 +291,7 @@ pub enum HitTarget {
     SettingsDockFloating,
     // Appearance Settings
     SettingsTheme(String),
+    SettingsGlass(rulo_core::config::GlassConfig),
     /// Accent override as `#RRGGBB`, or empty to follow the theme.
     SettingsAccent(String),
     SettingsTintDec,
@@ -330,24 +422,32 @@ fn cursor_draw(
     }
 }
 
-/// First column of a selection row; a start on a wide-glyph spacer moves left onto the glyph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PillText {
-    LabelAndCount,
-    CountOnly,
-}
-
-const PILL_ICON_SIZE: f32 = 12.5;
-const PILL_ICON_GAP: f32 = 5.0;
-const PILL_PAD: f32 = 8.0;
-
-/// What a status filter pill shows. The animated icon (hourglass, walker) always stays;
-/// the word ("Waiting") is dropped first when the pill is too narrow, keeping the count.
-fn filter_pill_content(pill_w: f32, label_and_count_w: f32, _count_w: f32) -> (bool, PillText) {
-    if PILL_ICON_SIZE + PILL_ICON_GAP + label_and_count_w + PILL_PAD <= pill_w {
-        (true, PillText::LabelAndCount)
-    } else {
-        (true, PillText::CountOnly)
+fn review_reason(session: &SessionView) -> &'static str {
+    match session.status {
+        AgentStatus::Blocked => {
+            let detail = session.status_detail.to_ascii_lowercase();
+            if detail.contains("approval")
+                || detail.contains("permission")
+                || detail.starts_with("do you want to proceed")
+                || detail.starts_with("do you want to allow")
+                || detail.starts_with("do you want to run")
+            {
+                "Approval needed"
+            } else if detail.contains("reply") || detail.contains("response") {
+                "Reply needed"
+            } else {
+                "Needs input"
+            }
+        }
+        AgentStatus::Failed
+            if session
+                .status_detail
+                .to_ascii_lowercase()
+                .contains("tests failed") =>
+        {
+            "Tests failed"
+        }
+        status => status.label(),
     }
 }
 
@@ -656,7 +756,7 @@ pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
 fn filter_label(filter: SessionFilter) -> &'static str {
     match filter {
         SessionFilter::All => "All",
-        SessionFilter::Waiting => "Waiting",
+        SessionFilter::Waiting => "Review",
         SessionFilter::Working => "Working",
     }
 }
@@ -847,22 +947,8 @@ mod hit_tests {
     }
 
     #[test]
-    fn filter_pill_keeps_the_animated_icon_and_drops_the_word_first() {
-        // Wide enough: icon + "Waiting 2".
-        assert_eq!(
-            filter_pill_content(100.0, 52.0, 8.0),
-            (true, PillText::LabelAndCount)
-        );
-        // Narrow (default 260 px sidebar): the icon stays, only the word goes.
-        assert_eq!(
-            filter_pill_content(75.0, 52.0, 8.0),
-            (true, PillText::CountOnly)
-        );
-        // Extremely narrow: the icon still wins over text.
-        assert_eq!(
-            filter_pill_content(20.0, 52.0, 8.0),
-            (true, PillText::CountOnly)
-        );
+    fn review_keeps_the_existing_waiting_filter() {
+        assert_eq!(filter_label(SessionFilter::Waiting), "Review");
     }
 
     #[test]

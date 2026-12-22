@@ -438,6 +438,11 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
+            HitTarget::SettingsGlass(glass) => {
+                self.config.glass = glass;
+                self.apply_config_and_save();
+                return;
+            }
             HitTarget::SettingsTheme(name) => {
                 self.config.theme = name;
                 self.apply_config_and_save();
@@ -612,6 +617,19 @@ impl RuloApp {
                     begin_window_drag(w);
                 }
             }
+            HitTarget::ToggleActivity | HitTarget::ToggleFocus => {}
+            HitTarget::ActivityRow(pane_id) => {
+                if self.view.session(&pane_id).is_some_and(|s| {
+                    !s.archived && (s.status.is_waiting() || s.status == AgentStatus::Done)
+                }) {
+                    self.client.send(ClientRequest::FocusPane { pane_id });
+                } else {
+                    self.show_toast("Activity no longer available");
+                }
+            }
+            HitTarget::SidebarToggle if self.chrome.activity_open() => {
+                self.dispatch(Command::ToggleActivity);
+            }
             HitTarget::SidebarToggle => {
                 self.chrome.sidebar_expanded = !self.chrome.sidebar_expanded;
                 if !self.chrome.sidebar_expanded {
@@ -642,6 +660,13 @@ impl RuloApp {
             HitTarget::SearchBox => {
                 self.chrome.sidebar_expanded = true;
                 self.chrome.search_focused = true;
+            }
+            HitTarget::ClearFilter => {
+                self.chrome.search_query.clear();
+                self.chrome.search_focused = false;
+                self.chrome.sidebar_scroll = 0.0;
+                self.chrome.archived_expanded = false;
+                self.chrome.filter = SessionFilter::All;
             }
             HitTarget::FilterAll => {
                 self.chrome.archived_expanded = false;
