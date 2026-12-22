@@ -9,7 +9,7 @@ use std::collections::HashMap;
 const PULSE_SECS: f32 = 4.8;
 const PULSE_PERIOD: f32 = 1.2;
 /// How long a balloon stays when the question arrives, and when the pointer asked for it.
-const BALLOON_SECS: f32 = 20.0;
+const BALLOON_SECS: f32 = 12.0;
 const HOVER_SECS: f32 = 3.0;
 /// A balloon can appear under a click meant for something else; its buttons wait this long.
 const ARM_SECS: f32 = 0.6;
