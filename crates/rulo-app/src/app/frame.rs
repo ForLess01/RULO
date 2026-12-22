@@ -79,6 +79,7 @@ impl RuloApp {
             hovered_url: hovered_url_ref,
             toast: toast_ref,
             anim_time_secs: anim_time,
+            reduce_motion: crate::orbital::system_reduce_motion(),
             arc_anim: &mut self.arc_anim,
             remote_ui: &mut self.remote_ui,
             dragging_tab: dragging_tab_param,

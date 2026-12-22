@@ -137,7 +137,7 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
             rect,
             mouse_pos,
             f.inp.anim_time_secs,
-            orbital::system_reduce_motion(),
+            f.inp.reduce_motion,
         ) {
             f.needs_smooth_anim = true;
         }

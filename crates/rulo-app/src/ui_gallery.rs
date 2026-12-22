@@ -40,6 +40,7 @@ struct Scene {
     scroll: f32,
     toast: Option<&'static str>,
     menu: Option<ContextMenu>,
+    reduce_motion: bool,
 }
 
 fn snapshot(lines: &[(&str, u32)], cols: usize, rows: usize) -> CompactPaneSnapshot {
@@ -258,6 +259,7 @@ fn scene(split: bool) -> Scene {
         scroll: 0.0,
         toast: None,
         menu: None,
+        reduce_motion: false,
     }
 }
 
@@ -304,6 +306,7 @@ fn build(
         hovered_url: None,
         toast: scene.toast,
         anim_time_secs: anim,
+        reduce_motion: scene.reduce_motion,
         arc_anim: &mut ArcAnimator::new(|| true),
         remote_ui: &mut RemoteUiState::default(),
         dragging_tab: None,
@@ -827,6 +830,20 @@ fn a_working_pane_has_a_loading_border() {
             assert!(borders(&s, 1.0).0.is_empty(), "{status:?}");
         }
     }
+}
+
+#[test]
+fn reduced_motion_keeps_working_agents_still() {
+    use crate::renderer::QUAD_MODE_LOADING_BORDER;
+    let mut s = compact();
+    s.reduce_motion = true;
+    let (dl, _, _) = frame(&s);
+    assert!(
+        dl.quads
+            .iter()
+            .all(|q| q.ring_params[0] != QUAD_MODE_LOADING_BORDER)
+    );
+    assert_eq!(ambient_interval(&s), None);
 }
 
 #[test]

@@ -140,7 +140,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
     let mut pane_sizes = std::mem::take(&mut f.pane_sizes);
 
     let anim_time_secs = f.inp.anim_time_secs;
-    let reduce_motion = orbital::system_reduce_motion();
+    let reduce_motion = f.inp.reduce_motion;
     let mut needs_smooth_anim = f.needs_smooth_anim;
 
     // 5. Main Terminal Split Panes (Classic direct PTY & Warp-style bottom-docked command bar)

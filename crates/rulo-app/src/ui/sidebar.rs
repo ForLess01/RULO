@@ -87,7 +87,7 @@ pub(super) fn draw_remote_button(f: &mut Frame<'_>, rect: Rect) {
                 13.0,
                 color,
                 f.inp.anim_time_secs,
-                orbital::system_reduce_motion(),
+                f.inp.reduce_motion,
                 Some(rect),
             )
         {

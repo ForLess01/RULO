@@ -2380,13 +2380,16 @@ mod tests {
         let _ = fs::create_dir_all(dir.join("nested/deep"));
         let file = dir.join("nested/deep/hover.rs");
         fs::write(&file, "l1\nl2\nl3\nl4\nl5\n").unwrap();
+        // `C:\dir\hover.rs` is written `file:///C:/dir/hover.rs`.
+        let slashed = file.display().to_string().replace('\\', "/");
+        let uri_path = format!("/{}", slashed.trim_start_matches('/'));
 
         let mut snap = make_snap(&["See hover.rs and docs for details"], 50);
         snap.hyperlinks.push(CompactHyperlinkSpan {
             row: 0,
             col_start: 4,
             col_end: 11,
-            uri: format!("file://{}#L2-L4", file.display()),
+            uri: format!("file://{uri_path}#L2-L4"),
             id: Some("hl-1".to_string()),
         });
         snap.hyperlinks.push(CompactHyperlinkSpan {

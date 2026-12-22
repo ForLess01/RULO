@@ -295,7 +295,7 @@ fn draw_rail_session(
     if s.agent.is_ai_agent() && s.status == AgentStatus::Working {
         let [r, g, b] = s.agent.brand_rgb();
         let brand = theme.visible_mark(Rgba::new(r, g, b, 1.0));
-        if orbital::system_reduce_motion() {
+        if f.inp.reduce_motion {
             let ink = brand.with_alpha(0.6);
             dl.rounded_rect(tile, TILE_RADIUS, Rgba::TRANSPARENT, ink, 1.5, clip);
         } else {
