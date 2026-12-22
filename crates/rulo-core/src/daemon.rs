@@ -140,6 +140,7 @@ fn elapsed_display_bucket(secs: f64) -> u64 {
 }
 
 impl DaemonState {
+    /// Screens the clients show, which from now on are the ones that wake them.
     fn visible_pane_gens(&self) -> HashMap<String, u64> {
         let mut gens = HashMap::new();
         if let Some(tab) = self.workspace.active_tab() {
@@ -148,6 +149,9 @@ impl DaemonState {
             } else {
                 tab.root.pane_ids()
             };
+            for s in &self.workspace.sessions {
+                s.pane.set_on_screen(ids.contains(&s.pane_id));
+            }
             for pid in ids {
                 if let Some(s) = self.workspace.session(&pid) {
                     gens.insert(pid, s.pane.dirty_gen());
@@ -1747,6 +1751,48 @@ mod tests {
 
         assert!(st.apply_pane_sizes(vec![(id, (60, 20))]));
         assert!(*st.wake_signal.flag.lock());
+    }
+
+    #[test]
+    fn only_panes_on_screen_wake_the_clients() {
+        let mut st = test_state();
+        for _ in 0..2 {
+            st.workspace
+                .spawn_tab(std::env::temp_dir(), None, 80, 24)
+                .unwrap();
+        }
+        let ids: Vec<String> = st
+            .workspace
+            .sessions
+            .iter()
+            .map(|s| s.pane_id.clone())
+            .collect();
+        let print = |st: &DaemonState, id: &str| {
+            let pane = &st.workspace.session(id).unwrap().pane;
+            let before = pane.dirty_gen();
+            pane.write_bytes(b"echo hi\r");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while pane.dirty_gen() == before {
+                assert!(Instant::now() < deadline, "the shell printed nothing");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        for shown in [1, 0] {
+            st.workspace.select_tab(shown);
+            st.build_base_view();
+            st.wake_signal.clear();
+            print(&st, &ids[1 - shown]);
+            // The shell of the tab on screen may still be printing its own prompt.
+            print(&st, &ids[shown]);
+            assert!(*st.wake_signal.flag.lock(), "tab {shown} on screen");
+        }
+        st.workspace.sessions[0].pane.set_on_screen(false);
+        st.workspace.sessions[1].pane.set_on_screen(false);
+        st.wake_signal.clear();
+        print(&st, &ids[0]);
+        print(&st, &ids[1]);
+        assert!(!*st.wake_signal.flag.lock(), "hidden panes");
     }
 
     #[test]

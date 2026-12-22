@@ -16,7 +16,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -689,6 +689,7 @@ pub struct TerminalPane {
     last_output: Arc<Mutex<Instant>>,
     exited: Arc<AtomicBool>,
     dirty_gen: Arc<AtomicU64>,
+    on_screen: Arc<AtomicBool>,
     size: Arc<Mutex<(usize, usize)>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
 }
@@ -843,6 +844,17 @@ impl TerminalPane {
         let exited = Arc::new(AtomicBool::new(false));
         let dirty_gen = Arc::new(AtomicU64::new(1));
         let last_output = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(60)));
+        let on_screen = Arc::new(AtomicBool::new(true));
+        let wake: Arc<dyn Fn() + Send + Sync> = {
+            let on_screen = Arc::clone(&on_screen);
+            Arc::new(move || {
+                // Pairs with the fence in `set_on_screen`.
+                fence(Ordering::SeqCst);
+                if on_screen.load(Ordering::Relaxed) {
+                    (wake)();
+                }
+            })
+        };
 
         let proxy = TermEventProxy {
             title: Arc::clone(&title),
@@ -1044,6 +1056,7 @@ impl TerminalPane {
             last_output,
             exited,
             dirty_gen,
+            on_screen,
             size,
             killer,
         })
@@ -1395,6 +1408,14 @@ impl TerminalPane {
             return true;
         }
         false
+    }
+
+    /// Whether some client shows this pane. Output of a hidden one wakes nobody: agents
+    /// working in other tabs must not make the window redraw an unchanged screen. After
+    /// this returns, output is either in the current `dirty_gen` or wakes the clients.
+    pub fn set_on_screen(&self, on_screen: bool) {
+        self.on_screen.store(on_screen, Ordering::Relaxed);
+        fence(Ordering::SeqCst);
     }
 
     pub fn dirty_gen(&self) -> u64 {
