@@ -5,7 +5,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-pub const BREW_COMMAND: &str = "brew upgrade --cask rulo";
+/// Homebrew refreshes its taps once a day on its own, which can be too late for a new release.
+pub const BREW_COMMAND: &str = "brew update && brew upgrade --cask rulo";
 /// Wait before the first check, so it never competes with startup.
 pub const FIRST_CHECK: Duration = Duration::from_secs(8);
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);

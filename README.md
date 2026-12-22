@@ -135,7 +135,7 @@ CI builds and tests all three on every push.
 brew install --cask forless01/tap/rulo
 ```
 
-To update, run `brew upgrade --cask rulo`, then close the RULO window and open it again. Your
+To update, run `brew update && brew upgrade --cask rulo`, then close the RULO window and open it again. Your
 sessions keep running in the background process. If a new version cannot talk to that process,
 RULO says so and asks you to restart it, which closes the open sessions.
 
