@@ -1,4 +1,4 @@
-//! Keyboard access to the hidden-tab counts and the quota rings. Visiting one only shows its
+//! Keyboard access to the sidebar balloon, the hidden-tab counts and the quota rings. Visiting one only shows its
 //! details; Enter does what a click does.
 
 use crate::ui::{ChromeControl, HitTarget};
@@ -50,9 +50,13 @@ impl RuloApp {
             return;
         }
         self.chrome.search_focused = false;
+        if self.focus_answers() {
+            self.request_redraw();
+            return;
+        }
         self.chrome.step_control_focus(&self.controls, true);
         if self.chrome.control_focus.is_none() {
-            self.show_toast("No hidden tabs or quotas to visit");
+            self.show_toast("Nothing to answer, no hidden tabs and no quotas");
         }
         self.request_redraw();
     }
@@ -97,6 +101,7 @@ impl RuloApp {
         match target {
             // Stays on the count, so Enter keeps walking through the hidden tabs.
             Some(HitTarget::Tab(index)) => self.client.send(ClientRequest::SelectTab { index }),
+            Some(target) if target.is_balloon() => self.balloon_action(&target),
             Some(target) => {
                 if let Some(command) = Command::from_hit_target(&target, false) {
                     self.dispatch(command);

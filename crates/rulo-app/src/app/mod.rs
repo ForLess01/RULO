@@ -1,3 +1,4 @@
+mod answers;
 pub(crate) mod clipboard;
 pub(crate) mod config;
 mod control_input;

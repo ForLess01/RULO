@@ -35,6 +35,12 @@ one is waiting for you, and which one just finished.
 - **Activity and Focus.** Activity (`⇧⌘I`) lists pending decisions and finished sessions, and
   Return to workspace restores the original pane and its draft. Focus (`⇧⌘Y`) temporarily shows
   just the active pane and a narrow sidebar. Restore brings back the previous layout.
+- **Answers from the sidebar.** When an agent in another tab asks something with numbered
+  choices, a balloon next to its session shows the command and the choices as buttons. Its
+  outline counts down 20 seconds and pauses under the pointer; when it runs out nothing is
+  answered. Hover the session, or press `⇧⌘O`, to bring it back.
+- **Alerts you can see.** A session that waits, fails or finishes tints its row and its tab,
+  moving for a few seconds at first. The tint of a finished one goes when you open it.
 - **Interactive notifications.** On macOS, approve a prompt, pick a menu option or type a
   quick reply straight from the notification banner. Numbered menus show their choices
   even in the focused pane by default. Turn this off in Settings › Notifications.
@@ -173,7 +179,7 @@ in any pane. RULO picks them up automatically.
 | Zoom pane | `⇧⌘↩` |
 | Focus / restore workspace | `⇧⌘Y` |
 | Activity / return to workspace | `⇧⌘I` |
-| Hidden tabs and quotas from the keyboard | `⇧⌘O`, then `⇥` or arrows, `↩`, `esc` |
+| Answers, hidden tabs and quotas from the keyboard | `⇧⌘O`, then `⇥` or arrows, `↩`, `esc` |
 | Equalize splits | `⌃⌘=` |
 | Select tab 1–9 | `⌘1` … `⌘9` |
 | Previous / next tab | `⇧⌘[` / `⇧⌘]` |

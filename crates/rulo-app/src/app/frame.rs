@@ -9,6 +9,7 @@ impl RuloApp {
         if self.deferred_redraw.is_some() {
             return;
         }
+        self.tick_balloon();
         let Some(renderer) = &mut self.renderer else {
             return;
         };

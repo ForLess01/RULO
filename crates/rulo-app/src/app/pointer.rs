@@ -91,7 +91,7 @@ impl RuloApp {
             }
             return;
         }
-        if self.settings_open || self.modifiers.shift_key() {
+        if self.settings_open || self.modifiers.shift_key() || self.over_balloon() {
             return;
         }
         let (mx, my) = self.mouse_pos;
@@ -135,7 +135,7 @@ impl RuloApp {
             }
             return;
         }
-        if self.settings_open {
+        if self.settings_open || (self.context_menu.is_none() && self.over_balloon()) {
             return;
         }
         if self.context_menu.is_some() {
@@ -352,6 +352,11 @@ impl RuloApp {
         let Some(target) = target else {
             return;
         };
+        if target.is_balloon() {
+            self.balloon_action(&target);
+            self.request_redraw();
+            return;
+        }
 
         if !matches!(
             target,
@@ -379,6 +384,11 @@ impl RuloApp {
             HitTarget::ContextMenuBackdrop
             | HitTarget::ContextMenuCard
             | HitTarget::ContextMenuItem(_) => {}
+            // Handled by `balloon_action` above.
+            HitTarget::AnswerCard
+            | HitTarget::AnswerClose
+            | HitTarget::AnswerOpenChat(_)
+            | HitTarget::AnswerOption { .. } => {}
             HitTarget::SettingsBackdrop | HitTarget::SettingsClose => {
                 self.settings_open = false;
                 self.capturing_shortcut = None;
@@ -1162,6 +1172,17 @@ impl RuloApp {
             self.context_menu_hover();
             return;
         }
+        if !self.interaction.is_dragging() {
+            // The panes under the balloon must not follow the pointer.
+            if self.over_balloon() {
+                self.chrome.attention.touch();
+                self.active_preview = None;
+                self.interaction.last_hovered_target = Some(HitTarget::AnswerCard);
+                self.request_redraw();
+                return;
+            }
+            self.peek_question();
+        }
 
         if let Some(mut drag) = self.interaction.dragging_tab.take() {
             drag.current_x = mx;
@@ -1442,7 +1463,7 @@ impl RuloApp {
     }
 
     pub(crate) fn on_mouse_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
-        if self.context_menu.is_some() {
+        if self.context_menu.is_some() || self.over_balloon() {
             return;
         }
         if self.settings_open {

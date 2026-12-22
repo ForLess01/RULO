@@ -262,6 +262,22 @@ fn draw_rail_session(
     if selected || hover {
         dl.rounded_rect(tile, TILE_RADIUS, fill, Rgba::TRANSPARENT, 0.0, clip);
     }
+    let now = f.inp.anim_time_secs;
+    let mark = f
+        .inp
+        .chrome
+        .attention
+        .mark(theme, s, now, f.inp.reduce_motion);
+    if let Some(mark) = mark {
+        // Still, the tile is only tinted: outlines are for what moves.
+        let line = if mark.moving {
+            mark.line()
+        } else {
+            Rgba::TRANSPARENT
+        };
+        dl.rounded_rect(tile, TILE_RADIUS, mark.fill(), line, 1.0, clip);
+        f.needs_smooth_anim |= mark.moving;
+    }
     // One mark per session: a moving outline while it works, a dot once it needs a look.
     if s.agent.is_ai_agent() && s.status == AgentStatus::Working {
         let [r, g, b] = s.agent.brand_rgb();
@@ -307,7 +323,8 @@ fn draw_rail_session(
         );
     }
 
-    if hover {
+    let asking = f.inp.chrome.attention.balloon();
+    if hover && asking.is_none_or(|b| b.pane != s.pane_id) {
         // The tile has the logo and the number; everything else is only here.
         let line1 = match s.display_title() {
             "" => s.agent.display_name().to_string(),

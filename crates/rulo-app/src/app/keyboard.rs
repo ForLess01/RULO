@@ -8,6 +8,14 @@ impl RuloApp {
         if self.chrome.control_focus.is_some() && self.control_key(&event) {
             return;
         }
+        if event.state == ElementState::Pressed
+            && matches!(event.logical_key, Key::Named(NamedKey::Escape))
+            && !self.settings_open
+            && self.over_balloon()
+            && self.close_balloon()
+        {
+            return;
+        }
         let term_mode = self.focused_pane_term_mode();
         if event.state != ElementState::Pressed {
             // Forward key release events only when Kitty REPORT_EVENT_TYPES is enabled
