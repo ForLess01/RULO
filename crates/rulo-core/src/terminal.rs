@@ -2723,7 +2723,7 @@ mod tests {
     fn kill_child_processes_terminates_children_and_keeps_shell_alive() {
         let pane = TerminalPane::spawn(
             std::env::temp_dir(),
-            Some("sleep 60"),
+            Some("printf started; sleep 60"),
             80,
             24,
             Arc::new(|| {}),
@@ -2731,6 +2731,10 @@ mod tests {
         .expect("spawn shell pane with child");
         assert!(
             wait_for(|| {
+                // The shell's startup files run short-lived children of their own.
+                if !pane.extract_screen_text().contains("started") {
+                    return false;
+                }
                 let fg = foreground_pgid(&**pane.master.lock())
                     .filter(|&g| g > 1 && Some(g as u32) != pane.child_pid);
                 !crate::process::collect_descendant_pids(fg, pane.child_pid).is_empty()
