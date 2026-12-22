@@ -9,6 +9,7 @@
 Written from scratch in Rust. Metal on macOS, wgpu elsewhere.
 
 [![CI](https://github.com/ForLess01/RULO/actions/workflows/ci.yml/badge.svg)](https://github.com/ForLess01/RULO/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ForLess01/RULO)](https://github.com/ForLess01/RULO/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 ![Rust](https://img.shields.io/badge/rust-2024%20edition-orange)
@@ -46,6 +47,8 @@ one is waiting for you, and which one just finished.
   quick reply straight from the notification banner. Numbered menus show their choices
   even in the focused pane by default. Turn this off in Settings › Notifications.
   Other focused alerts use sound only. Each agent has its own sound.
+- **Update notices.** RULO asks GitHub a few times a day whether a newer version is out and shows
+  it above the sidebar footer. It sends nothing about you. Turn it off in Settings › General.
 - **Appearance.** Choose Light or Dark, or select a custom palette. On macOS 26+ with
   Metal, Settings › Appearance also offers native Liquid Glass for the toolbar, sidebar
   and floating panels. It starts off and may increase GPU and battery use.
@@ -80,6 +83,10 @@ one is waiting for you, and which one just finished.
 </div>
 
 ## Screenshots
+
+Answering an agent in another tab from its balloon:
+
+<img src="docs/screenshots/answers.png" alt="A balloon next to a waiting session shows the command it wants to run with Yes, auto mode and No buttons" width="900">
 
 A new session:
 
@@ -122,11 +129,32 @@ CI builds and tests all three on every push.
 
 ## Installation
 
-Prebuilt archives are attached to [GitHub Releases](https://github.com/ForLess01/RULO/releases)
-when a version is tagged. To build from source you need a recent stable
-[Rust toolchain](https://rustup.rs).
+### Homebrew (macOS, Apple Silicon)
 
-### macOS
+```sh
+brew install --cask forless01/tap/rulo
+```
+
+To update, run `brew upgrade --cask rulo`, then close the RULO window and open it again. Your
+sessions keep running in the background process. If a new version cannot talk to that process,
+RULO says so and asks you to restart it, which closes the open sessions.
+
+RULO is not notarized by Apple, so the cask clears the download quarantine that would block its
+first launch.
+
+### Downloads
+
+[GitHub Releases](https://github.com/ForLess01/RULO/releases) has archives for macOS (Apple
+Silicon), Linux (x86_64) and Windows (x86_64), with their checksums in `SHA256SUMS`. On macOS,
+allow the first launch of a downloaded copy with:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/RULO.app
+```
+
+To build from source you need a recent stable [Rust toolchain](https://rustup.rs).
+
+### macOS from source
 
 ```sh
 git clone https://github.com/ForLess01/RULO.git
@@ -135,11 +163,9 @@ scripts/bundle-macos.sh release     # builds and ad-hoc signs dist/RULO.app
 open dist/RULO.app
 ```
 
-Move `dist/RULO.app` to `/Applications` if you like. Because the build is ad-hoc signed,
-macOS may ask you to confirm the first launch of a downloaded copy
-(right-click › Open).
+Move `dist/RULO.app` to `/Applications` if you like.
 
-### Linux
+### Linux from source
 
 Install the desktop development packages (Debian/Ubuntu names shown), then bundle:
 
@@ -151,7 +177,7 @@ scripts/bundle-linux.sh release     # outputs dist/rulo-linux
 dist/rulo-linux/bin/rulo
 ```
 
-### Windows
+### Windows from source
 
 ```powershell
 ./scripts/bundle-windows.ps1 release   # outputs dist/rulo-windows
@@ -216,6 +242,7 @@ glass-level = 2                    # 1 low, 2 medium, 3 high
 notify-focused-approvals = true
 answer-balloons = true
 answer-balloon-seconds = 12        # 4 to 60
+check-for-updates = true
 accent-color = "#7aa2f7"
 terminal-bg-tint = 0.05
 app-icon = ocean
