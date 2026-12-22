@@ -87,7 +87,6 @@ enum AppEvent {
     NotifyCallback(NotifyCallbackEvent),
     Menu(MenuAction),
     /// A command chosen from the native context menu.
-    Context(Command),
     /// Second half of a notification quick reply, delivered after the TUI had time to react.
     DelayedSubmit {
         pane_id: String,
@@ -159,6 +158,8 @@ struct RuloApp {
     applied_app_icon: Option<String>,
     hit_regions: Vec<HitRegion>,
     sidebar_list_rect: Option<Rect>,
+    sidebar_max_scroll: f32,
+    context_menu: Option<context_menu::ContextMenu>,
     action_row_rects: Option<(Rect, Rect)>,
     tab_rects: Vec<(usize, Rect)>,
     session_row_rects: Vec<(String, String, Rect)>,
@@ -245,6 +246,8 @@ impl RuloApp {
             applied_app_icon: None,
             hit_regions: Vec::new(),
             sidebar_list_rect: None,
+            sidebar_max_scroll: 0.0,
+            context_menu: None,
             action_row_rects: None,
             tab_rects: Vec::new(),
             session_row_rects: Vec::new(),
@@ -406,7 +409,6 @@ impl ApplicationHandler<AppEvent> for RuloApp {
             AppEvent::Daemon(msg) => self.handle_daemon_message(msg, event_loop),
             AppEvent::NotifyCallback(cb) => self.handle_notify_callback(cb),
             AppEvent::Menu(act) => self.dispatch(Command::from(act)),
-            AppEvent::Context(cmd) => self.dispatch(cmd),
             AppEvent::DelayedSubmit { pane_id, text } => {
                 self.client
                     .send(ClientRequest::SubmitText { pane_id, text });
@@ -467,6 +469,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 self.window_focused = focused;
                 if !focused {
                     self.active_preview = None;
+                    self.close_context_menu();
                     self.reset_pointer_state();
                 }
                 let front = focused && is_app_frontmost();
@@ -493,6 +496,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 self.sync_monitor_refresh();
             }
             WindowEvent::Resized(size) => {
+                self.close_context_menu();
                 if let (Some(w), Some(r)) = (&self.window, &mut self.renderer) {
                     r.resize(size.width, size.height, w.scale_factor() as f32);
                 }
@@ -622,6 +626,9 @@ impl ApplicationHandler<AppEvent> for RuloApp {
             WindowEvent::MouseWheel { delta, phase, .. } => self.on_mouse_wheel(delta, phase),
             WindowEvent::Ime(ime) => {
                 use winit::event::Ime;
+                if matches!(&ime, Ime::Commit(_)) {
+                    self.close_context_menu();
+                }
                 match ime {
                     Ime::Enabled => self.ime.on_enabled(),
                     Ime::Disabled => self.ime.on_disabled(),

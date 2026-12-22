@@ -1,720 +1,458 @@
+use super::sidebar::{draw_remote_button, draw_sound_button, remote_active_count};
 use super::*;
 
-struct RailState {
-    rail_w: f32,
-    rail_cx: f32,
-    y: f32,
-    list_rect: Rect,
-    archived_n: usize,
-    archived_h: f32,
-    sound_h: f32,
-    rings_h: f32,
-    footer_top: f32,
-}
+const RAIL_W: f32 = SIDEBAR_COMPACT_W - 1.0;
+const RAIL_CX: f32 = RAIL_W * 0.5;
+const TILE: f32 = 32.0;
+const TILE_RADIUS: f32 = 8.0;
+const TILE_STRIDE: f32 = 34.0;
+const HEADER_H: f32 = 22.0;
+/// Space between one project and the next, split by a hairline.
+const PROJECT_GAP: f32 = 15.0;
+const RING_R: f32 = 11.5;
+/// One quota ring with its number underneath.
+const RING_STRIDE: f32 = 43.0;
+const BUTTON_STRIDE: f32 = 30.0;
 
-impl RailState {
-    fn new() -> Self {
-        Self {
-            rail_w: 0.0,
-            rail_cx: 0.0,
-            y: 0.0,
-            list_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
-            archived_n: 0,
-            archived_h: 0.0,
-            sound_h: 0.0,
-            rings_h: 0.0,
-            footer_top: 0.0,
-        }
-    }
-}
+const QUICK_AGENTS: [AgentKind; 4] = [
+    AgentKind::Claude,
+    AgentKind::Codex,
+    AgentKind::Agy,
+    AgentKind::OpenCode,
+];
 
 pub(super) fn draw_compact_rail(f: &mut Frame<'_>) {
-    let mut st = RailState::new();
-    draw_rail_actions(f, &mut st);
-    draw_rail_list(f, &mut st);
-    draw_rail_footer(f, &mut st);
+    let (_, _, _, archived_n) = f.inp.view.ai_chat_counts();
+    let show_archived = archived_n > 0 || f.inp.chrome.archived_expanded;
+    let show_remote = remote_active_count(f) > 0;
+    let buttons = 1.0 + f32::from(show_archived) + f32::from(show_remote);
+    let footer_h = 8.0 + 4.0 * RING_STRIDE + buttons * BUTTON_STRIDE + 6.0;
+
+    let list_top = draw_rail_actions(f);
+    let footer_top = (f.inp.height - footer_h).max(list_top + 44.0);
+    let list = Rect::new(0.0, list_top, RAIL_W, footer_top - list_top);
+    f.sidebar_list_rect = Some(list);
+    draw_rail_list(f, list);
+    draw_rail_footer(
+        f,
+        footer_top,
+        show_archived.then_some(archived_n),
+        show_remote,
+    );
 }
 
-fn draw_rail_actions(f: &mut Frame<'_>, st: &mut RailState) {
-    let view = f.inp.view;
-    let chrome = f.inp.chrome;
+/// Fill of a borderless rail control under the pointer.
+fn hover_fill(dl: &mut DrawList, theme: &Theme, rect: Rect, clip: Option<Rect>) {
+    dl.rounded_rect(rect, 8.0, theme.pill_hover_bg, Rgba::TRANSPARENT, 0.0, clip);
+}
+
+/// Tooltip to the right of the rail, centred on `anchor`.
+fn rail_tooltip(f: &mut Frame<'_>, anchor: Rect, line1: String, line2: String) {
+    const H: f32 = 42.0;
+    let w1 = f.inp.atlas.measure_text(FontFace::UiSmall, &line1);
+    let w2 = f.inp.atlas.measure_text(FontFace::UiTiny, &line2);
+    let w = (w1.max(w2) + 22.0).clamp(120.0, 275.0);
+    let y = (anchor.y + (anchor.h - H) * 0.5)
+        .clamp(TOPBAR_H + 6.0, (f.inp.height - H - 6.0).max(TOPBAR_H + 6.0));
+    f.deferred_tooltip = Some((Rect::new(f.sidebar_w + 8.0, y, w, H), line1, line2));
+}
+
+/// New session, search and filter buttons. Returns where the list starts.
+fn draw_rail_actions(f: &mut Frame<'_>) -> f32 {
     let theme = f.inp.theme;
     let icons = f.inp.icons;
-    let height = f.inp.height;
-    let settings_open = f.inp.settings_open;
-    let anim_time_secs = f.inp.anim_time_secs;
-    let dl = &mut *f.inp.dl;
-    let atlas = &mut *f.inp.atlas;
-    let mx = f.mx;
-    let my = f.my;
-    let sidebar_w = f.sidebar_w;
-    let sidebar_list_rect;
-    let mut filter_anim_interval_ms = f.filter_anim_interval_ms;
-    let mut hits = std::mem::take(&mut f.hits);
-    let mut deferred_tooltip = std::mem::take(&mut f.deferred_tooltip);
-
-    // --- MINIMIZED COMPACT RAIL (~48px) ---
-    let rail_w = sidebar_w - 1.0;
-    let rail_cx = rail_w * 0.5;
-    let mut y = TOPBAR_H + 10.0;
-
-    // Compact "New session" icon button
-    let new_btn = Rect::new(rail_cx - 16.0, y, 32.0, 32.0);
-    let new_hover = !settings_open && new_btn.contains(mx, my);
-    dl.rounded_rect(
-        new_btn,
-        7.0,
-        if new_hover {
-            theme.pill_hover_bg
-        } else {
-            theme.pill_bg
-        },
-        theme.border,
-        1.0,
+    let mut y = TOPBAR_H + 8.0;
+    for (icon, size, target) in [
+        (IconId::NewSession, 15.5, HitTarget::NewSessionBtn),
+        (IconId::Search, 14.5, HitTarget::SearchBox),
+    ] {
+        let rect = Rect::new(RAIL_CX - TILE * 0.5, y, TILE, 28.0);
+        let hover = !f.inp.settings_open && rect.contains(f.mx, f.my);
+        if hover {
+            hover_fill(f.inp.dl, theme, rect, None);
+        }
+        let alpha = if hover { 1.0 } else { 0.9 };
+        let cy = rect.y + rect.h * 0.5;
+        f.inp
+            .dl
+            .icon_centered(icons, RAIL_CX, cy, size, icon, alpha, None);
+        f.hits.push(HitRegion { rect, target });
+        y += BUTTON_STRIDE;
+    }
+    draw_rail_filter(f, y);
+    y += BUTTON_STRIDE;
+    f.inp.dl.rect(
+        Rect::new(0.0, y + 2.0, RAIL_W, 1.0),
+        theme.overlay(0.07),
         None,
     );
-    dl.icon_centered(
-        icons,
-        rail_cx,
-        new_btn.y + 16.0,
-        14.5,
-        IconId::NewSession,
-        0.95,
-        Some(new_btn),
-    );
-    hits.push(HitRegion {
-        rect: new_btn,
-        target: HitTarget::NewSessionBtn,
-    });
-    y += 38.0;
+    y + 3.0
+}
 
-    // Compact "Search" icon button (expands & focuses search on click)
-    let search_rect = Rect::new(rail_cx - 16.0, y, 32.0, 30.0);
-    let search_hover = !settings_open && search_rect.contains(mx, my);
-    dl.rounded_rect(
-        search_rect,
-        7.0,
-        if search_hover {
-            theme.pill_hover_bg
-        } else {
-            theme.input_bg
-        },
-        theme.border,
-        1.0,
-        None,
-    );
-    dl.icon_centered(
-        icons,
-        rail_cx,
-        search_rect.y + 15.0,
-        13.5,
-        IconId::Search,
-        0.88,
-        Some(search_rect),
-    );
-    hits.push(HitRegion {
-        rect: search_rect,
-        target: HitTarget::SearchBox,
-    });
-    y += 36.0;
-
-    // Compact filter status pill (animated icon + count, cycles All -> Waiting -> Working)
-    let (all_n, waiting_n, working_n, archived_n) = view.ai_chat_counts();
-    let filter_pill = Rect::new(rail_cx - 16.0, y, 32.0, 24.0);
-    let filter_hover = !settings_open && filter_pill.contains(mx, my);
-    let (f_icon, f_count, f_color, f_tip_l1) = match chrome.filter {
-        SessionFilter::All => (
-            IconId::FilterAll,
-            all_n,
-            theme.text_primary,
-            format!("All AI chats · {all_n}"),
-        ),
+/// Status filter: animated icon plus count, cycling All, Waiting and Working on click.
+fn draw_rail_filter(f: &mut Frame<'_>, y: f32) {
+    let theme = f.inp.theme;
+    let icons = f.inp.icons;
+    let filter = f.inp.chrome.filter;
+    let anim = f.inp.anim_time_secs;
+    let rect = Rect::new(RAIL_CX - 18.0, y, 36.0, 26.0);
+    let hover = !f.inp.settings_open && rect.contains(f.mx, f.my);
+    let (all_n, waiting_n, working_n, _) = f.inp.view.ai_chat_counts();
+    // (icon, count, colour, ms between icon frames)
+    let (icon, n, color, frame_ms) = match filter {
+        SessionFilter::All => (IconId::FilterAll, all_n, theme.text_secondary, None),
         SessionFilter::Waiting => {
-            let anim = waiting_n > 0 || filter_hover;
-            if anim {
-                filter_anim_interval_ms = Some(625);
-            }
-            let frame = if anim {
-                (anim_time_secs * 1.6) as usize
-            } else {
-                0
-            };
+            let moving = waiting_n > 0 || hover;
+            let frame = if moving { (anim * 1.6) as usize } else { 0 };
             (
                 IconId::hourglass_frame(frame),
                 waiting_n,
                 theme.status_waiting,
-                format!("Waiting for input · {waiting_n}"),
+                moving.then_some(625),
             )
         }
         SessionFilter::Working => {
-            let anim = working_n > 0 || filter_hover;
-            if anim {
-                filter_anim_interval_ms = Some(155);
-            }
-            let frame = if anim {
-                (anim_time_secs * 6.5) as usize
-            } else {
-                0
-            };
+            let moving = working_n > 0 || hover;
+            let frame = if moving { (anim * 6.5) as usize } else { 0 };
             (
                 IconId::walk_frame(frame),
                 working_n,
                 theme.accent_orange,
-                format!("Working right now · {working_n}"),
+                moving.then_some(155),
             )
         }
     };
-    dl.rounded_rect(
-        filter_pill,
-        6.5,
-        if filter_hover {
-            theme.pill_active_bg
-        } else {
-            theme.pill_bg
-        },
-        theme.border,
-        1.0,
-        None,
-    );
-    let f_cy = filter_pill.y + filter_pill.h * 0.5;
-    let count_s = f_count.to_string();
-    let cw = atlas.measure_text(FontFace::UiTiny, &count_s);
-    let total_w = 11.0 + 3.0 + cw;
-    let sx = filter_pill.x + (filter_pill.w - total_w) * 0.5;
-    if chrome.filter == SessionFilter::All {
-        dl.icon_centered(icons, sx + 5.5, f_cy, 11.0, f_icon, 0.95, Some(filter_pill));
+    if let Some(ms) = frame_ms {
+        f.filter_anim_interval_ms = Some(f.filter_anim_interval_ms.map_or(ms, |cur| cur.min(ms)));
+    }
+    if hover {
+        hover_fill(f.inp.dl, theme, rect, None);
+        let line1 = match filter {
+            SessionFilter::All => format!("All AI chats · {n}"),
+            SessionFilter::Waiting => format!("Waiting for input · {n}"),
+            SessionFilter::Working => format!("Working right now · {n}"),
+        };
+        rail_tooltip(f, rect, line1, "Click to cycle filter".to_string());
+    }
+    let dl = &mut *f.inp.dl;
+    let atlas = &mut *f.inp.atlas;
+    let count = n.to_string();
+    let count_w = atlas.measure_text(FontFace::UiSmall, &count);
+    let x = rect.x + (rect.w - (12.0 + 4.0 + count_w)) * 0.5;
+    let cy = rect.y + rect.h * 0.5;
+    if filter == SessionFilter::All {
+        dl.icon_centered(icons, x + 6.0, cy, 12.0, icon, 0.9, None);
     } else {
-        let tint = f_color.with_alpha(0.95);
-        dl.icon_tinted(icons, sx + 5.5, f_cy, 11.0, f_icon, tint, Some(filter_pill));
+        dl.icon_tinted(icons, x + 6.0, cy, 12.0, icon, color, None);
     }
-    dl.text_vcentered(
-        atlas,
-        sx + 14.0,
-        f_cy,
-        &count_s,
-        FontFace::UiTiny,
-        f_color,
-        Some(filter_pill),
-    );
-    if filter_hover {
-        let l2 = "Click to cycle filter".to_string();
-        let w1 = atlas.measure_text(FontFace::UiSmall, &f_tip_l1);
-        let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
-        let tw = (w1.max(w2) + 22.0).clamp(150.0, 230.0);
-        deferred_tooltip = Some((
-            Rect::new(sidebar_w + 8.0, filter_pill.y - 6.0, tw, 42.0),
-            f_tip_l1,
-            l2,
-        ));
-    }
-    hits.push(HitRegion {
-        rect: filter_pill,
+    dl.text_vcentered(atlas, x + 16.0, cy, &count, FontFace::UiSmall, color, None);
+    f.hits.push(HitRegion {
+        rect,
         target: HitTarget::FilterCycle,
     });
-    y += 32.0;
-
-    // Bottom stacked quota rings + sound + archived heights
-    let archived_h = 36.0;
-    let sound_h = 34.0;
-    let rings_h = 4.0 * 30.0 + 3.0 * 6.0 + 16.0; // 4 stacked 30px rings + gaps + padding
-    let footer_top = (height - archived_h - sound_h - rings_h).max(y + 44.0);
-
-    let list_rect = Rect::new(0.0, y, rail_w, (footer_top - y).max(0.0));
-    sidebar_list_rect = Some(list_rect);
-
-    f.sidebar_list_rect = sidebar_list_rect;
-    f.filter_anim_interval_ms = filter_anim_interval_ms;
-    f.hits = hits;
-    f.deferred_tooltip = deferred_tooltip;
-    st.rail_w = rail_w;
-    st.rail_cx = rail_cx;
-    st.y = y;
-    st.list_rect = list_rect;
-    st.archived_n = archived_n;
-    st.archived_h = archived_h;
-    st.sound_h = sound_h;
-    st.rings_h = rings_h;
-    st.footer_top = footer_top;
 }
 
-fn draw_rail_list(f: &mut Frame<'_>, st: &mut RailState) {
+/// Every project's initials followed by its own sessions.
+fn draw_rail_list(f: &mut Frame<'_>, list: Rect) {
     let view = f.inp.view;
     let chrome = f.inp.chrome;
     let theme = f.inp.theme;
-    let icons = f.inp.icons;
-    let height = f.inp.height;
-    let settings_open = f.inp.settings_open;
-    let anim_time_secs = f.inp.anim_time_secs;
-    let dl = &mut *f.inp.dl;
-    let atlas = &mut *f.inp.atlas;
-    let mx = f.mx;
-    let my = f.my;
-    let sidebar_w = f.sidebar_w;
-    let active_space_id = f.active_space_id;
-    let mut filter_anim_interval_ms = f.filter_anim_interval_ms;
-    let mut hits = std::mem::take(&mut f.hits);
-    let mut deferred_tooltip = std::mem::take(&mut f.deferred_tooltip);
-    let rail_w = st.rail_w;
-    let rail_cx = st.rail_cx;
-    let y = st.y;
-    let list_rect = st.list_rect;
-
-    // Scrollable compact rail: Projects badges first, then active AI CLI chat tiles
     let projects = view.projects();
-    let groups = view.grouped_by_project(
+    let mut groups = view.grouped_by_project(
         chrome.filter,
         &chrome.search_query,
         chrome.archived_expanded,
     );
-    let focused_pane = view.focused_pane_id().unwrap_or("");
-    let mut sy = y + 4.0 - chrome.sidebar_scroll;
+    let top = list.y + 6.0 - chrome.sidebar_scroll;
+    let mut y = top;
+    let visible = |y: f32, h: f32| y + h >= list.y && y <= list.y + list.h;
 
-    for proj in &projects {
-        let tile = Rect::new(rail_cx - 16.0, sy, 32.0, 32.0);
-        if tile.y + tile.h >= list_rect.y && tile.y <= list_rect.y + list_rect.h {
-            let is_active_proj = active_space_id == Some(proj.id.as_str());
-            let is_hover = !settings_open && tile.contains(mx, my) && list_rect.contains(mx, my);
-            dl.squircle(
-                tile,
-                if is_active_proj {
-                    theme.accent_orange.with_alpha(0.18)
-                } else if is_hover {
-                    theme.pill_hover_bg
-                } else {
-                    theme.pill_bg
-                },
-                if is_active_proj {
-                    theme.accent_orange.with_alpha(0.75)
-                } else {
-                    theme.border
-                },
-                if is_active_proj { 1.35 } else { 1.0 },
-                Some(list_rect),
-            );
-            let initials = project_initials(&proj.name);
-            dl.text_centered_in(
-                atlas,
-                tile,
-                &initials,
-                FontFace::UiTiny,
-                if is_active_proj {
-                    theme.accent_orange
-                } else {
-                    theme.text_primary
-                },
-                Some(tile),
-            );
-            if is_hover {
-                let tab_word = if proj.tab_indices.len() == 1 {
-                    "tab"
-                } else {
-                    "tabs"
-                };
-                let l1 = if proj.ai_chat_count > 0 {
-                    format!(
-                        "{}  ·  {} {tab_word}  ·  {} AI",
-                        proj.name,
-                        proj.tab_indices.len(),
-                        proj.ai_chat_count
-                    )
-                } else {
-                    format!("{}  ·  {} {tab_word}", proj.name, proj.tab_indices.len())
-                };
-                let l2 = format!(
-                    "{NF_CPU} {}   {NF_RAM} {}",
-                    format_cpu_detail(proj.cpu_percent),
-                    format_mem_detail(proj.rss_bytes),
-                );
-                let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
-                let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
-                let tw = (w1.max(w2) + 22.0).clamp(160.0, 265.0);
-                let th = 42.0;
-                let ty = (tile.y + tile.h * 0.5 - th * 0.5)
-                    .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
-                deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
-            }
-            hits.push(HitRegion {
-                rect: tile,
-                target: HitTarget::SelectProject(Some(proj.id.clone())),
-            });
-        }
-        sy += 38.0;
-    }
-
-    if !projects.is_empty() && !groups.is_empty() {
-        if sy >= list_rect.y && sy <= list_rect.y + list_rect.h {
-            dl.rect(
-                Rect::new(10.0, sy + 2.0, rail_w - 20.0, 1.0),
-                theme.border,
-                Some(list_rect),
-            );
-        }
-        sy += 10.0;
-    }
-
-    let load_phase = (anim_time_secs / 1.45).rem_euclid(1.0);
-    let mut tile_seq = 0usize;
-    for (group_idx, group) in groups.into_iter().enumerate() {
-        if group_idx > 0 && !group.pane_ids.is_empty() {
-            if sy >= list_rect.y && sy <= list_rect.y + list_rect.h {
-                dl.rect(
-                    Rect::new(rail_cx - 7.0, sy + 1.0, 14.0, 1.0),
-                    theme.border.with_alpha(0.65),
-                    Some(list_rect),
-                );
-            }
-            sy += 7.0;
-        }
-
-        // Compute per-chat discriminator badges when multiple chats exist under the same agent
-        // (project initials if distinct, otherwise compact 1-based ordinal so each chat is unmistakable).
-        let raw_tags: Vec<String> = group
-            .pane_ids
+    // Projects stay listed when the filter hides their sessions: the rail also switches between
+    // them. Groups left over belong to no open project.
+    let mut sections: Vec<(Option<usize>, String, Vec<String>)> = Vec::new();
+    for (i, p) in projects.iter().enumerate() {
+        let own = groups
             .iter()
-            .map(|pid| {
-                view.session(pid)
-                    .map(|s| {
-                        let src = if !s.project.is_empty() {
-                            s.project.as_str()
-                        } else {
-                            s.display_title()
-                        };
-                        project_initials(src)
-                    })
-                    .unwrap_or_default()
-            })
-            .collect();
-        let unique_tags: HashSet<&str> = raw_tags.iter().map(String::as_str).collect();
-        let use_project_tags = group.pane_ids.len() > 1 && unique_tags.len() == raw_tags.len();
-        let show_badge = group.pane_ids.len() > 1;
+            .position(|g| g.space_id.as_deref() == Some(p.id.as_str()));
+        let panes = own.map_or_else(Vec::new, |g| groups.remove(g).pane_ids);
+        sections.push((Some(i), p.name.clone(), panes));
+    }
+    sections.extend(groups.into_iter().map(|g| (None, g.project, g.pane_ids)));
 
-        for (idx_in_group, pane_id) in group.pane_ids.into_iter().enumerate() {
-            let Some(s) = view.session(&pane_id) else {
+    let mut seq = 0usize;
+    for (n, (project, name, panes)) in sections.iter().enumerate() {
+        if n > 0 {
+            if visible(y, PROJECT_GAP) {
+                let line = Rect::new(RAIL_CX - 10.0, (y + 5.0).round(), 20.0, 1.0);
+                f.inp.dl.rect(line, theme.overlay(0.09), Some(list));
+            }
+            y += PROJECT_GAP;
+        }
+        let header = Rect::new(RAIL_CX - TILE * 0.5, y, TILE, HEADER_H);
+        if visible(y, HEADER_H) {
+            draw_rail_project(f, list, header, name, project.map(|i| &projects[i]));
+        }
+        y += HEADER_H + 2.0;
+        for (i, pane) in panes.iter().enumerate() {
+            let Some(s) = view.session(pane) else {
                 continue;
             };
-            let tile = Rect::new(rail_cx - 17.0, sy, 34.0, 34.0);
-            if tile.y + tile.h >= list_rect.y && tile.y <= list_rect.y + list_rect.h {
-                let is_selected = s.pane_id == focused_pane;
-                let is_hover =
-                    !settings_open && tile.contains(mx, my) && list_rect.contains(mx, my);
-                let [br, bg, bb] = s.agent.brand_rgb();
-                let brand = theme.visible_mark(Rgba::new(br, bg, bb, 1.0));
-                let base_fill = if is_selected {
-                    Rgba::new(
-                        theme.row_selected_bg.r * 0.88 + br * 0.12,
-                        theme.row_selected_bg.g * 0.88 + bg * 0.12,
-                        theme.row_selected_bg.b * 0.88 + bb * 0.12,
-                        1.0,
-                    )
-                } else if is_hover {
-                    theme.row_hover_bg
-                } else {
-                    theme.rail_tile_bg
-                };
-
-                if s.status == AgentStatus::Working || s.background_tasks > 0 {
-                    // Drive smooth ~30fps GPU comet sweep while minimized AI chat is working,
-                    // or a cool sky-blue orbital sweep when Ready with background subagents/tasks.
-                    filter_anim_interval_ms =
-                        Some(filter_anim_interval_ms.map_or(33, |cur| cur.min(33)));
-                    let staggered_phase = (load_phase + tile_seq as f32 * 0.27).rem_euclid(1.0);
-                    let sweep_col = if s.status == AgentStatus::Working {
-                        brand
-                    } else {
-                        theme.link_blue
-                    };
-                    dl.squircle_loading(
-                        tile,
-                        base_fill,
-                        sweep_col,
-                        if is_selected { 2.0 } else { 1.65 },
-                        staggered_phase,
-                        Some(list_rect),
-                    );
-                } else {
-                    let (border_col, border_w) = match s.status {
-                        AgentStatus::Done => (theme.status_done.with_alpha(0.65), 1.35),
-                        AgentStatus::Blocked => (theme.status_waiting.with_alpha(0.80), 1.5),
-                        AgentStatus::Failed | AgentStatus::RateLimited => {
-                            (theme.status_failed.with_alpha(0.80), 1.5)
-                        }
-                        _ if is_selected => (brand.with_alpha(0.70), 1.35),
-                        _ if is_hover => (theme.border, 1.0),
-                        _ => (theme.rail_tile_border, 1.0),
-                    };
-                    dl.squircle(tile, base_fill, border_col, border_w, Some(list_rect));
-                }
-
-                // Active focused left accent pill on rail edge
-                if is_selected {
-                    dl.rounded_rect(
-                        Rect::new(1.5, tile.y + 8.0, 2.5, 18.0),
-                        1.25,
-                        brand.with_alpha(0.95),
-                        Rgba::TRANSPARENT,
-                        0.0,
-                        Some(list_rect),
-                    );
-                }
-
-                let icon_offset = if show_badge { -1.0 } else { 0.0 };
-                dl.agent_icon(
-                    icons,
-                    rail_cx + icon_offset,
-                    tile.y + tile.h * 0.5 + icon_offset,
-                    if show_badge { 15.5 } else { 16.5 },
-                    s.agent,
-                    1.0,
-                    Some(list_rect),
-                );
-
-                // Top-right micro status dot for non-working alert/completion states
-                let dot_color = match s.status {
-                    AgentStatus::Blocked => Some(theme.status_waiting),
-                    AgentStatus::Done => Some(theme.status_done),
-                    AgentStatus::Failed | AgentStatus::RateLimited => Some(theme.status_failed),
-                    _ => None,
-                };
-                if let Some(dc) = dot_color {
-                    let dx = tile.x + tile.w - 4.0;
-                    let dy = tile.y + 4.5;
-                    dl.circle(dx, dy, 4.0, theme.sidebar_bg, Some(list_rect));
-                    dl.circle(dx, dy, 2.6, dc, Some(list_rect));
-                }
-
-                // Bottom-right discriminator micro-badge to distinguish multiple AI chats of the same agent
-                if show_badge {
-                    let badge_label = if use_project_tags {
-                        raw_tags[idx_in_group].clone()
-                    } else {
-                        (idx_in_group + 1).to_string()
-                    };
-                    let bw = (atlas.measure_text(FontFace::UiTiny, &badge_label) + 6.0)
-                        .clamp(13.0, 20.0);
-                    let bh = 12.0;
-                    let badge_rect = Rect::new(
-                        tile.x + tile.w - bw + 1.5,
-                        tile.y + tile.h - bh + 1.5,
-                        bw,
-                        bh,
-                    );
-                    dl.rounded_rect(
-                        badge_rect,
-                        4.0,
-                        theme.rail_badge_bg.with_alpha(0.96),
-                        if is_selected {
-                            brand.with_alpha(0.80)
-                        } else {
-                            theme.border
-                        },
-                        1.0,
-                        Some(list_rect),
-                    );
-                    dl.text_centered_in(
-                        atlas,
-                        badge_rect,
-                        &badge_label,
-                        FontFace::UiTiny,
-                        if is_selected {
-                            theme.text_primary
-                        } else {
-                            theme.text_secondary
-                        },
-                        Some(badge_rect),
-                    );
-                }
-
-                if is_hover {
-                    let l1 = if show_badge {
-                        format!(
-                            "{} #{}  ·  {}",
-                            s.agent.display_name(),
-                            idx_in_group + 1,
-                            s.display_title()
-                        )
-                    } else {
-                        format!("{}  ·  {}", s.agent.display_name(), s.display_title())
-                    };
-                    let status_part = if s.background_tasks > 0 {
-                        let bg = if s.background_detail.is_empty() {
-                            format!("{} bg", s.background_tasks)
-                        } else {
-                            s.background_detail.clone()
-                        };
-                        format!("{} ({bg})", s.display_status_detail())
-                    } else {
-                        s.display_status_detail().to_string()
-                    };
-                    let l2 = format!(
-                        "{NF_CPU} {}   {NF_RAM} {}   ·  {}",
-                        format_cpu_detail(s.cpu_percent),
-                        format_mem_detail(s.rss_bytes),
-                        status_part,
-                    );
-                    let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
-                    let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
-                    let tw = (w1.max(w2) + 22.0).clamp(165.0, 275.0);
-                    let th = 42.0;
-                    let ty = (tile.y + tile.h * 0.5 - th * 0.5)
-                        .clamp(TOPBAR_H + 6.0, (height - th - 6.0).max(TOPBAR_H + 6.0));
-                    deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
-                }
-
-                hits.push(HitRegion {
-                    rect: tile,
-                    target: HitTarget::SessionRow(s.pane_id.clone()),
-                });
+            let tile = Rect::new(RAIL_CX - TILE * 0.5, y, TILE, TILE);
+            if visible(y, TILE) {
+                // Same-agent sessions of a project are told apart by their order in it.
+                let same = |p: &String| view.session(p).is_some_and(|o| o.agent == s.agent);
+                let ordinal = (panes.iter().filter(|p| same(p)).count() > 1)
+                    .then(|| panes[..=i].iter().filter(|p| same(p)).count());
+                draw_rail_session(f, list, tile, s, ordinal, seq);
             }
-            tile_seq += 1;
-            sy += 40.0;
+            seq += 1;
+            y += TILE_STRIDE;
         }
     }
-
-    f.filter_anim_interval_ms = filter_anim_interval_ms;
-    f.hits = hits;
-    f.deferred_tooltip = deferred_tooltip;
+    f.sidebar_max_scroll = (y - top + 10.0 - list.h).max(0.0);
 }
 
-fn draw_rail_footer(f: &mut Frame<'_>, st: &mut RailState) {
-    let view = f.inp.view;
-    let chrome = f.inp.chrome;
-    let config = f.inp.config;
+fn draw_rail_project(
+    f: &mut Frame<'_>,
+    list: Rect,
+    rect: Rect,
+    name: &str,
+    project: Option<&rulo_core::ProjectSummary>,
+) {
+    let theme = f.inp.theme;
+    let active = project.is_some_and(|p| f.active_space_id == Some(p.id.as_str()));
+    let hover = !f.inp.settings_open && rect.contains(f.mx, f.my) && list.contains(f.mx, f.my);
+    if hover && project.is_some() {
+        hover_fill(f.inp.dl, theme, rect, Some(list));
+    }
+    f.inp.dl.text_centered_in(
+        f.inp.atlas,
+        rect,
+        &project_initials(name),
+        FontFace::UiSmall,
+        if active {
+            theme.accent_orange
+        } else if hover {
+            theme.text_primary
+        } else {
+            theme.text_muted
+        },
+        Some(list),
+    );
+    let Some(p) = project else {
+        return;
+    };
+    if hover {
+        let tabs = p.tab_indices.len();
+        let mut line1 = format!(
+            "{}  ·  {tabs} {}",
+            p.name,
+            if tabs == 1 { "tab" } else { "tabs" }
+        );
+        if p.ai_chat_count > 0 {
+            line1.push_str(&format!("  ·  {} AI", p.ai_chat_count));
+        }
+        let line2 = format!(
+            "{NF_CPU} {}   {NF_RAM} {}",
+            format_cpu_detail(p.cpu_percent),
+            format_mem_detail(p.rss_bytes),
+        );
+        rail_tooltip(f, rect, line1, line2);
+    }
+    f.hits.push(HitRegion {
+        rect,
+        target: HitTarget::SelectProject(Some(p.id.clone())),
+    });
+}
+
+fn draw_rail_session(
+    f: &mut Frame<'_>,
+    list: Rect,
+    tile: Rect,
+    s: &SessionView,
+    ordinal: Option<usize>,
+    seq: usize,
+) {
     let theme = f.inp.theme;
     let icons = f.inp.icons;
-    let settings_open = f.inp.settings_open;
-    let anim_time_secs = f.inp.anim_time_secs;
+    let selected = f.inp.view.focused_pane_id() == Some(s.pane_id.as_str());
+    let hover = !f.inp.settings_open && tile.contains(f.mx, f.my) && list.contains(f.mx, f.my);
+    let clip = Some(list);
     let dl = &mut *f.inp.dl;
-    let atlas = &mut *f.inp.atlas;
-    let arc_anim = &mut *f.inp.arc_anim;
-    let mx = f.mx;
-    let my = f.my;
-    let mut hits = std::mem::take(&mut f.hits);
-    let mut deferred_quota_popover = std::mem::take(&mut f.deferred_quota_popover);
-    let rail_w = st.rail_w;
-    let rail_cx = st.rail_cx;
-    let archived_n = st.archived_n;
-    let archived_h = st.archived_h;
-    let sound_h = st.sound_h;
-    let rings_h = st.rings_h;
-    let footer_top = st.footer_top;
+    let fill = if selected {
+        theme.overlay(0.12)
+    } else if hover {
+        theme.overlay(0.07)
+    } else {
+        Rgba::TRANSPARENT
+    };
+    let (cx, cy) = (RAIL_CX, tile.y + tile.h * 0.5);
 
-    // Stacked bottom quota rings
-    let rings_top = footer_top;
-    dl.rect(Rect::new(0.0, rings_top, rail_w, 1.0), theme.border, None);
-    let quick_agents = [
-        AgentKind::Claude,
-        AgentKind::Codex,
-        AgentKind::Agy,
-        AgentKind::OpenCode,
-    ];
-    let mut ry = rings_top + 9.0;
-    for agent in quick_agents {
-        let r = Rect::new(rail_cx - 15.0, ry, 30.0, 30.0);
-        let cy = r.y + r.h * 0.5;
-        let hover = !settings_open && r.contains(mx, my);
-        let quota = view.quota(agent);
-        let model = OrbitalModel::from_quota(&quota);
-        let disp = [Side::Left, Side::Right]
-            .map(|side| arc_anim.displayed(agent, side, model.value(side), anim_time_secs));
-        if hover {
-            deferred_quota_popover = Some((agent, r, true));
+    if selected || hover {
+        dl.rounded_rect(tile, TILE_RADIUS, fill, Rgba::TRANSPARENT, 0.0, clip);
+    }
+    // One mark per session: a moving outline while it works, a dot once it needs a look.
+    if s.agent.is_ai_agent() && s.status == AgentStatus::Working {
+        let [r, g, b] = s.agent.brand_rgb();
+        let brand = theme.visible_mark(Rgba::new(r, g, b, 1.0));
+        if orbital::system_reduce_motion() {
+            let ink = brand.with_alpha(0.6);
+            dl.rounded_rect(tile, TILE_RADIUS, Rgba::TRANSPARENT, ink, 1.5, clip);
+        } else {
+            let phase = f.inp.anim_time_secs / 2.4 + seq as f32 * 0.27;
+            dl.loading_border(tile, TILE_RADIUS, 1.5, brand, phase, clip);
+            f.needs_smooth_anim = true;
         }
+    }
+    let alpha = if selected || hover || s.agent.is_ai_agent() {
+        1.0
+    } else {
+        0.7
+    };
+    dl.agent_icon(icons, cx, cy, 16.5, s.agent, alpha, clip);
+
+    let dot = match s.status {
+        AgentStatus::Blocked => Some(theme.status_waiting),
+        AgentStatus::Done => Some(theme.status_done),
+        AgentStatus::Failed | AgentStatus::RateLimited => Some(theme.status_failed),
+        _ => None,
+    };
+    if let Some(color) = dot {
+        let (x, y) = (cx + 11.0, cy + 9.5);
+        dl.circle(x, y, 3.0, color, clip);
+    }
+    if let Some(n) = ordinal {
+        dl.text_centered_in(
+            f.inp.atlas,
+            Rect::new(cx + 7.0, tile.y + 1.0, 9.0, 11.0),
+            &n.to_string(),
+            FontFace::UiTiny,
+            if selected {
+                theme.text_primary
+            } else {
+                theme.text_muted
+            },
+            clip,
+        );
+    }
+
+    if hover {
+        let number = ordinal.map_or_else(String::new, |n| format!(" {n}"));
+        let line1 = format!(
+            "{}{number}  ·  {}",
+            s.agent.display_name(),
+            s.display_title()
+        );
+        let mut status = s.display_status_detail().to_string();
+        if s.background_tasks > 0 {
+            if s.background_detail.is_empty() {
+                status.push_str(&format!(" ({} bg)", s.background_tasks));
+            } else {
+                status.push_str(&format!(" ({})", s.background_detail));
+            }
+        }
+        let line2 = format!(
+            "{NF_CPU} {}   {NF_RAM} {}   ·  {status}",
+            format_cpu_detail(s.cpu_percent),
+            format_mem_detail(s.rss_bytes),
+        );
+        rail_tooltip(f, tile, line1, line2);
+    }
+    f.hits.push(HitRegion {
+        rect: tile,
+        target: HitTarget::SessionRow(s.pane_id.clone()),
+    });
+}
+
+/// Quota rings, then the buttons that have something to show.
+fn draw_rail_footer(f: &mut Frame<'_>, top: f32, archived: Option<usize>, remote: bool) {
+    let view = f.inp.view;
+    let theme = f.inp.theme;
+    let icons = f.inp.icons;
+    let anim = f.inp.anim_time_secs;
+    f.inp
+        .dl
+        .rect(Rect::new(0.0, top, RAIL_W, 1.0), theme.overlay(0.07), None);
+    let mut y = top + 8.0;
+    for agent in QUICK_AGENTS {
+        let rect = Rect::new(RAIL_CX - 16.0, y, 32.0, RING_STRIDE - 2.0);
+        let cy = y + RING_R + 2.0;
+        let hover = !f.inp.settings_open && rect.contains(f.mx, f.my);
+        if hover {
+            f.deferred_quota_popover = Some((agent, rect, true));
+        }
+        let model = OrbitalModel::from_quota(&view.quota(agent));
+        let displayed = [Side::Left, Side::Right].map(|side| {
+            f.inp
+                .arc_anim
+                .displayed(agent, side, model.value(side), anim)
+        });
         orbital::draw_orbital(
-            dl,
-            atlas,
+            f.inp.dl,
             icons,
             theme,
             agent,
-            rail_cx,
+            RAIL_CX,
             cy,
-            14.0,
-            13.0,
+            RING_R,
+            12.5,
             &model,
-            disp,
-            theme.sidebar_bg,
+            displayed,
             if hover { 1.0 } else { 0.94 },
-            true,
         );
-        hits.push(HitRegion {
-            rect: r,
+        orbital::draw_ring_values(
+            f.inp.dl,
+            f.inp.atlas,
+            theme,
+            &model,
+            RAIL_CX,
+            cy + RING_R + 8.0,
+            0.0,
+        );
+        f.hits.push(HitRegion {
+            rect,
             target: HitTarget::QuickAgent(agent),
         });
-        ry += 36.0;
+        y += RING_STRIDE;
     }
 
-    // Compact sound toggle
-    let sound_top = rings_top + rings_h;
-    let sound_rect = Rect::new(rail_cx - 14.0, sound_top + 3.0, 28.0, 28.0);
-    let sound_hover = !settings_open && sound_rect.contains(mx, my);
-    if sound_hover {
-        dl.rounded_rect(
-            sound_rect,
-            7.0,
-            theme.pill_hover_bg,
-            Rgba::TRANSPARENT,
-            0.0,
-            None,
-        );
+    let mut next_button = || {
+        let rect = Rect::new(RAIL_CX - TILE * 0.5, y, TILE, 28.0);
+        y += BUTTON_STRIDE;
+        rect
+    };
+    if remote {
+        draw_remote_button(f, next_button());
     }
-    dl.icon_centered(
-        icons,
-        rail_cx,
-        sound_rect.y + 14.0,
-        15.0,
-        if config.sound_enabled {
-            IconId::SoundOn
+    draw_sound_button(f, next_button());
+    let Some(count) = archived else {
+        return;
+    };
+    let rect = next_button();
+    let open = f.inp.chrome.archived_expanded;
+    let hover = !f.inp.settings_open && rect.contains(f.mx, f.my);
+    if open || hover {
+        hover_fill(f.inp.dl, theme, rect, None);
+    }
+    let cy = rect.y + rect.h * 0.5;
+    f.inp
+        .dl
+        .icon_centered(icons, rect.x + 10.0, cy, 14.0, IconId::Archive, 1.0, None);
+    f.inp.dl.text_vcentered(
+        f.inp.atlas,
+        rect.x + 21.0,
+        cy,
+        &count.to_string(),
+        FontFace::UiTiny,
+        if open {
+            theme.text_primary
         } else {
-            IconId::SoundOff
+            theme.text_muted
         },
-        if sound_hover { 1.0 } else { 0.85 },
         None,
     );
-    hits.push(HitRegion {
-        rect: sound_rect,
-        target: HitTarget::SoundToggleBtn,
-    });
-
-    // Compact archived button
-    let arch_y = sound_top + sound_h;
-    let arch_cy = arch_y + archived_h * 0.5;
-    dl.rect(Rect::new(0.0, arch_y, rail_w, 1.0), theme.border, None);
-    let arch_rect = Rect::new(0.0, arch_y + 1.0, rail_w, archived_h - 1.0);
-    if chrome.archived_expanded || (!settings_open && arch_rect.contains(mx, my)) {
-        dl.rect(arch_rect, theme.row_hover_bg, None);
-    }
-    dl.icon_centered(
-        icons,
-        rail_cx,
-        arch_cy,
-        14.5,
-        IconId::Archive,
-        if chrome.archived_expanded { 1.0 } else { 0.8 },
-        Some(arch_rect),
-    );
-    if archived_n > 0 {
-        let badge = Rect::new(rail_cx + 6.0, arch_cy - 10.0, 14.0, 12.0);
-        dl.rounded_rect(
-            badge,
-            6.0,
-            theme.pill_active_bg,
-            theme.border,
-            1.0,
-            Some(arch_rect),
-        );
-        dl.text_centered_in(
-            atlas,
-            badge,
-            &archived_n.to_string(),
-            FontFace::UiTiny,
-            theme.text_primary,
-            Some(badge),
-        );
-    }
-    hits.push(HitRegion {
-        rect: arch_rect,
+    f.hits.push(HitRegion {
+        rect,
         target: HitTarget::ArchivedToggle,
     });
-
-    f.hits = hits;
-    f.deferred_quota_popover = deferred_quota_popover;
 }

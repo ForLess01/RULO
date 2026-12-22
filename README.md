@@ -46,8 +46,9 @@ one is waiting for you, and which one just finished.
   colour and background tint, all live in Settings › Appearance.
 - **App icon variants.** Nine icons to choose from. On macOS the choice applies to the Dock
   and to the app bundle, so Finder and Spotlight show it too.
-- **Native context menu.** Copy, paste, select all and open links or paths, with a
-  configurable right-click action.
+- **Right-click menus.** Panes, tabs, sessions, projects and agent rings each have their own
+  menu, with your real shortcuts and arrow-key control. The right-click action on a pane is
+  configurable.
 - **Ghostty-style config** with fully remappable keybindings.
 
 <div align="center">

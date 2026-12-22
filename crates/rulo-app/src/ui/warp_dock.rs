@@ -1189,35 +1189,7 @@ pub(super) fn draw_warp_palette_popover(
     let pop_y = (dock_rect.y - pop_h - 8.0).max(TOPBAR_H + 8.0).round();
     let card = Rect::new(pop_x, pop_y, pop_w, pop_h);
 
-    // Multi-layer Apple floating sheet shadows
-    dl.rounded_rect(
-        Rect::new(card.x - 5.0, card.y + 8.0, card.w + 10.0, card.h + 8.0),
-        16.0,
-        Rgba::new(0.0, 0.0, 0.0, if is_light { 0.12 } else { 0.34 }),
-        Rgba::TRANSPARENT,
-        0.0,
-        None,
-    );
-    dl.rounded_rect(
-        Rect::new(card.x - 1.5, card.y + 2.5, card.w + 3.0, card.h + 2.5),
-        13.0,
-        Rgba::new(0.0, 0.0, 0.0, if is_light { 0.08 } else { 0.24 }),
-        Rgba::TRANSPARENT,
-        0.0,
-        None,
-    );
-
-    let rim = if is_light {
-        Rgba::new(0.0, 0.0, 0.0, 0.14)
-    } else {
-        Rgba::new(1.0, 1.0, 1.0, 0.13)
-    };
-    dl.rounded_rect(card, 12.0, theme.card_bg.with_alpha(0.98), rim, 1.0, None);
-    dl.rect(
-        Rect::new(card.x + 12.0, card.y + 0.5, (card.w - 24.0).max(0.0), 1.0),
-        Rgba::new(1.0, 1.0, 1.0, if is_light { 0.68 } else { 0.16 }),
-        Some(card),
-    );
+    popover_surface(dl, theme, card, SHEET_RADIUS);
     hits.push(HitRegion {
         rect: card,
         target: HitTarget::WarpPaletteCard(pane_id.to_string()),

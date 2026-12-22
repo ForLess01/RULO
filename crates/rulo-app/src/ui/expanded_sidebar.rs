@@ -1,3 +1,4 @@
+use super::sidebar::{draw_remote_button, draw_sound_button, remote_button_width};
 use super::*;
 
 struct ExpandedState {
@@ -498,8 +499,9 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     }
     y += 38.0;
 
-    let archived_h = 36.0;
-    // Tall enough for the reference-sized Orbital indicators and their inset numbers.
+    // Archived drawer on the left, Remote Control and sound on the right.
+    let archived_h = 34.0;
+    // Quota rings with their numbers underneath.
     let toolbar_h = 58.0;
     let footer_top = (height - archived_h - toolbar_h).max(y + 40.0);
 
@@ -1347,6 +1349,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
         sy += 10.0;
     }
 
+    f.sidebar_max_scroll = (sy - 10.0 + chrome.sidebar_scroll - list_rect.y - list_rect.h).max(0.0);
     f.filter_anim_interval_ms = filter_anim_interval_ms;
     f.hits = hits;
     f.deferred_tooltip = deferred_tooltip;
@@ -1358,7 +1361,6 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
 fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let view = f.inp.view;
     let chrome = f.inp.chrome;
-    let config = f.inp.config;
     let theme = f.inp.theme;
     let icons = f.inp.icons;
     let settings_open = f.inp.settings_open;
@@ -1377,9 +1379,8 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let toolbar_h = st.toolbar_h;
     let footer_top = st.footer_top;
 
-    // Bottom Official-SVG Quick-Launch Agent Quota Rings (vertically centered in toolbar!)
+    // Quota rings: each one also launches its agent.
     let tb_y = footer_top;
-    let tb_cy = tb_y + toolbar_h * 0.5;
     dl.rect(
         Rect::new(0.0, tb_y, sidebar_w - 1.0, 1.0),
         theme.overlay(0.07),
@@ -1391,25 +1392,12 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
         AgentKind::Agy,
         AgentKind::OpenCode,
     ];
-    // Sound toggle SVG (vertically centered in toolbar) — compute first so rings never collide!
-    let sound_rect = Rect::new(sidebar_w - pad - 28.0, tb_cy - 14.0, 28.0, 28.0);
-    // Ring size follows the space and the real digit width, so the inset numbers keep the
-    // reference proportions and never touch a neighbour (see `orbital::footer_layout`).
-    let rings_x0 = 4.0;
-    // Remote Control indicator sits left of the sound button; the rings give up its width.
-    let remote_rect = Rect::new(sound_rect.x - 4.0 - 38.0, tb_cy - 14.0, 38.0, 28.0);
-    let avail_rings_w = (remote_rect.x - 6.0 - rings_x0).max(112.0);
-    let digit_w = atlas.measure_text(FontFace::UiTiny, "0").max(4.0);
-    let layout = orbital::footer_layout(avail_rings_w, digit_w);
-    let ring_r = layout.ring_r;
-    let icon_sz = layout.logo;
-    let btn_sz = (2.0 * (ring_r + 3.0)).min(layout.stride - 2.0);
-
+    let (first, stride) = orbital::footer_layout(sidebar_w - 1.0 - pad * 2.0);
+    let ring_cy = tb_y + 9.0 + orbital::FOOTER_RING_R;
     for (i, agent) in quick_agents.into_iter().enumerate() {
-        let cx = rings_x0 + layout.edge + layout.stride * i as f32;
-        let r = Rect::new(cx - btn_sz * 0.5, tb_cy - btn_sz * 0.5, btn_sz, btn_sz);
+        let cx = pad + first + stride * i as f32;
+        let r = Rect::new(cx - 18.0, tb_y + 5.0, 36.0, toolbar_h - 7.0);
         let hover = !settings_open && r.contains(mx, my);
-
         let quota = view.quota(agent);
         let model = OrbitalModel::from_quota(&quota);
         let disp = [Side::Left, Side::Right]
@@ -1419,19 +1407,25 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
         }
         orbital::draw_orbital(
             dl,
-            atlas,
             icons,
             theme,
             agent,
             cx,
-            tb_cy,
-            ring_r,
-            icon_sz,
+            ring_cy,
+            orbital::FOOTER_RING_R,
+            16.0,
             &model,
             disp,
-            theme.sidebar_bg,
             if hover { 1.0 } else { 0.94 },
-            layout.numbers,
+        );
+        orbital::draw_ring_values(
+            dl,
+            atlas,
+            theme,
+            &model,
+            cx,
+            ring_cy + orbital::FOOTER_RING_R + 10.0,
+            stride - 6.0,
         );
         hits.push(HitRegion {
             rect: r,
@@ -1439,177 +1433,67 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
         });
     }
 
-    let remote_n = remote_control::active_count(&view.remote_controls) + view.mirror_clients;
-    let remote_tone = remote_control::global_tone(&view.remote_controls, view.mirror_clients);
-    let remote_col = remote_control::tone_color(theme, remote_tone);
-    let remote_open = f.inp.remote_ui.global_open;
-    let remote_hover = !settings_open && remote_rect.contains(mx, my);
-    let reduce_motion = orbital::system_reduce_motion();
-    if remote_n > 0 {
-        dl.rounded_rect(
-            remote_rect,
-            8.0,
-            remote_col.with_alpha(if remote_hover || remote_open {
-                0.16
-            } else {
-                0.10
-            }),
-            remote_col.with_alpha(if remote_hover || remote_open {
-                0.36
-            } else {
-                0.22
-            }),
-            1.0,
-            None,
-        );
-    } else if remote_hover || remote_open {
-        dl.rounded_rect(
-            remote_rect,
-            8.0,
-            theme.overlay(0.09),
-            Rgba::TRANSPARENT,
-            0.0,
-            None,
-        );
-    }
-    let remote_icon_x = if remote_n > 0 {
-        remote_rect.x + 13.5
-    } else {
-        remote_rect.x + remote_rect.w * 0.5
-    };
-    if remote_n > 0
-        && matches!(
-            remote_tone,
-            remote_control::Tone::Green | remote_control::Tone::Amber
-        )
-    {
-        if remote_control::draw_signal_waves(
-            dl,
-            remote_icon_x,
-            tb_cy,
-            7.2,
-            13.2,
-            remote_col,
-            anim_time_secs,
-            reduce_motion || remote_tone == remote_control::Tone::Green,
-            Some(remote_rect),
-        ) {
-            f.needs_smooth_anim = true;
-        }
-    }
-    dl.icon_centered(
-        icons,
-        remote_icon_x,
-        tb_cy,
-        14.5,
-        IconId::Phone,
-        if remote_n > 0 {
-            1.0
-        } else if remote_hover || remote_open {
-            0.88
-        } else {
-            0.42
-        },
-        None,
-    );
-    if remote_n > 0 {
-        dl.text_vcentered(
-            atlas,
-            remote_rect.x + 24.5,
-            tb_cy,
-            &remote_n.to_string(),
-            FontFace::UiSmall,
-            remote_col,
-            None,
-        );
-    }
-    hits.push(HitRegion {
-        rect: remote_rect,
-        target: HitTarget::RemoteGlobal,
-    });
-    f.remote_global_anchor = Some(remote_rect);
+    let bar = Rect::new(0.0, tb_y + toolbar_h, sidebar_w - 1.0, archived_h);
+    let bar_cy = bar.y + bar.h * 0.5 - 2.0;
+    let sound_rect = Rect::new(bar.w - pad - 26.0, bar_cy - 13.0, 26.0, 26.0);
+    f.hits = hits;
+    f.deferred_quota_popover = deferred_quota_popover;
+    draw_sound_button(f, sound_rect);
+    let remote_w = remote_button_width(f);
+    let remote_rect = Rect::new(sound_rect.x - 2.0 - remote_w, bar_cy - 13.0, remote_w, 26.0);
+    draw_remote_button(f, remote_rect);
 
-    let sound_hover = !settings_open && sound_rect.contains(mx, my);
-    if sound_hover {
+    // An empty drawer is nothing to open: the row shows up with the first archived session.
+    if archived_n == 0 && !chrome.archived_expanded {
+        return;
+    }
+    let dl = &mut *f.inp.dl;
+    let atlas = &mut *f.inp.atlas;
+    let arch_rect = Rect::new(
+        pad - 4.0,
+        bar_cy - 13.0,
+        (remote_rect.x - 4.0 - (pad - 4.0)).max(0.0),
+        26.0,
+    );
+    let arch_hover = !settings_open && arch_rect.contains(mx, my);
+    if chrome.archived_expanded || arch_hover {
         dl.rounded_rect(
-            sound_rect,
+            arch_rect,
             7.0,
-            theme.pill_hover_bg,
+            theme.overlay(if chrome.archived_expanded { 0.10 } else { 0.06 }),
             Rgba::TRANSPARENT,
             0.0,
             None,
         );
     }
+    let ink = if chrome.archived_expanded || arch_hover {
+        theme.text_primary
+    } else {
+        theme.text_muted
+    };
     dl.icon_centered(
         icons,
-        sound_rect.x + sound_rect.w * 0.5,
-        tb_cy,
-        15.0,
-        if config.sound_enabled {
-            IconId::SoundOn
-        } else {
-            IconId::SoundOff
-        },
-        if sound_hover { 1.0 } else { 0.85 },
-        None,
-    );
-    hits.push(HitRegion {
-        rect: sound_rect,
-        target: HitTarget::SoundToggleBtn,
-    });
-
-    // Bottom "Archived" row (optically centered icon + label + count!)
-    let arch_y = tb_y + toolbar_h;
-    let arch_cy = arch_y + archived_h * 0.5;
-    dl.rect(
-        Rect::new(0.0, arch_y, sidebar_w - 1.0, 1.0),
-        theme.overlay(0.06),
-        None,
-    );
-    let arch_rect = Rect::new(0.0, arch_y + 1.0, sidebar_w - 1.0, archived_h - 1.0);
-    if chrome.archived_expanded || (!settings_open && arch_rect.contains(mx, my)) {
-        dl.rect(arch_rect, theme.overlay(0.06), None);
-    }
-    dl.icon_centered(
-        icons,
-        pad + 9.0,
-        arch_cy,
+        pad + 8.0,
+        bar_cy,
         14.0,
         IconId::Archive,
-        if chrome.archived_expanded { 1.0 } else { 0.8 },
+        1.0,
         Some(arch_rect),
     );
-    dl.text_vcentered(
+    dl.text_vcentered_truncated(
         atlas,
-        pad + 23.0,
-        arch_cy,
-        "Archived",
+        pad + 22.0,
+        bar_cy,
+        (arch_rect.x + arch_rect.w - pad - 28.0).max(0.0),
+        &format!("Archived  {archived_n}"),
         FontFace::UiSmall,
-        if chrome.archived_expanded {
-            theme.text_primary
-        } else {
-            theme.text_muted
-        },
+        ink,
         Some(arch_rect),
     );
-    let count_s = archived_n.to_string();
-    let cw = atlas.measure_text(FontFace::UiSmall, &count_s);
-    dl.text_vcentered(
-        atlas,
-        sidebar_w - pad - cw - 6.0,
-        arch_cy,
-        &count_s,
-        FontFace::UiSmall,
-        theme.text_muted,
-        Some(arch_rect),
-    );
-    hits.push(HitRegion {
+    f.hits.push(HitRegion {
         rect: arch_rect,
         target: HitTarget::ArchivedToggle,
     });
-
-    f.hits = hits;
-    f.deferred_quota_popover = deferred_quota_popover;
 }
 
 /// Column the status glyph is centred in, so every row's status text starts at the same x.

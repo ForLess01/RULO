@@ -1,5 +1,5 @@
 //! Orbital quota indicator: logo in the centre, two independent arcs (left = 5-hour window,
-//! right = weekly window) and two inset numbers. One component serves every provider; the pure
+//! right = weekly window) and, underneath, what is left of each as plain numbers. One component serves every provider; the pure
 //! parts (value conversion, state, geometry, animation, popover rows) are unit tested, only
 //! `draw_orbital` / `draw_quota_popover` touch the GPU draw list.
 
@@ -16,9 +16,6 @@ use std::f32::consts::{PI, TAU};
 pub const REF_ARC_R: f32 = 25.18;
 /// Half of the 6 px gap between the two arcs, at the top and at the bottom.
 pub const REF_GAP_HALF: f32 = 3.0;
-/// Reference value centre (x is mirrored for the left value).
-pub const REF_VALUE_X: f32 = 20.0;
-pub const REF_VALUE_Y: f32 = 21.0;
 /// Arc stroke at the reference scale (2..2.6 px).
 pub const REF_STROKE: f32 = 2.3;
 /// Weekly arc opacity (58..65 %).
@@ -97,7 +94,7 @@ pub fn classify(
     }
 }
 
-/// Text inside a value bubble: the integer without `%`, or `—` when unavailable.
+/// Text of a remaining value: the integer without `%`, or `—` when unavailable.
 pub fn value_label(v: Option<u8>) -> String {
     match v {
         Some(n) => n.to_string(),
@@ -149,9 +146,12 @@ impl OrbitalModel {
         }
     }
 
-    /// Whether any quota window is known, i.e. there are numbers worth showing.
-    pub fn has_data(&self) -> bool {
-        self.five_hour.is_some() || self.weekly.is_some()
+    /// The window closest to running out, with its state.
+    pub fn lowest(&self) -> Option<(u8, OrbitalState)> {
+        [Side::Left, Side::Right]
+            .into_iter()
+            .filter_map(|side| Some((self.value(side)?, self.state(side))))
+            .min_by_key(|(v, _)| *v)
     }
 
     pub fn value(&self, side: Side) -> Option<u8> {
@@ -199,99 +199,16 @@ pub fn point_at(r: f32, angle: f32) -> (f32, f32) {
     (r * angle.sin(), -r * angle.cos())
 }
 
-/// Centre of the value bubble relative to the logo centre, scaled by `scale`.
-pub fn value_center(side: Side, scale: f32) -> (f32, f32) {
-    let x = match side {
-        Side::Left => -REF_VALUE_X,
-        Side::Right => REF_VALUE_X,
-    };
-    (x * scale, REF_VALUE_Y * scale)
-}
+/// Arc radius of the sidebar-footer rings.
+pub const FOOTER_RING_R: f32 = 15.5;
+/// Half-width of a footer ring with its stroke.
+const FOOTER_RING_HALF: f32 = FOOTER_RING_R + 1.5;
 
-/// Bubble size: the 20x14 reference scaled, never smaller than its text, and wide enough for
-/// two digits always and three when the value is 100.
-pub fn bubble_size(scale: f32, digit_w: f32, cap_h: f32, cells: usize) -> (f32, f32) {
-    let text_w = digit_w * cells as f32;
-    (
-        (20.0 * scale).max(text_w + 2.0),
-        (14.0 * scale).max(cap_h + 4.0),
-    )
-}
-
-/// Extra space allowed between two neighbouring indicators beyond their number bubbles.
-pub const FOOTER_MAX_SPACING: f32 = 14.0;
-const FOOTER_MIN_R: f32 = 11.0;
-const FOOTER_MAX_R: f32 = 22.0;
-
-/// Horizontal layout of the four sidebar-footer indicators.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FooterLayout {
-    /// Arc centre-line radius.
-    pub ring_r: f32,
-    /// Logo size, ~26/50 of the ring diameter as in the reference.
-    pub logo: f32,
-    /// Half-width of one indicator including its widest ("100") number bubble.
-    pub edge: f32,
-    /// Distance between neighbouring centres.
-    pub stride: f32,
-    /// Whether the inset numbers fit; otherwise they only appear in the popover.
-    pub numbers: bool,
-}
-
-/// Half-width an indicator of radius `r` occupies: the ring alone, or counting a 3-digit
-/// number bubble when numbers are shown.
-fn indicator_half_width(r: f32, digit_w: f32, numbers: bool) -> f32 {
-    let scale = r / REF_ARC_R;
-    let stroke = (REF_STROKE * scale).max(1.5);
-    let ring = r + stroke * 0.5 + 1.0;
-    if !numbers {
-        return ring;
-    }
-    let (bw, _) = bubble_size(scale, digit_w, 0.0, 3);
-    ring.max(REF_VALUE_X * scale + bw * 0.5)
-}
-
-fn largest_fitting_r(avail_w: f32, digit_w: f32, numbers: bool) -> Option<f32> {
-    let mut r = FOOTER_MAX_R;
-    while r >= FOOTER_MIN_R {
-        if 8.0 * indicator_half_width(r, digit_w, numbers) + 6.0 <= avail_w {
-            return Some(r);
-        }
-        r -= 0.25;
-    }
-    None
-}
-
-/// Largest ring that fits four indicators in `avail_w` without any number bubble touching a
-/// neighbour (the reference proportions: 50 px ring with 10-11 px numbers), spread evenly.
-/// When even the smallest ring cannot fit its numbers (very narrow sidebar), the numbers are
-/// left to the hover popover and only the arcs are drawn.
-pub fn footer_layout(avail_w: f32, digit_w: f32) -> FooterLayout {
-    let (r, numbers) = match largest_fitting_r(avail_w, digit_w, true) {
-        Some(r) => (r, true),
-        None => (
-            largest_fitting_r(avail_w, digit_w, false).unwrap_or(FOOTER_MIN_R),
-            false,
-        ),
-    };
-    let edge = indicator_half_width(r, digit_w, numbers);
-    let stride =
-        ((avail_w - 2.0 * edge) / 3.0).clamp(2.0 * edge + 2.0, 2.0 * edge + FOOTER_MAX_SPACING);
-    FooterLayout {
-        ring_r: r,
-        logo: (r * 1.04).clamp(12.0, 24.0),
-        edge,
-        stride,
-        numbers,
-    }
-}
-
-/// Number of digit cells reserved for a label: 2 minimum (`—`, 0..99), 3 for 100.
-pub fn label_cells(v: Option<u8>) -> usize {
-    match v {
-        Some(100) => 3,
-        _ => 2,
-    }
+/// Offset of the first footer ring centre and distance between neighbours, so the four rings
+/// span `avail_w` from edge to edge.
+pub fn footer_layout(avail_w: f32) -> (f32, f32) {
+    let stride = (avail_w - 2.0 * FOOTER_RING_HALF) / 3.0;
+    (FOOTER_RING_HALF, stride.max(2.0 * FOOTER_RING_HALF))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -451,11 +368,10 @@ pub fn number_color(state: OrbitalState, theme: &Theme) -> Rgba {
 
 /// Draws one Orbital indicator centred on `(cx, cy)`. `arc_r` is the centre-line radius of the
 /// arcs in logical px; every other dimension scales from it. `displayed` are the (animated)
-/// values for the left and right arcs; `bg` is the container colour used behind the numbers.
+/// values for the left and right arcs.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_orbital(
     dl: &mut DrawList,
-    atlas: &mut GlyphAtlas,
     icons: &IconAtlas,
     theme: &Theme,
     agent: AgentKind,
@@ -465,9 +381,7 @@ pub fn draw_orbital(
     logo_size: f32,
     model: &OrbitalModel,
     displayed: [Option<f32>; 2],
-    bg: Rgba,
     logo_alpha: f32,
-    show_numbers: bool,
 ) {
     let scale = arc_r / REF_ARC_R;
     let stroke = (REF_STROKE * scale).max(1.5);
@@ -503,38 +417,41 @@ pub fn draw_orbital(
     }
 
     dl.agent_icon(icons, cx, cy, logo_size, agent, logo_alpha, None);
+}
 
-    if !show_numbers || !model.has_data() {
+/// Draws what is left of both windows (5-hour, weekly) as plain text centred on `(cx, cy)`, or
+/// only the lowest value when both do not fit in `max_w`.
+pub fn draw_ring_values(
+    dl: &mut DrawList,
+    atlas: &mut GlyphAtlas,
+    theme: &Theme,
+    model: &OrbitalModel,
+    cx: f32,
+    cy: f32,
+    max_w: f32,
+) {
+    const GAP: f32 = 6.0;
+    let Some((lowest, state)) = model.lowest() else {
         return;
-    }
-    // Numbers: opaque container-coloured bubble drawn after the arcs, digits in fixed cells.
+    };
     let face = FontFace::UiTiny;
-    let digit_w = atlas.measure_text(face, "0").max(4.0);
-    let cap_h = atlas.cap_height(face);
-    for side in sides {
-        let v = model.value(side);
-        let label = value_label(v);
-        let cells = label_cells(v);
-        let (bw, bh) = bubble_size(scale, digit_w, cap_h, cells);
-        let (ox, oy) = value_center(side, scale);
-        let rect = Rect::new(cx + ox - bw * 0.5, cy + oy - bh * 0.5, bw, bh);
-        dl.rounded_rect(
-            rect,
-            (3.0 * scale).max(2.0),
-            bg,
-            Rgba::new(0.0, 0.0, 0.0, 0.0),
-            0.0,
-            None,
-        );
-        let color = number_color(model.state(side), theme);
-        let n = label.chars().count();
-        let text_w = digit_w * n as f32;
-        let mut x = rect.x + (rect.w - text_w) * 0.5;
-        for ch in label.chars() {
-            let cell = Rect::new(x, rect.y, digit_w, rect.h);
-            dl.text_centered_in(atlas, cell, &ch.to_string(), face, color, None);
-            x += digit_w;
-        }
+    let mut parts = [Side::Left, Side::Right]
+        .map(|side| (value_label(model.value(side)), model.state(side)))
+        .to_vec();
+    let mut width = |parts: &[(String, OrbitalState)]| {
+        let text: f32 = parts.iter().map(|(t, _)| atlas.measure_text(face, t)).sum();
+        text + GAP * (parts.len() - 1) as f32
+    };
+    let mut total = width(&parts);
+    if total > max_w {
+        parts = vec![(lowest.to_string(), state)];
+        total = width(&parts);
+    }
+    let mut x = cx - total * 0.5;
+    for (text, state) in parts {
+        let color = number_color(state, theme);
+        dl.text_vcentered(atlas, x, cy, &text, face, color, None);
+        x += atlas.measure_text(face, &text) + GAP;
     }
 }
 
@@ -773,14 +690,7 @@ pub fn draw_quota_popover(
     rows: &[PopoverRow],
     rect: Rect,
 ) {
-    dl.rounded_rect(
-        rect,
-        8.0,
-        Rgba::from_hex(0x181820).with_alpha(0.98),
-        Rgba::from_hex(0x323240),
-        1.0,
-        None,
-    );
+    crate::ui::popover_surface(dl, theme, rect, crate::ui::SURFACE_RADIUS);
     let ident = theme.visible_mark(arc_color(agent));
     let x0 = rect.x + POP_PAD;
     let inner_w = rect.w - POP_PAD * 2.0;
@@ -945,36 +855,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn footer_layout_uses_reference_proportions_in_the_default_sidebar() {
-        // Default 260 px sidebar leaves ~214 px for the four indicators (the outer number
-        // bubbles may use the side padding); UiTiny (10.5 pt) digits are ~6.3 px.
-        let l = footer_layout(214.0, 6.3);
-        assert!(l.numbers);
-        assert!(l.ring_r >= 18.5, "ring too small: {}", l.ring_r);
-        assert!(l.ring_r <= REF_ARC_R);
-    }
-
-    #[test]
-    fn footer_layout_never_overlaps_neighbouring_numbers_or_overflows() {
-        // Narrowest sidebar (190 px) leaves ~130 px; widest (440 px) ~380 px.
-        for avail in (130..=420).step_by(5) {
+    fn footer_rings_span_the_sidebar_without_touching() {
+        for avail in (150..=420).step_by(5) {
             let avail = avail as f32;
-            let l = footer_layout(avail, 6.3);
-            // Worst case: "100" on both neighbours.
-            assert!(l.stride >= 2.0 * l.edge + 2.0, "avail {avail}: {l:?}");
+            let (first, stride) = footer_layout(avail);
+            assert!(stride >= 2.0 * FOOTER_RING_HALF, "avail {avail}");
             assert!(
-                2.0 * l.edge + 3.0 * l.stride <= avail + 0.01,
-                "avail {avail}: {l:?}"
-            );
-            // Never wider than the rest of the footer needs.
-            assert!(
-                l.stride <= 2.0 * l.edge + FOOTER_MAX_SPACING + 0.01,
-                "avail {avail}: {l:?}"
+                (2.0 * first + 3.0 * stride - avail).abs() < 0.01,
+                "avail {avail}"
             );
         }
-        // Too narrow for numbers: arcs only, still no overlap.
-        let narrow = footer_layout(130.0, 6.3);
-        assert!(!narrow.numbers);
     }
     use rulo_agents::quota::{QuotaCost, QuotaNamedWindow};
 
@@ -1109,19 +999,6 @@ mod tests {
     }
 
     #[test]
-    fn value_centres_scale_proportionally() {
-        assert_eq!(value_center(Side::Left, 1.0), (-20.0, 21.0));
-        assert_eq!(value_center(Side::Right, 1.0), (20.0, 21.0));
-        let (x, y) = value_center(Side::Right, 0.5);
-        assert_eq!((x, y), (10.0, 10.5));
-        // Three digits fit without shrinking the text.
-        let (w3, _) = bubble_size(0.5, 6.0, 7.0, label_cells(Some(100)));
-        let (w2, _) = bubble_size(0.5, 6.0, 7.0, label_cells(Some(50)));
-        assert!(w3 > w2);
-        assert_eq!(label_cells(None), 2);
-    }
-
-    #[test]
     fn animation_reaches_target_within_200ms_and_idles() {
         let mut a = ArcAnimator::new(|| false);
         let k = (AgentKind::Codex, Side::Right);
@@ -1168,6 +1045,20 @@ mod tests {
         let m = OrbitalModel::from_quota(&q);
         assert_eq!((m.five_hour, m.weekly), (None, Some(0)));
         assert_eq!(m.weekly_state, OrbitalState::Exhausted);
+    }
+
+    #[test]
+    fn lowest_picks_the_window_closest_to_running_out() {
+        let mut q = QuotaView {
+            five_hour: Some(win(38.0)),
+            weekly: Some(win(61.0)),
+            ..Default::default()
+        };
+        assert_eq!(OrbitalModel::from_quota(&q).lowest().unwrap().0, 39);
+        q.weekly = None;
+        assert_eq!(OrbitalModel::from_quota(&q).lowest().unwrap().0, 62);
+        q.five_hour = None;
+        assert_eq!(OrbitalModel::from_quota(&q).lowest(), None);
     }
 
     #[test]
@@ -1282,13 +1173,5 @@ mod tests {
                 < arc_alpha(Side::Left, OrbitalState::Available)
         );
         assert!((0.58..=0.65).contains(&WEEKLY_ALPHA));
-    }
-
-    #[test]
-    fn numbers_show_only_when_some_quota_is_known() {
-        let mut m = OrbitalModel::from_quota(&QuotaView::default());
-        assert!(!m.has_data());
-        m.weekly = Some(40);
-        assert!(m.has_data());
     }
 }

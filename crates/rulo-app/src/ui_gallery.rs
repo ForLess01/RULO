@@ -4,13 +4,15 @@
 //! `RULO_GALLERY_DIR=/some/dir cargo test -p rulo-app ui_gallery -- --ignored`
 
 use crate::app::config::theme_from_config;
+use crate::context_menu::{self, ContextMenu};
 use crate::glyphs::GlyphAtlas;
 use crate::icons::IconAtlas;
+use crate::input::KeybindTable;
 use crate::orbital::ArcAnimator;
 use crate::renderer::{DrawList, offscreen::OffscreenRenderer};
 use crate::ui::{
-    AppResourceMetrics, PaneCellCache, RemoteUiState, SettingsTab, UiChromeState, UiFrameInput,
-    UiFrameOutput, build_ui_frame,
+    AppResourceMetrics, HitTarget, PaneCellCache, RemoteUiState, SettingsTab, UiChromeState,
+    UiFrameInput, UiFrameOutput, build_ui_frame,
 };
 use crate::warp_blocks::WarpBlockStore;
 use crate::warp_prompt::WarpPromptStore;
@@ -34,6 +36,7 @@ struct Scene {
     settings: Option<SettingsTab>,
     scroll: f32,
     toast: Option<&'static str>,
+    menu: Option<ContextMenu>,
 }
 
 fn snapshot(lines: &[(&str, u32)], cols: usize, rows: usize) -> CompactPaneSnapshot {
@@ -251,6 +254,7 @@ fn scene(split: bool) -> Scene {
         settings: None,
         scroll: 0.0,
         toast: None,
+        menu: None,
     }
 }
 
@@ -312,7 +316,16 @@ fn build(
         warp_blocks: &mut WarpBlockStore::default(),
         ime_preedit: None,
         pane_cell_cache: &mut PaneCellCache::default(),
+        context_menu: scene.menu.as_ref(),
     })
+}
+
+/// `entries` opened at `at`, with the default key bindings and the item `lit` highlighted.
+fn open_menu(entries: Vec<context_menu::ContextEntry>, at: (f32, f32), lit: usize) -> ContextMenu {
+    let keybinds = KeybindTable::from_config(&AppConfig::default().keybinds);
+    let mut menu = ContextMenu::new(entries, at, None, &keybinds, std::time::Instant::now());
+    menu.hover(Some(lit));
+    menu
 }
 
 fn scenes() -> Vec<(&'static str, Scene)> {
@@ -375,6 +388,35 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.config.theme = "daylight".into();
     s.mouse = (120.0, 225.0);
     out.push(("light", s));
+    let mut s = midnight_split();
+    s.menu = Some(open_menu(
+        context_menu::pane_menu_entries(None, true),
+        (640.0, 260.0),
+        1,
+    ));
+    out.push(("menu-pane", s));
+    let mut s = scene(false);
+    s.config.theme = "daylight".into();
+    s.menu = Some(open_menu(
+        context_menu::project_menu_entries("gateway-api"),
+        (120.0, 190.0),
+        3,
+    ));
+    out.push(("light-menu-project", s));
+    let mut s = midnight_split();
+    s.chrome.sidebar_expanded = false;
+    s.view.sessions[4].archived = true;
+    s.view.mirror_clients = 1;
+    out.push(("midnight-compact", s));
+    let mut s = compact();
+    s.config.theme = "daylight".into();
+    s.mouse = (24.0, 230.0);
+    out.push(("light-compact", s));
+    let mut s = midnight_split();
+    s.view.sessions[4].archived = true;
+    s.view.mirror_clients = 1;
+    s.mouse = (40.0, 820.0);
+    out.push(("midnight-quota", s));
     let mut s = scene(false);
     s.config.theme = "daylight".into();
     s.settings = Some(SettingsTab::General);
@@ -735,4 +777,182 @@ fn background_tasks_and_branches_are_plain_text() {
     }
     // A background process can live for hours, so it must not keep the window redrawing.
     assert_eq!(ambient_interval(&s), None);
+}
+
+fn compact() -> Scene {
+    let mut s = scene(false);
+    s.chrome.sidebar_expanded = false;
+    s
+}
+
+/// Hit rectangles whose target satisfies `want`, in the order they were registered.
+fn hits_of(out: &UiFrameOutput, want: impl Fn(&HitTarget) -> bool) -> Vec<Rect> {
+    out.hit_regions
+        .iter()
+        .filter(|h| want(&h.target))
+        .map(|h| h.rect)
+        .collect()
+}
+
+#[test]
+fn the_rail_lists_each_session_under_its_project() {
+    let (_, out, _) = frame(&compact());
+    let mut rows: Vec<(f32, String)> = out
+        .hit_regions
+        .iter()
+        .filter_map(|h| match &h.target {
+            HitTarget::SelectProject(Some(id)) => Some((h.rect.y, id.clone())),
+            HitTarget::SessionRow(id) => Some((h.rect.y, id.clone())),
+            _ => None,
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let order: Vec<&str> = rows.iter().map(|(_, id)| id.as_str()).collect();
+    assert_eq!(
+        order,
+        [
+            "gateway-api",
+            "p1",
+            "p2",
+            "p3",
+            "storefront",
+            "p4",
+            "p5",
+            "p6"
+        ]
+    );
+}
+
+#[test]
+fn the_rail_draws_no_boxes_at_rest() {
+    let mut s = compact();
+    for status in [
+        AgentStatus::Idle,
+        AgentStatus::Done,
+        AgentStatus::Blocked,
+        AgentStatus::Failed,
+    ] {
+        set_status(&mut s, status);
+        let (dl, out, _) = frame(&s);
+        let rings_top = hits_of(&out, |t| matches!(t, HitTarget::QuickAgent(_)))[0].y;
+        let boxes = dl
+            .quads
+            .iter()
+            .filter(|q| q.rect[0] + q.rect[2] < 48.0 && q.rect[2] < 47.0)
+            .filter(|q| q.rect[1] > 40.0 && q.rect[1] + q.rect[3] < rings_top)
+            .filter(|q| q.params[1] > 0.0 && q.border_color[3] > 0.0)
+            .count();
+        assert_eq!(boxes, 0, "{status:?}");
+    }
+}
+
+#[test]
+fn the_rail_animates_only_while_an_agent_works() {
+    let mut s = compact();
+    assert_eq!(ambient_interval(&s), Some(crate::ui::AMBIENT_ANIM_MS));
+    set_status(&mut s, AgentStatus::Done);
+    s.view.sessions[0].background_tasks = 2;
+    assert_eq!(ambient_interval(&s), None);
+}
+
+#[test]
+fn sidebar_scrolling_stops_at_the_last_session() {
+    for expanded in [false, true] {
+        let mut s = scene(false);
+        s.chrome.sidebar_expanded = expanded;
+        assert_eq!(frame(&s).1.sidebar_max_scroll, 0.0, "expanded {expanded}");
+        s.size = (820.0, 480.0);
+        let max = frame(&s).1.sidebar_max_scroll;
+        assert!(max > 0.0, "expanded {expanded}");
+        s.chrome.sidebar_scroll = max;
+        let (_, out, _) = frame(&s);
+        let last = *hits_of(&out, |t| *t == HitTarget::SessionRow("p6".into()))
+            .first()
+            .expect("last session on screen");
+        let list = out.sidebar_list_rect.unwrap();
+        assert!(last.y + last.h <= list.y + list.h, "expanded {expanded}");
+    }
+}
+
+#[test]
+fn footer_rings_keep_their_numbers_and_the_sidebar_margin() {
+    for width in [190.0, 230.0, 260.0, 276.0, 440.0] {
+        let mut s = scene(false);
+        s.chrome.sidebar_width = width;
+        let (dl, out, _) = frame(&s);
+        let rings = hits_of(&out, |t| matches!(t, HitTarget::QuickAgent(_)));
+        assert_eq!(rings.len(), 4);
+        assert!(rings[0].x >= 8.0, "width {width}: {:?}", rings[0]);
+        assert!(rings[3].x + rings[3].w <= width - 8.0, "width {width}");
+        let r = rings[0];
+        let around = Rect::new(0.0, r.y, r.x + r.w, r.h + 12.0);
+        let numbers = dl.glyphs.iter().filter(|g| inside(around, g.rect)).count();
+        assert!(numbers >= 4, "width {width}: {numbers} digits");
+    }
+}
+
+#[test]
+fn archived_only_takes_room_when_something_is_archived() {
+    let archived = |s: &Scene| hits_of(&frame(s).1, |t| *t == HitTarget::ArchivedToggle).len();
+    for expanded in [true, false] {
+        let mut s = scene(false);
+        s.chrome.sidebar_expanded = expanded;
+        assert_eq!(archived(&s), 0, "expanded {expanded}");
+        s.chrome.archived_expanded = true;
+        assert_eq!(archived(&s), 1, "the open drawer needs its way back");
+        s.chrome.archived_expanded = false;
+        s.view.sessions[3].archived = true;
+        assert_eq!(archived(&s), 1, "expanded {expanded}");
+    }
+}
+
+#[test]
+fn popovers_follow_a_light_theme() {
+    let mut s = scene(false);
+    s.config.theme = "daylight".into();
+    let ring = hits_of(&frame(&s).1, |t| matches!(t, HitTarget::QuickAgent(_)))[0];
+    s.mouse = (ring.x + ring.w * 0.5, ring.y + ring.h * 0.5);
+    let (dl, _, _) = frame(&s);
+    let card = dl
+        .quads
+        .iter()
+        .rev()
+        .find(|q| q.rect[2] == crate::orbital::popover_width() && q.rect[3] > 60.0)
+        .expect("quota popover");
+    assert!(card.color[..3].iter().all(|c| *c > 0.6), "{:?}", card.color);
+}
+
+#[test]
+fn an_open_menu_covers_everything_under_it() {
+    let mut s = scene(false);
+    s.mouse = (120.0, 190.0);
+    s.menu = Some(open_menu(
+        context_menu::pane_menu_entries(None, false),
+        (120.0, 190.0),
+        1,
+    ));
+    let (dl, out, _) = frame(&s);
+    let top = |x: f32, y: f32| {
+        let hit = out.hit_regions.iter().rev().find(|h| h.rect.contains(x, y));
+        hit.expect("hit").target.clone()
+    };
+    assert_eq!(top(1000.0, 400.0), HitTarget::ContextMenuBackdrop);
+    let items = hits_of(&out, |t| matches!(t, HitTarget::ContextMenuItem(_)));
+    assert_eq!(items.len(), 7);
+    let paste = items[1];
+    assert_eq!(
+        top(paste.x + 5.0, paste.y + 5.0),
+        HitTarget::ContextMenuItem(1)
+    );
+    let text = |r: Rect| dl.glyphs.iter().filter(|g| inside(r, g.rect)).count();
+    assert!(text(paste) >= 7, "label and shortcut");
+
+    // The session row under the pointer no longer looks hovered.
+    s.menu = None;
+    let hovered = frame(&s).1;
+    s.mouse = (-10.0, -10.0);
+    let archive =
+        |out: &UiFrameOutput| hits_of(out, |t| matches!(t, HitTarget::ArchiveSession(_))).len();
+    assert_eq!(archive(&out), archive(&frame(&s).1));
+    assert!(archive(&hovered) >= archive(&out));
 }

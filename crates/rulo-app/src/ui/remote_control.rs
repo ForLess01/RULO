@@ -365,31 +365,6 @@ pub(super) fn popover_size(rows: &[Row]) -> (f32, f32) {
     (if wide { POP_W_CONSOLE } else { POP_W }, h)
 }
 
-fn card_style(dl: &mut DrawList, theme: &Theme, rect: Rect) {
-    // Apple Control Center frosted glass sheet: soft ambient shadow + crisp 1px rim + top glint
-    dl.rounded_rect(
-        Rect::new(rect.x - 1.0, rect.y + 5.0, rect.w + 2.0, rect.h + 3.0),
-        12.5,
-        theme.well(0.36),
-        Rgba::TRANSPARENT,
-        0.0,
-        None,
-    );
-    dl.rounded_rect(
-        rect,
-        11.0,
-        theme.card_bg.with_alpha(0.97),
-        theme.overlay(0.14),
-        1.0,
-        None,
-    );
-    dl.rect(
-        Rect::new(rect.x + 11.0, rect.y + 0.5, (rect.w - 22.0).max(0.0), 1.0),
-        Rgba::new(1.0, 1.0, 1.0, 0.18),
-        Some(rect),
-    );
-}
-
 fn clickable(
     dl: &mut DrawList,
     hits: &mut Vec<HitRegion>,
@@ -425,7 +400,7 @@ pub(super) fn draw_popover(
     rect: Rect,
     mouse: (f32, f32),
 ) {
-    card_style(dl, theme, rect);
+    popover_surface(dl, theme, rect, SURFACE_RADIUS);
     hits.push(HitRegion {
         rect,
         target: HitTarget::RemoteCard,
@@ -601,7 +576,7 @@ pub(super) fn draw_global_popover(
     anim_time_secs: f32,
     reduce_motion: bool,
 ) -> bool {
-    card_style(dl, theme, rect);
+    popover_surface(dl, theme, rect, SURFACE_RADIUS);
     hits.push(HitRegion {
         rect,
         target: HitTarget::RemoteCard,
@@ -686,15 +661,6 @@ pub(super) fn draw_global_popover(
     // Live `rulo mirror` / Moshi SSH connection row
     if mirror_clients > 0 {
         let cy = y + GLOBAL_ROW_H * 0.5;
-        let pill = Rect::new(rect.x + 7.0, y + 2.0, rect.w - 14.0, GLOBAL_ROW_H - 4.0);
-        dl.rounded_rect(
-            pill,
-            7.0,
-            theme.status_done.with_alpha(0.08),
-            theme.status_done.with_alpha(0.18),
-            1.0,
-            clip,
-        );
         if draw_row_signal_indicator(
             dl,
             x0 + 6.0,

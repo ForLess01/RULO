@@ -101,6 +101,16 @@ impl KeybindTable {
         self.map.get(&trigger).cloned()
     }
 
+    /// Keycap label of the shortest binding of `command` that carries a modifier.
+    pub fn shortcut_label(&self, command: &Command) -> Option<String> {
+        self.map
+            .iter()
+            .filter(|(t, c)| *c == command && (t.super_key || t.ctrl || t.alt))
+            .filter(|(t, _)| self.resolve(**t, false).as_ref() == Some(command))
+            .map(|(t, _)| trigger_label(t))
+            .min_by_key(|label| (label.chars().count(), label.clone()))
+    }
+
     /// Menu key equivalents for `shortcut`, in a stable order. Only triggers carrying a
     /// Cmd/Ctrl/Alt modifier qualify (a bare key would hijack typing) and a trigger shadowed by
     /// the font-size `+` resolution is skipped so AppKit does not consume it.
@@ -304,9 +314,13 @@ pub fn format_trigger_for_config(event: &KeyEvent, mods: ModifiersState) -> Opti
 
 /// Formats a Ghostty trigger string (e.g. `"super+shift+enter"`) into compact platform keycap labels.
 pub fn format_trigger_display(trigger: &str) -> String {
-    let Some(t) = parse_trigger(trigger) else {
-        return trigger.to_string();
-    };
+    match parse_trigger(trigger) {
+        Some(t) => trigger_label(&t),
+        None => trigger.to_string(),
+    }
+}
+
+fn trigger_label(t: &KeyTrigger) -> String {
     #[cfg(target_os = "macos")]
     {
         let mut out = String::new();

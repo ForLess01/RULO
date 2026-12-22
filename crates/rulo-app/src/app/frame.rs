@@ -88,9 +88,11 @@ impl RuloApp {
             warp_blocks: &mut self.warp_blocks,
             ime_preedit: Some(self.ime.preedit()).filter(|p| !p.is_empty()),
             pane_cell_cache: &mut self.pane_cell_cache,
+            context_menu: self.context_menu.as_ref(),
         });
         self.hit_regions = frame.hit_regions;
         self.sidebar_list_rect = frame.sidebar_list_rect;
+        self.sidebar_max_scroll = frame.sidebar_max_scroll;
         self.action_row_rects = frame.action_row_rects;
         self.tab_rects = frame.tab_rects;
         self.session_row_rects = frame.session_row_rects;
@@ -122,6 +124,11 @@ impl RuloApp {
 
         renderer.render(&mut self.draw_list, self.theme.window_bg);
         self.update_ime_cursor_area();
+        // The list can shrink under the current offset (closed sessions, rail toggle, resize).
+        if self.chrome.sidebar_scroll > self.sidebar_max_scroll {
+            self.chrome.sidebar_scroll = self.sidebar_max_scroll;
+            self.request_redraw();
+        }
     }
 
     pub(crate) fn on_about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -237,7 +244,11 @@ impl RuloApp {
 
         // Smooth 60fps hover-split animation for the full-width [New session | Search] row
         let mut animate_action_row = false;
-        if !self.window_occluded && self.chrome.sidebar_expanded && !self.settings_open {
+        if !self.window_occluded
+            && self.chrome.sidebar_expanded
+            && !self.settings_open
+            && self.context_menu.is_none()
+        {
             let (mx, my) = self.mouse_pos;
             let (hover_new, hover_search) = match self.action_row_rects {
                 Some((nr, sr)) => (nr.contains(mx, my), sr.contains(mx, my)),
@@ -269,16 +280,8 @@ impl RuloApp {
         }
 
         // Finite interactive transitions (action-row hover easing, traffic-light fade, orbital
-        // arc easing) run at display Hz; continuous ambient indicators (compact rail working
-        // wave, split/tab indicators, sidebar spinners) cap cleanly at <=30 Hz.
-        let animate_compact_loader =
-            !self.window_occluded
-                && self.window_focused
-                && !self.chrome.sidebar_expanded
-                && !self.settings_open
-                && self.view.sessions.iter().any(|s| {
-                    !s.archived && s.agent.is_ai_agent() && s.status == AgentStatus::Working
-                });
+        // arc easing) run at display Hz; continuous ambient indicators (loading borders,
+        // sidebar spinners) use the interval the frame asked for, 20 Hz at most.
         let smooth_ui_anim =
             !self.window_occluded && self.window_focused && !self.settings_open && self.smooth_anim;
         if animate_action_row || animate_traffic_lights || smooth_ui_anim {
@@ -291,12 +294,7 @@ impl RuloApp {
                 None => wake_at,
             });
         } else if !self.window_occluded && self.window_focused && !self.settings_open {
-            let ambient_ms = if animate_compact_loader {
-                Some(self.filter_anim_interval_ms.map_or(33, |cur| cur.min(33)))
-            } else {
-                self.filter_anim_interval_ms
-            };
-            if let Some(interval_ms) = ambient_ms {
+            if let Some(interval_ms) = self.filter_anim_interval_ms {
                 let (due, wake_at) = self
                     .frame_pacer
                     .pace(now, Some(Duration::from_millis(interval_ms)));

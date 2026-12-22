@@ -48,6 +48,11 @@ pub enum IconId {
     Walk1,
     Walk2,
     Walk3,
+    Paste,
+    SelectAll,
+    Eraser,
+    Power,
+    Close,
     /// Preview of the app-icon variant at this index of `app_icon::VARIANTS`.
     AppIcon(u8),
 }
@@ -74,6 +79,8 @@ impl IconId {
                 | Self::Walk1
                 | Self::Walk2
                 | Self::Walk3
+                | Self::Power
+                | Self::Close
                 | Self::AppIcon(_)
         )
     }
@@ -223,6 +230,17 @@ impl IconId {
             (IconId::Walk1, include_bytes!("../assets/icons/walk-1.svg")),
             (IconId::Walk2, include_bytes!("../assets/icons/walk-2.svg")),
             (IconId::Walk3, include_bytes!("../assets/icons/walk-3.svg")),
+            (
+                IconId::Paste,
+                include_bytes!("../assets/icons/clipboard.svg"),
+            ),
+            (
+                IconId::SelectAll,
+                include_bytes!("../assets/icons/select-all.svg"),
+            ),
+            (IconId::Eraser, include_bytes!("../assets/icons/eraser.svg")),
+            (IconId::Power, include_bytes!("../assets/icons/power.svg")),
+            (IconId::Close, include_bytes!("../assets/icons/close.svg")),
         ]
     }
 }
@@ -253,6 +271,7 @@ impl IconAtlas {
             .map(|(i, v)| (IconId::AppIcon(i as u8), v.svg.as_bytes()))
             .collect();
         let entries = IconId::all().iter().copied().chain(app_icons);
+        debug_assert!(entries.clone().count() <= (cols * cols) as usize);
         for (idx, (id, svg_bytes)) in entries.enumerate() {
             let cell_col = (idx as u32) % cols;
             let cell_row = (idx as u32) / cols;

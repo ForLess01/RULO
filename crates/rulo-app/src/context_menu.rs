@@ -1,10 +1,13 @@
-//! Right-click behaviour and the native context menu. The decision logic and menu content are
-//! pure (unit tested); only [`popup`] touches AppKit.
+//! Right-click behaviour, menu contents and the state of the open menu. Everything here is pure;
+//! `ui/menu_view.rs` draws it and `app/menu_input.rs` feeds it pointer and keyboard input.
 
 use crate::command::Command;
-use rulo_core::RightClickAction;
-use std::path::PathBuf;
-use std::sync::Arc;
+use crate::icons::IconId;
+use crate::input::KeybindTable;
+use rulo_agents::AgentKind;
+use rulo_core::{Rect, RightClickAction, SplitDirection};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// What a right-click on a terminal pane does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,16 +50,39 @@ pub enum ContextEntry {
         label: String,
         command: Command,
         enabled: bool,
+        icon: IconId,
+        /// The user's key binding for `command`, filled in when the menu opens.
+        shortcut: Option<String>,
+        /// Ends processes; drawn in the failure colour.
+        danger: bool,
     },
     Separator,
 }
 
-fn item(label: &str, command: Command, enabled: bool) -> ContextEntry {
+fn item(label: impl Into<String>, icon: IconId, command: Command) -> ContextEntry {
+    ContextEntry::Item {
+        label: label.into(),
+        command,
+        enabled: true,
+        icon,
+        shortcut: None,
+        danger: false,
+    }
+}
+
+fn danger(label: &str, icon: IconId, command: Command) -> ContextEntry {
     ContextEntry::Item {
         label: label.to_string(),
         command,
-        enabled,
+        enabled: true,
+        icon,
+        shortcut: None,
+        danger: true,
     }
+}
+
+fn copy_text(label: &str, text: String, toast: &'static str) -> ContextEntry {
+    item(label, IconId::Copy, Command::CopyText { text, toast })
 }
 
 /// Menu for a terminal pane. Link/path entries come first when the click hit one.
@@ -64,63 +90,77 @@ pub fn pane_menu_entries(link: Option<&ContextLink>, has_selection: bool) -> Vec
     let mut v = Vec::new();
     match link {
         Some(ContextLink::Url(url)) => {
-            v.push(item("Open Link", Command::OpenTarget(url.clone()), true));
             v.push(item(
-                "Copy Link",
-                Command::CopyText {
-                    text: url.clone(),
-                    toast: "Copied link",
-                },
-                true,
+                "Open Link",
+                IconId::OpenExternal,
+                Command::OpenTarget(url.clone()),
             ));
+            v.push(copy_text("Copy Link", url.clone(), "Copied link"));
             v.push(ContextEntry::Separator);
         }
         Some(ContextLink::Path(path)) => {
-            v.push(item("Open Path", Command::OpenPath(path.clone()), true));
             v.push(item(
+                "Open Path",
+                IconId::OpenExternal,
+                Command::OpenPath(path.clone()),
+            ));
+            v.push(copy_text(
                 "Copy Path",
-                Command::CopyText {
-                    text: path.display().to_string(),
-                    toast: "Copied path",
-                },
-                true,
+                path.display().to_string(),
+                "Copied path",
             ));
             v.push(ContextEntry::Separator);
         }
         None => {}
     }
-    v.push(item("Copy", Command::CopySelection, has_selection));
-    v.push(item("Paste", Command::PasteClipboard, true));
-    v.push(item("Select All", Command::SelectAll, true));
+    let mut copy = item("Copy", IconId::Copy, Command::CopySelection);
+    if let ContextEntry::Item { enabled, .. } = &mut copy {
+        *enabled = has_selection;
+    }
+    v.push(copy);
+    v.push(item("Paste", IconId::Paste, Command::PasteClipboard));
+    v.push(item("Select All", IconId::SelectAll, Command::SelectAll));
+    v.push(item("Clear", IconId::Eraser, Command::ClearTerminal));
     v.push(ContextEntry::Separator);
-    v.push(item("Clear", Command::ClearTerminal, true));
+    v.push(item(
+        "Split Right",
+        IconId::SplitVert,
+        Command::SplitVertical,
+    ));
+    v.push(item(
+        "Split Down",
+        IconId::SplitHoriz,
+        Command::SplitHorizontal,
+    ));
     v.push(ContextEntry::Separator);
-    v.push(item("Split Right", Command::SplitVertical, true));
-    v.push(item("Split Down", Command::SplitHorizontal, true));
-    v.push(ContextEntry::Separator);
-    v.push(item("Close Pane", Command::ClosePane, true));
+    v.push(danger("Close Pane", IconId::Close, Command::ClosePane));
     v
 }
 
 /// Menu for a sidebar session row: the actions the row already offers (click to focus,
 /// archive button / Alt-click, and closing the session's pane).
-pub fn session_menu_entries(pane_id: &str) -> Vec<ContextEntry> {
+pub fn session_menu_entries(pane_id: &str, archived: bool) -> Vec<ContextEntry> {
+    let archive_label = if archived {
+        "Unarchive Session"
+    } else {
+        "Archive Session"
+    };
     vec![
         item(
             "Focus Session",
+            IconId::PromptChevron,
             Command::FocusSession(pane_id.to_string()),
-            true,
         ),
         item(
-            "Archive Session",
+            archive_label,
+            IconId::Archive,
             Command::ArchiveSession(pane_id.to_string()),
-            true,
         ),
         ContextEntry::Separator,
-        item(
+        danger(
             "Close Session",
+            IconId::Close,
             Command::CloseSession(pane_id.to_string()),
-            true,
         ),
     ]
 }
@@ -132,152 +172,170 @@ pub fn project_menu_entries(space_id: &str) -> Vec<ContextEntry> {
     vec![
         item(
             "New Tab",
+            IconId::NewSession,
             Command::NewTabInProject(space_id.to_string()),
-            true,
         ),
         ContextEntry::Separator,
-        item(
+        danger(
             "Kill All Processes",
+            IconId::Power,
             Command::KillProjectProcesses(space_id.to_string()),
-            true,
         ),
-        ContextEntry::Separator,
-        item(
+        danger(
             "Close Project",
+            IconId::Close,
             Command::CloseProject(space_id.to_string()),
-            true,
         ),
     ]
 }
 
-/// Shows the menu at the mouse position and reports the chosen command through `on_select`.
-/// The popup is scheduled on the main queue so AppKit's nested tracking loop never runs inside
-/// winit's event callback (winit panics on re-entrant event handling). No-op off macOS.
-pub fn popup(entries: Vec<ContextEntry>, on_select: Arc<dyn Fn(Command) + Send + Sync>) {
-    #[cfg(target_os = "macos")]
-    macos::popup(entries, on_select);
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (entries, on_select);
+/// Menu for a top-bar tab. The tab is named by id: its index can change while the menu is open.
+pub fn tab_menu_entries(tab_id: &str, space_id: &str, cwd: Option<&Path>) -> Vec<ContextEntry> {
+    let mut v = vec![item(
+        "New Tab",
+        IconId::NewSession,
+        Command::NewTabInProject(space_id.to_string()),
+    )];
+    if let Some(cwd) = cwd {
+        v.push(copy_text(
+            "Copy Path",
+            cwd.display().to_string(),
+            "Copied path",
+        ));
     }
+    v.push(ContextEntry::Separator);
+    v.push(danger(
+        "Close Tab",
+        IconId::Close,
+        Command::CloseTabById(tab_id.to_string()),
+    ));
+    v
 }
 
-#[cfg(target_os = "macos")]
-mod macos {
-    use super::*;
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
-    use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-    use objc2_app_kit::{NSEvent, NSMenu, NSMenuItem};
-    use objc2_foundation::{NSObject, NSObjectProtocol, NSString};
-    use parking_lot::Mutex;
-    use std::ffi::c_void;
+/// Menu for an agent's quota ring, which launches that agent.
+pub fn agent_menu_entries(agent: AgentKind) -> Vec<ContextEntry> {
+    let split = |direction| Command::SplitPane {
+        direction,
+        agent: Some(agent),
+    };
+    vec![
+        item(
+            format!("New {} Tab", agent.display_name()),
+            IconId::from_agent(agent),
+            Command::SpawnTab { agent: Some(agent) },
+        ),
+        ContextEntry::Separator,
+        item(
+            "Split Right",
+            IconId::SplitVert,
+            split(SplitDirection::Vertical),
+        ),
+        item(
+            "Split Down",
+            IconId::SplitHoriz,
+            split(SplitDirection::Horizontal),
+        ),
+    ]
+}
 
-    type Callback = Arc<dyn Fn(Command) + Send + Sync>;
+/// Distance the menu keeps from the window edges.
+const WINDOW_MARGIN: f32 = 6.0;
 
-    static ACTIONS: Mutex<Vec<Command>> = Mutex::new(Vec::new());
-    static CALLBACK: Mutex<Option<Callback>> = Mutex::new(None);
-
-    define_class!(
-        #[unsafe(super(NSObject))]
-        #[thread_kind = MainThreadOnly]
-        #[name = "RuloContextMenuTarget"]
-        #[ivars = ()]
-        struct ContextTarget;
-
-        unsafe impl NSObjectProtocol for ContextTarget {}
-
-        impl ContextTarget {
-            #[unsafe(method(contextItem:))]
-            fn context_item(&self, sender: Option<&AnyObject>) {
-                let Some(sender) = sender else { return };
-                let tag: isize = unsafe { msg_send![sender, tag] };
-                let command = usize::try_from(tag)
-                    .ok()
-                    .and_then(|i| ACTIONS.lock().get(i).cloned());
-                let cb = CALLBACK.lock().clone();
-                if let (Some(command), Some(cb)) = (command, cb) {
-                    cb(command);
-                }
-            }
-        }
-    );
-
-    impl ContextTarget {
-        fn new(mtm: MainThreadMarker) -> Retained<Self> {
-            let this = mtm.alloc::<Self>().set_ivars(());
-            unsafe { msg_send![super(this), init] }
-        }
-    }
-
-    unsafe extern "C" {
-        static _dispatch_main_q: c_void;
-        fn dispatch_async_f(
-            queue: *const c_void,
-            context: *mut c_void,
-            work: extern "C" fn(*mut c_void),
-        );
-    }
-
-    extern "C" fn run_boxed(ctx: *mut c_void) {
-        // SAFETY: `ctx` is the `Box<Box<dyn FnOnce()>>` leaked by `on_main_queue`; it runs once.
-        let f = unsafe { Box::from_raw(ctx as *mut Box<dyn FnOnce()>) };
-        f();
-    }
-
-    fn on_main_queue(f: impl FnOnce() + 'static) {
-        let boxed: Box<Box<dyn FnOnce()>> = Box::new(Box::new(f));
-        // SAFETY: the main queue outlives the process; `run_boxed` reclaims the box exactly once.
-        unsafe {
-            dispatch_async_f(
-                &raw const _dispatch_main_q,
-                Box::into_raw(boxed) as *mut c_void,
-                run_boxed,
-            )
+/// Where a menu of `size` opened at `at` goes: right and below the pointer, flipped to the other
+/// side when it would leave the window.
+pub fn place(at: (f32, f32), size: (f32, f32), window: (f32, f32)) -> Rect {
+    let axis = |at: f32, len: f32, limit: f32| {
+        let start = if at + len > limit - WINDOW_MARGIN {
+            at - len
+        } else {
+            at
         };
+        start
+            .min(limit - WINDOW_MARGIN - len)
+            .max(WINDOW_MARGIN)
+            .round()
+    };
+    Rect::new(
+        axis(at.0, size.0, window.0),
+        axis(at.1, size.1, window.1),
+        size.0,
+        size.1,
+    )
+}
+
+/// The open right-click menu.
+#[derive(Debug, Clone)]
+pub struct ContextMenu {
+    pub entries: Vec<ContextEntry>,
+    /// Pointer position the menu was opened at.
+    pub at: (f32, f32),
+    pub highlighted: Option<usize>,
+    /// Pane the commands act on when they target the focused pane.
+    pub pane: Option<String>,
+    opened: Instant,
+}
+
+impl ContextMenu {
+    pub fn new(
+        mut entries: Vec<ContextEntry>,
+        at: (f32, f32),
+        pane: Option<String>,
+        keybinds: &KeybindTable,
+        now: Instant,
+    ) -> Self {
+        for entry in &mut entries {
+            if let ContextEntry::Item {
+                command, shortcut, ..
+            } = entry
+            {
+                *shortcut = keybinds.shortcut_label(command);
+            }
+        }
+        Self {
+            entries,
+            at,
+            highlighted: None,
+            pane,
+            opened: now,
+        }
     }
 
-    pub(super) fn popup(entries: Vec<ContextEntry>, on_select: Callback) {
-        on_main_queue(move || {
-            let Some(mtm) = MainThreadMarker::new() else {
-                return;
-            };
-            let target = ContextTarget::new(mtm);
-            let menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str(""));
-            menu.setAutoenablesItems(false);
-            let mut actions = Vec::new();
-            for entry in entries {
-                match entry {
-                    ContextEntry::Separator => menu.addItem(&NSMenuItem::separatorItem(mtm)),
-                    ContextEntry::Item {
-                        label,
-                        command,
-                        enabled,
-                    } => {
-                        let it = unsafe {
-                            NSMenuItem::initWithTitle_action_keyEquivalent(
-                                mtm.alloc(),
-                                &NSString::from_str(&label),
-                                Some(sel!(contextItem:)),
-                                &NSString::from_str(""),
-                            )
-                        };
-                        it.setTag(actions.len() as isize);
-                        it.setEnabled(enabled);
-                        unsafe { it.setTarget(Some(&target)) };
-                        actions.push(command);
-                        menu.addItem(&it);
-                    }
-                }
-            }
-            *ACTIONS.lock() = actions;
-            *CALLBACK.lock() = Some(on_select);
-            // Screen coordinates (no view): the menu opens at the current cursor position.
-            let at = NSEvent::mouseLocation();
-            menu.popUpMenuPositioningItem_atLocation_inView(None, at, None);
-            ACTIONS.lock().clear();
-            *CALLBACK.lock() = None;
-        });
+    /// Command of entry `idx`; `None` for separators and disabled items.
+    pub fn command(&self, idx: usize) -> Option<&Command> {
+        match self.entries.get(idx) {
+            Some(ContextEntry::Item {
+                command,
+                enabled: true,
+                ..
+            }) => Some(command),
+            _ => None,
+        }
+    }
+
+    /// Highlights the entry under the pointer. Returns whether anything changed.
+    pub fn hover(&mut self, idx: Option<usize>) -> bool {
+        let next = idx.filter(|i| self.command(*i).is_some());
+        std::mem::replace(&mut self.highlighted, next) != next
+    }
+
+    /// Moves the highlight to the next (or previous) enabled item, wrapping around.
+    pub fn step(&mut self, forward: bool) {
+        let n = self.entries.len();
+        let start = match (self.highlighted, forward) {
+            (Some(i), _) => i,
+            (None, true) => n.saturating_sub(1),
+            (None, false) => 0,
+        };
+        self.highlighted = (1..=n)
+            .map(|d| (start + if forward { d } else { n - d }) % n)
+            .find(|i| self.command(*i).is_some());
+    }
+
+    /// Whether releasing the right button at `pointer` picks the highlighted item, as in a
+    /// press-drag-release; a plain right-click leaves the menu open.
+    pub fn release_selects(&self, pointer: (f32, f32), now: Instant) -> bool {
+        let moved = (pointer.0 - self.at.0).hypot(pointer.1 - self.at.1);
+        moved > 8.0 && now.duration_since(self.opened) > Duration::from_millis(200)
     }
 }
 
@@ -386,7 +444,7 @@ mod tests {
 
     #[test]
     fn session_menu_targets_the_clicked_row() {
-        let e = session_menu_entries("p7");
+        let e = session_menu_entries("p7", false);
         assert_eq!(
             labels(&e),
             ["Focus Session", "Archive Session", "Close Session"]
@@ -412,8 +470,154 @@ mod tests {
             ContextEntry::Item { command: Command::KillProjectProcesses(id), .. } if id == "space-2"
         ));
         assert!(matches!(
-            &e[4],
+            &e[3],
             ContextEntry::Item { command: Command::CloseProject(id), .. } if id == "space-2"
         ));
+    }
+
+    #[test]
+    fn an_archived_session_offers_to_come_back() {
+        let e = session_menu_entries("p7", true);
+        assert_eq!(labels(&e)[1], "Unarchive Session");
+    }
+
+    #[test]
+    fn tab_menu_targets_the_tab_by_id() {
+        let e = tab_menu_entries("t3", "space-2", Some(Path::new("/work/api")));
+        assert_eq!(labels(&e), ["New Tab", "Copy Path", "Close Tab"]);
+        assert!(matches!(
+            e.last(),
+            Some(ContextEntry::Item { command: Command::CloseTabById(id), .. }) if id == "t3"
+        ));
+        assert_eq!(
+            labels(&tab_menu_entries("t3", "space-2", None)),
+            ["New Tab", "Close Tab"]
+        );
+    }
+
+    #[test]
+    fn agent_menu_launches_that_agent() {
+        let e = agent_menu_entries(AgentKind::Codex);
+        assert_eq!(labels(&e), ["New Codex Tab", "Split Right", "Split Down"]);
+        assert!(e.iter().all(|e| match e {
+            ContextEntry::Item { command, .. } => matches!(
+                command,
+                Command::SpawnTab {
+                    agent: Some(AgentKind::Codex)
+                } | Command::SplitPane {
+                    agent: Some(AgentKind::Codex),
+                    ..
+                }
+            ),
+            ContextEntry::Separator => true,
+        }));
+    }
+
+    #[test]
+    fn only_actions_that_end_processes_are_marked() {
+        let menus = [
+            pane_menu_entries(None, true),
+            session_menu_entries("p", false),
+            project_menu_entries("s"),
+            tab_menu_entries("t", "s", None),
+            agent_menu_entries(AgentKind::Claude),
+        ];
+        let marked: Vec<&str> = menus
+            .iter()
+            .flatten()
+            .filter_map(|e| match e {
+                ContextEntry::Item {
+                    label,
+                    danger: true,
+                    ..
+                } => Some(label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            marked,
+            [
+                "Close Pane",
+                "Close Session",
+                "Kill All Processes",
+                "Close Project",
+                "Close Tab"
+            ]
+        );
+    }
+
+    fn menu(has_selection: bool, binds: &[&str]) -> ContextMenu {
+        let binds: Vec<String> = binds.iter().map(|b| b.to_string()).collect();
+        ContextMenu::new(
+            pane_menu_entries(None, has_selection),
+            (100.0, 100.0),
+            Some("p1".into()),
+            &KeybindTable::from_config(&binds),
+            Instant::now(),
+        )
+    }
+
+    #[test]
+    fn shortcuts_come_from_the_users_key_bindings() {
+        let shortcut_of = |m: &ContextMenu, name: &str| {
+            m.entries.iter().find_map(|e| match e {
+                ContextEntry::Item {
+                    label, shortcut, ..
+                } if label == name => shortcut.clone(),
+                _ => None,
+            })
+        };
+        let m = menu(true, &["super+shift+k=clear_terminal"]);
+        assert_eq!(
+            shortcut_of(&m, "Clear"),
+            Some(crate::input::format_trigger_display("super+shift+k"))
+        );
+        assert_eq!(shortcut_of(&m, "Paste"), None);
+    }
+
+    #[test]
+    fn arrow_keys_skip_separators_and_disabled_items_and_wrap() {
+        let mut m = menu(false, &[]);
+        let last = m.entries.len() - 1;
+        m.step(true);
+        assert_eq!(m.highlighted, Some(1), "Copy is disabled");
+        m.step(false);
+        assert_eq!(m.highlighted, Some(last));
+        m.step(true);
+        assert_eq!(m.highlighted, Some(1));
+        for _ in 0..3 {
+            m.step(true);
+        }
+        assert_eq!(
+            m.command(m.highlighted.unwrap()),
+            Some(&Command::SplitVertical)
+        );
+        assert!(!m.hover(Some(4)) || m.highlighted.is_none(), "separator");
+        m.hover(Some(0));
+        assert_eq!(m.highlighted, None, "disabled items do not light up");
+    }
+
+    #[test]
+    fn a_menu_stays_inside_the_window() {
+        let window = (800.0, 600.0);
+        let size = (200.0, 260.0);
+        assert_eq!(place((100.0, 100.0), size, window).x, 100.0);
+        for at in [(790.0, 590.0), (0.0, 0.0), (700.0, 300.0), (400.0, 595.0)] {
+            let r = place(at, size, window);
+            assert!(r.x >= 0.0 && r.x + r.w <= window.0, "{at:?}: {r:?}");
+            assert!(r.y >= 0.0 && r.y + r.h <= window.1, "{at:?}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_press_drag_release_picks_on_release() {
+        let m = menu(true, &[]);
+        let later = m.opened + Duration::from_millis(400);
+        assert!(!m.release_selects((101.0, 102.0), later), "plain click");
+        assert!(
+            !m.release_selects((140.0, 140.0), m.opened + Duration::from_millis(60)),
+            "quick click while moving"
+        );
+        assert!(m.release_selects((140.0, 140.0), later));
     }
 }

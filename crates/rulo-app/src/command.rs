@@ -68,6 +68,7 @@ pub enum Command {
     FocusSession(String),
     ArchiveSession(String),
     CloseSession(String),
+    CloseTabById(String),
     NewTabInProject(String),
     KillProjectProcesses(String),
     CloseProject(String),
@@ -134,6 +135,7 @@ impl Command {
 
 impl RuloApp {
     pub(crate) fn dispatch(&mut self, command: Command) {
+        self.close_context_menu();
         match command {
             Command::OpenSettings => {
                 self.settings_open = !self.settings_open;
@@ -375,6 +377,11 @@ impl RuloApp {
             }
             Command::CloseSession(pane_id) => {
                 self.client.send(ClientRequest::ClosePane { pane_id });
+            }
+            Command::CloseTabById(tab_id) => {
+                if let Some(tab_idx) = self.view.tabs.iter().position(|t| t.id == tab_id) {
+                    self.client.send(ClientRequest::CloseTab { tab_idx });
+                }
             }
             Command::NewTabInProject(space_id) => {
                 self.chrome.show_all_tabs = false;

@@ -286,7 +286,7 @@ impl RuloApp {
         let Some(ref w) = self.window else {
             return;
         };
-        if self.settings_open {
+        if self.settings_open || self.context_menu.is_some() {
             w.set_cursor(CursorIcon::Default);
             return;
         }

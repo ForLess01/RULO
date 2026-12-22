@@ -66,6 +66,10 @@ impl RuloApp {
     }
 
     pub(crate) fn handle_non_left_mouse_input(&mut self, button: TermMouseButton, pressed: bool) {
+        if pressed && self.context_menu.is_some() {
+            self.close_context_menu();
+            return;
+        }
         // A release must always reach a TUI that got the matching press, even if Shift was
         // pressed or settings opened in between; otherwise `mouse_down_in_tui` sticks forever.
         if !pressed {
@@ -126,11 +130,21 @@ impl RuloApp {
     /// right-clicking a sidebar session row opens that row's menu.
     pub(crate) fn handle_right_mouse_input(&mut self, pressed: bool) {
         if !pressed {
-            self.handle_non_left_mouse_input(TermMouseButton::Right, false);
+            if !self.context_menu_release() {
+                self.handle_non_left_mouse_input(TermMouseButton::Right, false);
+            }
             return;
         }
         if self.settings_open {
             return;
+        }
+        if self.context_menu.is_some() {
+            let pressed_menu = self.over_context_menu();
+            self.context_menu_press();
+            // Outside of the menu, the same click opens the one for what lies there.
+            if pressed_menu {
+                return;
+            }
         }
         let (mx, my) = self.mouse_pos;
         let row_pane = self
@@ -143,9 +157,44 @@ impl RuloApp {
                 _ => None,
             });
         if let Some(pane_id) = row_pane {
-            self.active_preview = None;
-            self.show_context_menu(crate::context_menu::session_menu_entries(&pane_id));
+            let archived = self.view.session(&pane_id).is_some_and(|s| s.archived);
+            let entries = crate::context_menu::session_menu_entries(&pane_id, archived);
+            self.show_context_menu(entries, None);
             return;
+        }
+        let top_target = self
+            .hit_regions
+            .iter()
+            .rev()
+            .find(|hr| hr.rect.contains(mx, my))
+            .map(|hr| hr.target.clone());
+        match top_target {
+            Some(HitTarget::Tab(idx)) => {
+                if let Some(tab) = self.view.tabs.get(idx) {
+                    let cwd = self
+                        .view
+                        .session(&tab.focused_pane)
+                        .map(|s| s.cwd.as_path());
+                    let entries =
+                        crate::context_menu::tab_menu_entries(&tab.id, &tab.space_id, cwd);
+                    self.show_context_menu(entries, None);
+                }
+                return;
+            }
+            Some(HitTarget::QuickAgent(agent)) => {
+                self.show_context_menu(crate::context_menu::agent_menu_entries(agent), None);
+                return;
+            }
+            Some(HitTarget::PaneHeader(pane_id)) => {
+                self.focus_pane_optimistic(&pane_id);
+                let has_selection = self.has_selection();
+                self.show_context_menu(
+                    crate::context_menu::pane_menu_entries(None, has_selection),
+                    Some(pane_id),
+                );
+                return;
+            }
+            _ => {}
         }
         // Right-clicking anywhere on a project header (including its count badge or Remote
         // Control icon, and project tiles in the compact rail) opens the project menu.
@@ -159,8 +208,7 @@ impl RuloApp {
                 _ => None,
             });
         if let Some(space_id) = project_space {
-            self.active_preview = None;
-            self.show_context_menu(crate::context_menu::project_menu_entries(&space_id));
+            self.show_context_menu(crate::context_menu::project_menu_entries(&space_id), None);
             return;
         }
         let Some((pane_id, _)) = self
@@ -182,17 +230,15 @@ impl RuloApp {
                 self.handle_non_left_mouse_input(TermMouseButton::Right, true);
             }
             RightClickBehavior::ShowMenu => {
-                self.active_preview = None;
                 self.focus_pane_optimistic(&pane_id);
                 let link = self
                     .cell_at_point(&pane_id, mx, my)
                     .and_then(|(row, col)| self.link_at(&pane_id, row, col));
-                let has_selection =
-                    matches!(&self.interaction.selection, Some((_, a, b)) if a != b);
-                self.show_context_menu(crate::context_menu::pane_menu_entries(
-                    link.as_ref(),
-                    has_selection,
-                ));
+                let has_selection = self.has_selection();
+                self.show_context_menu(
+                    crate::context_menu::pane_menu_entries(link.as_ref(), has_selection),
+                    Some(pane_id),
+                );
             }
             RightClickBehavior::Paste => {
                 self.active_preview = None;
@@ -237,14 +283,8 @@ impl RuloApp {
             .map(|p| ContextLink::Path(p.resolved_path))
     }
 
-    fn show_context_menu(&mut self, entries: Vec<crate::context_menu::ContextEntry>) {
-        let proxy = self.proxy.clone();
-        crate::context_menu::popup(
-            entries,
-            Arc::new(move |cmd| {
-                let _ = proxy.send_event(AppEvent::Context(cmd));
-            }),
-        );
+    fn has_selection(&self) -> bool {
+        matches!(&self.interaction.selection, Some((_, a, b)) if a != b)
     }
 
     /// Switches pane focus optimistically on the client for 0ms visual latency and
@@ -273,6 +313,11 @@ impl RuloApp {
             .rev()
             .find(|hr| hr.rect.contains(mx, my))
             .map(|hr| hr.target.clone());
+
+        if self.context_menu.is_some() {
+            self.context_menu_press();
+            return;
+        }
 
         // The footer list closes on any click outside of it (and its indicator).
         if !crate::ui::keeps_global_list_open(target.as_ref())
@@ -329,6 +374,10 @@ impl RuloApp {
         }
 
         match target {
+            // Handled by `context_menu_press` before anything else.
+            HitTarget::ContextMenuBackdrop
+            | HitTarget::ContextMenuCard
+            | HitTarget::ContextMenuItem(_) => {}
             HitTarget::SettingsBackdrop | HitTarget::SettingsClose => {
                 self.settings_open = false;
                 self.capturing_shortcut = None;
@@ -1089,6 +1138,11 @@ impl RuloApp {
         let my = position.y as f32 / scale;
         self.mouse_pos = (mx, my);
 
+        if self.context_menu.is_some() {
+            self.context_menu_hover();
+            return;
+        }
+
         if let Some(mut drag) = self.interaction.dragging_tab.take() {
             drag.current_x = mx;
             if !drag.active && (mx - drag.start_x).abs() > 6.0 {
@@ -1368,6 +1422,9 @@ impl RuloApp {
     }
 
     pub(crate) fn on_mouse_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
+        if self.context_menu.is_some() {
+            return;
+        }
         if self.settings_open {
             if matches!(
                 self.settings_tab,
@@ -1467,9 +1524,12 @@ impl RuloApp {
                     MouseScrollDelta::PixelDelta(pos) => pos.y / scale,
                 };
                 if px_delta.abs() > 0.01 {
-                    self.chrome.sidebar_scroll =
-                        (self.chrome.sidebar_scroll - px_delta as f32).max(0.0);
-                    self.request_redraw();
+                    let next = (self.chrome.sidebar_scroll - px_delta as f32)
+                        .clamp(0.0, self.sidebar_max_scroll);
+                    if next != self.chrome.sidebar_scroll {
+                        self.chrome.sidebar_scroll = next;
+                        self.request_redraw();
+                    }
                 }
                 return;
             }

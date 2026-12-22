@@ -86,9 +86,6 @@ pub struct Theme {
     pub segment_track_bg: Rgba,
     pub pill_active_border: Rgba,
     pub row_selected_border: Rgba,
-    pub rail_tile_bg: Rgba,
-    pub rail_tile_border: Rgba,
-    pub rail_badge_bg: Rgba,
     pub pill_bg: Rgba,
     pub pill_active_bg: Rgba,
     pub pill_hover_bg: Rgba,
@@ -127,10 +124,6 @@ pub struct Theme {
     pub tab_neutral_border: Rgba,
     /// Hyperlink underline and directory badge foreground.
     pub link_blue: Rgba,
-    /// Deferred tooltip background (drawn at 0.98 alpha).
-    pub tooltip_bg: Rgba,
-    /// Deferred tooltip border.
-    pub tooltip_border: Rgba,
     /// Path-preview card background.
     pub card_bg: Rgba,
     /// Path-preview card border.
@@ -151,12 +144,6 @@ pub struct Theme {
     pub code_gutter_divider: Rgba,
     /// Path-preview directory entry text.
     pub dir_entry_text: Rgba,
-    /// Toast and menu item background.
-    pub overlay_item_bg: Rgba,
-    /// Modal dialog background.
-    pub dialog_bg: Rgba,
-    /// Modal dialog border.
-    pub dialog_border: Rgba,
     /// Border of active segmented/pill controls.
     pub control_active_border: Rgba,
     /// Text drawn on an accent-coloured button.
@@ -196,9 +183,6 @@ impl Default for Theme {
             segment_track_bg: Rgba::from_hex(0x141419),
             pill_active_border: Rgba::from_hex(0x32323E),
             row_selected_border: Rgba::from_hex(0x2E2E3B),
-            rail_tile_bg: Rgba::from_hex(0x14141C),
-            rail_tile_border: Rgba::from_hex(0x232330),
-            rail_badge_bg: Rgba::from_hex(0x0E0E14),
             pill_bg: Rgba::from_hex(0x18181D),
             pill_active_bg: Rgba::from_hex(0x272730),
             pill_hover_bg: Rgba::from_hex(0x202028),
@@ -228,8 +212,6 @@ impl Default for Theme {
             tab_idle_bg: Rgba::from_hex(0x111118),
             tab_neutral_border: Rgba::from_hex(0x2D2D3C),
             link_blue: Rgba::from_hex(0x60A5FA),
-            tooltip_bg: Rgba::from_hex(0x181820),
-            tooltip_border: Rgba::from_hex(0x323240),
             card_bg: Rgba::from_hex(0x14141B),
             card_border: Rgba::from_hex(0x313140),
             badge_dir_bg: Rgba::from_hex(0x1D2B3A),
@@ -240,9 +222,6 @@ impl Default for Theme {
             code_divider: Rgba::from_hex(0x242430),
             code_gutter_divider: Rgba::from_hex(0x1C1C26),
             dir_entry_text: Rgba::from_hex(0x93C5FD),
-            overlay_item_bg: Rgba::from_hex(0x181822),
-            dialog_bg: Rgba::from_hex(0x14141A),
-            dialog_border: Rgba::from_hex(0x2B2B36),
             control_active_border: Rgba::from_hex(0x363646),
             text_on_accent: Rgba::from_hex(0x0B0B0E),
             toggle_off_bg: Rgba::from_hex(0x23232D),
@@ -430,16 +409,12 @@ mod tests {
         assert_eq!(hex(t.segment_track_bg), 0x141419);
         assert_eq!(hex(t.pill_active_border), 0x32323E);
         assert_eq!(hex(t.row_selected_border), 0x2E2E3B);
-        assert_eq!(hex(t.rail_tile_bg), 0x14141C);
-        assert_eq!(hex(t.rail_tile_border), 0x232330);
-        assert_eq!(hex(t.rail_badge_bg), 0x0E0E14);
     }
 
     #[test]
     fn extracted_ui_colours_keep_their_original_values() {
         let t = Theme::default();
         assert_eq!(t.tab_shell_accent, Rgba::from_hex(0x4A4A5E));
-        assert_eq!(t.tooltip_bg, Rgba::from_hex(0x181820));
         assert_eq!(t.dock_bg, Rgba::from_hex(0x101015));
         assert_eq!(t.link_blue, Rgba::from_hex(0x60A5FA));
         assert_eq!(t.card_shadow, Rgba::new(0.0, 0.0, 0.0, 0.42));

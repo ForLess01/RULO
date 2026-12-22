@@ -1077,6 +1077,7 @@ fn draw_loading_border(
         LOADING_BORDER_W,
         color.with_alpha(if is_focused { 1.0 } else { 0.8 }),
         anim_time_secs / LOADING_LAP_SECS,
+        None,
     );
     true
 }
