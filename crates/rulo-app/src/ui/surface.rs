@@ -7,6 +7,12 @@ pub(crate) const SURFACE_RADIUS: f32 = 12.0;
 /// Corner radius of large surfaces (previews, palettes, dialogs).
 pub(crate) const SHEET_RADIUS: f32 = 18.0;
 
+/// Outline of the control the keyboard is on, readable on `surface`.
+pub(super) fn focus_outline(dl: &mut DrawList, theme: &Theme, rect: Rect, surface: Rgba) {
+    let line = theme.accent_orange.readable_on(surface, theme.text_primary);
+    dl.rounded_rect(rect, 6.5, Rgba::TRANSPARENT, line, 1.5, None);
+}
+
 /// Starts a floating element; what is drawn next is its contents. macOS 26 puts system Liquid
 /// Glass under it. Elsewhere it is opaque, with a hairline border and a short shadow that lifts it
 /// off terminal text. Returns the theme for the contents.

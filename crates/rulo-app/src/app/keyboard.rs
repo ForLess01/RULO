@@ -5,6 +5,9 @@ impl RuloApp {
         if self.context_menu.is_some() && self.context_menu_key(&event) {
             return;
         }
+        if self.chrome.control_focus.is_some() && self.control_key(&event) {
+            return;
+        }
         let term_mode = self.focused_pane_term_mode();
         if event.state != ElementState::Pressed {
             // Forward key release events only when Kitty REPORT_EVENT_TYPES is enabled

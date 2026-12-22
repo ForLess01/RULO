@@ -1711,7 +1711,7 @@ const EVENT_ROW_H: f32 = 30.0;
 const AGENT_SOUND_ROW_H: f32 = 30.0;
 
 /// Shortcuts the user can rebind: icon, label, action.
-const EDITABLE_SHORTCUTS: [(char, &str, &str); 20] = [
+const EDITABLE_SHORTCUTS: [(char, &str, &str); 21] = [
     (NF_TERMINAL, "New Tab", "new_tab"),
     (NF_COLUMNS, "Close Active Pane", "close_pane"),
     (NF_COLUMNS, "Close Tab", "close_tab"),
@@ -1720,6 +1720,7 @@ const EDITABLE_SHORTCUTS: [(char, &str, &str); 20] = [
     (NF_BORDER, "Toggle Pane Zoom", "toggle_zoom"),
     (NF_BORDER, "Toggle Focus", "toggle_focus"),
     (NF_BELL, "Activity / Return to workspace", "toggle_activity"),
+    (NF_BORDER, "Hidden Tabs and Quotas", "focus_controls"),
     (NF_SLIDERS, "Equalize Split Sizes", "equalize_splits"),
     (NF_COLUMNS, "Cycle Split Next", "cycle_pane_next"),
     (NF_COLUMNS, "Cycle Split Previous", "cycle_pane_prev"),

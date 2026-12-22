@@ -161,6 +161,7 @@ struct RuloApp {
     /// App-icon variant last applied to the Dock (None until first applied).
     applied_app_icon: Option<String>,
     hit_regions: Vec<HitRegion>,
+    controls: Vec<(ui::ChromeControl, ui::HitTarget)>,
     sidebar_list_rect: Option<Rect>,
     sidebar_max_scroll: f32,
     context_menu: Option<context_menu::ContextMenu>,
@@ -252,6 +253,7 @@ impl RuloApp {
             settings_scroll: 0.0,
             applied_app_icon: None,
             hit_regions: Vec::new(),
+            controls: Vec::new(),
             sidebar_list_rect: None,
             sidebar_max_scroll: 0.0,
             context_menu: None,

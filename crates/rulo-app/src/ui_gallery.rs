@@ -14,8 +14,8 @@ use crate::input::KeybindTable;
 use crate::orbital::ArcAnimator;
 use crate::renderer::{DrawList, offscreen::OffscreenRenderer};
 use crate::ui::{
-    AppResourceMetrics, HitTarget, PaneCellCache, RemoteUiState, SettingsTab, UiChromeState,
-    UiFrameInput, UiFrameOutput, build_ui_frame,
+    AppResourceMetrics, ChromeControl, HitTarget, PaneCellCache, RemoteUiState, SettingsTab,
+    UiChromeState, UiFrameInput, UiFrameOutput, build_ui_frame,
 };
 use crate::warp_blocks::WarpBlockStore;
 use crate::warp_prompt::WarpPromptStore;
@@ -433,6 +433,27 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.view.active_tab = 3;
     s.size = (820.0, 560.0);
     out.push(("tab-overflow", s));
+    for (name, control, expanded) in [
+        ("keyboard-tabs", ChromeControl::TabsAfter, true),
+        (
+            "keyboard-quota",
+            ChromeControl::Quota(AgentKind::Codex),
+            true,
+        ),
+        (
+            "keyboard-rail",
+            ChromeControl::Quota(AgentKind::Codex),
+            false,
+        ),
+    ] {
+        let mut s = scene(false);
+        s.chrome.show_all_tabs = true;
+        s.view.active_tab = 3;
+        s.size = (820.0, 560.0);
+        s.chrome.sidebar_expanded = expanded;
+        s.chrome.control_focus = Some(control);
+        out.push((name, s));
+    }
     let mut s = scene(false);
     s.config.theme = "midnight".into();
     s.config.accent_color = "#E07A3D".into();
@@ -1220,6 +1241,108 @@ fn footer_rings_keep_their_numbers_and_the_sidebar_margin() {
             numbers >= digits,
             "width {width}, {count} rings: {numbers} digits"
         );
+    }
+}
+
+/// Six tabs in a small window, with hidden ones on both sides of the active tab.
+fn hidden_tabs() -> Scene {
+    let mut s = scene(false);
+    s.size = (820.0, 560.0);
+    s.chrome.show_all_tabs = true;
+    s.view.active_tab = 3;
+    s.config.sidebar_quotas = vec![AgentKind::Claude];
+    s
+}
+
+#[test]
+fn the_keyboard_visits_hidden_tabs_and_quota_rings_in_order() {
+    let mut s = hidden_tabs();
+    assert_eq!(s.view.tabs.len(), 6);
+    let (_, out, _) = frame(&s);
+    let order: Vec<_> = out.controls.iter().map(|(c, _)| *c).collect();
+    assert_eq!(
+        order,
+        [
+            ChromeControl::TabsBefore,
+            ChromeControl::TabsAfter,
+            ChromeControl::Quota(AgentKind::Claude)
+        ]
+    );
+    for (control, want) in out.controls.iter().zip([true, true, false]) {
+        assert_eq!(matches!(control.1, HitTarget::Tab(_)), want);
+        assert!(out.hit_regions.iter().any(|h| h.target == control.1));
+    }
+    // The tab Enter opens is the nearest hidden one on each side.
+    let shown: Vec<usize> = out.tab_rects.iter().map(|(idx, _)| *idx).collect();
+    assert_eq!(out.controls[0].1, HitTarget::Tab(shown[0] - 1));
+    assert_eq!(
+        out.controls[1].1,
+        HitTarget::Tab(shown[shown.len() - 1] + 1)
+    );
+
+    for want in [order[0], order[1], order[2], order[0]] {
+        s.chrome.step_control_focus(&out.controls, true);
+        assert_eq!(s.chrome.control_focus, Some(want));
+    }
+    s.chrome.step_control_focus(&out.controls, false);
+    assert_eq!(s.chrome.control_focus, Some(order[2]));
+    s.chrome.step_control_focus(&[], true);
+    assert_eq!(s.chrome.control_focus, None);
+}
+
+#[test]
+fn a_focused_control_shows_an_outline_and_its_details() {
+    for expanded in [true, false] {
+        let mut s = hidden_tabs();
+        s.chrome.sidebar_expanded = expanded;
+        let (rest, out, _) = frame(&s);
+        assert!(!out.controls.is_empty());
+        for (control, target) in out.controls.clone() {
+            s.chrome.control_focus = Some(control);
+            let (dl, focused, _) = frame(&s);
+            assert!(
+                dl.glyphs.len() > rest.glyphs.len() + 10,
+                "{control:?}: no details"
+            );
+            let at = hits_of(&focused, |t| *t == target)[0];
+            let outlined = |dl: &DrawList| {
+                dl.quads
+                    .iter()
+                    .filter(|q| q.rect == [at.x, at.y, at.w, at.h] && q.border_color[3] > 0.0)
+                    .count()
+            };
+            assert_eq!(outlined(&rest), 0, "{control:?}");
+            assert_eq!(outlined(&dl), 1, "{control:?}, expanded {expanded}");
+            assert_eq!(focused.controls, out.controls, "focus changes nothing else");
+        }
+    }
+}
+
+#[test]
+fn a_missing_quota_does_not_read_as_zero() {
+    for count in [1, 5] {
+        let digits = |s: &Scene| {
+            let (dl, out, _) = frame(s);
+            let rings = hits_of(&out, |t| matches!(t, HitTarget::QuickAgent(_)));
+            assert_eq!(rings.len(), count);
+            let r = rings[0];
+            let numbers = Rect::new(r.x - 8.0, r.y + 36.0, r.w + 16.0, 20.0);
+            dl.glyphs.iter().filter(|g| inside(numbers, g.rect)).count()
+        };
+        let mut s = scene(false);
+        let agents = &rulo_core::config::QUOTA_AGENTS[..count];
+        s.config.sidebar_quotas = agents.to_vec();
+        let used_up = QuotaWindow {
+            used_percent: 100.0,
+            resets_in: None,
+            resets_at: None,
+        };
+        let quota = s.view.quotas.entry(agents[0]).or_default();
+        quota.five_hour = Some(used_up.clone());
+        quota.weekly = Some(used_up);
+        assert!(digits(&s) >= 1, "{count} rings: a used-up quota reads 0");
+        s.view.quotas.clear();
+        assert_eq!(digits(&s), 0, "{count} rings: no reading, no number");
     }
 }
 

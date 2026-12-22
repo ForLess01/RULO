@@ -100,6 +100,7 @@ impl RuloApp {
             context_menu: self.context_menu.as_ref(),
         });
         self.hit_regions = frame.hit_regions;
+        self.controls = frame.controls;
         self.sidebar_list_rect = frame.sidebar_list_rect;
         self.sidebar_max_scroll = frame.sidebar_max_scroll;
         self.action_row_rects = frame.action_row_rects;
@@ -135,6 +136,7 @@ impl RuloApp {
             self.frame_pacer.mark_presented(now);
         }
         self.update_ime_cursor_area();
+        self.drop_missing_control();
         // The list can shrink under the current offset (closed sessions, rail toggle, resize).
         if self.chrome.sidebar_scroll > self.sidebar_max_scroll {
             self.chrome.sidebar_scroll = self.sidebar_max_scroll;

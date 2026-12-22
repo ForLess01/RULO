@@ -1391,12 +1391,17 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
     for (i, agent) in shown.iter().copied().enumerate() {
         let cx = pad + first + stride * i as f32;
         let r = Rect::new(cx - 18.0, tb_y + 5.0, 36.0, 51.0);
-        let hover = !settings_open && r.contains(mx, my);
+        let control = ChromeControl::Quota(agent);
+        let focused = chrome.control_focus == Some(control);
+        let hover = focused || !settings_open && r.contains(mx, my);
+        if focused {
+            surface::focus_outline(dl, theme, r, theme.sidebar_bg);
+        }
         let quota = view.quota(agent);
         let model = OrbitalModel::from_quota(&quota);
         let disp = [Side::Left, Side::Right]
             .map(|side| arc_anim.displayed(agent, side, model.value(side), anim_time_secs));
-        if hover {
+        if focused || hover && chrome.control_focus.is_none() {
             deferred_quota_popover = Some((agent, r, false));
         }
         orbital::draw_orbital(
@@ -1425,6 +1430,7 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
             rect: r,
             target: HitTarget::QuickAgent(agent),
         });
+        f.controls.push((control, HitTarget::QuickAgent(agent)));
     }
 
     let bar = Rect::new(0.0, tb_y + toolbar_h, sidebar_w - 1.0, archived_h);

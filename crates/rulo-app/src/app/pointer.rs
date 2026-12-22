@@ -306,6 +306,7 @@ impl RuloApp {
     }
 
     pub(crate) fn handle_mouse_press(&mut self) {
+        self.leave_controls();
         let (mx, my) = self.mouse_pos;
         let target = self
             .hit_regions
