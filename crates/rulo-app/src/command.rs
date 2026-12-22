@@ -24,6 +24,7 @@ pub enum Command {
     ToggleZoomPane,
     ToggleActivity,
     ToggleFocus,
+    FocusControls,
     ResizeSplit(NavDirection),
     EqualizeSplits,
     // Projects, Agents & Sidebar
@@ -144,7 +145,11 @@ impl Command {
 impl RuloApp {
     pub(crate) fn dispatch(&mut self, command: Command) {
         self.close_context_menu();
+        if command != Command::FocusControls {
+            self.chrome.control_focus = None;
+        }
         match command {
+            Command::FocusControls => self.focus_controls(),
             Command::OpenSettings => {
                 self.settings_open = !self.settings_open;
             }

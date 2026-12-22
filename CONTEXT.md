@@ -35,6 +35,7 @@ RULO replaces the multi-layer stack of **Ghostty + Herdr + external Python notif
 - **Bottom Footer**:
   - Four agent quota rings (left arc 5-hour, right arc weekly) with what is left of each underneath as plain numbers. Click launches the agent, hover opens the quota details, right-click offers splits.
   - `Archived <N>` on the left, only while something is archived or the drawer is open; Remote Control and sound on the right.
+- **Keyboard access** (`focus_controls`, `app/control_input.rs`): one shortcut visits the hidden-tab counts and the quota rings. The visited control shows an outline and its details; only Enter or Space activates it, and any other key goes to the terminal.
 - **Minimized Rail** (48 pt): each project's initials head its own sessions. Tiles have no box: selection is a fill, a working agent has a light running along its outline, and a dot marks sessions that finished, wait or failed. Same-agent sessions of a project carry their number. Quota rings show the lowest remaining value.
 - Activity lists decisions above finished sessions using live state, with a return path to the original pane.
 - Native Liquid Glass is optional on macOS 26+ with Metal. `glass-style` selects Regular or Clear, `glass-tone` follows the theme or overrides the material's appearance, and `glass-level` controls the opacity of the theme colour over it.

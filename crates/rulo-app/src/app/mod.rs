@@ -1,5 +1,6 @@
 pub(crate) mod clipboard;
 pub(crate) mod config;
+mod control_input;
 mod daemon_events;
 mod frame;
 pub(crate) mod hover;

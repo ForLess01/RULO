@@ -372,8 +372,14 @@ fn draw_rail_footer(f: &mut Frame<'_>, top: f32, archived: Option<usize>, remote
     for agent in config.sidebar_quotas.iter().copied() {
         let rect = Rect::new(RAIL_CX - 16.0, y, 32.0, RING_STRIDE - 2.0);
         let cy = y + RING_R + 2.0;
-        let hover = !f.inp.settings_open && rect.contains(f.mx, f.my);
-        if hover {
+        let control = ChromeControl::Quota(agent);
+        let on_chrome = f.inp.chrome.control_focus;
+        let focused = on_chrome == Some(control);
+        let hover = focused || !f.inp.settings_open && rect.contains(f.mx, f.my);
+        if focused {
+            surface::focus_outline(f.inp.dl, theme, rect, theme.sidebar_bg);
+        }
+        if focused || hover && on_chrome.is_none() {
             f.deferred_quota_popover = Some((agent, rect, true));
         }
         let model = OrbitalModel::from_quota(&view.quota(agent));
@@ -408,6 +414,7 @@ fn draw_rail_footer(f: &mut Frame<'_>, top: f32, archived: Option<usize>, remote
             rect,
             target: HitTarget::QuickAgent(agent),
         });
+        f.controls.push((control, HitTarget::QuickAgent(agent)));
         y += RING_STRIDE;
     }
 

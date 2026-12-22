@@ -173,6 +173,7 @@ in any pane. RULO picks them up automatically.
 | Zoom pane | `⇧⌘↩` |
 | Focus / restore workspace | `⇧⌘Y` |
 | Activity / return to workspace | `⇧⌘I` |
+| Hidden tabs and quotas from the keyboard | `⇧⌘O`, then `⇥` or arrows, `↩`, `esc` |
 | Equalize splits | `⌃⌘=` |
 | Select tab 1–9 | `⌘1` … `⌘9` |
 | Previous / next tab | `⇧⌘[` / `⇧⌘]` |

@@ -65,8 +65,21 @@ struct WorkspaceOrigin {
     scroll: f32,
 }
 
+/// A small control the keyboard can visit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromeControl {
+    /// Count of the tabs hidden before the first visible one.
+    TabsBefore,
+    /// Count of the tabs hidden after the last visible one.
+    TabsAfter,
+    /// Quota ring of an agent.
+    Quota(AgentKind),
+}
+
 #[derive(Debug, Clone)]
 pub struct UiChromeState {
+    /// Control that shows its details and reacts to Enter, while the keyboard is on the chrome.
+    pub control_focus: Option<ChromeControl>,
     activity: Option<WorkspaceOrigin>,
     focus: Option<WorkspaceOrigin>,
     project_scroll: std::collections::HashMap<String, f32>,
@@ -92,6 +105,7 @@ pub struct UiChromeState {
 impl UiChromeState {
     pub fn new(sidebar_width: f32) -> Self {
         Self {
+            control_focus: None,
             activity: None,
             focus: None,
             project_scroll: Default::default(),
@@ -181,6 +195,22 @@ impl UiChromeState {
             self.sidebar_expanded = false;
         }
         None
+    }
+
+    /// Moves the keyboard to the next or previous of the `controls` on screen, wrapping around.
+    pub fn step_control_focus(&mut self, controls: &[(ChromeControl, HitTarget)], forward: bool) {
+        let n = controls.len();
+        let at = controls
+            .iter()
+            .position(|(control, _)| Some(*control) == self.control_focus);
+        let next = match (at, forward) {
+            _ if n == 0 => None,
+            (Some(i), true) => Some((i + 1) % n),
+            (Some(i), false) => Some((i + n - 1) % n),
+            (None, true) => Some(0),
+            (None, false) => Some(n - 1),
+        };
+        self.control_focus = next.map(|i| controls[i].0);
     }
 
     pub fn effective_sidebar_width(&self, window_w: f32) -> f32 {
@@ -547,6 +577,8 @@ pub struct WarpDockLayout {
 
 pub struct UiFrameOutput {
     pub hit_regions: Vec<HitRegion>,
+    /// Controls the keyboard can visit, in order, with what Enter does on each.
+    pub controls: Vec<(ChromeControl, HitTarget)>,
     pub sidebar_list_rect: Option<Rect>,
     /// Scroll offset at which the last sidebar row is fully visible.
     pub sidebar_max_scroll: f32,
@@ -652,6 +684,7 @@ struct Frame<'a> {
     preview_popover_rect: Option<Rect>,
     warp_palette_rect: Option<(String, Rect)>,
     hits: Vec<HitRegion>,
+    controls: Vec<(ChromeControl, HitTarget)>,
     deferred_tooltip: Option<(Rect, String, String)>,
     deferred_quota_popover: Option<(AgentKind, Rect, bool)>,
     /// Hovered Remote Control header: `(root, project name, icon rect)`.
@@ -698,6 +731,7 @@ pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
         preview_popover_rect: None,
         warp_palette_rect: None,
         hits: Vec::with_capacity(80),
+        controls: Vec::new(),
         deferred_tooltip: None,
         deferred_quota_popover: None,
         deferred_remote_popover: None,
@@ -735,6 +769,7 @@ pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
     };
     UiFrameOutput {
         hit_regions: f.hits,
+        controls: f.controls,
         sidebar_list_rect: f.sidebar_list_rect,
         sidebar_max_scroll: f.sidebar_max_scroll,
         action_row_rects: f.action_row_rects,

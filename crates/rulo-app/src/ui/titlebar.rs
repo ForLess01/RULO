@@ -577,9 +577,10 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
 
     // Centered floating pill slots inside the 38px unified toolbar
     let mut cur_tab_x = tab_start_x;
-    let mut overflow_btns: Vec<(Rect, String, usize)> = Vec::new();
+    let mut overflow_btns: Vec<(ChromeControl, Rect, String, usize)> = Vec::new();
     if strip.first > 0 {
         overflow_btns.push((
+            ChromeControl::TabsBefore,
             Rect::new(cur_tab_x, 6.0, TAB_OVERFLOW_W, 26.0),
             format!("\u{2039}{}", strip.first),
             visible_tab_indices[strip.first - 1],
@@ -593,6 +594,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     }
     if hidden_after > 0 {
         overflow_btns.push((
+            ChromeControl::TabsAfter,
             Rect::new(cur_tab_x, 6.0, TAB_OVERFLOW_W, 26.0),
             format!("{hidden_after}\u{203a}"),
             visible_tab_indices[strip.first + strip.shown],
@@ -834,23 +836,33 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     }
 
     // Counts of the tabs that do not fit; clicking one activates the nearest hidden tab.
-    for (rect, label, target) in overflow_btns {
-        let hover = !settings_open && rect.contains(mx, my);
+    for (control, rect, label, target) in overflow_btns {
+        let focused = chrome.control_focus == Some(control);
+        let hover = focused || !settings_open && rect.contains(mx, my);
         if hover {
-            dl.rounded_rect(
-                rect,
-                6.5,
-                theme.overlay(0.09),
-                theme.control_active_border,
-                1.0,
-                None,
-            );
-            if let Some(tab) = view.tabs.get(target) {
+            let (line, line_w) = if focused {
+                (Rgba::TRANSPARENT, 0.0)
+            } else {
+                (theme.control_active_border, 1.0)
+            };
+            dl.rounded_rect(rect, 6.5, theme.overlay(0.09), line, line_w, None);
+            if focused {
+                surface::focus_outline(dl, theme, rect, theme.topbar_bg);
+            }
+            // The control the keyboard is on keeps the only label.
+            if (focused || chrome.control_focus.is_none())
+                && let Some(tab) = view.tabs.get(target)
+            {
                 let (_, name, ..) = view.tab_display_info(tab);
-                let n = if label.starts_with('‹') {
+                let n = if control == ChromeControl::TabsBefore {
                     strip.first
                 } else {
                     hidden_after
+                };
+                let hint = if focused {
+                    "Enter to switch"
+                } else {
+                    "Switch tab"
                 };
                 deferred_tooltip = Some((
                     Rect::new(
@@ -860,7 +872,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
                         44.0,
                     ),
                     name,
-                    format!("{n} hidden · Switch tab"),
+                    format!("{n} hidden · {hint}"),
                 ));
             }
         }
@@ -880,6 +892,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             rect,
             target: HitTarget::Tab(target),
         });
+        f.controls.push((control, HitTarget::Tab(target)));
     }
 
     // '+' New Tab Button (dead-center optical glyph!)

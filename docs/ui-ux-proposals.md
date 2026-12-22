@@ -175,18 +175,21 @@ lost drafts and zero accidental submissions. No user study has been run yet.
 
 ### P2 — Clarify compact controls
 
-- [ ] **Explain hidden tabs.** In the `tab-overflow` scene at 820 × 560,
+- [x] **Explain hidden tabs.** In the `tab-overflow` scene at 820 × 560,
   `‹1` and `2›` are the only visible labels for controls that activate the
   nearest hidden tab. Give each [overflow control](../crates/rulo-app/src/ui/titlebar.rs)
   a focus indicator and a hover/focus label with the destination name and
   hidden count. With six tabs, verify keyboard and pointer activation on
   both sides. Keep the active tab and new-tab button visible.
-- [ ] **Identify remaining quota by period.** In `narrow`, the pair `62 39`
+- [x] **Identify remaining quota by period.** In `narrow`, the pair `62 39`
   under an agent requires opening the [quota detail](../crates/rulo-app/src/orbital.rs)
   to identify the periods. Add a compact shared legend for five-hour and
   weekly percentages where space permits. Make the existing detail available
   on keyboard focus. With one or five providers, check that a missing reading
   stays distinct from zero, and that focus alone never launches an agent.
+
+Both are reached with `⇧⌘O`: Tab or the arrows move between the hidden-tab
+counts and the quota rings, Enter activates, Escape returns to the terminal.
 
 ## Review evidence
 

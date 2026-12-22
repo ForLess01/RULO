@@ -244,6 +244,30 @@ impl Default for AppConfig {
     }
 }
 
+/// Actions whose default shortcut is newer than the first saved configs.
+const NEW_KEYBIND_ACTIONS: [&str; 3] = ["toggle_activity", "toggle_focus", "focus_controls"];
+
+/// Keys of a trigger in one spelling and order, to compare `Cmd+Shift+I` with `shift+super+i`.
+fn normalized_trigger(trigger: &str) -> Vec<String> {
+    let trigger = trigger.trim().to_ascii_lowercase();
+    let trigger = trigger
+        .strip_prefix("performable:")
+        .or_else(|| trigger.strip_prefix("global:"))
+        .unwrap_or(&trigger);
+    let mut keys: Vec<String> = trigger
+        .split('+')
+        .map(|key| match key.trim() {
+            "cmd" | "command" | "meta" => "super",
+            "control" => "ctrl",
+            "opt" | "option" => "alt",
+            other => other,
+        })
+        .map(str::to_owned)
+        .collect();
+    keys.sort();
+    keys
+}
+
 /// Default Ghostty-compatible shortcuts tailored for RULO's AI-agent workflow.
 pub fn default_keybinds() -> Vec<String> {
     #[cfg(target_os = "macos")]
@@ -259,6 +283,7 @@ pub fn default_keybinds() -> Vec<String> {
             "super+shift+enter=toggle_zoom".to_string(),
             "super+shift+i=toggle_activity".to_string(),
             "super+shift+y=toggle_focus".to_string(),
+            "super+shift+o=focus_controls".to_string(),
             "super+left_bracket=cycle_pane_prev".to_string(),
             "super+right_bracket=cycle_pane_next".to_string(),
             "super+ctrl+left=resize_split_left".to_string(),
@@ -326,6 +351,7 @@ pub fn default_keybinds() -> Vec<String> {
             "ctrl+shift+enter=toggle_zoom".to_string(),
             "ctrl+shift+i=toggle_activity".to_string(),
             "ctrl+shift+y=toggle_focus".to_string(),
+            "ctrl+shift+o=focus_controls".to_string(),
             "ctrl+alt+left_bracket=cycle_pane_prev".to_string(),
             "ctrl+alt+right_bracket=cycle_pane_next".to_string(),
             "ctrl+shift+left=resize_split_left".to_string(),
@@ -427,6 +453,7 @@ impl AppConfig {
         match std::fs::read_to_string(path) {
             Ok(raw) => {
                 let mut cfg = Self::parse_ghostty_config(&raw);
+                cfg.add_new_default_keybinds();
                 cfg.clamp();
                 return cfg;
             }
@@ -971,6 +998,26 @@ impl AppConfig {
         }
     }
 
+    /// Saved configs list every keybind, so defaults added later never reach them. Gives the
+    /// actions in [`NEW_KEYBIND_ACTIONS`] their default keys unless the file already binds the
+    /// action or uses those keys (`keys=unbind` keeps one off).
+    fn add_new_default_keybinds(&mut self) {
+        for line in default_keybinds() {
+            let Some((keys, action)) = line.split_once('=') else {
+                continue;
+            };
+            let taken = |saved: &String| {
+                saved.split_once('=').is_some_and(|(k, a)| {
+                    a.trim().eq_ignore_ascii_case(action)
+                        || normalized_trigger(k) == normalized_trigger(keys)
+                })
+            };
+            if NEW_KEYBIND_ACTIONS.contains(&action) && !self.keybinds.iter().any(taken) {
+                self.keybinds.push(line);
+            }
+        }
+    }
+
     /// Returns the first configured trigger string bound to `action`, if any.
     pub fn trigger_for_action(&self, action: &str) -> Option<String> {
         self.keybinds.iter().find_map(|line| {
@@ -1392,6 +1439,45 @@ keybind = super+alt+digit_2=select_agent:2
         assert_eq!(std::fs::read(&path).unwrap(), original);
         assert_eq!(cfg.font_size, AppConfig::default().font_size);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saved_configs_get_shortcuts_added_after_they_were_written() {
+        let load = |raw: &str| {
+            let path = scratch_dir("new-shortcuts").join("config");
+            std::fs::write(&path, raw).unwrap();
+            let cfg = AppConfig::load_from(&path);
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+            cfg
+        };
+        let shortcut = |action: &str| {
+            AppConfig::default()
+                .trigger_for_action(action)
+                .unwrap_or_else(|| panic!("{action} has no default"))
+        };
+        let actions = ["toggle_activity", "toggle_focus", "focus_controls"];
+
+        let old = load("keybind = super+d=split_vertical\n");
+        assert_eq!(old.keybinds[0], "super+d=split_vertical");
+        for action in actions {
+            assert_eq!(old.trigger_for_action(action), Some(shortcut(action)));
+        }
+        assert_eq!(old.trigger_for_action("new_tab"), None, "only new actions");
+
+        // The user's own choice for the action or for its keys wins, however it is spelled.
+        let moved = load("keybind = super+j=toggle_activity\n");
+        assert_eq!(
+            moved.trigger_for_action("toggle_activity").as_deref(),
+            Some("super+j")
+        );
+        let keys = shortcut("toggle_focus");
+        let mut parts: Vec<&str> = keys.split('+').collect();
+        parts.reverse();
+        let respelled = parts.join("+").replace("super", "Cmd");
+        for action in ["new_tab", "unbind"] {
+            let taken = load(&format!("keybind = {respelled}={action}\n"));
+            assert_eq!(taken.trigger_for_action("toggle_focus"), None, "{action}");
+        }
     }
 
     #[test]
