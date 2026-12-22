@@ -14,7 +14,7 @@ Written from scratch in Rust. Metal on macOS, wgpu elsewhere.
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 ![Rust](https://img.shields.io/badge/rust-2024%20edition-orange)
 
-<img src="docs/screenshots/agents.png" alt="RULO with a working Claude Code pane next to a shell, and the sidebar listing the sessions of two projects" width="900">
+<img src="docs/screenshots/agents.png" alt="Claude Code, Codex and a shell side by side, while a balloon in the sidebar asks to approve a command for another session" width="900">
 
 </div>
 
@@ -84,21 +84,25 @@ one is waiting for you, and which one just finished.
 
 ## Screenshots
 
-Answering an agent in another tab from its balloon:
+Activity gathers what needs you and what has finished:
 
-<img src="docs/screenshots/answers.png" alt="A balloon next to a waiting session shows the command it wants to run with Yes, auto mode and No buttons" width="900">
+<img src="docs/screenshots/activity.png" alt="The Activity sidebar lists two sessions that need review and one that has finished" width="900">
 
-A new session:
+A new version shows above the sidebar footer:
 
-<img src="docs/screenshots/empty.png" alt="A new RULO session with an empty shell prompt" width="900">
+<img src="docs/screenshots/update.png" alt="The update notice in the sidebar with its menu: what is new, copy the Homebrew command, skip this version" width="900">
+
+Notification settings, with the answer balloons:
+
+<img src="docs/screenshots/settings.png" alt="The Notifications tab of Settings with switches for alerts, answer balloons and sounds" width="900">
+
+Command bar, with each command grouped with its output:
+
+<img src="docs/screenshots/command-bar.png" alt="Three commands with their output above the command bar, where a git push is being typed" width="900">
 
 Right-click menu on a pane:
 
 <img src="docs/screenshots/menu.png" alt="Right-click menu with copy, paste, split and close actions and their shortcuts" width="900">
-
-Command bar:
-
-<img src="docs/screenshots/command-bar.png" alt="A shell command grouped with its output above the command bar" width="900">
 
 Light theme with the sidebar minimized:
 
