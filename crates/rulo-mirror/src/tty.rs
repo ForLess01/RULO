@@ -2,10 +2,12 @@
 
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-/// Global non-blocking write-end fd notified by the `SIGWINCH` handler (or `-1` when inactive).
+/// Global non-blocking write-end fd notified by signal handlers (or `-1` when inactive).
 static WINCH_PIPE_FD: AtomicI32 = AtomicI32::new(-1);
+/// Set when `SIGTERM` or `SIGHUP` arrives so the mirror loop restores raw mode and exits cleanly.
+static TERMINATE_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn handle_sigwinch(_sig: libc::c_int) {
     let fd = WINCH_PIPE_FD.load(Ordering::Relaxed);
@@ -15,6 +17,21 @@ extern "C" fn handle_sigwinch(_sig: libc::c_int) {
             let _ = libc::write(fd, (&b as *const u8).cast(), 1);
         }
     }
+}
+
+extern "C" fn handle_terminate(_sig: libc::c_int) {
+    TERMINATE_REQUESTED.store(true, Ordering::Release);
+    let fd = WINCH_PIPE_FD.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let b: u8 = b'T';
+        unsafe {
+            let _ = libc::write(fd, (&b as *const u8).cast(), 1);
+        }
+    }
+}
+
+pub fn terminate_requested() -> bool {
+    TERMINATE_REQUESTED.load(Ordering::Acquire)
 }
 
 /// Puts stdin in raw mode; the original settings come back on drop.
@@ -88,17 +105,24 @@ impl WakePipe {
         self.read_fd
     }
 
-    /// Installs `SIGWINCH` -> `self.write_fd` so terminal resizes wake `poll()` immediately.
-    pub fn install_sigwinch(&self) -> SigwinchGuard {
+    /// Installs `SIGWINCH` (resize) plus `SIGTERM`/`SIGHUP` (clean teardown) -> `self.write_fd`
+    /// so resizes and disconnects wake `poll()` immediately and restore the outer terminal.
+    pub fn install_signals(&self) -> SignalGuard {
+        TERMINATE_REQUESTED.store(false, Ordering::Release);
         WINCH_PIPE_FD.store(self.write_fd, Ordering::Release);
-        let mut sa: libc::sigaction = unsafe { std::mem::zeroed() };
-        sa.sa_sigaction = handle_sigwinch as *const () as usize;
-        sa.sa_flags = libc::SA_RESTART;
-        unsafe {
-            libc::sigemptyset(&mut sa.sa_mask);
-            libc::sigaction(libc::SIGWINCH, &sa, std::ptr::null_mut());
-        }
-        SigwinchGuard
+        let install = |sig: libc::c_int, handler: extern "C" fn(libc::c_int)| {
+            let mut sa: libc::sigaction = unsafe { std::mem::zeroed() };
+            sa.sa_sigaction = handler as *const () as usize;
+            sa.sa_flags = libc::SA_RESTART;
+            unsafe {
+                libc::sigemptyset(&mut sa.sa_mask);
+                libc::sigaction(sig, &sa, std::ptr::null_mut());
+            }
+        };
+        install(libc::SIGWINCH, handle_sigwinch);
+        install(libc::SIGTERM, handle_terminate);
+        install(libc::SIGHUP, handle_terminate);
+        SignalGuard
     }
 }
 
@@ -113,13 +137,15 @@ impl Drop for WakePipe {
     }
 }
 
-pub struct SigwinchGuard;
+pub struct SignalGuard;
 
-impl Drop for SigwinchGuard {
+impl Drop for SignalGuard {
     fn drop(&mut self) {
         WINCH_PIPE_FD.store(-1, Ordering::Release);
         unsafe {
             libc::signal(libc::SIGWINCH, libc::SIG_DFL);
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            libc::signal(libc::SIGHUP, libc::SIG_DFL);
         }
     }
 }

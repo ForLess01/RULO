@@ -33,7 +33,7 @@ Options:
   -h, --help   Show this help
 
 Touch & Mouse:
-  Tap the bottom bar to open the session picker (☰), switch tabs (◀ ▶), jump to a
+  Tap the bottom bar to open the session picker (≡), switch tabs (◂ ▸), jump to a
   waiting agent (!N), spawn a new agent/split (+), toggle Split View (⊞), or open help (?).
   Tap any split pane to focus it; swipe/scroll to browse history.
 
@@ -208,10 +208,12 @@ mod platform {
     use crate::input::{Action, InputParser, OverlayInput};
     use crate::layout::{ScreenLayout, SplitViewMode};
     use crate::overlay::{
-        ActiveOverlay, OverlayEffect, QuickLauncher, SessionPicker, handle_click, handle_key,
+        ActiveOverlay, HELP_ENTRIES, OverlayEffect, QuickLauncher, SessionPicker, handle_click,
+        handle_key, sync_with_view,
     };
     use crate::render::{
-        ENTER_SEQUENCE, FrameLayout, LEAVE_SEQUENCE, Renderer, StatusBarAction, pane_size,
+        ENTER_SEQUENCE, FrameLayout, LEAVE_SEQUENCE, Renderer, StatusBarAction, help_body_rows,
+        launcher_body_rows, pane_size, picker_body_rows,
     };
     use crate::{Options, SizeRequests, requests_for, tty};
     use rulo_core::client::DaemonClient;
@@ -238,7 +240,7 @@ mod platform {
         }
         let wake =
             tty::WakePipe::new().map_err(|e| format!("cannot create mirror wakeup pipe: {e}"))?;
-        let _sigwinch = wake.install_sigwinch();
+        let _signals = wake.install_signals();
         let wake_for_inbox = Arc::clone(&wake);
         let (writer, reader) = inbox_with_wake(Some(Arc::new(move || wake_for_inbox.notify())));
         let cwd = std::env::current_dir().unwrap_or_else(|_| rulo_core::home_dir());
@@ -306,6 +308,10 @@ mod platform {
             let stdin_ready = tty::poll_events(wake, timeout_ms)
                 .map_err(|e| format!("terminal poll failed: {e}"))?;
 
+            if tty::terminate_requested() {
+                return Ok(Exit::Detached);
+            }
+
             if stdin_ready {
                 let n =
                     tty::read_stdin(&mut buf).map_err(|e| format!("terminal read failed: {e}"))?;
@@ -343,13 +349,30 @@ mod platform {
                                 }
                             }
                             OverlayInput::Scroll { delta, .. } => {
-                                if let Some(ActiveOverlay::Picker(picker)) = active_overlay.as_mut()
-                                {
-                                    let entries =
-                                        SessionPicker::entries(view.as_ref(), &picker.filter);
-                                    let rows = SessionPicker::rows(&entries);
-                                    let body_rows = pane_rows.saturating_sub(5).clamp(1, 18);
-                                    picker.scroll_by(delta, rows.len(), body_rows);
+                                match active_overlay.as_mut() {
+                                    Some(ActiveOverlay::Picker(picker)) => {
+                                        let entries =
+                                            SessionPicker::entries(view.as_ref(), &picker.filter);
+                                        let rows = SessionPicker::rows(&entries);
+                                        let body_rows = picker_body_rows(pane_rows, rows.len());
+                                        picker.scroll_by(delta, rows.len(), body_rows);
+                                    }
+                                    Some(ActiveOverlay::Launcher(launcher)) => {
+                                        let body_rows = launcher_body_rows(pane_rows);
+                                        launcher.scroll_by(delta, body_rows);
+                                    }
+                                    Some(ActiveOverlay::Help { scroll }) => {
+                                        let body_rows = help_body_rows(pane_rows);
+                                        let max_scroll =
+                                            HELP_ENTRIES.len().saturating_sub(body_rows);
+                                        if delta > 0 {
+                                            *scroll = scroll.saturating_sub(delta as usize);
+                                        } else {
+                                            *scroll = (*scroll + delta.unsigned_abs() as usize)
+                                                .min(max_scroll);
+                                        }
+                                    }
+                                    _ => {}
                                 }
                                 OverlayEffect::Redraw
                             }
@@ -376,10 +399,18 @@ mod platform {
                                 dirty = true;
                             }
                             Action::ToggleHelp => {
-                                active_overlay = Some(ActiveOverlay::Help);
+                                active_overlay = Some(ActiveOverlay::Help { scroll: 0 });
                                 dirty = true;
                             }
                             Action::ToggleSplits => {
+                                if !layout.is_split_active
+                                    && view
+                                        .as_ref()
+                                        .and_then(|v| v.active_tab())
+                                        .is_some_and(|t| t.zoomed)
+                                {
+                                    client.send(ClientRequest::ToggleZoom);
+                                }
                                 split_mode = split_mode.toggle(layout.is_split_active);
                                 layout = ScreenLayout::compute(
                                     view.as_ref(),
@@ -472,6 +503,7 @@ mod platform {
                     let mut cache = view.take().map(|v| v.visible_panes).unwrap_or_default();
                     next.apply_delta_cache(&mut cache);
                     view = Some(*next);
+                    sync_with_view(&mut active_overlay, view.as_ref());
                     if open_picker_on_first_view {
                         open_picker_on_first_view = false;
                         active_overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(
@@ -566,6 +598,11 @@ mod platform {
             }
             StatusBarAction::ToggleSplits => {
                 *active_overlay = None;
+                if !layout.is_split_active
+                    && view.and_then(|v| v.active_tab()).is_some_and(|t| t.zoomed)
+                {
+                    client.send(ClientRequest::ToggleZoom);
+                }
                 *split_mode = split_mode.toggle(layout.is_split_active);
             }
             StatusBarAction::ScrollToBottom => {
@@ -577,10 +614,10 @@ mod platform {
                 }
             }
             StatusBarAction::ToggleHelp => {
-                if matches!(active_overlay, Some(ActiveOverlay::Help)) {
+                if matches!(active_overlay, Some(ActiveOverlay::Help { .. })) {
                     *active_overlay = None;
                 } else {
-                    *active_overlay = Some(ActiveOverlay::Help);
+                    *active_overlay = Some(ActiveOverlay::Help { scroll: 0 });
                 }
             }
         }
