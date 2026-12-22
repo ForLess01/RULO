@@ -20,14 +20,13 @@ RULO replaces the multi-layer stack of **Ghostty + Herdr + external Python notif
 
 ### 2.2 Left Sidebar (~260px, collapsible)
 - Dark elevated surface (`#111114`) with a crisp 1px hairline border (`#1e1e24`) separating it from the main terminal canvas.
-- **Primary Action Button**: `New session` with compose icon and `⌘T` shortcut badge.
-- **Search Input**: `Search agents` with magnifying glass icon and `/` shortcut badge (filters sessions in real time by title, project, or agent).
-- **Status Filters** (plain labels; only the active one is filled):
+- **Search Input**: hidden until `focus_search` (`⌘F`) or the menu opens it, and visible while it has text (filters sessions in real time by title, project, or agent). New sessions start from `⌘T` or the `+` of the tab strip.
+- **Status Filters** (icon, label and count; only the active one is filled, and the icons move while something waits or works):
   - `All <N>`
-  - `Review <N>` (blocked, failed or rate limited)
+  - `Waiting <N>` (blocked, failed or rate limited)
   - `Working <N>` (sessions actively streaming / running tools)
 - **Repository-Grouped Session List**:
-  - Grouped under project headers derived from the session's Git root or working directory basename. Sessions are indented on a guide line that hangs from the project's folder icon and lights up next to selected, working and waiting sessions.
+  - Grouped under project headers derived from the session's Git root or working directory basename. A chevron on the right folds the project. Sessions are indented on a thin guide line that hangs from the project's folder icon and turns into the last one.
   - Each session row renders:
     - Branded agent icon (`Claude` orange starburst, `Codex` spiral, `Agy` diamond/spark, `Gemini` four-point star, `OpenCode` terminal mark, `Shell` prompt glyph).
     - Session title + right-aligned relative elapsed time (`27s`, `3m`, `21m`).
@@ -36,8 +35,9 @@ RULO replaces the multi-layer stack of **Ghostty + Herdr + external Python notif
   - Four agent quota rings (left arc 5-hour, right arc weekly) with what is left of each underneath as plain numbers. Click launches the agent, hover opens the quota details, right-click offers splits.
   - `Archived <N>` on the left, only while something is archived or the drawer is open; Remote Control and sound on the right.
 - **Keyboard access** (`focus_controls`, `app/control_input.rs`): one shortcut visits the hidden-tab counts and the quota rings. The visited control shows an outline and its details; only Enter or Space activates it, and any other key goes to the terminal.
+- **Hover cards** only add what the row leaves out: a cut title, background work, CPU, memory and elapsed time.
 - **Minimized Rail** (48 pt): each project's initials head its own sessions. Tiles have no box: selection is a fill, a working agent has a light running along its outline, and a dot marks sessions that finished, wait or failed. Same-agent sessions of a project carry their number. Quota rings show the lowest remaining value.
-- Activity lists decisions above finished sessions using live state, with a return path to the original pane.
+- Activity and Focus open from their shortcuts; the top bar only shows `Restore` while Focus is on. Activity lists decisions above finished sessions using live state, with a return path to the original pane.
 - Native Liquid Glass is optional on macOS 26+ with Metal. `glass-style` selects Regular or Clear, `glass-tone` follows the theme or overrides the material's appearance, and `glass-level` controls the opacity of the theme colour over it.
 
 ### 2.2.1 Menus & Popovers

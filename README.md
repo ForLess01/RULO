@@ -31,9 +31,9 @@ one is waiting for you, and which one just finished.
   tracks its state live: `Working`, `Waiting` (approval or input needed), `Done`, `Failed`
   and `Rate limited`.
 - **Sidebar built for agents.** Sessions are grouped by repository, with filter pills
-  (`All`, `Review`, `Working`), live status lines, elapsed time and search.
-- **Activity and Focus.** Open Activity to visit pending decisions and finished sessions.
-  Return to workspace restores the original pane and its draft. Focus temporarily shows
+  (`All`, `Waiting`, `Working`), live status lines, elapsed time and search (`⌘F`).
+- **Activity and Focus.** Activity (`⇧⌘I`) lists pending decisions and finished sessions, and
+  Return to workspace restores the original pane and its draft. Focus (`⇧⌘Y`) temporarily shows
   just the active pane and a narrow sidebar. Restore brings back the previous layout.
 - **Interactive notifications.** On macOS, approve a prompt, pick a menu option or type a
   quick reply straight from the notification banner. Numbered menus show their choices

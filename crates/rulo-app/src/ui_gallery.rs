@@ -423,13 +423,34 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.scroll = 1000.0;
     out.push(("settings-small-end", s));
     let mut s = scene(false);
-    s.mouse = (120.0, 190.0);
+    s.mouse = (120.0, 150.0);
     out.push(("hover-row", s));
+    let mut s = scene(true);
+    s.chrome.toggle_focus(&s.view);
+    out.push(("focus-restore", s));
+    let mut s = scene(false);
+    s.chrome.search_focused = true;
+    s.chrome.search_query = "re".into();
+    s.chrome.collapsed_projects.insert("storefront".into());
+    out.push(("search-open", s));
+    for (name, expanded) in [("hover-details", true), ("hover-details-rail", false)] {
+        let mut s = scene(false);
+        s.view.sessions[0].title = "Refactor the session store and drop the old cache".into();
+        s.view.sessions[0].background_tasks = 2;
+        s.view.sessions[0].background_detail = "1 sub · 1 bg".into();
+        s.chrome.sidebar_expanded = expanded;
+        s.mouse = if expanded {
+            (120.0, 154.0)
+        } else {
+            (24.0, 124.0)
+        };
+        out.push((name, s));
+    }
     let mut s = scene(false);
     s.size = (820.0, 560.0);
     out.push(("narrow", s));
     let mut s = scene(false);
-    s.chrome.show_all_tabs = true;
+    one_project(&mut s);
     s.view.active_tab = 3;
     s.size = (820.0, 560.0);
     out.push(("tab-overflow", s));
@@ -447,7 +468,7 @@ fn scenes() -> Vec<(&'static str, Scene)> {
         ),
     ] {
         let mut s = scene(false);
-        s.chrome.show_all_tabs = true;
+        one_project(&mut s);
         s.view.active_tab = 3;
         s.size = (820.0, 560.0);
         s.chrome.sidebar_expanded = expanded;
@@ -473,7 +494,7 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     out.push(("empty", s));
     let mut s = scene(true);
     s.config.theme = "daylight".into();
-    s.mouse = (120.0, 225.0);
+    s.mouse = (120.0, 185.0);
     out.push(("light", s));
     let mut s = midnight_split();
     s.menu = Some(open_menu(
@@ -497,7 +518,7 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     out.push(("midnight-compact", s));
     let mut s = compact();
     s.config.theme = "daylight".into();
-    s.mouse = (24.0, 230.0);
+    s.mouse = (24.0, 170.0);
     out.push(("light-compact", s));
     let mut s = midnight_split();
     s.view.sessions[4].archived = true;
@@ -755,7 +776,7 @@ fn a_changed_row_leaves_the_other_rows_alone() {
 fn a_narrow_window_keeps_the_new_tab_button_and_the_active_tab() {
     let mut s = scene(false);
     s.size = (820.0, 560.0);
-    s.chrome.show_all_tabs = true;
+    one_project(&mut s);
     s.view.active_tab = 5;
     let mut atlas = GlyphAtlas::new(SCALE, &s.config.font_family, s.config.font_size);
     let out = build(
@@ -867,7 +888,28 @@ fn every_settings_tab_scrolls_exactly_to_its_last_control() {
 }
 
 #[test]
-fn expanded_filters_use_a_shared_track_and_text_instead_of_moving_icons() {
+fn the_top_bar_only_offers_to_leave_focus() {
+    let mut s = scene(true);
+    let switches = |s: &Scene| {
+        hits_of(&frame(s).1, |t| {
+            matches!(t, HitTarget::ToggleActivity | HitTarget::ToggleFocus)
+        })
+        .len()
+    };
+    assert_eq!(switches(&s), 0);
+    s.chrome.toggle_focus(&s.view);
+    assert_eq!(switches(&s), 1, "Focus needs a visible way out");
+    s.chrome.toggle_focus(&s.view);
+    s.chrome.toggle_activity(&s.view);
+    assert_eq!(
+        switches(&s),
+        1,
+        "Activity has its own button in the sidebar"
+    );
+}
+
+#[test]
+fn expanded_filters_keep_their_moving_icons_and_no_quick_actions() {
     let mut s = scene(false);
     s.config.theme = "midnight".into();
     let theme = theme_from_config(&s.config);
@@ -879,15 +921,28 @@ fn expanded_filters_use_a_shared_track_and_text_instead_of_moving_icons() {
         )
     });
     assert_eq!(filters.len(), 3);
-    assert!(dl.quads.iter().any(|q| q.rect[0] < filters[0].x
-        && q.rect[1] < filters[0].y
-        && q.rect[0] + q.rect[2] > filters[2].x + filters[2].w
-        && q.rect[3] <= 38.0
-        && q.rect[1] + q.rect[3] > filters[0].y + filters[0].h));
     for r in filters {
-        assert!(dl.glyphs.iter().filter(|g| inside(r, g.rect)).count() >= 4);
-        assert!(!dl.icons.iter().any(|i| inside(r, i.rect)));
+        assert_eq!(dl.icons.iter().filter(|i| inside(r, i.rect)).count(), 1);
     }
+    assert_eq!(ambient_interval(&s).map(|ms| ms <= 155), Some(true));
+    for expanded in [true, false] {
+        s.chrome.sidebar_expanded = expanded;
+        let out = frame(&s).1;
+        let quick = |t: &HitTarget| matches!(t, HitTarget::NewSessionBtn | HitTarget::SearchBox);
+        assert!(hits_of(&out, quick).is_empty(), "expanded: {expanded}");
+    }
+    // The shortcut opens the field, and it stays while it filters the list.
+    s.chrome.sidebar_expanded = true;
+    let list_top = |s: &Scene| frame(s).1.sidebar_list_rect.expect("list").y;
+    let closed = list_top(&s);
+    s.chrome.search_focused = true;
+    assert_eq!(list_top(&s), closed + 40.0);
+    s.chrome.search_focused = false;
+    s.chrome.search_query = "retry".into();
+    assert_eq!(
+        hits_of(&frame(&s).1, |t| *t == HitTarget::SearchBox).len(),
+        1
+    );
     let uv = icons.uv(crate::icons::IconId::Bell);
     let bell = dl
         .icons
@@ -933,7 +988,7 @@ fn sessions_hang_from_a_guide_line_under_their_project() {
     let headers: Vec<Rect> = out
         .hit_regions
         .iter()
-        .filter(|h| matches!(h.target, crate::ui::HitTarget::SelectProject(Some(_))))
+        .filter(|h| matches!(h.target, crate::ui::HitTarget::SelectProject(_)))
         .map(|h| h.rect)
         .collect();
     assert_eq!(headers.len(), 2);
@@ -947,9 +1002,16 @@ fn sessions_hang_from_a_guide_line_under_their_project() {
         }
         let guide = dl.quads.iter().find(|q| {
             let [x, y, w, h] = q.rect;
-            w <= 1.5 && x > header.x && x < first.x && y <= first.y && y + h > last.y
+            let end = last.y + last.h * 0.5;
+            q.params[0] > 4.0
+                && w > 4.0
+                && x > header.x
+                && x < first.x
+                && y <= first.y
+                && (y + h - end).abs() < 0.5
         });
-        assert!(guide.is_some(), "no guide line under the project");
+        let clip = guide.expect("no guide line under the project").clip_rect;
+        assert!(clip[0] + clip[2] <= last.x, "the guide runs into the row");
     }
 }
 
@@ -1143,7 +1205,7 @@ fn the_rail_lists_each_session_under_its_project() {
         .hit_regions
         .iter()
         .filter_map(|h| match &h.target {
-            HitTarget::SelectProject(Some(id)) => Some((h.rect.y, id.clone())),
+            HitTarget::SelectProject(id) => Some((h.rect.y, id.clone())),
             HitTarget::SessionRow(id) => Some((h.rect.y, id.clone())),
             _ => None,
         })
@@ -1244,11 +1306,18 @@ fn footer_rings_keep_their_numbers_and_the_sidebar_margin() {
     }
 }
 
+/// Puts every tab in the last project, so the strip has to hide some.
+fn one_project(s: &mut Scene) {
+    for tab in &mut s.view.tabs {
+        tab.space_id = "storefront".into();
+    }
+}
+
 /// Six tabs in a small window, with hidden ones on both sides of the active tab.
 fn hidden_tabs() -> Scene {
     let mut s = scene(false);
     s.size = (820.0, 560.0);
-    s.chrome.show_all_tabs = true;
+    one_project(&mut s);
     s.view.active_tab = 3;
     s.config.sidebar_quotas = vec![AgentKind::Claude];
     s

@@ -144,13 +144,12 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
     f.hits = hits;
 }
 
-fn workspace_actions_width(room: f32) -> f32 {
-    if room >= 660.0 {
-        160.0
-    } else if room >= 460.0 {
-        116.0
+/// Room for the button that leaves Focus; the bar has no other view switches.
+fn restore_width(chrome: &UiChromeState) -> f32 {
+    if chrome.focus.is_some() && !chrome.activity_open() {
+        68.0
     } else {
-        72.0
+        0.0
     }
 }
 
@@ -197,11 +196,10 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
             );
         }
     }
-    let base_right_controls_w =
-        104.0 + workspace_actions_width(width - term_card_rect.x.max(108.0));
+    let base_right_controls_w = 104.0 + restore_width(chrome);
     let mut right_controls_w = base_right_controls_w;
     let avail_right = width - base_right_controls_w - 8.0;
-    let tab_count = strip_tab_indices(view, chrome).len();
+    let tab_count = strip_tab_indices(view).len();
     let min_tabs_reserve = term_card_rect.x.max(108.0) + 14.0 + tabs_reserve(tab_count);
     let (metrics_avail_right, metrics_avail_w) =
         (avail_right, (avail_right - min_tabs_reserve).max(0.0));
@@ -408,14 +406,9 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
     f.deferred_tooltip = deferred_tooltip;
 }
 
-/// Tabs the strip can show: the active project's, or every tab with "All tabs" on.
-fn strip_tab_indices(view: &WorkspaceView, chrome: &UiChromeState) -> Vec<usize> {
-    let space = if chrome.show_all_tabs {
-        None
-    } else {
-        view.active_space_id()
-    };
-    view.visible_tab_indices(space)
+/// Tabs the strip can show: the active project's.
+fn strip_tab_indices(view: &WorkspaceView) -> Vec<usize> {
+    view.visible_tab_indices(view.active_space_id())
 }
 
 /// Width the tab strip keeps before telemetry may use the bar: up to three readable tabs
@@ -493,17 +486,12 @@ pub(super) fn branch_name_width(room: f32, natural_w: f32) -> f32 {
 /// First tooltip line of a tab: what runs in it, plus the git branch and the exact diff
 /// counts the tab's chip shortens.
 pub(super) fn tab_tooltip_title(
-    agent: AgentKind,
     title: &str,
     git_branch: Option<&str>,
     git_added: u32,
     git_deleted: u32,
 ) -> String {
-    let mut line = if agent.is_ai_agent() {
-        format!("{}  ·  {title}", agent.display_name())
-    } else {
-        format!("{title}  ·  Shell")
-    };
+    let mut line = title.to_owned();
     if let Some(branch) = git_branch.filter(|b| !b.is_empty()) {
         line.push_str(&format!("  ·  {NF_GIT_BRANCH} {branch}"));
         if git_added > 0 || git_deleted > 0 {
@@ -562,7 +550,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     };
     let tab_area_max_x = (width - right_controls_w).max(tab_start_x + 40.0);
 
-    let visible_tab_indices = strip_tab_indices(view, chrome);
+    let visible_tab_indices = strip_tab_indices(view);
 
     let active_pos = visible_tab_indices
         .iter()
@@ -708,8 +696,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         if is_hover && dragging_tab.is_none() {
             let (tab_rss, tab_cpu) = view.tab_resource_usage(tab);
             let pane_count = tab.root.pane_ids().len();
-            let l1 =
-                tab_tooltip_title(agent, &title, git_branch.as_deref(), git_added, git_deleted);
+            let l1 = tab_tooltip_title(&title, git_branch.as_deref(), git_added, git_deleted);
             let l2 = if pane_count > 1 {
                 format!(
                     "{NF_CPU} {}   {NF_RAM} {}   ·  {} panes",
@@ -806,8 +793,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         if !settings_open && dragging_tab.is_none() && base_rect.contains(mx, my) {
             let (tab_rss, tab_cpu) = view.tab_resource_usage(tab);
             let pane_count = tab.root.pane_ids().len();
-            let l1 =
-                tab_tooltip_title(agent, &title, git_branch.as_deref(), git_added, git_deleted);
+            let l1 = tab_tooltip_title(&title, git_branch.as_deref(), git_added, git_deleted);
             let l2 = if pane_count > 1 {
                 format!(
                     "{NF_CPU} {}   {NF_RAM} {}   ·  {} panes",
@@ -922,102 +908,30 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         });
     }
 
-    let actions_w = workspace_actions_width(width - term_card_rect.x.max(108.0));
-    let compact = actions_w < 100.0;
-    let count = view.counts().1;
-    let activity = if chrome.activity_open() {
-        "Return".to_owned()
-    } else if compact {
-        format!("{count}")
-    } else {
-        format!("Activity {count}")
-    };
-    let focus = if chrome.focus.is_some() {
-        "Restore"
-    } else {
-        "Focus"
-    };
-    let start = width - 100.0 - actions_w;
-    let first = actions_w * 0.53;
-    for (rect, label, selected, target, description) in [
-        (
-            Rect::new(start, 7.0, first - 2.0, 24.0),
-            if compact && chrome.activity_open() {
-                "↩"
-            } else {
-                &activity
-            },
-            chrome.activity_open(),
-            HitTarget::ToggleActivity,
-            "Activity",
-        ),
-        (
-            Rect::new(start + first + 2.0, 7.0, actions_w - first - 2.0, 24.0),
-            if compact {
-                if chrome.focus.is_some() { "↙" } else { "↗" }
-            } else {
-                focus
-            },
-            chrome.focus.is_some(),
-            HitTarget::ToggleFocus,
-            "Focus / Restore workspace",
-        ),
-    ] {
-        if target == HitTarget::ToggleFocus
-            && ((view.active_tab().is_none() && chrome.focus.is_none()) || chrome.activity_open())
-        {
-            continue;
-        }
+    let restore_w = restore_width(chrome);
+    if restore_w > 0.0 {
+        let rect = Rect::new(width - 100.0 - restore_w, 7.0, restore_w - 6.0, 24.0);
         let hover = !settings_open && rect.contains(mx, my);
-        if selected || hover {
-            dl.rounded_rect(
-                rect,
-                6.0,
-                theme.pill_active_bg,
-                theme.control_active_border,
-                1.0,
-                None,
-            );
-        }
-        let ink = if target == HitTarget::ToggleActivity && count > 0 && !selected {
-            theme.status_waiting
-        } else {
-            theme.text_primary
-        };
-        let short_count = count.to_string();
-        let face = if actions_w < 150.0 {
-            FontFace::UiTiny
-        } else {
-            FontFace::UiSmall
-        };
-        let label = if target == HitTarget::ToggleActivity
-            && !chrome.activity_open()
-            && atlas.measure_text(face, label) > rect.w
-        {
-            &short_count
-        } else {
-            label
-        };
+        let border = theme.control_active_border;
+        dl.rounded_rect(rect, 6.0, theme.pill_active_bg, border, 1.0, None);
         dl.text_centered_in(
             atlas,
             rect,
-            label,
-            face,
-            ink.readable_on(theme.topbar_bg, theme.text_primary),
+            "Restore",
+            FontFace::UiSmall,
+            theme.text_primary,
             Some(rect),
         );
         if hover {
-            deferred_tooltip = Some((
-                Rect::new((width - 254.0).max(8.0), TOPBAR_H + 6.0, 246.0, 44.0),
-                description.into(),
-                if target == HitTarget::ToggleActivity {
-                    format!("{count} need review")
-                } else {
-                    "Show only the focused pane".into()
-                },
-            ));
+            let line = "Leave Focus and show every pane".to_string();
+            let (w, h) = tooltip_size(atlas, &line, "");
+            let x = (rect.x + (rect.w - w) * 0.5).min(width - w - 8.0).max(8.0);
+            deferred_tooltip = Some((Rect::new(x, TOPBAR_H + 6.0, w, h), line, String::new()));
         }
-        hits.push(HitRegion { rect, target });
+        hits.push(HitRegion {
+            rect,
+            target: HitTarget::ToggleFocus,
+        });
     }
 
     // Right Topbar SVG Controls
@@ -1203,25 +1117,19 @@ mod tests {
     #[test]
     fn tab_tooltip_carries_exact_branch_and_diff() {
         assert_eq!(
-            tab_tooltip_title(AgentKind::Claude, "Fix bug", Some("main"), 3, 1),
-            format!("Claude Code  ·  Fix bug  ·  {NF_GIT_BRANCH} main  +3 -1")
+            tab_tooltip_title("Fix bug", Some("main"), 3, 1),
+            format!("Fix bug  ·  {NF_GIT_BRANCH} main  +3 -1")
         );
     }
 
     #[test]
     fn tab_tooltip_omits_empty_diff_and_missing_branch() {
         assert_eq!(
-            tab_tooltip_title(AgentKind::Shell, "Zsh", Some("main"), 0, 0),
-            format!("Zsh  ·  Shell  ·  {NF_GIT_BRANCH} main")
+            tab_tooltip_title("Zsh", Some("main"), 0, 0),
+            format!("Zsh  ·  {NF_GIT_BRANCH} main")
         );
-        assert_eq!(
-            tab_tooltip_title(AgentKind::Shell, "Zsh", None, 0, 0),
-            "Zsh  ·  Shell"
-        );
-        assert_eq!(
-            tab_tooltip_title(AgentKind::OpenCode, "Chat", Some(""), 2, 0),
-            "OpenCode  ·  Chat"
-        );
+        assert_eq!(tab_tooltip_title("Zsh", None, 0, 0), "Zsh");
+        assert_eq!(tab_tooltip_title("Chat", Some(""), 2, 0), "Chat");
     }
 
     #[test]

@@ -40,7 +40,11 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
         dl.text_vcentered_truncated(
             atlas,
             tip_rect.x + 11.0,
-            tip_rect.y + 14.5,
+            if line2.is_empty() {
+                tip_rect.y + tip_rect.h * 0.5
+            } else {
+                tip_rect.y + 14.5
+            },
             tip_rect.w - 22.0,
             &line1,
             FontFace::UiSmall,

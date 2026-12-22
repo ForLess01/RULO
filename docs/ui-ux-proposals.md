@@ -188,6 +188,10 @@ lost drafts and zero accidental submissions. No user study has been run yet.
   on keyboard focus. With one or five providers, check that a missing reading
   stays distinct from zero, and that focus alone never launches an agent.
 
+The shared legend and the **Review** filter name were tried and removed at the
+user's request: the filter reads **Waiting** again, and the periods are in each
+ring's detail.
+
 Both are reached with `⇧⌘O`: Tab or the arrows move between the hidden-tab
 counts and the quota rings, Enter activates, Escape returns to the terminal.
 

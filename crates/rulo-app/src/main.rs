@@ -165,7 +165,6 @@ struct RuloApp {
     sidebar_list_rect: Option<Rect>,
     sidebar_max_scroll: f32,
     context_menu: Option<context_menu::ContextMenu>,
-    action_row_rects: Option<(Rect, Rect)>,
     tab_rects: Vec<(usize, Rect)>,
     session_row_rects: Vec<(String, String, Rect)>,
     filter_anim_interval_ms: Option<u64>,
@@ -257,7 +256,6 @@ impl RuloApp {
             sidebar_list_rect: None,
             sidebar_max_scroll: 0.0,
             context_menu: None,
-            action_row_rects: None,
             tab_rects: Vec::new(),
             session_row_rects: Vec::new(),
             filter_anim_interval_ms: None,
@@ -301,17 +299,12 @@ impl RuloApp {
     }
 
     fn cycle_project(&mut self, delta: isize) {
-        self.chrome.show_all_tabs = false;
         self.client
             .send(ClientRequest::SelectSpaceRelative { delta });
     }
 
     fn active_tab_space_filter(&self) -> Option<&str> {
-        if self.chrome.show_all_tabs {
-            None
-        } else {
-            self.view.active_space_id()
-        }
+        self.view.active_space_id()
     }
 
     fn cycle_visible_tab(&mut self, delta: isize) {

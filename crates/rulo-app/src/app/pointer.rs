@@ -204,7 +204,7 @@ impl RuloApp {
             .rev()
             .filter(|hr| hr.rect.contains(mx, my))
             .find_map(|hr| match &hr.target {
-                HitTarget::SelectProject(Some(space_id)) => Some(space_id.clone()),
+                HitTarget::SelectProject(space_id) => Some(space_id.clone()),
                 _ => None,
             });
         if let Some(space_id) = project_space {
@@ -655,7 +655,6 @@ impl RuloApp {
                 self.chrome.sidebar_dragging = true;
             }
             HitTarget::NewProjectBtn => {
-                self.chrome.show_all_tabs = false;
                 self.dispatch(Command::NewSpace);
             }
             HitTarget::SearchBox => {
@@ -689,15 +688,9 @@ impl RuloApp {
                     SessionFilter::Working => SessionFilter::All,
                 };
             }
-            HitTarget::SelectProject(space_opt) => match space_opt {
-                Some(space_id) => {
-                    self.chrome.show_all_tabs = false;
-                    self.client.send(ClientRequest::SelectSpace { space_id });
-                }
-                None => {
-                    self.chrome.show_all_tabs = !self.chrome.show_all_tabs;
-                }
-            },
+            HitTarget::SelectProject(space_id) => {
+                self.client.send(ClientRequest::SelectSpace { space_id });
+            }
             HitTarget::ToggleProjectGroup(key) => {
                 if !self.chrome.collapsed_projects.remove(&key) {
                     self.chrome.collapsed_projects.insert(key);

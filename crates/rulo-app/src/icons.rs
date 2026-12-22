@@ -37,6 +37,8 @@ pub enum IconId {
     ReturnKey,
     ShieldAlert,
     PromptChevron,
+    ChevronUp,
+    ChevronDown,
     ClearX,
     User,
     FilterAll,
@@ -200,6 +202,14 @@ impl IconId {
             (
                 IconId::PromptChevron,
                 include_bytes!("../assets/icons/chevron-right.svg"),
+            ),
+            (
+                IconId::ChevronUp,
+                include_bytes!("../assets/icons/chevron-up.svg"),
+            ),
+            (
+                IconId::ChevronDown,
+                include_bytes!("../assets/icons/chevron-down.svg"),
             ),
             (
                 IconId::ClearX,

@@ -8,7 +8,7 @@ use crate::path_preview::{
 };
 use crate::renderer::{DrawList, truncated_text};
 use crate::warp_prompt::{CommandHistory, WarpPromptState, WarpPromptStore};
-use rulo_agents::{AgentKind, AgentStatus, format_duration};
+use rulo_agents::{AgentKind, AgentStatus};
 use rulo_core::{
     AppConfig, CompactPaneSnapshot, Rect, Rgba, RightClickAction, SessionFilter, SessionView,
     SplitDirection, TerminalInputMode, Theme, WarpDockStyle, WorkspaceView,
@@ -87,15 +87,9 @@ pub struct UiChromeState {
     pub sidebar_expanded: bool,
     pub sidebar_width: f32,
     pub sidebar_dragging: bool,
-    /// False (default, Herdr Spaces style): top tab bar shows only tabs of the active Space.
-    /// True: top tab bar shows tabs across all Spaces.
-    pub show_all_tabs: bool,
     pub filter: SessionFilter,
     pub search_query: String,
     pub search_focused: bool,
-    /// Smooth -1.0..=1.0 split for the full-width single-row [New session | Search] bar:
-    ///   0.0 = 50/50 resting icons, -1.0 = New session expanded, +1.0 = Search expanded.
-    pub action_split: f32,
     pub archived_expanded: bool,
     /// Project ids (Space id, or project name for orphans) whose session rows are collapsed.
     pub collapsed_projects: HashSet<String>,
@@ -112,11 +106,9 @@ impl UiChromeState {
             sidebar_expanded: true,
             sidebar_width,
             sidebar_dragging: false,
-            show_all_tabs: false,
             filter: SessionFilter::All,
             search_query: String::new(),
             search_focused: false,
-            action_split: 0.0,
             archived_expanded: false,
             collapsed_projects: HashSet::new(),
             sidebar_scroll: 0.0,
@@ -257,7 +249,7 @@ pub enum HitTarget {
     ToggleActivity,
     ToggleFocus,
     ActivityRow(String),
-    SelectProject(Option<String>),
+    SelectProject(String),
     NewProjectBtn,
     ToggleProjectGroup(String),
     SessionRow(String),
@@ -481,6 +473,26 @@ fn review_reason(session: &SessionView) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PillText {
+    LabelAndCount,
+    CountOnly,
+}
+
+const PILL_ICON_SIZE: f32 = 12.5;
+const PILL_ICON_GAP: f32 = 5.0;
+const PILL_PAD: f32 = 8.0;
+
+/// What a status filter pill shows. The animated icon (hourglass, walker) always stays;
+/// the word ("Waiting") is dropped first when the pill is too narrow, keeping the count.
+fn filter_pill_content(pill_w: f32, label_and_count_w: f32, _count_w: f32) -> (bool, PillText) {
+    if PILL_ICON_SIZE + PILL_ICON_GAP + label_and_count_w + PILL_PAD <= pill_w {
+        (true, PillText::LabelAndCount)
+    } else {
+        (true, PillText::CountOnly)
+    }
+}
+
 /// Lays out IME preedit text from the cursor: each char with its cell offset, plus the
 /// total width in cells (wide CJK chars take two cells).
 fn preedit_layout(text: &str) -> (Vec<(char, usize)>, usize) {
@@ -582,7 +594,6 @@ pub struct UiFrameOutput {
     pub sidebar_list_rect: Option<Rect>,
     /// Scroll offset at which the last sidebar row is fully visible.
     pub sidebar_max_scroll: f32,
-    pub action_row_rects: Option<(Rect, Rect)>,
     pub tab_rects: Vec<(usize, Rect)>,
     pub session_row_rects: Vec<(String, String, Rect)>,
     pub filter_anim_interval_ms: Option<u64>,
@@ -678,7 +689,6 @@ struct Frame<'a> {
     sidebar_list_rect: Option<Rect>,
     sidebar_max_scroll: f32,
     search_ime_anchor: Option<(f32, f32, f32)>,
-    action_row_rects: Option<(Rect, Rect)>,
     filter_anim_interval_ms: Option<u64>,
     needs_smooth_anim: bool,
     preview_popover_rect: Option<Rect>,
@@ -725,7 +735,6 @@ pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
         sidebar_list_rect: None,
         sidebar_max_scroll: 0.0,
         search_ime_anchor: None,
-        action_row_rects: None,
         filter_anim_interval_ms: None,
         needs_smooth_anim: false,
         preview_popover_rect: None,
@@ -772,7 +781,6 @@ pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
         controls: f.controls,
         sidebar_list_rect: f.sidebar_list_rect,
         sidebar_max_scroll: f.sidebar_max_scroll,
-        action_row_rects: f.action_row_rects,
         tab_rects: f.tab_slots,
         session_row_rects: f.session_row_rects,
         filter_anim_interval_ms,
@@ -788,10 +796,37 @@ pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
     }
 }
 
+/// `1 tab`, `2 tabs`, `3 processes`.
+fn counted(n: usize, noun: &str) -> String {
+    let plural = match noun {
+        _ if n == 1 => "",
+        _ if noun.ends_with('s') => "es",
+        _ => "s",
+    };
+    format!("{n} {noun}{plural}")
+}
+
+fn usage_label(cpu_percent: f32, rss_bytes: u64) -> String {
+    format!(
+        "{NF_CPU} {}   {NF_RAM} {}",
+        format_cpu_detail(cpu_percent),
+        format_mem_detail(rss_bytes)
+    )
+}
+
+/// Size of a hover card with these lines; an empty second line leaves a single row.
+fn tooltip_size(atlas: &mut GlyphAtlas, line1: &str, line2: &str) -> (f32, f32) {
+    let w = atlas
+        .measure_text(FontFace::UiSmall, line1)
+        .max(atlas.measure_text(FontFace::UiTiny, line2));
+    let h = if line2.is_empty() { 28.0 } else { 42.0 };
+    ((w + 22.0).min(440.0), h)
+}
+
 fn filter_label(filter: SessionFilter) -> &'static str {
     match filter {
         SessionFilter::All => "All",
-        SessionFilter::Waiting => "Review",
+        SessionFilter::Waiting => "Waiting",
         SessionFilter::Working => "Working",
     }
 }
@@ -982,8 +1017,22 @@ mod hit_tests {
     }
 
     #[test]
-    fn review_keeps_the_existing_waiting_filter() {
-        assert_eq!(filter_label(SessionFilter::Waiting), "Review");
+    fn filter_pill_keeps_the_animated_icon_and_drops_the_word_first() {
+        // Wide enough: icon + "Waiting 2".
+        assert_eq!(
+            filter_pill_content(100.0, 52.0, 8.0),
+            (true, PillText::LabelAndCount)
+        );
+        // Narrow (default 260 px sidebar): the icon stays, only the word goes.
+        assert_eq!(
+            filter_pill_content(75.0, 52.0, 8.0),
+            (true, PillText::CountOnly)
+        );
+        // Extremely narrow: the icon still wins over text.
+        assert_eq!(
+            filter_pill_content(20.0, 52.0, 8.0),
+            (true, PillText::CountOnly)
+        );
     }
 
     #[test]
