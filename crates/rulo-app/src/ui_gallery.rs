@@ -31,6 +31,7 @@ use rulo_core::{AppConfig, CompactCell, CompactPaneSnapshot, Rect, SessionView, 
 const SCALE: f32 = 2.0;
 
 struct Scene {
+    history_query: Option<&'static str>,
     view: WorkspaceView,
     chrome: UiChromeState,
     config: AppConfig,
@@ -250,6 +251,7 @@ fn workspace(split: bool) -> WorkspaceView {
 
 fn scene(split: bool) -> Scene {
     Scene {
+        history_query: None,
         view: workspace(split),
         chrome: UiChromeState::new(260.0),
         config: AppConfig::default(),
@@ -295,6 +297,15 @@ fn build_cached(
     cache: &mut PaneCellCache,
 ) -> UiFrameOutput {
     let theme = theme_from_config(&scene.config);
+    let mut prompts = WarpPromptStore::new();
+    prompts.history = Default::default();
+    if let Some(query) = scene.history_query {
+        if !query.is_empty() {
+            prompts.history.push("git status");
+        }
+        prompts.get_mut("p3").insert_str(query);
+        prompts.toggle_history_search("p3");
+    }
     build_ui_frame(UiFrameInput {
         dl,
         view: &scene.view,
@@ -329,7 +340,7 @@ fn build_cached(
             gpu_vram_bytes: 73 << 20,
             temp_celsius: Some(48.0),
         },
-        warp_prompts: &WarpPromptStore::new(),
+        warp_prompts: &prompts,
         warp_blocks: &mut WarpBlockStore::default(),
         ime_preedit: None,
         pane_cell_cache: cache,
@@ -357,6 +368,22 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.view.visible_panes.insert("p3".into(), shell_screen());
     s.toast = Some("Copied");
     out.push(("warp", s));
+    for (name, query) in [
+        ("history-empty", ""),
+        (
+            "history-long",
+            "a very long history search with spaces and wide characters: 東京 🐚",
+        ),
+    ] {
+        let mut s = scene(false);
+        s.config.input_mode = TerminalInputMode::Warp;
+        s.view.active_tab = 2;
+        s.view.visible_panes.clear();
+        s.view.visible_panes.insert("p3".into(), shell_screen());
+        s.history_query = Some(query);
+        s.size = (720.0, 480.0);
+        out.push((name, s));
+    }
     for (name, tab) in [
         ("settings-general", SettingsTab::General),
         ("settings-appearance", SettingsTab::Appearance),
