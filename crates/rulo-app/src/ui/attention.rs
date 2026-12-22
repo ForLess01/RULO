@@ -8,8 +8,7 @@ use std::collections::HashMap;
 /// How long a new alert moves. After that its mark stays still, so waiting costs no redraws.
 const PULSE_SECS: f32 = 4.8;
 const PULSE_PERIOD: f32 = 1.2;
-/// How long a balloon stays when the question arrives, and when the pointer asked for it.
-const BALLOON_SECS: f32 = 12.0;
+/// How long a balloon stays when the pointer asked for it.
 const HOVER_SECS: f32 = 3.0;
 /// A balloon can appear under a click meant for something else; its buttons wait this long.
 const ARM_SECS: f32 = 0.6;
@@ -24,6 +23,8 @@ pub struct Attention {
     /// Questions already shown in a balloon or in the focused pane.
     offered: HashMap<String, u64>,
     balloon: Option<Balloon>,
+    /// How long a balloon stays, or `None` when the user turned them off.
+    balloon_secs: Option<f32>,
 }
 
 /// A question shown next to its session. When its time is up it only goes away: nothing is
@@ -36,6 +37,8 @@ pub struct Balloon {
     left: f32,
     total: f32,
     ticked: f32,
+    /// Opened for the pointer, not by itself.
+    peeked: bool,
     /// The pointer came to it. One that was already there does not stop the clock.
     touched: bool,
 }
@@ -66,8 +69,15 @@ impl Attention {
     }
 
     /// Follows the sessions: forgets what is over and offers the next question. `looking` means
-    /// the window has the keyboard; `offer` lets a balloon open by itself.
-    pub fn sync(&mut self, view: &WorkspaceView, looking: bool, offer: bool, now: f32) {
+    /// the window has the keyboard; `balloon_secs` is how long a balloon stays, if they are on.
+    pub fn sync(
+        &mut self,
+        view: &WorkspaceView,
+        looking: bool,
+        balloon_secs: Option<f32>,
+        now: f32,
+    ) {
+        self.balloon_secs = balloon_secs;
         let live = |id: &str| view.session(id).filter(|s| !s.archived);
         let menu_of = |id: &str| live(id).and_then(|s| s.prompt.as_ref()).map(|p| p.menu);
         self.alerts.retain(|id, _| live(id).is_some());
@@ -91,12 +101,18 @@ impl Attention {
         {
             self.balloon = None;
         }
-        if offer && self.balloon.is_none() {
+        let Some(secs) = balloon_secs else {
+            self.balloon = None;
+            // Turned on again, they start with whatever is still waiting.
+            self.offered.clear();
+            return;
+        };
+        if self.balloon.is_none() {
             let next = questions(view)
                 .filter(|(s, p)| self.offered.get(&s.pane_id) != Some(&p.menu))
                 .max_by(|(a, _), (b, _)| a.elapsed_secs.total_cmp(&b.elapsed_secs));
             if let Some((s, p)) = next {
-                self.open(&s.pane_id, p.menu, BALLOON_SECS, now);
+                self.open(&s.pane_id, p.menu, secs, now);
             }
         }
     }
@@ -104,7 +120,7 @@ impl Attention {
     fn open(&mut self, pane: &str, menu: u64, secs: f32, now: f32) {
         // One that opened by itself comes back after a look at another session.
         if let Some(old) = self.balloon.take()
-            && old.total == BALLOON_SECS
+            && !old.peeked
         {
             self.offered.remove(&old.pane);
         }
@@ -116,8 +132,17 @@ impl Attention {
             left: secs,
             total: secs,
             ticked: now,
-            touched: secs == HOVER_SECS,
+            peeked: false,
+            touched: false,
         });
+    }
+
+    fn open_peeked(&mut self, pane: &str, menu: u64, now: f32) {
+        self.open(pane, menu, HOVER_SECS, now);
+        if let Some(b) = &mut self.balloon {
+            b.peeked = true;
+            b.touched = true;
+        }
     }
 
     /// Shows the question of the session under the pointer. Returns whether it just opened.
@@ -126,9 +151,12 @@ impl Attention {
             self.touch();
             return false;
         }
+        if self.balloon_secs.is_none() {
+            return false;
+        }
         let found = questions(view).find(|(s, _)| s.pane_id == pane);
         if let Some((_, p)) = found {
-            self.open(pane, p.menu, HOVER_SECS, now);
+            self.open_peeked(pane, p.menu, now);
         }
         found.is_some()
     }
@@ -137,8 +165,8 @@ impl Attention {
     pub fn recall(&mut self, view: &WorkspaceView, now: f32) -> bool {
         let oldest =
             questions(view).max_by(|(a, _), (b, _)| a.elapsed_secs.total_cmp(&b.elapsed_secs));
-        if let (None, Some((s, p))) = (&self.balloon, oldest) {
-            self.open(&s.pane_id, p.menu, BALLOON_SECS, now);
+        if let (None, Some((s, p)), Some(secs)) = (&self.balloon, oldest, self.balloon_secs) {
+            self.open(&s.pane_id, p.menu, secs, now);
         }
         self.balloon.is_some()
     }
@@ -762,9 +790,9 @@ mod tests {
     #[test]
     fn a_look_at_another_question_does_not_lose_the_first() {
         let mut a = Attention::default();
-        a.open("p", 1, BALLOON_SECS, 10.0);
+        a.open("p", 1, 12.0, 10.0);
         assert!(!a.touched());
-        a.open("q", 2, HOVER_SECS, 11.0);
+        a.open_peeked("q", 2, 11.0);
         assert!(a.touched());
         assert!(!a.offered.contains_key("p"), "p is offered again");
         assert!(a.offered.contains_key("q"));
@@ -782,7 +810,7 @@ mod tests {
     #[test]
     fn a_balloon_takes_no_answer_until_it_can_be_read() {
         let mut a = Attention::default();
-        a.open("p", 1, BALLOON_SECS, 10.0);
+        a.open("p", 1, 12.0, 10.0);
         assert!(!a.can_answer("p", 1, 10.1));
         assert!(a.can_answer("p", 1, 11.0));
         assert!(!a.can_answer("p", 2, 11.0), "another question");

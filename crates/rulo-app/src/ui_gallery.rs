@@ -400,7 +400,7 @@ fn command_prompt() -> rulo_agents::PendingPrompt {
 fn asking() -> Scene {
     let mut s = scene(false);
     s.view.sessions[1].prompt = Some(command_prompt());
-    s.chrome.attention.sync(&s.view, true, true, 0.0);
+    s.chrome.attention.sync(&s.view, true, Some(12.0), 0.0);
     s.chrome.attention.alert("p2", 0.4, false);
     s.chrome.attention.alert("p4", 0.4, false);
     s
@@ -897,6 +897,9 @@ fn every_notification_event_has_its_own_switch() {
         HitTarget::SettingsToggleComplete,
         HitTarget::SettingsToggleBlocked,
         HitTarget::SettingsToggleFocusedApprovals,
+        HitTarget::SettingsToggleBalloons,
+        HitTarget::SettingsBalloonDec,
+        HitTarget::SettingsBalloonInc,
         HitTarget::SettingsToggleFailed,
         HitTarget::SettingsToggleRateLimit,
     ] {
@@ -1672,7 +1675,7 @@ fn a_question_from_another_session_can_be_answered_from_the_sidebar() {
 #[test]
 fn a_balloon_only_shows_the_current_question_of_a_session_out_of_view() {
     let shown = |s: &Scene| !balloon_hits(&frame(s).1).is_empty();
-    let sync = |s: &mut Scene| s.chrome.attention.sync(&s.view, true, true, 1.0);
+    let sync = |s: &mut Scene| s.chrome.attention.sync(&s.view, true, Some(12.0), 1.0);
     let mut s = asking();
     assert!(shown(&s));
 
@@ -1699,9 +1702,13 @@ fn a_balloon_only_shows_the_current_question_of_a_session_out_of_view() {
     assert!(s.chrome.attention.balloon().is_none());
 
     let mut quiet = asking();
-    quiet.chrome.attention = Default::default();
-    quiet.chrome.attention.sync(&quiet.view, true, false, 1.0);
-    assert!(!shown(&quiet), "alerts for approvals are off");
+    let attention = &mut quiet.chrome.attention;
+    attention.sync(&quiet.view, true, None, 1.0);
+    assert!(!attention.peek(&quiet.view, "p2", 2.0));
+    assert!(!attention.recall(&quiet.view, 2.0));
+    assert!(!shown(&quiet), "balloons are off");
+    sync(&mut quiet);
+    assert!(quiet.chrome.attention.balloon().is_some(), "on again");
 }
 
 #[test]
@@ -1733,7 +1740,7 @@ fn alerts_move_for_a_moment_and_then_leave_a_still_mark() {
         assert_eq!(tinted(&s, 1.0, at), (1, None));
         s.reduce_motion = false;
         s.view.active_tab = 1;
-        s.chrome.attention.sync(&s.view, true, true, 61.0);
+        s.chrome.attention.sync(&s.view, true, Some(12.0), 61.0);
         s.view.active_tab = 0;
         assert_eq!(tinted(&s, 61.0, at), (0, None), "seen");
     }

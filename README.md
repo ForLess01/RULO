@@ -38,7 +38,8 @@ one is waiting for you, and which one just finished.
 - **Answers from the sidebar.** When an agent in another tab asks something with numbered
   choices, a balloon next to its session shows the command and the choices as buttons. Its
   outline counts down 12 seconds and pauses under the pointer; when it runs out nothing is
-  answered. Hover the session, or press `⇧⌘O`, to bring it back.
+  answered. Hover the session, or press `⇧⌘O`, to bring it back. Settings › Notifications
+  changes that time or turns balloons off.
 - **Alerts you can see.** A session that waits, fails or finishes tints its row and its tab,
   moving for a few seconds at first. The tint of a finished one goes when you open it.
 - **Interactive notifications.** On macOS, approve a prompt, pick a menu option or type a
@@ -213,6 +214,8 @@ glass-style = regular              # regular | clear
 glass-tone = theme                 # theme | light | dark
 glass-level = 2                    # 1 low, 2 medium, 3 high
 notify-focused-approvals = true
+answer-balloons = true
+answer-balloon-seconds = 12        # 4 to 60
 accent-color = "#7aa2f7"
 terminal-bg-tint = 0.05
 app-icon = ocean

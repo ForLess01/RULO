@@ -180,6 +180,10 @@ pub struct AppConfig {
     pub notify_on_complete: bool,
     pub notify_on_blocked: bool,
     pub notify_focused_approvals: bool,
+    /// Shows the question of another session in a balloon next to it.
+    pub answer_balloons: bool,
+    /// How long a balloon stays, in seconds (4..=60).
+    pub answer_balloon_secs: u8,
     pub notify_on_failed: bool,
     pub notify_on_rate_limit: bool,
 
@@ -229,6 +233,8 @@ impl Default for AppConfig {
             notify_on_complete: true,
             notify_on_blocked: true,
             notify_focused_approvals: true,
+            answer_balloons: true,
+            answer_balloon_secs: 12,
             notify_on_failed: true,
             notify_on_rate_limit: true,
             quota_ring_mode: QuotaRingMode::Remaining,
@@ -658,6 +664,16 @@ impl AppConfig {
                         cfg.notify_focused_approvals = b;
                     }
                 }
+                "answer-balloons" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.answer_balloons = b;
+                    }
+                }
+                "answer-balloon-seconds" => {
+                    if let Ok(v) = val.parse() {
+                        cfg.answer_balloon_secs = v;
+                    }
+                }
                 "notify-on-blocked" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.notify_on_blocked = b;
@@ -838,6 +854,11 @@ impl AppConfig {
             "notify-focused-approvals = {}\n",
             self.notify_focused_approvals
         ));
+        out.push_str(&format!("answer-balloons = {}\n", self.answer_balloons));
+        out.push_str(&format!(
+            "answer-balloon-seconds = {}\n",
+            self.answer_balloon_secs
+        ));
         out.push_str(&format!("notify-on-failed = {}\n", self.notify_on_failed));
         out.push_str(&format!(
             "notify-on-rate-limit = {}\n",
@@ -939,6 +960,7 @@ impl AppConfig {
         self.sidebar_width = self.sidebar_width.clamp(190.0, 440.0);
         self.sound_volume = self.sound_volume.clamp(0.0, 1.0);
         self.sound_repeat = self.sound_repeat.clamp(1, 5);
+        self.answer_balloon_secs = self.answer_balloon_secs.clamp(4, 60);
         self.unfocused_split_dim = self.unfocused_split_dim.clamp(0.0, 0.55);
         self.pane_padding = self.pane_padding.clamp(2.0, 24.0);
         if !self.terminal_bg_tint.is_finite() {
@@ -1244,6 +1266,21 @@ keybind = super+alt+digit_2=select_agent:2
         assert!(
             !AppConfig::parse_ghostty_config(&cfg.to_ghostty_config()).notify_focused_approvals
         );
+    }
+
+    #[test]
+    fn balloon_preferences_persist_within_their_range() {
+        let saved = |text: &str| {
+            let cfg = AppConfig::parse_ghostty_config(text);
+            let cfg = AppConfig::parse_ghostty_config(&cfg.to_ghostty_config());
+            (cfg.answer_balloons, cfg.answer_balloon_secs)
+        };
+        assert_eq!(saved(""), (true, 12));
+        let off = "answer-balloons = false\nanswer-balloon-seconds = 30";
+        assert_eq!(saved(off), (false, 30));
+        assert_eq!(saved("answer-balloon-seconds = 1"), (true, 4));
+        assert_eq!(saved("answer-balloon-seconds = 200"), (true, 60));
+        assert_eq!(saved("answer-balloon-seconds = soon"), (true, 12));
     }
 
     #[test]
