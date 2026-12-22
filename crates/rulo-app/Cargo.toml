@@ -48,6 +48,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSColor",
     "NSControl",
     "NSEvent",
+    "NSGlassEffectView",
     "NSImageRep",
     "NSMenu",
     "NSMenuItem",

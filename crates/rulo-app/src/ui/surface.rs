@@ -3,13 +3,16 @@
 use super::*;
 
 /// Corner radius of small surfaces (menus, tooltips, toasts).
-pub(crate) const SURFACE_RADIUS: f32 = 9.0;
+pub(crate) const SURFACE_RADIUS: f32 = 12.0;
 /// Corner radius of large surfaces (previews, palettes, dialogs).
-pub(crate) const SHEET_RADIUS: f32 = 12.0;
+pub(crate) const SHEET_RADIUS: f32 = 18.0;
 
-/// Draws the themed background of a floating element: opaque, with a hairline border and a
-/// short shadow that lifts it off terminal text.
-pub(crate) fn popover_surface(dl: &mut DrawList, theme: &Theme, rect: Rect, radius: f32) {
+/// Starts a floating element; what is drawn next is its contents. macOS 26 puts system Liquid
+/// Glass under it. Elsewhere it is opaque, with a hairline border and a short shadow that lifts it
+/// off terminal text. Returns the theme for the contents.
+#[must_use = "draw the contents with the returned theme"]
+pub(crate) fn popover_surface(dl: &mut DrawList, theme: &Theme, rect: Rect, radius: f32) -> Theme {
+    dl.begin_panel(rect, radius, theme.terminal_bg);
     for (grow, drop, alpha) in [
         (5.0, 5.0, 0.05),
         (3.5, 4.0, 0.06),
@@ -31,4 +34,6 @@ pub(crate) fn popover_surface(dl: &mut DrawList, theme: &Theme, rect: Rect, radi
         );
     }
     dl.rounded_rect(rect, radius, theme.card_bg, theme.card_border, 1.0, None);
+    dl.begin_panel_content();
+    theme.on_glass()
 }

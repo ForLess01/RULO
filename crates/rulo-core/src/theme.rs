@@ -261,6 +261,17 @@ impl Theme {
         self.window_bg.luminance() > 0.4
     }
 
+    /// The theme for contents drawn on system glass. Whatever is behind shows through and lifts
+    /// the background, so secondary text moves towards the primary colour to stay readable.
+    pub fn on_glass(&self) -> Theme {
+        Theme {
+            text_secondary: self.text_secondary.mix(self.text_primary, 0.5),
+            text_muted: self.text_muted.mix(self.text_primary, 0.5),
+            text_dim: self.text_dim.mix(self.text_primary, 0.35),
+            ..self.clone()
+        }
+    }
+
     /// Translucent fill or hairline that lifts a surface: white over dark themes, black over
     /// light ones.
     pub fn overlay(&self, alpha: f32) -> Rgba {

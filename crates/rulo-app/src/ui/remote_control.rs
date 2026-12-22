@@ -400,7 +400,7 @@ pub(super) fn draw_popover(
     rect: Rect,
     mouse: (f32, f32),
 ) {
-    popover_surface(dl, theme, rect, SURFACE_RADIUS);
+    let theme = &popover_surface(dl, theme, rect, SURFACE_RADIUS);
     hits.push(HitRegion {
         rect,
         target: HitTarget::RemoteCard,
@@ -576,7 +576,7 @@ pub(super) fn draw_global_popover(
     anim_time_secs: f32,
     reduce_motion: bool,
 ) -> bool {
-    popover_surface(dl, theme, rect, SURFACE_RADIUS);
+    let theme = &popover_surface(dl, theme, rect, SURFACE_RADIUS);
     hits.push(HitRegion {
         rect,
         target: HitTarget::RemoteCard,

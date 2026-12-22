@@ -690,7 +690,7 @@ pub fn draw_quota_popover(
     rows: &[PopoverRow],
     rect: Rect,
 ) {
-    crate::ui::popover_surface(dl, theme, rect, crate::ui::SURFACE_RADIUS);
+    let theme = &crate::ui::popover_surface(dl, theme, rect, crate::ui::SURFACE_RADIUS);
     let ident = theme.visible_mark(arc_color(agent));
     let x0 = rect.x + POP_PAD;
     let inner_w = rect.w - POP_PAD * 2.0;
