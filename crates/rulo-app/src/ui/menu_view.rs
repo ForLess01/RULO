@@ -65,7 +65,7 @@ pub(super) fn draw_context_menu(f: &mut Frame<'_>, menu: &ContextMenu) {
         rect: card,
         target: HitTarget::ContextMenuCard,
     });
-    popover_surface(dl, theme, card, SURFACE_RADIUS);
+    let theme = &popover_surface(dl, theme, card, SURFACE_RADIUS);
 
     let mut column = Rect::new(card.x, card.y, columns[0].0, card.h);
     let mut widths = columns.iter().skip(1);

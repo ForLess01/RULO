@@ -1189,7 +1189,7 @@ pub(super) fn draw_warp_palette_popover(
     let pop_y = (dock_rect.y - pop_h - 8.0).max(TOPBAR_H + 8.0).round();
     let card = Rect::new(pop_x, pop_y, pop_w, pop_h);
 
-    popover_surface(dl, theme, card, SHEET_RADIUS);
+    let theme = &popover_surface(dl, theme, card, SHEET_RADIUS);
     hits.push(HitRegion {
         rect: card,
         target: HitTarget::WarpPaletteCard(pane_id.to_string()),

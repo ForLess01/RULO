@@ -18,6 +18,8 @@ pub(super) fn draw_settings_modal(
 ) {
     let (mx, my) = mouse_pos;
     let full = Rect::new(0.0, 0.0, width, height);
+    // The scrim darkens the window, not whatever floating element was drawn before.
+    dl.end_panel();
     dl.rect(full, theme.modal_scrim, None);
     hits.push(HitRegion {
         rect: full,
@@ -30,7 +32,7 @@ pub(super) fn draw_settings_modal(
     let card_y = ((height - card_h) * 0.5).round();
     let card = Rect::new(card_x, card_y, card_w, card_h);
 
-    popover_surface(dl, theme, card, SHEET_RADIUS);
+    let theme = &popover_surface(dl, theme, card, SHEET_RADIUS);
     hits.push(HitRegion {
         rect: card,
         target: HitTarget::SettingsCard,

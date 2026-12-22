@@ -36,7 +36,7 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
 
     // Deferred floating hover tooltips
     if let Some((tip_rect, line1, line2)) = deferred_tooltip {
-        popover_surface(dl, theme, tip_rect, SURFACE_RADIUS);
+        let theme = &popover_surface(dl, theme, tip_rect, SURFACE_RADIUS);
         dl.text_vcentered_truncated(
             atlas,
             tip_rect.x + 11.0,
@@ -321,7 +321,7 @@ fn draw_file_preview_popover(
         .round();
     let card = Rect::new(pop_x, pop_y.round(), pop_w, pop_h);
 
-    popover_surface(dl, theme, card, SHEET_RADIUS);
+    let theme = &popover_surface(dl, theme, card, SHEET_RADIUS);
     hits.push(HitRegion {
         rect: card,
         target: HitTarget::PreviewCard,
@@ -1231,7 +1231,7 @@ fn draw_toast(
         ph,
     );
     let cy = rect.y + rect.h * 0.5;
-    popover_surface(dl, theme, rect, SURFACE_RADIUS);
+    let theme = &popover_surface(dl, theme, rect, SURFACE_RADIUS);
     dl.text_vcentered(
         atlas,
         rect.x + 12.0,

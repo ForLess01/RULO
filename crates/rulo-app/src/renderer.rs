@@ -1,11 +1,13 @@
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+use crate::glass::{self, GlassHost};
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use crate::glyphs::{ATLAS_SIZE, COLOR_ATLAS_SIZE};
 use crate::glyphs::{FontFace, GlyphAtlas};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use crate::icons::ICON_ATLAS_SIZE;
 use crate::icons::{IconAtlas, IconId};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
-use crate::platform::attach_metal_layer;
+use crate::platform::{attach_metal_layer, ns_view_from_window};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use crate::shaders;
 use bytemuck::{Pod, Zeroable};
@@ -19,13 +21,13 @@ use objc2_foundation::{NSSize, NSString};
 use objc2_metal::{
     MTLBlendFactor, MTLBlendOperation, MTLBuffer, MTLClearColor, MTLCommandBuffer,
     MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice,
-    MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
+    MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
     MTLRenderPipelineState, MTLResourceOptions, MTLSize, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage,
+    MTLTextureDescriptor, MTLTextureUsage, MTLViewport,
 };
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
-use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 use rulo_agents::AgentKind;
 use rulo_core::{Rect, Rgba};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
@@ -93,6 +95,20 @@ pub struct DrawOp {
     pub len: usize,
 }
 
+/// One floating element. macOS 26 puts system glass under its contents; elsewhere the opaque
+/// surface drawn between `surface` and `content` is its background.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GlassPanel {
+    pub rect: Rect,
+    pub radius: f32,
+    /// Theme colour that tints the glass.
+    pub tint: Rgba,
+    /// First op of the fallback surface, first op of the contents, and the op after the last one.
+    surface: usize,
+    content: usize,
+    end: usize,
+}
+
 pub struct DrawList {
     pub quads: Vec<QuadInstance>,
     pub glyphs: Vec<GlyphInstance>,
@@ -100,6 +116,10 @@ pub struct DrawList {
     pub icons: Vec<GlyphInstance>,
     pub preview_images: Vec<GlyphInstance>,
     pub ops: Vec<DrawOp>,
+    /// Floating elements, from the lowest to the topmost.
+    pub panels: Vec<GlassPanel>,
+    /// Ops before this index are closed: later instances never join them.
+    sealed: usize,
     /// Darkens neutral icons, whose artwork is light grey, on light themes.
     pub light_surface: bool,
 }
@@ -141,6 +161,8 @@ impl DrawList {
             icons: Vec::with_capacity(64),
             preview_images: Vec::new(),
             ops: Vec::with_capacity(24),
+            panels: Vec::new(),
+            sealed: 0,
             light_surface: false,
         }
     }
@@ -153,6 +175,7 @@ impl DrawList {
                 && bytemuck::cast_slice::<T, u8>(a) == bytemuck::cast_slice::<T, u8>(b)
         }
         self.ops == other.ops
+            && self.panels == other.panels
             && same(&self.quads, &other.quads)
             && same(&self.icons, &other.icons)
             && same(&self.glyphs, &other.glyphs)
@@ -168,23 +191,98 @@ impl DrawList {
         self.icons.clear();
         self.preview_images.clear();
         self.ops.clear();
+        self.panels.clear();
+        self.sealed = 0;
+    }
+
+    /// Adds `len` instances that start at `start` to the last batch, or opens a new one.
+    #[inline]
+    fn record(&mut self, kind: DrawBatchKind, start: usize, len: usize) {
+        if self.ops.len() > self.sealed
+            && let Some(last) = self.ops.last_mut()
+            && last.kind == kind
+            && last.start + last.len == start
+        {
+            last.len += len;
+            return;
+        }
+        self.ops.push(DrawOp { kind, start, len });
+    }
+
+    /// Starts a floating element. Until [`Self::begin_panel_content`], draw the opaque surface it
+    /// falls back to where there is no system glass.
+    pub fn begin_panel(&mut self, rect: Rect, radius: f32, tint: Rgba) {
+        self.end_panel();
+        self.panels.push(GlassPanel {
+            rect,
+            radius,
+            tint,
+            surface: self.ops.len(),
+            content: usize::MAX,
+            end: usize::MAX,
+        });
+    }
+
+    /// Everything drawn from here to the next panel (or [`Self::end_panel`]) is the element's
+    /// contents and shows only inside its rectangle.
+    pub fn begin_panel_content(&mut self) {
+        self.sealed = self.ops.len();
+        if let Some(panel) = self.panels.last_mut() {
+            panel.content = self.sealed;
+        }
+    }
+
+    /// Goes back to drawing on the window itself.
+    pub fn end_panel(&mut self) {
+        self.sealed = self.ops.len();
+        if let Some(panel) = self.panels.last_mut() {
+            panel.end = panel.end.min(self.sealed);
+        }
+    }
+
+    /// Ops drawn on the window itself: neither in a panel nor in its fallback surface.
+    #[cfg_attr(
+        any(not(target_os = "macos"), feature = "wgpu-backend"),
+        allow(dead_code)
+    )]
+    pub fn base_ops(&self) -> impl Iterator<Item = &DrawOp> {
+        self.ops.iter().enumerate().filter_map(|(i, op)| {
+            let in_panel = self.panels.iter().any(|p| i >= p.surface && i < p.end);
+            (!in_panel).then_some(op)
+        })
+    }
+
+    /// Contents of panel `i`, without its fallback surface.
+    #[cfg_attr(
+        any(not(target_os = "macos"), feature = "wgpu-backend"),
+        allow(dead_code)
+    )]
+    pub fn panel_ops(&self, i: usize) -> &[DrawOp] {
+        let p = &self.panels[i];
+        &self.ops[p.content.min(self.ops.len())..p.end.min(self.ops.len())]
+    }
+
+    /// The instances `op` draws.
+    #[cfg_attr(
+        any(not(target_os = "macos"), feature = "wgpu-backend"),
+        allow(dead_code)
+    )]
+    pub fn op_bytes(&self, op: &DrawOp) -> &[u8] {
+        let range = op.start..op.start + op.len;
+        match op.kind {
+            DrawBatchKind::Quads => bytemuck::cast_slice(&self.quads[range]),
+            DrawBatchKind::Glyphs => bytemuck::cast_slice(&self.glyphs[range]),
+            DrawBatchKind::ColorGlyphs => bytemuck::cast_slice(&self.color_glyphs[range]),
+            DrawBatchKind::Icons => bytemuck::cast_slice(&self.icons[range]),
+            DrawBatchKind::PreviewImage => bytemuck::cast_slice(&self.preview_images[range]),
+        }
     }
 
     #[inline]
     pub fn push_quad(&mut self, inst: QuadInstance) {
         let idx = self.quads.len();
         self.quads.push(inst);
-        if let Some(last) = self.ops.last_mut() {
-            if last.kind == DrawBatchKind::Quads && last.start + last.len == idx {
-                last.len += 1;
-                return;
-            }
-        }
-        self.ops.push(DrawOp {
-            kind: DrawBatchKind::Quads,
-            start: idx,
-            len: 1,
-        });
+        self.record(DrawBatchKind::Quads, idx, 1);
     }
 
     /// Bulk-appends a cached slice of quad instances in one contiguous copy + single DrawOp.
@@ -194,18 +292,7 @@ impl DrawList {
         }
         let idx = self.quads.len();
         self.quads.extend_from_slice(slice);
-        if let Some(last) = self.ops.last_mut()
-            && last.kind == DrawBatchKind::Quads
-            && last.start + last.len == idx
-        {
-            last.len += slice.len();
-            return;
-        }
-        self.ops.push(DrawOp {
-            kind: DrawBatchKind::Quads,
-            start: idx,
-            len: slice.len(),
-        });
+        self.record(DrawBatchKind::Quads, idx, slice.len());
     }
 
     /// Bulk-appends a cached slice of monochrome glyph instances in one contiguous copy.
@@ -215,18 +302,7 @@ impl DrawList {
         }
         let idx = self.glyphs.len();
         self.glyphs.extend_from_slice(slice);
-        if let Some(last) = self.ops.last_mut()
-            && last.kind == DrawBatchKind::Glyphs
-            && last.start + last.len == idx
-        {
-            last.len += slice.len();
-            return;
-        }
-        self.ops.push(DrawOp {
-            kind: DrawBatchKind::Glyphs,
-            start: idx,
-            len: slice.len(),
-        });
+        self.record(DrawBatchKind::Glyphs, idx, slice.len());
     }
 
     /// Bulk-appends a cached slice of colour-glyph instances in one contiguous copy.
@@ -236,52 +312,21 @@ impl DrawList {
         }
         let idx = self.color_glyphs.len();
         self.color_glyphs.extend_from_slice(slice);
-        if let Some(last) = self.ops.last_mut()
-            && last.kind == DrawBatchKind::ColorGlyphs
-            && last.start + last.len == idx
-        {
-            last.len += slice.len();
-            return;
-        }
-        self.ops.push(DrawOp {
-            kind: DrawBatchKind::ColorGlyphs,
-            start: idx,
-            len: slice.len(),
-        });
+        self.record(DrawBatchKind::ColorGlyphs, idx, slice.len());
     }
 
     #[inline]
     pub fn push_glyph(&mut self, inst: GlyphInstance) {
         let idx = self.glyphs.len();
         self.glyphs.push(inst);
-        if let Some(last) = self.ops.last_mut() {
-            if last.kind == DrawBatchKind::Glyphs && last.start + last.len == idx {
-                last.len += 1;
-                return;
-            }
-        }
-        self.ops.push(DrawOp {
-            kind: DrawBatchKind::Glyphs,
-            start: idx,
-            len: 1,
-        });
+        self.record(DrawBatchKind::Glyphs, idx, 1);
     }
 
     #[inline]
     pub fn push_color_glyph(&mut self, inst: GlyphInstance) {
         let idx = self.color_glyphs.len();
         self.color_glyphs.push(inst);
-        if let Some(last) = self.ops.last_mut() {
-            if last.kind == DrawBatchKind::ColorGlyphs && last.start + last.len == idx {
-                last.len += 1;
-                return;
-            }
-        }
-        self.ops.push(DrawOp {
-            kind: DrawBatchKind::ColorGlyphs,
-            start: idx,
-            len: 1,
-        });
+        self.record(DrawBatchKind::ColorGlyphs, idx, 1);
     }
 
     /// Routes a text glyph to the tinted mono batch or the untinted colour batch.
@@ -298,34 +343,14 @@ impl DrawList {
     pub fn push_icon(&mut self, inst: GlyphInstance) {
         let idx = self.icons.len();
         self.icons.push(inst);
-        if let Some(last) = self.ops.last_mut() {
-            if last.kind == DrawBatchKind::Icons && last.start + last.len == idx {
-                last.len += 1;
-                return;
-            }
-        }
-        self.ops.push(DrawOp {
-            kind: DrawBatchKind::Icons,
-            start: idx,
-            len: 1,
-        });
+        self.record(DrawBatchKind::Icons, idx, 1);
     }
 
     #[inline]
     pub fn push_preview_image(&mut self, inst: GlyphInstance) {
         let idx = self.preview_images.len();
         self.preview_images.push(inst);
-        if let Some(last) = self.ops.last_mut() {
-            if last.kind == DrawBatchKind::PreviewImage && last.start + last.len == idx {
-                last.len += 1;
-                return;
-            }
-        }
-        self.ops.push(DrawOp {
-            kind: DrawBatchKind::PreviewImage,
-            start: idx,
-            len: 1,
-        });
+        self.record(DrawBatchKind::PreviewImage, idx, 1);
     }
 
     /// Renders the currently uploaded dynamic preview image texture into `r`.
@@ -762,6 +787,16 @@ impl FrameGate {
     }
 }
 
+/// Byte offsets of each kind of instance in the frame's ring buffer.
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+struct InstanceOffsets {
+    quads: usize,
+    glyphs: usize,
+    color_glyphs: usize,
+    icons: usize,
+    preview: usize,
+}
+
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 pub struct MetalRenderer {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
@@ -783,6 +818,8 @@ pub struct MetalRenderer {
     slot_cmd_bufs: [Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>; FRAME_SLOTS],
     frame_slot: usize,
     gate: FrameGate,
+    /// System glass under the floating elements, on macOS versions that have it.
+    glass: Option<GlassHost>,
     high_refresh: bool,
     gpu_active_secs: f64,
     pub atlas: GlyphAtlas,
@@ -924,6 +961,9 @@ impl MetalRenderer {
         icons.release_cpu_pixels();
 
         let atlas = GlyphAtlas::new(scale, font_family, font_size);
+        let glass = ns_view_from_window(window)
+            .ok()
+            .and_then(|view| GlassHost::new(&view, device.clone()));
 
         Ok(Self {
             device,
@@ -943,6 +983,7 @@ impl MetalRenderer {
             slot_cmd_bufs: [None, None, None],
             frame_slot: 0,
             gate: FrameGate::new(),
+            glass,
             high_refresh,
             gpu_active_secs: 0.0,
             atlas,
@@ -962,16 +1003,19 @@ impl MetalRenderer {
         self.font_family = font_family.to_string();
         self.font_size = font_size;
         self.atlas = GlyphAtlas::new(self.scale, &self.font_family, self.font_size);
-        self.gate.invalidate();
+        self.invalidate();
     }
 
     /// Forces the next frame to be presented even if nothing in it changed.
     pub fn invalidate(&mut self) {
         self.gate.invalidate();
+        if let Some(glass) = &mut self.glass {
+            glass.invalidate();
+        }
     }
 
     pub fn resize(&mut self, phys_w: u32, phys_h: u32, scale: f32) {
-        self.gate.invalidate();
+        self.invalidate();
         let scale = scale.max(1.0);
         if (scale - self.scale).abs() > 0.05 {
             self.scale = scale;
@@ -1083,21 +1127,21 @@ impl MetalRenderer {
     /// Presents `draw_list` unless it matches the frame on screen. The buffers may be swapped
     /// with the previous frame's, so callers must rebuild the list before rendering again.
     /// Returns whether a frame went to the screen.
-    pub fn render(&mut self, draw_list: &mut DrawList, clear: Rgba) -> bool {
+    pub fn render(&mut self, draw_list: &mut DrawList, _clear: Rgba) -> bool {
         if !self.atlas.has_pending_work() && self.gate.is_redundant(draw_list) {
             return false;
         }
-        let presented = autoreleasepool(|_| self.render_inner(draw_list, clear));
+        let presented = autoreleasepool(|_| self.render_inner(draw_list));
         if presented {
             self.gate.mark_presented(draw_list);
         } else {
-            self.gate.invalidate();
+            self.invalidate();
         }
         presented
     }
 
     /// Returns whether the frame was committed to the screen.
-    fn render_inner(&mut self, draw_list: &DrawList, clear: Rgba) -> bool {
+    fn render_inner(&mut self, draw_list: &DrawList) -> bool {
         if self.atlas.take_needs_clear() {
             let chunk_rows = 64usize;
             let zeros = vec![0u8; ATLAS_SIZE * chunk_rows];
@@ -1200,24 +1244,6 @@ impl MetalRenderer {
             return false;
         };
 
-        let pass = MTLRenderPassDescriptor::new();
-        let color_att = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
-        let texture = drawable.texture();
-        color_att.setTexture(Some(&texture));
-        color_att.setLoadAction(MTLLoadAction::Clear);
-        color_att.setStoreAction(MTLStoreAction::Store);
-        let _ = clear;
-        color_att.setClearColor(MTLClearColor {
-            red: 0.0,
-            green: 0.0,
-            blue: 0.0,
-            alpha: 0.0,
-        });
-
-        let Some(encoder) = cmd_buf.renderCommandEncoderWithDescriptor(&pass) else {
-            return false;
-        };
-
         // Upload all Quads, Glyphs, and Icons in at most 3 contiguous memcpys into the ring buffer
         let align16 = |n: usize| (n + 15) & !15;
         let quads_bytes = std::mem::size_of_val(draw_list.quads.as_slice());
@@ -1297,117 +1323,85 @@ impl MetalRenderer {
                     );
                 }
             }
+        }
+        let Some(buf) = self.ring_buffers[slot].clone() else {
+            return false;
+        };
+        let offsets = InstanceOffsets {
+            quads: quads_off,
+            glyphs: glyphs_off,
+            color_glyphs: color_glyphs_off,
+            icons: icons_off,
+            preview: preview_off,
+        };
 
-            let vp = ViewportUniform {
-                size: [self.logical_size.0, self.logical_size.1],
-                _pad: [0.0, 0.0],
-            };
-            let vp_ptr = NonNull::from(&vp).cast::<std::ffi::c_void>();
-            unsafe {
-                encoder.setVertexBytes_length_atIndex(
-                    vp_ptr,
-                    std::mem::size_of::<ViewportUniform>(),
-                    shaders::MSL_VIEWPORT_BUFFER as usize,
-                );
-                // naga's `_buffer_sizes` argument; the shaders never read a runtime-array length.
-                let sizes = [u32::MAX; 2];
-                encoder.setVertexBytes_length_atIndex(
-                    NonNull::from(&sizes).cast::<std::ffi::c_void>(),
-                    std::mem::size_of_val(&sizes),
-                    shaders::MSL_SIZES_BUFFER as usize,
-                );
-            }
-
-            let mut active_kind: Option<DrawBatchKind> = None;
-            for op in &draw_list.ops {
-                if op.len == 0 {
+        // Floating elements first: their contents and the glass around them reach the screen
+        // together, in this Core Animation transaction.
+        let window_px = (
+            (self.logical_size.0 * self.scale) as f64,
+            (self.logical_size.1 * self.scale) as f64,
+        );
+        if let Some(mut glass) = self.glass.take() {
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            glass.place(&draw_list.panels, self.scale);
+            for i in 0..draw_list.panels.len() {
+                let contents = glass::contents_hash(draw_list, i, self.preview_texture_key);
+                let Some((layer, viewport)) = glass.target(i, contents, window_px) else {
                     continue;
-                }
-                if active_kind != Some(op.kind) {
-                    active_kind = Some(op.kind);
-                    match op.kind {
-                        DrawBatchKind::Quads => {
-                            encoder.setRenderPipelineState(&self.quad_pipeline);
-                        }
-                        DrawBatchKind::Glyphs => {
-                            encoder.setRenderPipelineState(&self.glyph_pipeline);
-                            unsafe {
-                                encoder.setFragmentTexture_atIndex(
-                                    Some(&self.atlas_texture),
-                                    shaders::MSL_ATLAS_TEXTURE as usize,
-                                );
-                            }
-                        }
-                        DrawBatchKind::ColorGlyphs => {
-                            encoder.setRenderPipelineState(&self.color_glyph_pipeline);
-                            unsafe {
-                                encoder.setFragmentTexture_atIndex(
-                                    Some(&self.color_atlas_texture),
-                                    shaders::MSL_ATLAS_TEXTURE as usize,
-                                );
-                            }
-                        }
-                        DrawBatchKind::Icons => {
-                            encoder.setRenderPipelineState(&self.icon_pipeline);
-                            unsafe {
-                                encoder.setFragmentTexture_atIndex(
-                                    Some(&self.icon_texture),
-                                    shaders::MSL_ATLAS_TEXTURE as usize,
-                                );
-                            }
-                        }
-                        DrawBatchKind::PreviewImage => {
-                            let Some(ref tex) = self.preview_texture else {
-                                active_kind = None;
-                                continue;
-                            };
-                            encoder.setRenderPipelineState(&self.color_glyph_pipeline);
-                            unsafe {
-                                encoder.setFragmentTexture_atIndex(
-                                    Some(tex),
-                                    shaders::MSL_ATLAS_TEXTURE as usize,
-                                );
-                            }
-                        }
-                    }
-                }
-                if op.kind == DrawBatchKind::PreviewImage && self.preview_texture.is_none() {
-                    continue;
-                }
-                let byte_offset = match op.kind {
-                    DrawBatchKind::Quads => {
-                        quads_off + op.start * std::mem::size_of::<QuadInstance>()
-                    }
-                    DrawBatchKind::Glyphs => {
-                        glyphs_off + op.start * std::mem::size_of::<GlyphInstance>()
-                    }
-                    DrawBatchKind::ColorGlyphs => {
-                        color_glyphs_off + op.start * std::mem::size_of::<GlyphInstance>()
-                    }
-                    DrawBatchKind::Icons => {
-                        icons_off + op.start * std::mem::size_of::<GlyphInstance>()
-                    }
-                    DrawBatchKind::PreviewImage => {
-                        preview_off + op.start * std::mem::size_of::<GlyphInstance>()
-                    }
                 };
-                unsafe {
-                    encoder.setVertexBuffer_offset_atIndex(
-                        Some(buf),
-                        byte_offset,
-                        shaders::MSL_INSTANCE_BUFFER as usize,
-                    );
-                    encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
-                        MTLPrimitiveType::Triangle,
-                        0,
-                        6,
-                        op.len,
-                    );
+                let (Some(panel_drawable), Some(panel_cmd)) =
+                    (layer.nextDrawable(), self.queue.commandBuffer())
+                else {
+                    continue;
+                };
+                let ops = draw_list.panel_ops(i).iter();
+                let target = panel_drawable.texture();
+                let veil = glass::veil(&draw_list.panels[i]);
+                if self.encode(
+                    &panel_cmd,
+                    &target,
+                    Some(viewport),
+                    veil,
+                    ops,
+                    &buf,
+                    &offsets,
+                ) {
+                    panel_cmd.commit();
+                    panel_cmd.waitUntilScheduled();
+                    panel_drawable.present();
+                    glass.mark_drawn(i, contents);
                 }
             }
+            CATransaction::commit();
+            self.glass = Some(glass);
         }
 
-        encoder.endEncoding();
+        let target = drawable.texture();
+        let drawn = if self.glass.is_some() {
+            self.encode(
+                &cmd_buf,
+                &target,
+                None,
+                Rgba::TRANSPARENT,
+                draw_list.base_ops(),
+                &buf,
+                &offsets,
+            )
+        } else {
+            self.encode(
+                &cmd_buf,
+                &target,
+                None,
+                Rgba::TRANSPARENT,
+                draw_list.ops.iter(),
+                &buf,
+                &offsets,
+            )
+        };
+        if !drawn {
+            return false;
+        }
         let drawable_obj = ProtocolObject::from_ref(&*drawable);
         cmd_buf.presentDrawable(drawable_obj);
         cmd_buf.commit();
@@ -1418,6 +1412,148 @@ impl MetalRenderer {
         if self.atlas.finish_frame() {
             self.window.request_redraw();
         }
+        true
+    }
+
+    /// Clears `target` to `clear` and draws `ops` into it. `viewport` places the window on targets
+    /// that show part of it.
+    #[allow(clippy::too_many_arguments)]
+    fn encode<'a>(
+        &self,
+        cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>,
+        target: &ProtocolObject<dyn MTLTexture>,
+        viewport: Option<MTLViewport>,
+        clear: Rgba,
+        ops: impl Iterator<Item = &'a DrawOp>,
+        buf: &ProtocolObject<dyn MTLBuffer>,
+        offsets: &InstanceOffsets,
+    ) -> bool {
+        let pass = MTLRenderPassDescriptor::new();
+        let color_att = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+        color_att.setTexture(Some(target));
+        color_att.setLoadAction(MTLLoadAction::Clear);
+        color_att.setStoreAction(MTLStoreAction::Store);
+        color_att.setClearColor(MTLClearColor {
+            red: clear.r as f64,
+            green: clear.g as f64,
+            blue: clear.b as f64,
+            alpha: clear.a as f64,
+        });
+        let Some(encoder) = cmd_buf.renderCommandEncoderWithDescriptor(&pass) else {
+            return false;
+        };
+        if let Some(viewport) = viewport {
+            encoder.setViewport(viewport);
+        }
+
+        let vp = ViewportUniform {
+            size: [self.logical_size.0, self.logical_size.1],
+            _pad: [0.0, 0.0],
+        };
+        let vp_ptr = NonNull::from(&vp).cast::<std::ffi::c_void>();
+        unsafe {
+            encoder.setVertexBytes_length_atIndex(
+                vp_ptr,
+                std::mem::size_of::<ViewportUniform>(),
+                shaders::MSL_VIEWPORT_BUFFER as usize,
+            );
+            // naga's `_buffer_sizes` argument; the shaders never read a runtime-array length.
+            let sizes = [u32::MAX; 2];
+            encoder.setVertexBytes_length_atIndex(
+                NonNull::from(&sizes).cast::<std::ffi::c_void>(),
+                std::mem::size_of_val(&sizes),
+                shaders::MSL_SIZES_BUFFER as usize,
+            );
+        }
+
+        let mut active_kind: Option<DrawBatchKind> = None;
+        for op in ops {
+            if op.len == 0 {
+                continue;
+            }
+            if active_kind != Some(op.kind) {
+                active_kind = Some(op.kind);
+                match op.kind {
+                    DrawBatchKind::Quads => {
+                        encoder.setRenderPipelineState(&self.quad_pipeline);
+                    }
+                    DrawBatchKind::Glyphs => {
+                        encoder.setRenderPipelineState(&self.glyph_pipeline);
+                        unsafe {
+                            encoder.setFragmentTexture_atIndex(
+                                Some(&self.atlas_texture),
+                                shaders::MSL_ATLAS_TEXTURE as usize,
+                            );
+                        }
+                    }
+                    DrawBatchKind::ColorGlyphs => {
+                        encoder.setRenderPipelineState(&self.color_glyph_pipeline);
+                        unsafe {
+                            encoder.setFragmentTexture_atIndex(
+                                Some(&self.color_atlas_texture),
+                                shaders::MSL_ATLAS_TEXTURE as usize,
+                            );
+                        }
+                    }
+                    DrawBatchKind::Icons => {
+                        encoder.setRenderPipelineState(&self.icon_pipeline);
+                        unsafe {
+                            encoder.setFragmentTexture_atIndex(
+                                Some(&self.icon_texture),
+                                shaders::MSL_ATLAS_TEXTURE as usize,
+                            );
+                        }
+                    }
+                    DrawBatchKind::PreviewImage => {
+                        let Some(ref tex) = self.preview_texture else {
+                            active_kind = None;
+                            continue;
+                        };
+                        encoder.setRenderPipelineState(&self.color_glyph_pipeline);
+                        unsafe {
+                            encoder.setFragmentTexture_atIndex(
+                                Some(tex),
+                                shaders::MSL_ATLAS_TEXTURE as usize,
+                            );
+                        }
+                    }
+                }
+            }
+            if op.kind == DrawBatchKind::PreviewImage && self.preview_texture.is_none() {
+                continue;
+            }
+            let byte_offset = match op.kind {
+                DrawBatchKind::Quads => {
+                    offsets.quads + op.start * std::mem::size_of::<QuadInstance>()
+                }
+                DrawBatchKind::Glyphs => {
+                    offsets.glyphs + op.start * std::mem::size_of::<GlyphInstance>()
+                }
+                DrawBatchKind::ColorGlyphs => {
+                    offsets.color_glyphs + op.start * std::mem::size_of::<GlyphInstance>()
+                }
+                DrawBatchKind::Icons => {
+                    offsets.icons + op.start * std::mem::size_of::<GlyphInstance>()
+                }
+                DrawBatchKind::PreviewImage => {
+                    offsets.preview + op.start * std::mem::size_of::<GlyphInstance>()
+                }
+            };
+            unsafe {
+                encoder.setVertexBuffer_offset_atIndex(
+                    Some(buf),
+                    byte_offset,
+                    shaders::MSL_INSTANCE_BUFFER as usize,
+                );
+                encoder.drawPrimitives_vertexStart_vertexCount_instanceCount(
+                    MTLPrimitiveType::Triangle,
+                    0,
+                    6,
+                    op.len,
+                );
+            }
+        }
+        encoder.endEncoding();
         true
     }
 }
@@ -1791,5 +1927,67 @@ pub(crate) mod offscreen {
             }
             (w as u32, h as u32, px)
         }
+    }
+}
+
+#[cfg(test)]
+mod glass_panel_tests {
+    use super::*;
+
+    fn quad(dl: &mut DrawList, x: f32) {
+        dl.rect(Rect::new(x, 0.0, 10.0, 10.0), Rgba::TRANSPARENT, None);
+    }
+
+    fn quads<'a>(ops: impl Iterator<Item = &'a DrawOp>) -> Vec<usize> {
+        ops.flat_map(|op| op.start..op.start + op.len).collect()
+    }
+
+    #[test]
+    fn a_panel_splits_the_window_its_fallback_surface_and_its_content() {
+        let mut dl = DrawList::new();
+        quad(&mut dl, 0.0);
+        dl.begin_panel(Rect::new(5.0, 5.0, 50.0, 40.0), 9.0, Rgba::TRANSPARENT);
+        quad(&mut dl, 1.0);
+        dl.begin_panel_content();
+        quad(&mut dl, 2.0);
+        quad(&mut dl, 3.0);
+        dl.end_panel();
+        quad(&mut dl, 4.0);
+
+        assert_eq!(quads(dl.base_ops()), [0, 4]);
+        assert_eq!(quads(dl.panel_ops(0).iter()), [2, 3]);
+        assert_eq!(quads(dl.ops.iter()), [0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn the_next_panel_closes_the_one_before() {
+        let mut dl = DrawList::new();
+        for x in [1.0, 2.0] {
+            dl.begin_panel(Rect::new(x, 0.0, 50.0, 40.0), 9.0, Rgba::TRANSPARENT);
+            dl.begin_panel_content();
+            quad(&mut dl, x);
+        }
+        assert!(quads(dl.base_ops()).is_empty());
+        assert_eq!(quads(dl.panel_ops(0).iter()), [0]);
+        assert_eq!(quads(dl.panel_ops(1).iter()), [1]);
+
+        dl.clear();
+        quad(&mut dl, 0.0);
+        assert!(dl.panels.is_empty());
+        assert_eq!(quads(dl.base_ops()), [0]);
+    }
+
+    #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+    #[test]
+    fn a_panel_that_only_changes_its_glass_is_not_redundant() {
+        let list = |radius: f32| {
+            let mut dl = DrawList::new();
+            dl.begin_panel(Rect::new(0.0, 0.0, 50.0, 40.0), radius, Rgba::TRANSPARENT);
+            dl.begin_panel_content();
+            quad(&mut dl, 1.0);
+            dl
+        };
+        assert!(list(9.0).same_as(&list(9.0)));
+        assert!(!list(9.0).same_as(&list(12.0)));
     }
 }

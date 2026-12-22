@@ -1166,3 +1166,45 @@ fn an_open_menu_covers_everything_under_it() {
     assert_eq!(archive(&out), archive(&frame(&s).1));
     assert!(archive(&hovered) >= archive(&out));
 }
+
+#[test]
+fn every_floating_surface_is_its_own_glass_panel() {
+    let mut s = midnight_split();
+    assert!(frame(&s).0.panels.is_empty());
+
+    let ring = hits_of(&frame(&s).1, |t| matches!(t, HitTarget::QuickAgent(_)))[0];
+    s.mouse = (ring.x + ring.w * 0.5, ring.y + ring.h * 0.5);
+    let (dl, _, _) = frame(&s);
+    assert_eq!(dl.panels.len(), 1);
+    assert_eq!(dl.panels[0].rect.w, crate::orbital::popover_width());
+    assert!(!dl.panel_ops(0).is_empty());
+
+    // A menu over Settings: two panels, and the scrim stays under both of them.
+    s.mouse = (-10.0, -10.0);
+    s.settings = Some(SettingsTab::Notifications);
+    s.menu = Some(open_menu(
+        context_menu::sound_menu_entries(AgentKind::Claude, "default"),
+        (600.0, 400.0),
+        0,
+    ));
+    let (dl, out, _) = frame(&s);
+    let card = |want: HitTarget| hits_of(&out, |t| *t == want)[0];
+    assert_eq!(dl.panels.len(), 2);
+    assert_eq!(dl.panels[0].rect, card(HitTarget::SettingsCard));
+    assert_eq!(dl.panels[1].rect, card(HitTarget::ContextMenuCard));
+    let is_scrim = |i: usize| dl.quads[i].rect == [0.0, 0.0, s.size.0, s.size.1];
+    let quads = |ops: Vec<crate::renderer::DrawOp>| {
+        ops.into_iter()
+            .filter(|op| op.kind == crate::renderer::DrawBatchKind::Quads)
+            .flat_map(|op| op.start..op.start + op.len)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        quads(dl.base_ops().copied().collect())
+            .into_iter()
+            .any(is_scrim)
+    );
+    for p in 0..2 {
+        assert!(!quads(dl.panel_ops(p).to_vec()).into_iter().any(is_scrim));
+    }
+}

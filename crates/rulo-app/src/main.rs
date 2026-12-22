@@ -8,6 +8,8 @@ mod app_icon;
 mod command;
 mod context_menu;
 mod frame_pacing;
+#[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
+mod glass;
 mod glyphs;
 mod icons;
 mod input;
