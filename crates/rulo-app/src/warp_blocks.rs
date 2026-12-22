@@ -1129,14 +1129,14 @@ mod tests {
     fn detects_starship_two_line_blocks_and_skips_trailing_idle_prompt() {
         let snap = make_snap(
             &[
-                "╭ rendoaltar - ~/RULO - main",
+                "╭ developer1 - ~/RULO - main",
                 "╰❯ cargo check",
                 "    Finished dev profile in 0.42s",
-                "╭ rendoaltar - ~/RULO - main",
+                "╭ developer1 - ~/RULO - main",
                 "╰❯ git status",
                 "On branch main",
                 "nothing to commit",
-                "╭ rendoaltar - ~/RULO - main",
+                "╭ developer1 - ~/RULO - main",
                 "╰❯ ",
             ],
             60,
@@ -1186,10 +1186,10 @@ mod tests {
     fn detects_unambiguous_shell_error_in_fallback_block() {
         let snap = make_snap(
             &[
-                "╭ rendoaltar - ~/RULO",
+                "╭ developer1 - ~/RULO",
                 "╰❯ foobar",
                 "zsh: command not found: foobar",
-                "╭ rendoaltar - ~/RULO",
+                "╭ developer1 - ~/RULO",
                 "╰❯ ",
             ],
             60,
@@ -1205,7 +1205,7 @@ mod tests {
         // Fresh tab: only the idle 2-line Starship prompt is present -> hide from row 0.
         let fresh = make_snap(
             &[
-                "╭─ rendoaltar ─ …/RULO ─ main 7 ⇡7 ─ v1.96.0 ─ 17:04 ─╮",
+                "╭─ developer1 ─ …/RULO ─ main 7 ⇡7 ─ v1.96.0 ─ 17:04 ─╮",
                 "╰─❯ ",
                 "",
                 "",
@@ -1220,10 +1220,10 @@ mod tests {
         // After 1 completed block: keep block rows 0..=2, hide trailing idle prompt rows 3..=4.
         let after_one = make_snap(
             &[
-                "╭─ rendoaltar ─ …/RULO ─ main ─╮",
+                "╭─ developer1 ─ …/RULO ─ main ─╮",
                 "╰─❯ ls",
                 "Cargo.toml  crates  docs",
-                "╭─ rendoaltar ─ …/RULO ─ main ─╮",
+                "╭─ developer1 ─ …/RULO ─ main ─╮",
                 "╰─❯ ",
             ],
             60,
