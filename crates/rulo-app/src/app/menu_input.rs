@@ -123,6 +123,26 @@ impl RuloApp {
         true
     }
 
+    /// Gives `agent` a finish sound and plays it.
+    pub(crate) fn set_agent_sound(&mut self, agent: AgentKind, preset: &str) {
+        self.config.set_sound_for_agent(agent.id(), preset);
+        self.apply_config_and_save();
+        self.play_finish_sound(agent);
+    }
+
+    /// Plays the sound `agent` finishes with, once.
+    pub(crate) fn play_finish_sound(&self, agent: AgentKind) {
+        if self.config.sound_enabled {
+            play_sound_configured(
+                agent,
+                NotificationTransition::Complete,
+                self.config.sound_volume,
+                1,
+                Some(self.config.sound_for_agent(agent.id())),
+            );
+        }
+    }
+
     fn run_context_item(&mut self, idx: usize) {
         let Some(menu) = &self.context_menu else {
             return;
@@ -130,6 +150,14 @@ impl RuloApp {
         let Some(command) = menu.command(idx).cloned() else {
             return;
         };
+        if let Command::SetAgentSound { agent, preset } = command {
+            // Stays open, so several sounds can be tried in a row.
+            self.set_agent_sound(agent, preset);
+            if let Some(menu) = &mut self.context_menu {
+                menu.entries = crate::context_menu::sound_menu_entries(agent, preset);
+            }
+            return;
+        }
         let pane = menu.pane.clone();
         self.close_context_menu();
         if let Some(pane) = pane {

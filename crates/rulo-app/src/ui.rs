@@ -52,6 +52,11 @@ const NF_PLAY: char = '\u{f04b}';
 const NF_RESET: char = '\u{f0e2}';
 const NF_BOLT: char = '\u{f0e7}';
 const NF_PAINT: char = '\u{f1fc}';
+const NF_CHEVRON_DOWN: char = '\u{f078}';
+const NF_CHECK: char = '\u{f00c}';
+const NF_HAND: char = '\u{f256}';
+const NF_WARNING: char = '\u{f071}';
+const NF_HOURGLASS: char = '\u{f253}';
 
 #[derive(Debug, Clone)]
 pub struct UiChromeState {
@@ -217,11 +222,12 @@ pub enum HitTarget {
     SettingsVolInc,
     SettingsRepeatDec,
     SettingsRepeatInc,
-    SettingsCycleAgentSound(AgentKind),
+    SettingsPickAgentSound(AgentKind),
     SettingsPreviewAgentSound(AgentKind),
     SettingsToggleComplete,
     SettingsToggleBlocked,
     SettingsToggleFailed,
+    SettingsToggleRateLimit,
     // Shortcuts Settings
     SettingsStartRebind(String),
     SettingsResetShortcuts,

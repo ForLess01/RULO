@@ -358,6 +358,22 @@ fn strip_box_and_block_art(s: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Claude Code's model line (`Opus 5.6 with high effort · Claude Pro`) and effort chip
+/// (`◉ high · /effort`).
+fn claude_model_chrome_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^(?:(?:claude )?(?:opus|sonnet|haiku|fable) [\d.]+.*(?: effort\b| · (?:claude|api) ).*|\W*\w+ · /effort)$",
+        )
+        .expect("valid regex")
+    })
+}
+
+fn is_model_line(cleaned: &str) -> bool {
+    cleaned.chars().count() <= 90 && claude_model_chrome_re().is_match(cleaned)
+}
+
 fn is_banner_or_chrome_line(cleaned: &str) -> bool {
     if cleaned.is_empty() {
         return true;
@@ -1292,6 +1308,130 @@ fn join_preview_lines(lines: &[String], max_chars: usize) -> Option<String> {
     if out.is_empty() { None } else { Some(out) }
 }
 
+/// A horizontal rule, such as the one drawn above an input box.
+fn is_rule_line(line: &str) -> bool {
+    !line.trim_start().starts_with(['╰', '└'])
+        && line.chars().filter(|c| "─━═▔".contains(*c)).count() >= 10
+}
+
+/// The words of a screen line, or `None` when it is blank or part of the agent's interface.
+fn answer_text(raw: &str) -> Option<String> {
+    let cleaned = strip_box_and_block_art(raw);
+    if is_model_line(&cleaned) || is_banner_or_chrome_line(&cleaned) {
+        return None;
+    }
+    let text = clean_preview_line(cleaned.trim_start_matches('⏺'));
+    (!is_preview_noise_line(&text)).then_some(text)
+}
+
+/// Screen lines of the agent's last answer: without the input box and what sits under it, and
+/// without anything up to the user's last message.
+fn last_answer_lines(screen_text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = screen_text.lines().collect();
+    let has_words = |ls: &[&str]| ls.iter().any(|l| answer_text(l).is_some());
+
+    if let Some(i) = lines.iter().rposition(|l| is_prompt_input_line(l)) {
+        let boxed = lines[..i]
+            .iter()
+            .rfind(|l| !l.trim().is_empty())
+            .is_some_and(|l| is_rule_line(l));
+        if boxed || !has_words(&lines[i + 1..]) {
+            lines.truncate(i);
+        }
+    }
+    if let Some(i) = lines.iter().rposition(|l| is_prompt_input_line(l)) {
+        // `>` may also be a quote that closes the answer.
+        let maybe_quote = lines[i].trim_start().starts_with('>');
+        if !maybe_quote || has_words(&lines[i + 1..]) {
+            lines.drain(..=i);
+        }
+    }
+    lines
+}
+
+/// Whether Claude Code shows its header and no message under it: a new session, or one whose
+/// only prompt was cancelled, which puts it back in the input box.
+pub(crate) fn has_no_messages(agent: AgentKind, screen_text: &str) -> bool {
+    if agent != AgentKind::Claude {
+        return false;
+    }
+    let lines: Vec<&str> = screen_text.lines().collect();
+    let Some(input) = lines.iter().rposition(|l| is_prompt_input_line(l)) else {
+        return false;
+    };
+    let above = &lines[..input];
+    let boxed = above
+        .iter()
+        .rfind(|l| !l.trim().is_empty())
+        .is_some_and(|l| is_rule_line(l));
+    boxed
+        && !above.iter().any(|l| is_prompt_input_line(l))
+        && above
+            .iter()
+            .any(|l| is_model_line(&strip_box_and_block_art(l)))
+}
+
+/// Leaves out the stock question of an approval prompt when something more useful is above it.
+pub(crate) fn drop_stock_question(body: String) -> String {
+    match body.rsplit_once('\n') {
+        Some((what, "Do you want to proceed?" | "Do you want to continue?" | "Proceed?")) => {
+            what.to_string()
+        }
+        _ => body,
+    }
+}
+
+/// The end of the agent's last answer, with the lines the terminal wrapped joined back.
+fn complete_preview(screen_text: &str) -> Option<String> {
+    const MAX_CHARS: usize = 240;
+    const MAX_LINES: usize = 3;
+    /// Agents wrap a few columns before the edge.
+    const WRAP_SLACK: usize = 4;
+
+    let len = |s: &str| s.chars().count();
+    let width = screen_text
+        .lines()
+        .map(|l| len(l.trim_end()))
+        .max()
+        .unwrap_or(0);
+    let mut lines: Vec<String> = Vec::new();
+    // Length of the screen line above, 0 when the next one starts a new paragraph.
+    let mut above = 0;
+    for raw in last_answer_lines(screen_text) {
+        let Some(text) = answer_text(raw) else {
+            above = 0;
+            continue;
+        };
+        let starts_item = raw.trim_start().starts_with(['●', '⏺', '•', '-', '*'])
+            || numbered_option_re().is_match(raw);
+        let first_word = text.split(' ').next().map_or(0, len);
+        match lines.last_mut() {
+            Some(last) if *last == text => {}
+            Some(last)
+                if above > 0 && !starts_item && above + 1 + first_word + WRAP_SLACK > width =>
+            {
+                last.push(' ');
+                last.push_str(&text);
+            }
+            _ => lines.push(text),
+        }
+        above = len(raw.trim_end());
+    }
+
+    let mut picked: Vec<String> = Vec::new();
+    let mut room = MAX_CHARS;
+    for line in lines.iter().rev().take(MAX_LINES) {
+        // A clipped line only helps when enough of it fits.
+        if len(line) > room && room < 60 {
+            break;
+        }
+        let line = truncate_chars(line, room);
+        room = room.saturating_sub(len(&line) + 1);
+        picked.insert(0, line);
+    }
+    (!picked.is_empty()).then(|| picked.join("\n"))
+}
+
 pub fn extract_smart_preview(
     screen_text: &str,
     transition: NotificationTransition,
@@ -1387,16 +1527,13 @@ pub fn extract_smart_preview(
             }
         }
         NotificationTransition::Complete | NotificationTransition::Test => {
-            let meaningful: Vec<String> = entries
-                .into_iter()
-                .filter(|l| l.chars().count() >= 6)
-                .collect();
-            if meaningful.is_empty() {
-                question.clone()
-            } else {
-                let tail_start = meaningful.len().saturating_sub(3);
-                join_preview_lines(&meaningful[tail_start..], 240)
-            }
+            let preview = complete_preview(screen_text);
+            question = preview
+                .as_deref()
+                .and_then(|p| p.lines().last())
+                .filter(|l| l.ends_with('?'))
+                .map(str::to_string);
+            preview
         }
     };
 
@@ -1423,25 +1560,27 @@ fn sanitize_action_label(raw: &str, existing: &mut HashSet<String>, max_len: usi
     final_label
 }
 
-fn humanize_tui_option_label(num: usize, raw: &str) -> String {
-    let lower = raw.to_ascii_lowercase();
+fn humanize_tui_option_label(raw: &str) -> String {
+    let raw = raw.trim();
+    let lower = raw.to_ascii_lowercase().replace('’', "'");
     if lower.starts_with("yes, and don't ask again")
         || lower.starts_with("yes, always")
         || lower.starts_with("allow always")
+        || lower.starts_with("always allow")
     {
-        return format!("{num}. Always");
+        return "Always allow".to_string();
     }
-    if lower == "yes" || lower.starts_with("yes,") || lower.starts_with("allow once") {
-        return format!("{num}. Yes");
+    if lower == "yes" || lower.starts_with("allow once") {
+        return "Yes".to_string();
     }
     if lower == "no"
         || lower.starts_with("no,")
         || lower.starts_with("deny")
         || lower.starts_with("reject")
     {
-        return format!("{num}. No");
+        return "No".to_string();
     }
-    format!("{num}. {}", truncate_chars(raw.trim(), 24))
+    truncate_chars(raw, 28)
 }
 
 fn nav_keys(selected_idx: usize, target_idx: usize) -> Vec<String> {
@@ -1513,7 +1652,7 @@ pub fn extract_tui_numbered_menu(text: &str) -> Option<PromptPlan> {
     let mut seen = HashSet::new();
     let mut actions = Vec::new();
     for (idx, (num, _, raw)) in items.iter().take(4).enumerate() {
-        let pretty = humanize_tui_option_label(*num, raw);
+        let pretty = humanize_tui_option_label(raw);
         let label = sanitize_action_label(&pretty, &mut seen, 30);
         actions.push(NotificationAction {
             id: format!("opt_{num}"),
@@ -1621,125 +1760,58 @@ pub fn format_duration(seconds: f64) -> String {
     format!("{hours}h {rem_mins}m")
 }
 
-pub fn format_title(
-    transition: NotificationTransition,
-    agent: AgentKind,
-    project: Option<&str>,
-    duration: Option<f64>,
-) -> String {
-    let duration_str = duration.filter(|d| *d >= 1.0).map(format_duration);
-    let clean_project = project
-        .map(str::trim)
-        .filter(|p| !p.is_empty() && *p != "~");
-
-    if transition == NotificationTransition::Test {
-        return match clean_project {
-            Some(p) => format!("{} · {} · Test", agent.display_name(), p),
-            None => format!("{} · Test", agent.display_name()),
-        };
-    }
-
-    let mut parts = vec![agent.display_name().to_string()];
-    if let Some(p) = clean_project {
-        parts.push(p.to_string());
-    }
-    if matches!(
-        transition,
-        NotificationTransition::Complete | NotificationTransition::Failed
-    ) {
-        if let Some(d) = duration_str {
-            parts.push(d);
-        }
-    }
-    parts.join(" · ")
+/// What a banner is about. Blank fields are left out.
+#[derive(Debug, Clone, Copy)]
+pub struct BannerContext<'a> {
+    pub transition: NotificationTransition,
+    pub agent: AgentKind,
+    pub project: &'a str,
+    pub chat: &'a str,
+    /// Background work goes on after the main chat finished.
+    pub still_working: bool,
+    /// The agent shows a menu or a yes/no prompt, not a free question.
+    pub needs_approval: bool,
+    pub body: &'a str,
 }
 
-pub fn format_subtitle(
-    transition: NotificationTransition,
-    question: Option<&str>,
-    plan: Option<&PromptPlan>,
-) -> String {
-    match transition {
-        NotificationTransition::RateLimited => "⏳ Rate limit reached".to_string(),
-        NotificationTransition::Failed => "❌ Execution failed".to_string(),
-        NotificationTransition::Test => "🧪 Notification preview".to_string(),
-        NotificationTransition::Blocked => {
-            if let Some(p) = plan {
-                match p.kind {
-                    PromptPlanKind::TuiMenu | PromptPlanKind::BinaryYn => {
-                        return "🔐 Approval required".to_string();
-                    }
-                    _ => {}
-                }
-            }
-            "✋ Waiting for input".to_string()
+/// Title (which project and what happened) and subtitle (the chat's own name, or empty).
+/// The banner's icon already names the agent; branch and timings stay in the window.
+pub fn compose_banner(ctx: &BannerContext) -> (String, String) {
+    let agent = ctx.agent.display_name();
+    let project = ctx.project.trim();
+    let who = if matches!(project, "" | "~") {
+        agent
+    } else {
+        project
+    };
+    let title = match ctx.transition {
+        NotificationTransition::Complete
+            if ctx.body.lines().last().is_some_and(|l| l.ends_with('?')) =>
+        {
+            format!("{who} has a question")
         }
-        NotificationTransition::Complete => {
-            if question.is_some() {
-                "❓ Input requested".to_string()
-            } else {
-                "✅ Task complete".to_string()
-            }
+        NotificationTransition::Complete => format!("{who} finished"),
+        NotificationTransition::Blocked if ctx.needs_approval => {
+            format!("{who} needs your approval")
         }
-    }
-}
-
-/// Builds a rich, scannable subtitle carrying status + elapsed duration + chat/branch context
-/// (and active background subagent/task summary when the main chat finishes early).
-#[allow(clippy::too_many_arguments)]
-pub fn format_rich_subtitle(
-    transition: NotificationTransition,
-    agent: AgentKind,
-    question: Option<&str>,
-    plan: Option<&PromptPlan>,
-    duration: Option<f64>,
-    session_title: Option<&str>,
-    project: Option<&str>,
-    git_branch: Option<&str>,
-    background_detail: Option<&str>,
-) -> String {
-    let duration_str = duration.filter(|d| *d >= 1.0).map(format_duration);
-    let base = match transition {
-        NotificationTransition::Complete => match (question.is_some(), duration_str.as_deref()) {
-            (true, Some(d)) => format!("❓ Input requested · {d}"),
-            (true, None) => "❓ Input requested".to_string(),
-            (false, Some(d)) => format!("✅ Done in {d}"),
-            (false, None) => "✅ Task complete".to_string(),
-        },
-        NotificationTransition::Failed => match duration_str.as_deref() {
-            Some(d) => format!("❌ Failed in {d}"),
-            None => "❌ Execution failed".to_string(),
-        },
-        _ => format_subtitle(transition, question, plan),
+        NotificationTransition::Blocked => format!("{who} is waiting for you"),
+        NotificationTransition::Failed => format!("{who} failed"),
+        NotificationTransition::RateLimited => format!("{who} hit its rate limit"),
+        NotificationTransition::Test => "Test notification".to_string(),
     };
 
-    let mut parts = vec![base];
-
-    let project_norm = project.map(|p| p.trim().to_ascii_lowercase());
-    let agent_norm = agent.display_name().to_ascii_lowercase();
-    let distinct_chat = session_title
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .filter(|t| {
-            let lower = t.to_ascii_lowercase();
-            project_norm.as_deref() != Some(lower.as_str())
-                && lower != agent_norm
-                && lower != agent.id()
-        });
-
-    if let Some(chat) = distinct_chat {
-        parts.push(truncate_chars(chat, 32));
-    } else if let Some(branch) = git_branch.map(str::trim).filter(|b| !b.is_empty()) {
-        parts.push(truncate_chars(branch, 28));
-    }
-
-    if transition == NotificationTransition::Complete {
-        if let Some(bg) = background_detail.map(str::trim).filter(|b| !b.is_empty()) {
-            parts.push(format!("{bg} running"));
-        }
-    }
-
-    parts.join(" · ")
+    let chat = ctx.chat.trim();
+    let repeats = [who, agent, ctx.agent.id()]
+        .iter()
+        .any(|known| chat.eq_ignore_ascii_case(known));
+    let subtitle = if ctx.still_working && ctx.transition == NotificationTransition::Complete {
+        "Background work is still running"
+    } else if repeats {
+        ""
+    } else {
+        chat
+    };
+    (title, subtitle.to_string())
 }
 
 pub fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -1794,11 +1866,11 @@ Do you want to run `cargo test`?
         );
         assert_eq!(plan.kind, PromptPlanKind::TuiMenu);
         assert_eq!(plan.actions.len(), 3);
-        assert_eq!(plan.actions[0].label, "1. Yes");
+        assert_eq!(plan.actions[0].label, "Yes");
         assert_eq!(plan.actions[0].keys, vec!["enter"]);
-        assert_eq!(plan.actions[1].label, "2. Always");
+        assert_eq!(plan.actions[1].label, "Always allow");
         assert_eq!(plan.actions[1].keys, vec!["down", "enter"]);
-        assert_eq!(plan.actions[2].label, "3. No");
+        assert_eq!(plan.actions[2].label, "No");
         assert_eq!(plan.actions[2].keys, vec!["down", "down", "enter"]);
     }
 
@@ -1828,8 +1900,8 @@ Do you want to make this edit?
 ";
         let plan = extract_tui_numbered_menu(text).expect("menu");
         assert_eq!(plan.actions.len(), 2);
-        assert_eq!(plan.actions[0].label, "1. Yes");
-        assert_eq!(plan.actions[1].label, "2. No");
+        assert_eq!(plan.actions[0].label, "Yes");
+        assert_eq!(plan.actions[1].label, "No");
         assert_eq!(
             infer_agent_status(AgentKind::Claude, text, false, AgentStatus::Working),
             AgentStatus::Blocked
@@ -2413,43 +2485,139 @@ Done, the fix is in place.
         assert!(body.contains("cannot find value `foo`"), "body={body}");
     }
 
+    fn complete_body(screen: &str) -> Option<String> {
+        extract_smart_preview(screen, NotificationTransition::Complete, AgentKind::Claude).0
+    }
+
     #[test]
-    fn rich_subtitle_combines_duration_chat_or_branch_and_background_activity() {
-        let sub = format_rich_subtitle(
-            NotificationTransition::Complete,
-            AgentKind::Agy,
-            None,
-            None,
-            Some(42.0),
-            Some("Fix notifications"),
-            Some("RULO"),
-            Some("main"),
-            Some("2 subagents"),
+    fn complete_preview_never_shows_the_header_the_effort_chip_or_the_draft() {
+        let rule = "─".repeat(80);
+        let header =
+            "Claude Code v2.1.0\nOpus 5.6 with high effort · Claude Pro\n~/Developer/nuvi\n";
+        let input = format!(
+            "{:>78}\n{rule}\n❯ Te parece\n{rule}\n  my status line",
+            "◉ high · /effort"
+        );
+        assert_eq!(complete_body(&format!("{header}\n{input}")), None);
+
+        let answered = format!(
+            "{header}\n❯ Is the login fixed?\n\n⏺ The login works again.\n\n✻ Baked for 11s\n\n{input}"
         );
         assert_eq!(
-            sub,
-            "✅ Done in 42s · Fix notifications · 2 subagents running"
+            complete_body(&answered).as_deref(),
+            Some("The login works again.")
         );
+    }
 
-        // When chat title equals project name, falls back to git branch instead of repeating project
-        let sub_branch = format_rich_subtitle(
-            NotificationTransition::Blocked,
-            AgentKind::OpenCode,
-            Some("Proceed?"),
-            Some(&PromptPlan {
-                kind: PromptPlanKind::TuiMenu,
-                actions: Vec::new(),
-                reply_placeholder: None,
-                reply_prefix_keys: Vec::new(),
-                timeout_secs: 60,
-            }),
-            None,
-            Some("RULO"),
-            Some("RULO"),
-            Some("feat/notify"),
-            None,
+    #[test]
+    fn complete_preview_joins_wrapped_lines_and_keeps_list_items_apart() {
+        let screen = "❯ go\n\n⏺ The session store now refreshes expired\n  tokens before each request.\n\n  - Added four tests\n  - Updated the docs\n\n❯ \n";
+        assert_eq!(
+            complete_body(screen).as_deref(),
+            Some(
+                "The session store now refreshes expired tokens before each request.\n- Added four tests\n- Updated the docs"
+            )
         );
-        assert_eq!(sub_branch, "🔐 Approval required · feat/notify");
+    }
+
+    #[test]
+    fn complete_preview_keeps_the_start_of_a_long_paragraph() {
+        let long = "word ".repeat(90);
+        let body = complete_body(&format!("❯ go\n\n⏺ First {long}\n\n❯ ")).expect("body");
+        assert!(body.starts_with("First word"), "body={body}");
+        assert!(body.ends_with('…') && body.chars().count() <= 240);
+    }
+
+    #[test]
+    fn complete_preview_works_without_an_input_marker() {
+        assert_eq!(
+            complete_body("> hello there\n\nHello, how are you?\n").as_deref(),
+            Some("Hello, how are you?")
+        );
+    }
+
+    fn banner(transition: NotificationTransition) -> BannerContext<'static> {
+        BannerContext {
+            transition,
+            agent: AgentKind::Claude,
+            project: "Nuvi",
+            chat: "",
+            still_working: false,
+            needs_approval: false,
+            body: "The login works again.",
+        }
+    }
+
+    #[test]
+    fn banner_title_says_one_thing_in_full_words() {
+        use NotificationTransition::*;
+        let title = |c: BannerContext| compose_banner(&c).0;
+        assert_eq!(title(banner(Complete)), "Nuvi finished");
+        assert_eq!(
+            title(BannerContext {
+                body: "Two options.\nWhich one do you prefer?",
+                ..banner(Complete)
+            }),
+            "Nuvi has a question"
+        );
+        assert_eq!(
+            title(BannerContext {
+                needs_approval: true,
+                ..banner(Blocked)
+            }),
+            "Nuvi needs your approval"
+        );
+        assert_eq!(title(banner(Blocked)), "Nuvi is waiting for you");
+        assert_eq!(title(banner(Failed)), "Nuvi failed");
+        assert_eq!(title(banner(RateLimited)), "Nuvi hit its rate limit");
+        assert_eq!(title(banner(Test)), "Test notification");
+        for project in ["", "~"] {
+            assert_eq!(
+                title(BannerContext {
+                    project,
+                    ..banner(Complete)
+                }),
+                "Claude Code finished"
+            );
+        }
+    }
+
+    #[test]
+    fn banner_subtitle_is_empty_unless_it_adds_something() {
+        let subtitle = |chat, still_working| {
+            compose_banner(&BannerContext {
+                chat,
+                still_working,
+                ..banner(NotificationTransition::Complete)
+            })
+            .1
+        };
+        assert_eq!(subtitle("", false), "");
+        assert_eq!(subtitle("nuvi", false), "");
+        assert_eq!(subtitle("Claude Code", false), "");
+        assert_eq!(subtitle("Fix login", false), "Fix login");
+        assert_eq!(
+            subtitle("Fix login", true),
+            "Background work is still running"
+        );
+    }
+
+    #[test]
+    fn menu_buttons_say_what_they_do_without_numbers() {
+        let labels = |screen: &str| -> Vec<String> {
+            let plan = extract_tui_numbered_menu(screen).expect("menu");
+            plan.actions.into_iter().map(|a| a.label).collect()
+        };
+        assert_eq!(
+            labels(
+                "❯ 1. Yes\n  2. Yes, and don't ask again for cargo test\n  3. No, and tell Claude what to do differently (esc)"
+            ),
+            ["Yes", "Always allow", "No"]
+        );
+        assert_eq!(
+            labels("❯ 1. Yes\n  2. Yes, allow all edits during this session (shift+tab)\n  3. No"),
+            ["Yes", "Yes, allow all edits during…", "No"]
+        );
     }
 
     #[test]

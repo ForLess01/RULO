@@ -59,8 +59,8 @@ use crate::ui::{
 use crate::warp_blocks::WarpBlockStore;
 use crate::warp_prompt::{WarpKeyAction, WarpPromptStore};
 use rulo_agents::{
-    ActionMode, AgentKind, AgentNotificationEvent, AgentStatus, NotificationAction,
-    NotificationTransition, PromptPlan, PromptPlanKind,
+    ActionMode, AgentKind, AgentNotificationEvent, AgentStatus, BannerContext, NotificationAction,
+    NotificationTransition, PromptPlan, PromptPlanKind, compose_banner,
 };
 use rulo_core::{
     AppConfig, ClientRequest, DaemonClient, DaemonMessage, IPC_PROTOCOL_VERSION, Rect, Rgba,
@@ -68,8 +68,8 @@ use rulo_core::{
     TerminalInputMode, Theme, WorkspaceView, parse_hex_color,
 };
 use rulo_notify::{
-    AVAILABLE_SOUND_PRESETS, NotificationAuthStatus, NotifyCallbackEvent, RuloNotifier,
-    open_notification_settings, play_sound_configured,
+    NotificationAuthStatus, NotifyCallbackEvent, RuloNotifier, open_notification_settings,
+    play_sound_configured,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;

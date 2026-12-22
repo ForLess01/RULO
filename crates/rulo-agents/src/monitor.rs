@@ -1,7 +1,7 @@
 use crate::detector::{
-    agent_is_accepting_input, build_prompt_plan, detect_terminal_failure,
-    detect_terminal_rate_limit, extract_smart_preview, format_rich_subtitle, format_title,
-    last_n_lines, strip_prompt_footer_chrome,
+    BannerContext, agent_is_accepting_input, build_prompt_plan, compose_banner,
+    detect_terminal_failure, detect_terminal_rate_limit, drop_stock_question,
+    extract_smart_preview, has_no_messages, last_n_lines, strip_prompt_footer_chrome,
 };
 use crate::types::{
     AgentKind, AgentNotificationEvent, AgentStatus, NotificationTransition, PaneAgentSnapshot,
@@ -48,7 +48,6 @@ struct PendingCompletion {
     entered_settle_at: Instant,
     /// Actual working duration before the pane entered the settle phase.
     worked_secs: f64,
-    project: String,
     agent: AgentKind,
 }
 
@@ -186,7 +185,6 @@ impl AgentMonitor {
                         started_at: now,
                         entered_settle_at: now,
                         worked_secs: 0.0,
-                        project: snap.project.clone(),
                         agent: snap.agent,
                     },
                 );
@@ -278,7 +276,6 @@ impl AgentMonitor {
                     started_at,
                     entered_settle_at: now,
                     worked_secs,
-                    project: snap.project.clone(),
                     agent: snap.agent,
                 },
             );
@@ -322,7 +319,10 @@ impl AgentMonitor {
                     // identical screen redraws within the dedupe window, and rapid trailing echoes.
                     let enough_work = transition != NotificationTransition::Complete
                         || pending.worked_secs >= MIN_COMPLETE_WORK_SECS;
-                    let should_emit = enough_work && !same_content && !rapid_complete_echo;
+                    let nothing_to_read = transition == NotificationTransition::Complete
+                        && has_no_messages(snap.agent, &snap.screen_text);
+                    let should_emit =
+                        enough_work && !same_content && !rapid_complete_echo && !nothing_to_read;
                     if should_emit {
                         self.last_notified.insert(
                             pane_id.clone(),
@@ -333,14 +333,6 @@ impl AgentMonitor {
                             },
                         );
                         let mut event = self.build_event(snap, transition, duration);
-                        if event.title.is_empty() {
-                            event.title = format_title(
-                                transition,
-                                pending.agent,
-                                Some(&pending.project),
-                                None,
-                            );
-                        }
                         event.sound_only = is_actively_viewed;
                         effects.push(MonitorEffect::Notify(event));
                         if !is_actively_viewed {
@@ -390,20 +382,6 @@ impl AgentMonitor {
             question.as_deref(),
             snap.agent,
         );
-        // Keep Title clean and scannable (`Agent · Project`) so macOS never truncates
-        // the project name, and place duration + chat/branch + background info in Subtitle.
-        let title = format_title(transition, snap.agent, Some(&snap.project), None);
-        let subtitle = format_rich_subtitle(
-            transition,
-            snap.agent,
-            question.as_deref(),
-            Some(&plan),
-            duration,
-            Some(&snap.title),
-            Some(&snap.project),
-            snap.git_branch.as_deref(),
-            (!snap.background_detail.is_empty()).then_some(snap.background_detail.as_str()),
-        );
         let body = preview.unwrap_or_else(|| match transition {
             NotificationTransition::Blocked => {
                 "The agent is waiting for input or approval.".to_string()
@@ -414,6 +392,20 @@ impl AgentMonitor {
             }
             NotificationTransition::Complete => "The response is ready to review.".to_string(),
             NotificationTransition::Test => "Native RULO notification test.".to_string(),
+        });
+        let body = if transition == NotificationTransition::Blocked {
+            drop_stock_question(body)
+        } else {
+            body
+        };
+        let (title, subtitle) = compose_banner(&BannerContext {
+            transition,
+            agent: snap.agent,
+            project: &snap.project,
+            chat: &snap.title,
+            still_working: !snap.background_detail.is_empty(),
+            needs_approval: plan.kind.needs_approval(),
+            body: &body,
         });
 
         AgentNotificationEvent {
@@ -475,8 +467,7 @@ mod tests {
         match &effects[0] {
             MonitorEffect::Notify(ev) => {
                 assert_eq!(ev.transition, NotificationTransition::Complete);
-                assert!(ev.title.contains("Claude Code"));
-                assert!(ev.title.contains("RULO"));
+                assert_eq!(ev.title, "RULO finished");
             }
             _ => panic!("expected Notify"),
         }
@@ -560,6 +551,57 @@ mod tests {
             }
             _ => panic!("expected Notify"),
         }
+    }
+
+    /// Effects of working for 3 s and then settling on `screen`.
+    fn settle(status: AgentStatus, screen: &str) -> Vec<MonitorEffect> {
+        let mut m = AgentMonitor::new();
+        let t0 = Instant::now();
+        m.evaluate_pane(&snap(AgentStatus::Working, "esc to cancel"), false, t0);
+        let end = snap(status, screen);
+        m.evaluate_pane(&end, false, t0 + Duration::from_secs(3));
+        m.evaluate_pane(&end, false, t0 + Duration::from_millis(5300))
+    }
+
+    #[test]
+    fn a_session_without_any_message_has_not_finished_anything() {
+        let rule = "─".repeat(60);
+        let header = "Claude Code v2.1.0\nOpus 5.6 with high effort · Claude Pro\n~/nuvi\n";
+        let input = format!("{rule}\n❯ Te parece\n{rule}\n");
+        assert!(settle(AgentStatus::Done, &format!("{header}\n{input}")).is_empty());
+
+        let answered = format!("{header}\n❯ hi\n\n⏺ Hello.\n\n{input}");
+        assert_eq!(settle(AgentStatus::Done, &answered).len(), 1);
+        // The header has scrolled away: the message may have too.
+        assert_eq!(
+            settle(AgentStatus::Done, &format!("Hello.\n\n{input}")).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn an_approval_banner_shows_what_is_asked_not_the_stock_question() {
+        let body = |screen: &str| match settle(AgentStatus::Blocked, screen).pop() {
+            Some(MonitorEffect::Notify(ev)) => ev.body,
+            other => panic!("expected Notify, got {other:?}"),
+        };
+        let menu = "❯ 1. Yes\n  2. No";
+        assert_eq!(
+            body(&format!(
+                "cargo test --workspace\nRun the tests\nDo you want to proceed?\n{menu}"
+            )),
+            "cargo test --workspace\nRun the tests"
+        );
+        assert_eq!(
+            body(&format!("Do you want to proceed?\n{menu}")),
+            "Do you want to proceed?"
+        );
+        assert_eq!(
+            body(&format!(
+                "Edit file\nDo you want to make this edit to store.rs?\n{menu}"
+            )),
+            "Edit file\nDo you want to make this edit to store.rs?"
+        );
     }
 
     #[test]

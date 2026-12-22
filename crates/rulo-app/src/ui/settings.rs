@@ -871,22 +871,83 @@ pub(super) fn draw_settings_modal(
             );
             y += 34.0;
 
+            // What depends on a switch that is off stays usable but steps back.
+            let resting = resting_theme(theme);
+            let events_theme = if config.notifications_enabled {
+                theme
+            } else {
+                &resting
+            };
+            let events = [
+                (
+                    NF_CHECK,
+                    "Finished",
+                    config.notify_on_complete,
+                    HitTarget::SettingsToggleComplete,
+                ),
+                (
+                    NF_HAND,
+                    "Needs you",
+                    config.notify_on_blocked,
+                    HitTarget::SettingsToggleBlocked,
+                ),
+                (
+                    NF_WARNING,
+                    "Failed",
+                    config.notify_on_failed,
+                    HitTarget::SettingsToggleFailed,
+                ),
+                (
+                    NF_HOURGLASS,
+                    "Rate limit",
+                    config.notify_on_rate_limit,
+                    HitTarget::SettingsToggleRateLimit,
+                ),
+            ];
+            let grid_x = left_x + SETTINGS_INDENT;
+            let col_w = (right_edge - grid_x - SETTINGS_COL_GAP) * 0.5;
+            for (idx, (icon, label, enabled, target)) in events.into_iter().enumerate() {
+                let x = grid_x + (idx % 2) as f32 * (col_w + SETTINGS_COL_GAP);
+                draw_toggle_row(
+                    dl,
+                    hits,
+                    events_theme,
+                    atlas,
+                    body_clip,
+                    x,
+                    x + col_w,
+                    y + (idx / 2) as f32 * EVENT_ROW_H,
+                    icon,
+                    label,
+                    enabled,
+                    target,
+                    mouse_pos,
+                );
+            }
+            y += 2.0 * EVENT_ROW_H + SETTINGS_GROUP_GAP;
+
             draw_toggle_row(
                 dl,
                 hits,
-                theme,
+                events_theme,
                 atlas,
                 body_clip,
                 left_x,
                 right_edge,
                 y,
                 NF_MUSIC,
-                "Notification Sounds",
+                "Sounds",
                 config.sound_enabled,
                 HitTarget::SettingsToggleSound,
                 mouse_pos,
             );
             y += 34.0;
+
+            let theme = if config.sound_enabled && config.notifications_enabled {
+                theme
+            } else {
+                &resting
+            };
 
             draw_stepper_row(
                 dl,
@@ -894,11 +955,11 @@ pub(super) fn draw_settings_modal(
                 theme,
                 atlas,
                 body_clip,
-                left_x,
+                left_x + SETTINGS_INDENT,
                 right_edge,
                 y,
                 NF_VOLUME,
-                "Sound Volume",
+                "Volume",
                 &format!("{:.0}%", config.sound_volume * 100.0),
                 HitTarget::SettingsVolDec,
                 HitTarget::SettingsVolInc,
@@ -912,83 +973,17 @@ pub(super) fn draw_settings_modal(
                 theme,
                 atlas,
                 body_clip,
-                left_x,
+                left_x + SETTINGS_INDENT,
                 right_edge,
                 y,
                 NF_REPEAT,
-                "Repeat Sound",
+                "Repeat",
                 &format!("{}\u{d7}", config.sound_repeat),
                 HitTarget::SettingsRepeatDec,
                 HitTarget::SettingsRepeatInc,
                 mouse_pos,
             );
-            y += 36.0;
-
-            let row_cy = y + 13.0;
-            draw_settings_row_label(
-                dl,
-                atlas,
-                theme,
-                body_clip,
-                left_x,
-                row_cy,
-                NF_BOLT,
-                "Notify On",
-            );
-            let mut px = right_edge - 252.0;
-            for (label, enabled, target) in [
-                (
-                    "Done",
-                    config.notify_on_complete,
-                    HitTarget::SettingsToggleComplete,
-                ),
-                (
-                    "Approval",
-                    config.notify_on_blocked,
-                    HitTarget::SettingsToggleBlocked,
-                ),
-                (
-                    "Error/Limit",
-                    config.notify_on_failed || config.notify_on_rate_limit,
-                    HitTarget::SettingsToggleFailed,
-                ),
-            ] {
-                let pw = 80.0;
-                let pr = Rect::new(px, y, pw, 26.0);
-                if let Some(vis) = intersect_rect(pr, body_clip) {
-                    dl.rounded_rect(
-                        pr,
-                        6.0,
-                        if enabled {
-                            theme.accent_orange.with_alpha(0.22)
-                        } else {
-                            theme.pill_bg
-                        },
-                        if enabled {
-                            theme.accent_orange.with_alpha(0.75)
-                        } else {
-                            theme.border
-                        },
-                        1.0,
-                        Some(body_clip),
-                    );
-                    dl.text_centered_in(
-                        atlas,
-                        pr,
-                        label,
-                        FontFace::UiTiny,
-                        if enabled {
-                            theme.text_primary
-                        } else {
-                            theme.text_muted
-                        },
-                        Some(vis),
-                    );
-                    hits.push(HitRegion { rect: vis, target });
-                }
-                px += pw + 6.0;
-            }
-            y += 48.0;
+            y += 34.0 + SETTINGS_GROUP_GAP;
 
             draw_settings_section_header(
                 dl,
@@ -997,7 +992,7 @@ pub(super) fn draw_settings_modal(
                 body_clip,
                 left_x,
                 y,
-                "Agent sounds: click a sound to change it",
+                "Finish sound per agent",
             );
             y += 18.0;
 
@@ -1008,30 +1003,24 @@ pub(super) fn draw_settings_modal(
                 AgentKind::OpenCode,
                 AgentKind::Gemini,
             ];
-            let col_gap = 10.0f32;
-            let col_w = ((right_edge - left_x) - col_gap) * 0.5;
-            let card_row_h = 34.0f32;
+            let col_w = (right_edge - left_x - SETTINGS_COL_GAP) * 0.5;
             for (idx, agent) in agents.iter().enumerate() {
-                let col = idx % 2;
-                let row = idx / 2;
-                let rx = left_x + col as f32 * (col_w + col_gap);
-                let ry = y + row as f32 * (card_row_h + 7.0);
-                let item_r = Rect::new(rx, ry, col_w, card_row_h);
-                let Some(item_vis) = intersect_rect(item_r, body_clip) else {
+                let item_r = Rect::new(
+                    left_x + (idx % 2) as f32 * (col_w + SETTINGS_COL_GAP),
+                    y + (idx / 2) as f32 * AGENT_SOUND_ROW_H,
+                    col_w,
+                    AGENT_SOUND_ROW_H,
+                );
+                let Some(item_vis) = intersect_rect(
+                    Rect::new(item_r.x, item_r.y, col_w + 4.0, item_r.h),
+                    body_clip,
+                ) else {
                     continue;
                 };
-                dl.rounded_rect(
-                    item_r,
-                    7.0,
-                    theme.input_bg,
-                    theme.border,
-                    1.0,
-                    Some(body_clip),
-                );
                 let ic_cy = item_r.y + item_r.h * 0.5;
                 dl.agent_icon(
                     icons,
-                    item_r.x + 15.0,
+                    item_r.x + 7.5,
                     ic_cy,
                     14.5,
                     *agent,
@@ -1048,109 +1037,93 @@ pub(super) fn draw_settings_modal(
                 };
                 dl.text_vcentered(
                     atlas,
-                    item_r.x + 28.0,
+                    item_r.x + 21.0,
                     ic_cy,
                     short_name,
-                    FontFace::UiSmall,
+                    FontFace::UiRegular,
                     theme.text_primary,
                     Some(item_vis),
                 );
 
-                // Preview ▶ button
-                let play_r = Rect::new(item_r.x + item_r.w - 28.0, item_r.y + 5.0, 23.0, 24.0);
-                if let Some(play_vis) = intersect_rect(play_r, item_vis) {
-                    let play_hover = play_vis.contains(mx, my);
-                    dl.rounded_rect(
-                        play_r,
-                        5.0,
-                        if play_hover {
-                            theme.accent_orange.with_alpha(0.24)
-                        } else {
-                            theme.pill_bg
-                        },
-                        if play_hover {
-                            theme.accent_orange.with_alpha(0.70)
-                        } else {
-                            theme.control_active_border
-                        },
-                        1.0,
-                        Some(item_vis),
-                    );
-                    dl.glyph_centered_in(
-                        atlas,
-                        play_r,
-                        NF_PLAY,
-                        FontFace::UiTiny,
-                        if play_hover {
-                            theme.accent_orange
-                        } else {
-                            theme.text_secondary
-                        },
-                        Some(play_vis),
-                    );
-                    hits.push(HitRegion {
-                        rect: play_vis,
-                        target: HitTarget::SettingsPreviewAgentSound(*agent),
-                    });
-                }
-
-                // Sound preset cycle pill
+                // Plain text and glyph at rest; the control shows itself under the pointer.
+                let play_r = Rect::new(item_r.x + item_r.w - 20.0, item_r.y + 3.0, 24.0, 24.0);
                 let preset = config.sound_for_agent(agent.id());
-                let preset_label = if preset.eq_ignore_ascii_case("default") {
-                    "Default"
-                } else if preset.eq_ignore_ascii_case("none") {
-                    "Muted"
-                } else {
-                    preset.strip_prefix("RULO-").unwrap_or(preset)
-                };
-                let pill_w = 88.0f32;
-                let pill_r = Rect::new(play_r.x - pill_w - 5.0, item_r.y + 5.0, pill_w, 24.0);
-                if let Some(pill_vis) = intersect_rect(pill_r, item_vis) {
-                    let pill_hover = pill_vis.contains(mx, my);
-                    let is_custom = !preset.eq_ignore_ascii_case("default");
-                    dl.rounded_rect(
-                        pill_r,
-                        5.0,
-                        if pill_hover {
-                            theme.pill_active_bg
-                        } else if is_custom {
-                            theme.accent_orange.with_alpha(0.14)
-                        } else {
-                            theme.pill_bg
-                        },
-                        if is_custom {
-                            theme.accent_orange.with_alpha(0.55)
-                        } else {
-                            theme.control_active_border
-                        },
-                        1.0,
-                        Some(item_vis),
-                    );
-                    dl.text_centered_in(
-                        atlas,
-                        pill_r,
-                        preset_label,
-                        FontFace::UiTiny,
-                        if is_custom || pill_hover {
-                            theme.text_primary
-                        } else {
-                            theme.text_secondary
-                        },
-                        Some(pill_vis),
-                    );
-                    hits.push(HitRegion {
-                        rect: pill_vis,
-                        target: HitTarget::SettingsCycleAgentSound(*agent),
-                    });
+                let preset_label = crate::context_menu::sound_label(preset);
+                let name_w = atlas.measure_text(FontFace::UiSmall, preset_label) + 34.0;
+                let name_r = Rect::new(play_r.x - name_w - 2.0, play_r.y, name_w, play_r.h);
+
+                let name_hover = item_vis.contains(mx, my) && name_r.contains(mx, my);
+                let play_hover = item_vis.contains(mx, my) && play_r.contains(mx, my);
+                for (r, hover) in [(name_r, name_hover), (play_r, play_hover)] {
+                    if hover {
+                        dl.rounded_rect(
+                            r,
+                            6.0,
+                            theme.pill_active_bg,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Some(item_vis),
+                        );
+                    }
                 }
+                let is_custom = !preset.eq_ignore_ascii_case("default");
+                dl.text_vcentered(
+                    atlas,
+                    name_r.x + 8.0,
+                    ic_cy,
+                    preset_label,
+                    FontFace::UiSmall,
+                    if is_custom || name_hover {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    },
+                    Some(item_vis),
+                );
+                dl.glyph_centered_in(
+                    atlas,
+                    Rect::new(name_r.x + name_r.w - 20.0, name_r.y, 14.0, name_r.h),
+                    NF_CHEVRON_DOWN,
+                    FontFace::UiTiny,
+                    if name_hover {
+                        theme.text_primary
+                    } else {
+                        theme.text_dim
+                    },
+                    Some(item_vis),
+                );
+                dl.glyph_centered_in(
+                    atlas,
+                    play_r,
+                    NF_PLAY,
+                    FontFace::UiTiny,
+                    if play_hover {
+                        theme.accent_orange
+                    } else {
+                        theme.text_dim
+                    },
+                    Some(item_vis),
+                );
+                push_hit_clipped(
+                    hits,
+                    play_r,
+                    item_vis,
+                    HitTarget::SettingsPreviewAgentSound(*agent),
+                );
+                push_hit_clipped(
+                    hits,
+                    name_r,
+                    item_vis,
+                    HitTarget::SettingsPickAgentSound(*agent),
+                );
             }
             let agent_rows = agents.len().div_ceil(2) as f32;
-            y += agent_rows * (card_row_h + 7.0) + 6.0;
+            y += agent_rows * AGENT_SOUND_ROW_H + 12.0;
             dl.text_vcentered(
                 atlas,
                 left_x,
                 y,
-                "Urgent alerts (Approval, Error, Limit) keep distinct sounds unless Muted.",
+                "Alerts that need you keep their own sound unless the agent is Muted.",
                 FontFace::UiTiny,
                 theme.text_muted,
                 Some(body_clip),
@@ -1420,6 +1393,12 @@ const ICON_CELL_GAP: f32 = 6.0;
 const ICON_COLS: usize = 5;
 /// Tabs that open with a control row instead of a heading start this much higher.
 const SETTINGS_ROWS_LEAD: f32 = 4.0;
+/// Rows that belong to the switch above them start under its label.
+const SETTINGS_INDENT: f32 = 21.0;
+const SETTINGS_COL_GAP: f32 = 28.0;
+const SETTINGS_GROUP_GAP: f32 = 12.0;
+const EVENT_ROW_H: f32 = 30.0;
+const AGENT_SOUND_ROW_H: f32 = 30.0;
 
 /// Shortcuts the user can rebind: icon, label, action.
 const EDITABLE_SHORTCUTS: [(char, &str, &str); 18] = [
@@ -1470,12 +1449,12 @@ fn notifications_content_h(notification_auth: rulo_notify::NotificationAuthStatu
         0.0
     };
     perm_banner_h - SETTINGS_ROWS_LEAD
-        + 34.0 * 3.0 // toggles + volume
-        + 36.0 // repeat
-        + 48.0 // events
+        + 34.0 // notifications
+        + 2.0 * EVENT_ROW_H + SETTINGS_GROUP_GAP
+        + 34.0 * 3.0 + SETTINGS_GROUP_GAP // sounds, volume, repeat
         + 18.0 // agent sounds header
-        + agent_rows * (34.0 + 7.0)
-        + 6.0
+        + agent_rows * AGENT_SOUND_ROW_H
+        + 12.0
         + 18.0
         + unbundled_note_h
 }
@@ -1500,6 +1479,16 @@ pub(crate) fn settings_max_scroll(
         SettingsTab::General | SettingsTab::Panes => 0.0,
     };
     (content_h - visible_h).max(0.0)
+}
+
+/// `theme` for controls whose main switch is off.
+fn resting_theme(theme: &Theme) -> Theme {
+    Theme {
+        text_primary: theme.text_muted,
+        text_secondary: theme.text_muted,
+        accent_orange: theme.accent_orange.with_alpha(0.40),
+        ..theme.clone()
+    }
 }
 
 fn draw_settings_section_header(
