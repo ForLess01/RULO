@@ -29,7 +29,12 @@ pub struct FramePacer {
     last_frame: Instant,
     frame_interval: Duration,
     high_refresh: bool,
+    /// When the frame now on its way to the screen was started.
+    last_presented: Option<Instant>,
 }
+
+/// Timers and the display drift apart a little; a frame this early still finds a free buffer.
+const PRESENT_TOLERANCE: Duration = Duration::from_millis(2);
 
 impl FramePacer {
     pub fn new(now: Instant, refresh_mhz: Option<u32>) -> Self {
@@ -37,7 +42,24 @@ impl FramePacer {
             last_frame: now,
             frame_interval: frame_interval_for_refresh_mhz(refresh_mhz),
             high_refresh: is_high_refresh_mhz(refresh_mhz),
+            last_presented: None,
         }
+    }
+
+    pub fn mark_presented(&mut self, now: Instant) {
+        self.last_presented = Some(now);
+    }
+
+    /// Lets the next frame through at once (resize, window shown again).
+    pub fn present_next_at_once(&mut self) {
+        self.last_presented = None;
+    }
+
+    /// When to retry a frame the display could not show yet. Drawing it now would only block
+    /// the main thread until the previous one reaches the screen.
+    pub fn too_early(&self, now: Instant) -> Option<Instant> {
+        let ready = self.last_presented? + self.frame_interval - PRESENT_TOLERANCE;
+        (now < ready).then_some(ready)
     }
 
     /// Updates pacing for the window's current monitor. Returns `true` when the high-refresh
@@ -167,5 +189,22 @@ mod tests {
         assert!(pacer.update_refresh_mhz(Some(60_000)));
         assert!(!pacer.is_high_refresh());
         assert!(!pacer.update_refresh_mhz(Some(60_000)));
+    }
+
+    #[test]
+    fn a_second_frame_waits_for_the_display_instead_of_blocking() {
+        let t0 = Instant::now();
+        let mut pacer = FramePacer::new(t0, Some(60_000));
+        let ms = Duration::from_millis;
+        assert_eq!(pacer.too_early(t0), None, "nothing on its way yet");
+
+        pacer.mark_presented(t0);
+        let retry = pacer.too_early(t0 + ms(5)).expect("the display is busy");
+        assert!(retry > t0 + ms(5) && retry <= t0 + pacer.frame_interval());
+        assert_eq!(pacer.too_early(retry), None);
+        assert_eq!(pacer.too_early(t0 + pacer.frame_interval()), None);
+
+        pacer.present_next_at_once();
+        assert_eq!(pacer.too_early(t0 + ms(5)), None);
     }
 }

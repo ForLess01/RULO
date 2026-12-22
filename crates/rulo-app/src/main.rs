@@ -20,6 +20,7 @@ mod preview_media;
 mod renderer;
 mod shaders;
 mod syntax;
+mod thermometer;
 mod ui;
 #[cfg(all(test, target_os = "macos", not(feature = "wgpu-backend")))]
 mod ui_gallery;
@@ -50,6 +51,7 @@ use crate::platform::{
     format_paths_for_paste, is_app_frontmost, materialize_clipboard_media, read_clipboard_payload,
 };
 use crate::renderer::{DrawList, Renderer};
+use crate::thermometer::Thermometer;
 use crate::ui::{
     AppResourceMetrics, HitRegion, HitTarget, HoverPreviewView, SettingsTab, UiChromeState,
     UiFrameInput, WarpDockLayout, build_ui_frame,
@@ -194,6 +196,9 @@ struct RuloApp {
     app_metrics: AppResourceMetrics,
     last_gui_cpu_ns: u64,
     last_metrics_sample: Instant,
+    thermometer: Thermometer,
+    /// When to draw a frame that came before the display could take it.
+    deferred_redraw: Option<Instant>,
 }
 
 impl RuloApp {
@@ -282,10 +287,12 @@ impl RuloApp {
                 gui_cpu_percent: 0.0,
                 gpu_percent: 0.0,
                 gpu_vram_bytes: 0,
-                temp_celsius: rulo_core::sample_soc_temperature_c(),
+                temp_celsius: None,
             },
             last_gui_cpu_ns: initial_usage.cpu_time_ns,
             last_metrics_sample: Instant::now() - Duration::from_secs(1),
+            thermometer: Thermometer::start(rulo_core::sample_soc_temperature_c),
+            deferred_redraw: None,
         }
     }
 
@@ -462,6 +469,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     if let Some(ref mut r) = self.renderer {
                         r.invalidate();
                     }
+                    self.frame_pacer.present_next_at_once();
                     self.request_redraw();
                 }
             }
@@ -501,6 +509,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     r.resize(size.width, size.height, w.scale_factor() as f32);
                 }
                 self.sync_monitor_refresh();
+                self.frame_pacer.present_next_at_once();
                 self.request_redraw();
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -509,6 +518,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     r.resize(size.width, size.height, scale_factor as f32);
                 }
                 self.sync_monitor_refresh();
+                self.frame_pacer.present_next_at_once();
                 self.request_redraw();
             }
             WindowEvent::ModifiersChanged(mods) => {
