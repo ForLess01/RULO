@@ -258,7 +258,6 @@ impl RuloApp {
                 self.settings_open = false;
                 self.chrome.search_focused = false;
                 self.interaction.selection = None;
-                self.chrome.show_all_tabs = false;
                 // Herdr / Ghostty Spaces style: immediately create a brand-new Space with its own
                 // isolated tab bar (following current CWD), with zero Finder modal interruption!
                 self.new_space();
@@ -421,7 +420,6 @@ impl RuloApp {
                 }
             }
             Command::NewTabInProject(space_id) => {
-                self.chrome.show_all_tabs = false;
                 self.client.send(ClientRequest::SpawnTabInSpace {
                     space_id,
                     agent: None,

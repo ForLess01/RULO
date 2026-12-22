@@ -42,44 +42,21 @@ fn hover_fill(dl: &mut DrawList, theme: &Theme, rect: Rect, clip: Option<Rect>) 
 
 /// Tooltip to the right of the rail, centred on `anchor`.
 fn rail_tooltip(f: &mut Frame<'_>, anchor: Rect, line1: String, line2: String) {
-    const H: f32 = 42.0;
-    let w1 = f.inp.atlas.measure_text(FontFace::UiSmall, &line1);
-    let w2 = f.inp.atlas.measure_text(FontFace::UiTiny, &line2);
-    let w = (w1.max(w2) + 22.0).clamp(120.0, 275.0);
-    let y = (anchor.y + (anchor.h - H) * 0.5)
-        .clamp(TOPBAR_H + 6.0, (f.inp.height - H - 6.0).max(TOPBAR_H + 6.0));
-    f.deferred_tooltip = Some((Rect::new(f.sidebar_w + 8.0, y, w, H), line1, line2));
+    let (w, h) = tooltip_size(f.inp.atlas, &line1, &line2);
+    let y = (anchor.y + (anchor.h - h) * 0.5)
+        .clamp(TOPBAR_H + 6.0, (f.inp.height - h - 6.0).max(TOPBAR_H + 6.0));
+    f.deferred_tooltip = Some((Rect::new(f.sidebar_w + 8.0, y, w, h), line1, line2));
 }
 
-/// New session, search and filter buttons. Returns where the list starts.
+/// The filter button. Returns where the list starts.
 fn draw_rail_actions(f: &mut Frame<'_>) -> f32 {
-    let theme = f.inp.theme;
-    let icons = f.inp.icons;
     let mut y = TOPBAR_H + 8.0;
-    for (icon, size, target) in [
-        (IconId::NewSession, 15.5, HitTarget::NewSessionBtn),
-        (IconId::Search, 14.5, HitTarget::SearchBox),
-    ] {
-        let rect = Rect::new(RAIL_CX - TILE * 0.5, y, TILE, 28.0);
-        let hover = !f.inp.settings_open && rect.contains(f.mx, f.my);
-        if hover {
-            hover_fill(f.inp.dl, theme, rect, None);
-        }
-        let alpha = if hover { 1.0 } else { 0.9 };
-        let cy = rect.y + rect.h * 0.5;
-        f.inp
-            .dl
-            .icon_centered(icons, RAIL_CX, cy, size, icon, alpha, None);
-        f.hits.push(HitRegion { rect, target });
-        y += BUTTON_STRIDE;
-    }
     draw_rail_filter(f, y);
     y += BUTTON_STRIDE;
-    f.inp.dl.rect(
-        Rect::new(0.0, y + 2.0, RAIL_W, 1.0),
-        theme.overlay(0.07),
-        None,
-    );
+    let line = f.inp.theme.overlay(0.07);
+    f.inp
+        .dl
+        .rect(Rect::new(0.0, y + 2.0, RAIL_W, 1.0), line, None);
     y + 3.0
 }
 
@@ -123,7 +100,7 @@ fn draw_rail_filter(f: &mut Frame<'_>, y: f32) {
         hover_fill(f.inp.dl, theme, rect, None);
         let line1 = match filter {
             SessionFilter::All => format!("All AI chats · {n}"),
-            SessionFilter::Waiting => format!("Needs review · {n}"),
+            SessionFilter::Waiting => format!("Waiting for input · {n}"),
             SessionFilter::Working => format!("Working right now · {n}"),
         };
         rail_tooltip(f, rect, line1, "Click to cycle filter".to_string());
@@ -255,7 +232,7 @@ fn draw_rail_project(
     }
     f.hits.push(HitRegion {
         rect,
-        target: HitTarget::SelectProject(Some(p.id.clone())),
+        target: HitTarget::SelectProject(p.id.clone()),
     });
 }
 
@@ -331,25 +308,18 @@ fn draw_rail_session(
     }
 
     if hover {
-        let number = ordinal.map_or_else(String::new, |n| format!(" {n}"));
-        let line1 = format!(
-            "{}{number}  ·  {}",
-            s.agent.display_name(),
-            s.display_title()
-        );
-        let mut status = s.display_status_detail().to_string();
+        // The tile has the logo and the number; everything else is only here.
+        let line1 = match s.display_title() {
+            "" => s.agent.display_name().to_string(),
+            title => title.to_string(),
+        };
+        let mut line2 = s.display_status_detail().to_string();
         if s.background_tasks > 0 {
-            if s.background_detail.is_empty() {
-                status.push_str(&format!(" ({} bg)", s.background_tasks));
-            } else {
-                status.push_str(&format!(" ({})", s.background_detail));
-            }
+            let work = expanded_sidebar::background_label(s);
+            line2.push_str(&format!("  ·  {work}"));
         }
-        let line2 = format!(
-            "{NF_CPU} {}   {NF_RAM} {}   ·  {status}",
-            format_cpu_detail(s.cpu_percent),
-            format_mem_detail(s.rss_bytes),
-        );
+        let usage = usage_label(s.cpu_percent, s.rss_bytes);
+        line2.push_str(&format!("  ·  {usage}"));
         rail_tooltip(f, tile, line1, line2);
     }
     f.hits.push(HitRegion {

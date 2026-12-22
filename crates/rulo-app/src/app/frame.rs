@@ -103,7 +103,6 @@ impl RuloApp {
         self.controls = frame.controls;
         self.sidebar_list_rect = frame.sidebar_list_rect;
         self.sidebar_max_scroll = frame.sidebar_max_scroll;
-        self.action_row_rects = frame.action_row_rects;
         self.tab_rects = frame.tab_rects;
         self.session_row_rects = frame.session_row_rects;
         self.filter_anim_interval_ms = frame.filter_anim_interval_ms;
@@ -264,49 +263,12 @@ impl RuloApp {
             }
         }
 
-        // Smooth 60fps hover-split animation for the full-width [New session | Search] row
-        let mut animate_action_row = false;
-        if !self.window_occluded
-            && self.chrome.sidebar_expanded
-            && !self.settings_open
-            && self.context_menu.is_none()
-        {
-            let (mx, my) = self.mouse_pos;
-            let (hover_new, hover_search) = match self.action_row_rects {
-                Some((nr, sr)) => (nr.contains(mx, my), sr.contains(mx, my)),
-                None => (false, false),
-            };
-            let target_split: f32 = if self.chrome.search_focused
-                || !self.chrome.search_query.is_empty()
-                || hover_search
-            {
-                1.0
-            } else if hover_new {
-                -1.0
-            } else {
-                0.0
-            };
-
-            let k = (dt * 18.0).min(1.0);
-            let diff = target_split - self.chrome.action_split;
-            if diff.abs() <= 0.008 {
-                if (self.chrome.action_split - target_split).abs() > f32::EPSILON {
-                    self.chrome.action_split = target_split;
-                    need_redraw = true;
-                }
-            } else {
-                self.chrome.action_split += diff * k;
-                need_redraw = true;
-                animate_action_row = true;
-            }
-        }
-
-        // Finite interactive transitions (action-row hover easing, traffic-light fade, orbital
+        // Finite interactive transitions (traffic-light fade, orbital
         // arc easing) run at display Hz; continuous ambient indicators (loading borders,
         // sidebar spinners) use the interval the frame asked for, 20 Hz at most.
         let smooth_ui_anim =
             !self.window_occluded && self.window_focused && !self.settings_open && self.smooth_anim;
-        if animate_action_row || animate_traffic_lights || smooth_ui_anim {
+        if animate_traffic_lights || smooth_ui_anim {
             let (due, wake_at) = self.frame_pacer.pace(now, None);
             if due {
                 self.request_redraw();
