@@ -507,6 +507,8 @@ pub struct UiFrameInput<'a> {
     pub hovered_url: Option<(&'a str, &'a [CellSpan])>,
     pub toast: Option<&'a str>,
     pub anim_time_secs: f32,
+    /// System "Reduce motion" preference: moving outlines are drawn still.
+    pub reduce_motion: bool,
     pub arc_anim: &'a mut ArcAnimator,
     pub remote_ui: &'a mut RemoteUiState,
     pub dragging_tab: Option<(usize, f32)>,

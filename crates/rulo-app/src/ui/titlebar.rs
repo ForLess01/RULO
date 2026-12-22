@@ -503,7 +503,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     let mut deferred_tooltip = std::mem::take(&mut f.deferred_tooltip);
 
     let anim_time_secs = f.inp.anim_time_secs;
-    let reduce_motion = orbital::system_reduce_motion();
+    let reduce_motion = f.inp.reduce_motion;
     let mut needs_smooth_anim = f.needs_smooth_anim;
 
     // 3. Top Bar — Apple Unified Toolbar with Floating Glass Pill Tabs (Safari / Xcode style)
