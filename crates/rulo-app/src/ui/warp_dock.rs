@@ -449,8 +449,12 @@ pub(super) fn draw_warp_command_dock(
 
     // History Search toggle pill (Lucide `history` clock-counterclockwise SVG + `^R`)
     if dock_rect.w >= 260.0 {
-        let show_key = dock_rect.w >= 340.0;
-        let hlabel = "^R";
+        let show_key = dock_rect.w >= 300.0;
+        let hlabel = if dock_rect.w >= 440.0 {
+            "History  ^R"
+        } else {
+            "History"
+        };
         let hw = if show_key {
             (atlas.measure_text(FontFace::UiTiny, hlabel) + 25.0).ceil()
         } else {
@@ -893,7 +897,11 @@ pub(super) fn draw_warp_command_dock(
         );
 
         let qx = tag_rect.x + tag_rect.w + 9.0;
-        let count_str = format!("{} / {}", h.matches.len(), h.total_entries);
+        let count_str = if h.has_more {
+            "Top 64".to_string()
+        } else {
+            format!("{} / {}", h.matches.len(), h.total_entries)
+        };
         let cw = atlas.measure_text(FontFace::UiTiny, &count_str);
         let count_x = dock_rect.x + dock_rect.w - WarpDockMetrics::PAD_X - cw;
         dl.text_vcentered(
@@ -909,7 +917,7 @@ pub(super) fn draw_warp_command_dock(
         let query_clip = Rect::new(
             qx,
             text_origin_y - 2.0,
-            (count_x - qx - 10.0).max(24.0),
+            (count_x - qx - 10.0).max(1.0),
             cell_h + 4.0,
         );
         if h.query.is_empty() {
@@ -931,12 +939,15 @@ pub(super) fn draw_warp_command_dock(
                 Some(query_clip),
             );
         } else {
+            let cells: usize = h.query.chars().map(crate::warp_prompt::char_cells).sum();
+            let origin = qx - (cells as f32 * cell_w + 3.0 - query_clip.w).max(0.0);
             let mut col_i = 0usize;
             for ch in h.query.chars() {
-                if ch != ' ' && ch != '\0' && ch != '\t' {
+                let x = origin + col_i as f32 * cell_w;
+                if x + 2.0 * cell_w >= qx && ch != ' ' && ch != '\0' && ch != '\t' {
                     dl.cell_char(
                         atlas,
-                        qx + col_i as f32 * cell_w,
+                        x,
                         text_origin_y,
                         ch,
                         FontFace::TermRegular,
@@ -946,7 +957,7 @@ pub(super) fn draw_warp_command_dock(
                 }
                 col_i += crate::warp_prompt::char_cells(ch);
             }
-            let caret_x = qx + col_i as f32 * cell_w;
+            let caret_x = origin + col_i as f32 * cell_w;
             dl.rounded_rect(
                 Rect::new(caret_x, text_origin_y + 1.0, 2.0, (cell_h - 2.0).max(8.0)),
                 1.0,
@@ -1199,12 +1210,28 @@ pub(super) fn draw_warp_palette_popover(
     let header_cy = card.y + header_h * 0.5;
     let (title, count_text, hints_text) = match palette {
         DockPalette::HistorySearch(h) => (
-            "Command History",
-            format!("{}", h.matches.len()),
-            if card.w >= 430.0 {
-                "↑↓ Select · Tab Edit · Enter Run · Esc"
+            if card.w >= 400.0 {
+                "Command History"
             } else {
-                "↑↓ · Tab · Enter"
+                "History"
+            },
+            if h.has_more {
+                "Top 64".into()
+            } else {
+                h.matches.len().to_string()
+            },
+            if h.matches.get(h.selected).is_none() {
+                if h.total_entries == 0 {
+                    "Esc to return"
+                } else if card.w >= 350.0 {
+                    "Ctrl+U to clear · Esc to return"
+                } else {
+                    "^U Clear · Esc Back"
+                }
+            } else if card.w >= 430.0 {
+                "↑↓ Select · Tab to edit · Enter to run · Esc"
+            } else {
+                "Tab Edit · Enter Run"
             },
         ),
         DockPalette::Completions(c) => (
@@ -1292,7 +1319,11 @@ pub(super) fn draw_warp_palette_popover(
             atlas,
             card.x + 14.0,
             list_top + row_h * 0.5,
-            "No matching commands",
+            if matches!(palette, DockPalette::HistorySearch(h) if h.total_entries == 0) {
+                "No commands yet"
+            } else {
+                "No matching commands"
+            },
             FontFace::UiSmall,
             theme.text_muted,
             Some(card),

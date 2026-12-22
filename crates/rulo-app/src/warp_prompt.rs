@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -113,11 +114,22 @@ pub struct FuzzyHistoryMatch {
 
 #[derive(Debug, Clone)]
 pub struct HistoryPalette {
+    pub has_more: bool,
     pub query: String,
     pub selected: usize,
     pub scroll: usize,
     pub matches: Vec<FuzzyHistoryMatch>,
     pub total_entries: usize,
+}
+
+impl HistoryPalette {
+    fn refresh(&mut self, history: &CommandHistory) {
+        const LIMIT: usize = 64;
+        self.matches = history.fuzzy_search(&self.query, LIMIT + 1);
+        self.has_more = self.matches.len() > LIMIT;
+        self.matches.truncate(LIMIT);
+        self.total_entries = history.len();
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -765,14 +777,16 @@ impl WarpPromptState {
         } else {
             self.text.trim().to_string()
         };
-        let matches = history.fuzzy_search(&initial_query, 64);
-        self.palette = Some(DockPalette::HistorySearch(HistoryPalette {
+        let mut palette = HistoryPalette {
             query: initial_query,
             selected: 0,
             scroll: 0,
-            matches,
+            matches: Vec::new(),
+            has_more: false,
             total_entries: history.len(),
-        }));
+        };
+        palette.refresh(history);
+        self.palette = Some(DockPalette::HistorySearch(palette));
     }
 
     /// Selects and applies palette row `idx` (from mouse click). Returns `true` if handled.
@@ -974,7 +988,7 @@ impl WarpPromptState {
                     "u" => {
                         if let Some(DockPalette::HistorySearch(ref mut h)) = self.palette {
                             h.query.clear();
-                            h.matches = history.fuzzy_search("", 64);
+                            h.refresh(history);
                             h.selected = 0;
                             h.scroll = 0;
                         }
@@ -1047,7 +1061,7 @@ impl WarpPromptState {
                     } else {
                         h.query.pop();
                     }
-                    h.matches = history.fuzzy_search(&h.query, 64);
+                    h.refresh(history);
                     h.selected = 0;
                     h.scroll = 0;
                 }
@@ -1057,7 +1071,7 @@ impl WarpPromptState {
                 if !super_k && !ctrl {
                     if let Some(DockPalette::HistorySearch(ref mut h)) = self.palette {
                         h.query.push(' ');
-                        h.matches = history.fuzzy_search(&h.query, 64);
+                        h.refresh(history);
                         h.selected = 0;
                         h.scroll = 0;
                     }
@@ -1073,7 +1087,7 @@ impl WarpPromptState {
                 if !filtered.is_empty() {
                     if let Some(DockPalette::HistorySearch(ref mut h)) = self.palette {
                         h.query.push_str(&filtered);
-                        h.matches = history.fuzzy_search(&h.query, 64);
+                        h.refresh(history);
                         h.selected = 0;
                         h.scroll = 0;
                     }
@@ -1682,17 +1696,15 @@ impl CommandHistory {
 
     /// Returns the matching suffix of the newest single-line history command starting with `prefix`.
     pub fn suggest_suffix(&self, prefix: &str) -> Option<&str> {
-        if prefix.is_empty() {
+        if prefix.is_empty() || prefix.contains('\n') {
             return None;
         }
         for entry in &self.entries {
-            if entry.contains('\n') {
-                continue;
-            }
-            if let Some(rest) = entry.strip_prefix(prefix) {
-                if !rest.is_empty() {
-                    return Some(rest);
-                }
+            if let Some(rest) = entry.strip_prefix(prefix)
+                && !rest.is_empty()
+                && !rest.contains('\n')
+            {
+                return Some(rest);
             }
         }
         None
@@ -1700,6 +1712,9 @@ impl CommandHistory {
 
     /// Fuzzy-searches command history, ranking exact prefix > substring > fuzzy subsequence + recency.
     pub fn fuzzy_search(&self, query: &str, limit: usize) -> Vec<FuzzyHistoryMatch> {
+        if limit == 0 {
+            return Vec::new();
+        }
         let q = query.trim();
         if q.is_empty() {
             return self
@@ -1716,26 +1731,45 @@ impl CommandHistory {
                 .collect();
         }
 
-        let mut scored = Vec::new();
+        let query = q.to_ascii_lowercase();
+        let mut candidate = String::new();
+        let mut indices = Vec::new();
+        // Keep the worst retained match at the root: lowest score, then oldest index.
+        let mut best = BinaryHeap::with_capacity(limit.min(self.entries.len()));
         for (idx, cmd) in self.entries.iter().enumerate() {
-            if let Some((base_score, match_chars)) = fuzzy_score_command(cmd, q) {
-                // Mild recency boost so newer matching commands rise naturally on ties.
-                let recency = ((MAX_HISTORY_ENTRIES.saturating_sub(idx)) / 16) as i32;
-                scored.push(FuzzyHistoryMatch {
-                    history_idx: idx,
-                    command: cmd.clone(),
-                    match_chars,
-                    score: base_score + recency,
-                });
+            if cmd.len() < query.len() {
+                continue;
+            }
+            candidate.clear();
+            candidate.push_str(cmd);
+            candidate.make_ascii_lowercase();
+            let Some(base_score) = fuzzy_score_command(&candidate, &query, &mut indices) else {
+                continue;
+            };
+            let recency = (MAX_HISTORY_ENTRIES.saturating_sub(idx) / 16) as i32;
+            let rank = Reverse(base_score + recency);
+            if best.len() < limit {
+                best.push((rank, idx, std::mem::take(&mut indices)));
+            } else if let Some(mut worst) = best.peek_mut()
+                && rank < worst.0
+            {
+                // Entries arrive newest first, so an equal score never displaces a match.
+                worst.0 = rank;
+                worst.1 = idx;
+                std::mem::swap(&mut worst.2, &mut indices);
             }
         }
-        scored.sort_by(|a, b| {
-            b.score
-                .cmp(&a.score)
-                .then_with(|| a.history_idx.cmp(&b.history_idx))
-        });
-        scored.truncate(limit);
-        scored
+        best.into_sorted_vec()
+            .into_iter()
+            .map(
+                |(Reverse(score), history_idx, match_chars)| FuzzyHistoryMatch {
+                    history_idx,
+                    command: self.entries[history_idx].clone(),
+                    match_chars,
+                    score,
+                },
+            )
+            .collect()
     }
 }
 
@@ -1753,65 +1787,46 @@ fn first_command_head(cmd: &str) -> Option<&str> {
     None
 }
 
-/// Case-insensitive fuzzy scorer returning `(score, matched_char_indices)`.
-pub fn fuzzy_score_command(candidate: &str, query: &str) -> Option<(i32, Vec<usize>)> {
-    let q_chars: Vec<char> = query.chars().map(|c| c.to_ascii_lowercase()).collect();
-    if q_chars.is_empty() {
-        return Some((0, Vec::new()));
-    }
-    let c_chars: Vec<char> = candidate.chars().map(|c| c.to_ascii_lowercase()).collect();
-
-    // Fast path: contiguous substring match (highest precision & cleanest highlighting).
-    if q_chars.len() <= c_chars.len() {
-        for start in 0..=c_chars.len() - q_chars.len() {
-            if c_chars[start..start + q_chars.len()] == q_chars[..] {
-                let indices: Vec<usize> = (start..start + q_chars.len()).collect();
-                let mut score = 400 - (start as i32 * 2);
-                if start == 0 {
-                    score += 220;
-                } else if matches!(c_chars[start - 1], ' ' | '/' | '-' | '_' | '.') {
-                    score += 80;
-                }
-                score -= (c_chars.len() as i32).min(120) / 4;
-                return Some((score, indices));
-            }
+/// Inputs are ASCII-lowercased. Highlight offsets and length penalties count characters.
+fn fuzzy_score_command(candidate: &str, query: &str, indices: &mut Vec<usize>) -> Option<i32> {
+    indices.clear();
+    let boundary = |c: char| matches!(c, ' ' | '/' | '-' | '_' | '.');
+    if let Some(byte) = candidate.find(query) {
+        let prefix = &candidate[..byte];
+        let start = prefix.chars().count();
+        let mut score = 400 - (start as i32 * 2);
+        if start == 0 {
+            score += 220;
+        } else if prefix.ends_with(boundary) {
+            score += 80;
         }
+        score -= (candidate.chars().count() as i32).min(120) / 4;
+        indices.extend(start..start + query.chars().count());
+        return Some(score);
     }
 
     // Subsequence match with consecutive + word-boundary bonuses.
-    let mut qi = 0usize;
-    let mut indices = Vec::with_capacity(q_chars.len());
+    let mut rest = candidate;
     let mut score = 120i32;
-    let mut prev_match: Option<usize> = None;
-
-    for (ci, &ch) in c_chars.iter().enumerate() {
-        if ch == q_chars[qi] {
-            indices.push(ci);
-            if let Some(prev) = prev_match {
-                if ci == prev + 1 {
-                    score += 28;
-                } else {
-                    score -= ((ci - prev) as i32).min(20);
-                }
-            } else if ci == 0 {
-                score += 40;
-            }
-            if ci > 0 && matches!(c_chars[ci - 1], ' ' | '/' | '-' | '_' | '.') {
-                score += 24;
-            }
-            prev_match = Some(ci);
-            qi += 1;
-            if qi == q_chars.len() {
-                break;
-            }
+    let mut offset = 0;
+    for ch in query.chars() {
+        let byte = rest.find(ch)?;
+        let skipped = rest[..byte].chars().count();
+        score += match (offset, skipped) {
+            (0, 0) => 40,
+            (0, _) => 0,
+            (_, 0) => 28,
+            _ => -((skipped + 1).min(20) as i32),
+        };
+        let before = candidate.len() - rest.len() + byte;
+        if candidate[..before].ends_with(boundary) {
+            score += 24;
         }
+        indices.push(offset + skipped);
+        offset += skipped + 1;
+        rest = &rest[byte + ch.len_utf8()..];
     }
-
-    if qi == q_chars.len() {
-        Some((score, indices))
-    } else {
-        None
-    }
+    Some(score)
 }
 
 /// Manages per-pane Warp command drafts plus shared shell history.
@@ -1874,7 +1889,7 @@ impl WarpPromptStore {
             let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
             if !filtered.is_empty() {
                 h.query.push_str(&filtered);
-                h.matches = self.history.fuzzy_search(&h.query, 64);
+                h.refresh(&self.history);
                 h.selected = 0;
                 h.scroll = 0;
             }
@@ -2607,6 +2622,18 @@ mod tests {
     }
 
     #[test]
+    fn history_suggestion_skips_exact_matches_and_multiline_commands() {
+        let mut hist = CommandHistory::default();
+        hist.push("git status");
+        hist.push("git show");
+        hist.push("git stage\ncargo test");
+        hist.push("git s");
+        assert_eq!(hist.suggest_suffix("git s"), Some("how"));
+        assert_eq!(hist.suggest_suffix("git stage\n"), None);
+        assert_eq!(hist.suggest_suffix(""), None);
+    }
+
+    #[test]
     fn fuzzy_history_search_ranks_prefix_and_returns_match_indices() {
         let raw = b": 1:0;cargo test --workspace\n: 2:0;git commit -m \"feat\"\n: 3:0;cargo build --release\n";
         let mut hist = CommandHistory::default();
@@ -2620,6 +2647,107 @@ mod tests {
         let prefix = hist.fuzzy_search("cargo b", 10);
         assert_eq!(prefix[0].command, "cargo build --release");
         assert_eq!(prefix[0].match_chars, vec![0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn fuzzy_history_limit_keeps_late_winners_and_breaks_ties_by_recency() {
+        let mut hist = CommandHistory::default();
+        hist.push("git status");
+        for i in 0..100 {
+            hist.push(&format!("sudo git show {i:02}"));
+        }
+        let all = hist.fuzzy_search("git", usize::MAX);
+        assert_eq!(all.len(), 101);
+        assert_eq!(all[0].command, "git status");
+        assert_eq!(all[1].command, "sudo git show 99");
+        assert_eq!(all[2].command, "sudo git show 98");
+        for limit in [0, 1, 3, 64, 100, 101] {
+            assert_eq!(hist.fuzzy_search("  GIT ", limit), all[..limit]);
+        }
+        assert_eq!(hist.fuzzy_search("  ", 1)[0].command, "sudo git show 99");
+    }
+
+    #[test]
+    fn fuzzy_scoring_discards_partial_highlights_between_candidates() {
+        let mut indices = Vec::new();
+        assert_eq!(fuzzy_score_command("g_i", "git", &mut indices), None);
+        assert_eq!(
+            fuzzy_score_command("go-it", "git", &mut indices),
+            Some(120 + 40 - 3 + 24 + 28)
+        );
+        assert_eq!(indices, [0, 3, 4]);
+        assert!(fuzzy_score_command("git status", "git", &mut indices).is_some());
+        assert_eq!(indices, [0, 1, 2]);
+    }
+
+    #[test]
+    fn fuzzy_history_uses_character_offsets_for_unicode_and_multiline_commands() {
+        let mut hist = CommandHistory::default();
+        hist.push("é🐚/Git\nstatus");
+        hist.push("git");
+        let matched = hist.fuzzy_search("git", 2);
+        assert_eq!(matched[1].match_chars, [3, 4, 5]);
+        assert_eq!(matched[1].score, 400 - 6 + 80 - 3 + 124);
+        let fuzzy = hist.fuzzy_search("🐚Gs", 2);
+        assert_eq!(fuzzy[0].match_chars, [1, 3, 7]);
+        assert_eq!(fuzzy[0].score, 120 - 2 + 24 - 4 + 124);
+        assert!(hist.fuzzy_search("É", 2).is_empty());
+    }
+
+    #[test]
+    #[ignore = "manual timing of history searches and suggestions on synthetic shell history"]
+    fn measure_history_search() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let mut hist = CommandHistory::default();
+        hist.load_chronological(
+            (0..MAX_HISTORY_ENTRIES)
+                .map(|i| format!("cargo test --workspace --test integration_{i:04}"))
+                .collect(),
+        );
+        fn measure<T>(label: &str, search: impl Fn() -> T) {
+            black_box(search());
+            let mut samples = [0; 101];
+            for sample in &mut samples {
+                let start = Instant::now();
+                black_box(search());
+                *sample = start.elapsed().as_micros();
+            }
+            samples.sort_unstable();
+            eprintln!("{label}: median {} µs, p95 {} µs", samples[50], samples[95]);
+        }
+        for query in ["cargo", "workspace", "ctw", "zzz"] {
+            let expected = if query == "zzz" { 0 } else { 64 };
+            assert_eq!(hist.fuzzy_search(query, 64).len(), expected);
+            measure(query, || hist.fuzzy_search(black_box(query), 64));
+        }
+        assert_eq!(hist.suggest_suffix("git"), None);
+        measure("suggest git", || hist.suggest_suffix(black_box("git")));
+    }
+
+    #[test]
+    fn history_overflow_is_based_on_matching_commands_and_preserves_multiline_drafts() {
+        let mut history = CommandHistory::default();
+        let mut prompt = WarpPromptState::default();
+        prompt.insert_str("first\nsecond");
+        for i in 1..=65 {
+            history.push(&format!("echo {i}"));
+            prompt.toggle_history_search(&history);
+            let Some(DockPalette::HistorySearch(h)) = &prompt.palette else {
+                panic!()
+            };
+            assert_eq!(h.has_more, i > 64);
+            assert_eq!(h.matches.len(), i.min(64));
+            prompt.close_palette();
+            assert_eq!(prompt.text, "first\nsecond");
+        }
+        prompt.set_text("missing");
+        prompt.toggle_history_search(&history);
+        let Some(DockPalette::HistorySearch(h)) = &prompt.palette else {
+            panic!()
+        };
+        assert!(!h.has_more && h.matches.is_empty());
     }
 
     #[test]
