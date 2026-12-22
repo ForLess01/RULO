@@ -1082,9 +1082,10 @@ impl MetalRenderer {
 
     /// Presents `draw_list` unless it matches the frame on screen. The buffers may be swapped
     /// with the previous frame's, so callers must rebuild the list before rendering again.
-    pub fn render(&mut self, draw_list: &mut DrawList, clear: Rgba) {
+    /// Returns whether a frame went to the screen.
+    pub fn render(&mut self, draw_list: &mut DrawList, clear: Rgba) -> bool {
         if !self.atlas.has_pending_work() && self.gate.is_redundant(draw_list) {
-            return;
+            return false;
         }
         let presented = autoreleasepool(|_| self.render_inner(draw_list, clear));
         if presented {
@@ -1092,6 +1093,7 @@ impl MetalRenderer {
         } else {
             self.gate.invalidate();
         }
+        presented
     }
 
     /// Returns whether the frame was committed to the screen.

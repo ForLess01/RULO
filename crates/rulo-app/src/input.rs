@@ -546,9 +546,17 @@ pub struct ImeState {
     /// Byte range of the IME cursor inside `preedit`, when reported.
     preedit_cursor: Option<(usize, usize)>,
     last_commit: Option<(String, std::time::Instant)>,
+    /// Text cursor rect the system was last told about.
+    cursor_area: Option<(f32, f32, f32, f32)>,
 }
 
 impl ImeState {
+    /// Records where the text cursor is; `true` when the system has to be told. Telling it
+    /// costs more than building a frame, so unchanged positions are not repeated.
+    pub fn move_cursor_area(&mut self, area: (f32, f32, f32, f32)) -> bool {
+        self.cursor_area.replace(area) != Some(area)
+    }
+
     pub fn on_enabled(&mut self) {
         self.enabled = true;
     }
@@ -938,6 +946,14 @@ mod tests {
 
     fn trig(spec: &str) -> KeyTrigger {
         parse_trigger(spec).unwrap()
+    }
+
+    #[test]
+    fn the_system_hears_about_the_text_cursor_only_when_it_moves() {
+        let mut ime = ImeState::default();
+        assert!(ime.move_cursor_area((1.0, 2.0, 8.0, 16.0)));
+        assert!(!ime.move_cursor_area((1.0, 2.0, 8.0, 16.0)));
+        assert!(ime.move_cursor_area((9.0, 2.0, 8.0, 16.0)));
     }
 
     #[test]

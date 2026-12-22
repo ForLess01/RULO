@@ -5,6 +5,10 @@ impl RuloApp {
         if self.window_occluded {
             return;
         }
+        self.deferred_redraw = self.frame_pacer.too_early(Instant::now());
+        if self.deferred_redraw.is_some() {
+            return;
+        }
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -123,7 +127,9 @@ impl RuloApp {
             });
         }
 
-        renderer.render(&mut self.draw_list, self.theme.window_bg);
+        if renderer.render(&mut self.draw_list, self.theme.window_bg) {
+            self.frame_pacer.mark_presented(now);
+        }
         self.update_ime_cursor_area();
         // The list can shrink under the current offset (closed sessions, rail toggle, resize).
         if self.chrome.sidebar_scroll > self.sidebar_max_scroll {
@@ -174,12 +180,21 @@ impl RuloApp {
         let mut next_wakeup: Option<Instant> = None;
         let mut need_redraw = false;
 
+        if let Some(at) = self.deferred_redraw {
+            if now >= at {
+                self.deferred_redraw = None;
+                self.request_redraw();
+            } else {
+                next_wakeup = Some(at);
+            }
+        }
+
         if let Some((_, exp)) = self.toast {
             if now >= exp {
                 self.toast = None;
                 need_redraw = true;
             } else {
-                next_wakeup = Some(exp);
+                next_wakeup = Some(next_wakeup.map_or(exp, |cur| cur.min(exp)));
             }
         }
 
@@ -329,7 +344,7 @@ impl RuloApp {
                     .map(|r| r.sample_gpu_metrics(elapsed))
                     .unwrap_or((0.0, 0));
 
-                let temp_c = rulo_core::sample_soc_temperature_c();
+                let temp_c = self.thermometer.poll();
 
                 let prev = self.app_metrics;
                 self.app_metrics = AppResourceMetrics {

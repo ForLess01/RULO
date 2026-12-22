@@ -38,7 +38,7 @@ impl RuloApp {
     }
 
     /// Positions the OS IME candidate window next to the focused cursor.
-    pub(crate) fn update_ime_cursor_area(&self) {
+    pub(crate) fn update_ime_cursor_area(&mut self) {
         if self.settings_open {
             return;
         }
@@ -47,9 +47,13 @@ impl RuloApp {
         } else {
             self.focused_cursor_rect()
         };
-        let (Some(w), Some((x, y, cw, ch))) = (self.window.as_ref(), rect) else {
+        let (Some(w), Some(area)) = (self.window.as_ref(), rect) else {
             return;
         };
+        if !self.ime.move_cursor_area(area) {
+            return;
+        }
+        let (x, y, cw, ch) = area;
         w.set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(cw, ch));
     }
 

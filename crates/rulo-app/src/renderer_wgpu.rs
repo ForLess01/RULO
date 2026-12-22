@@ -533,7 +533,8 @@ impl WgpuRenderer {
     /// surface contents without notice.
     pub fn invalidate(&mut self) {}
 
-    pub fn render(&mut self, draw_list: &DrawList, clear: Rgba) {
+    /// Returns whether a frame went to the screen.
+    pub fn render(&mut self, draw_list: &DrawList, clear: Rgba) -> bool {
         if self.atlas.take_needs_clear() {
             let chunk_rows = 64usize;
             let zeros = vec![0u8; ATLAS_SIZE * chunk_rows];
@@ -661,11 +662,11 @@ impl WgpuRenderer {
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.surface_config);
-                return;
+                return false;
             }
             wgpu::CurrentSurfaceTexture::Timeout
             | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => return,
+            | wgpu::CurrentSurfaceTexture::Validation => return false,
         };
 
         let vp = ViewportUniform {
@@ -864,6 +865,7 @@ impl WgpuRenderer {
         if self.atlas.finish_frame() {
             self.window.request_redraw();
         }
+        true
     }
 }
 
