@@ -15,11 +15,37 @@ mod imp {
     use std::os::fd::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
 
+    /// Room for a whole state frame. macOS gives Unix sockets 8 KiB, which cuts every frame
+    /// into a dozen round trips between the daemon and the window.
+    #[cfg(target_os = "macos")]
+    const SOCKET_BUFFER: libc::c_int = 256 * 1024;
+
     pub struct IpcStream(UnixStream);
+
+    /// Best effort: a socket that keeps the system's buffers still works.
+    fn enlarge_buffers(stream: &UnixStream) {
+        #[cfg(target_os = "macos")]
+        for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+            let size = SOCKET_BUFFER;
+            unsafe {
+                libc::setsockopt(
+                    stream.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    option,
+                    (&raw const size).cast(),
+                    std::mem::size_of_val(&size) as libc::socklen_t,
+                );
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = stream;
+    }
 
     impl IpcStream {
         pub fn connect(path: &Path) -> io::Result<Self> {
-            UnixStream::connect(path).map(Self)
+            let stream = UnixStream::connect(path)?;
+            enlarge_buffers(&stream);
+            Ok(Self(stream))
         }
 
         pub fn try_clone(&self) -> io::Result<Self> {
@@ -87,6 +113,7 @@ mod imp {
         pub fn accept(&self) -> io::Result<IpcStream> {
             let (stream, _) = self.inner.accept()?;
             let _ = stream.set_nonblocking(false);
+            enlarge_buffers(&stream);
             Ok(IpcStream(stream))
         }
     }
@@ -229,3 +256,27 @@ mod imp {
 }
 
 pub use imp::{IpcListener, IpcStream};
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_whole_state_frame_fits_in_the_socket() {
+        let dir = std::env::temp_dir().join(format!("rulo-ipc-buffer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s");
+        let listener = IpcListener::bind(&path).unwrap();
+        let mut client = IpcStream::connect(&path).unwrap();
+        assert!(listener.wait_readable(2000));
+        let mut server = listener.accept().unwrap();
+        for stream in [&mut client, &mut server] {
+            stream
+                .set_write_timeout(Some(Duration::from_millis(200)))
+                .unwrap();
+            // Nobody reads: this only returns if the kernel holds all of it.
+            stream.write_all(&vec![0u8; 128 * 1024]).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
