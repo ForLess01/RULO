@@ -14,19 +14,13 @@ const RING_R: f32 = 11.5;
 const RING_STRIDE: f32 = 43.0;
 const BUTTON_STRIDE: f32 = 30.0;
 
-const QUICK_AGENTS: [AgentKind; 4] = [
-    AgentKind::Claude,
-    AgentKind::Codex,
-    AgentKind::Agy,
-    AgentKind::OpenCode,
-];
-
 pub(super) fn draw_compact_rail(f: &mut Frame<'_>) {
     let (_, _, _, archived_n) = f.inp.view.ai_chat_counts();
     let show_archived = archived_n > 0 || f.inp.chrome.archived_expanded;
     let show_remote = remote_active_count(f) > 0;
     let buttons = 1.0 + f32::from(show_archived) + f32::from(show_remote);
-    let footer_h = 8.0 + 4.0 * RING_STRIDE + buttons * BUTTON_STRIDE + 6.0;
+    let rings = f.inp.config.sidebar_quotas.len() as f32;
+    let footer_h = 8.0 + rings * RING_STRIDE + buttons * BUTTON_STRIDE + 6.0;
 
     let list_top = draw_rail_actions(f);
     let footer_top = (f.inp.height - footer_h).max(list_top + 44.0);
@@ -374,7 +368,8 @@ fn draw_rail_footer(f: &mut Frame<'_>, top: f32, archived: Option<usize>, remote
         .dl
         .rect(Rect::new(0.0, top, RAIL_W, 1.0), theme.overlay(0.07), None);
     let mut y = top + 8.0;
-    for agent in QUICK_AGENTS {
+    let config = f.inp.config;
+    for agent in config.sidebar_quotas.iter().copied() {
         let rect = Rect::new(RAIL_CX - 16.0, y, 32.0, RING_STRIDE - 2.0);
         let cy = y + RING_R + 2.0;
         let hover = !f.inp.settings_open && rect.contains(f.mx, f.my);

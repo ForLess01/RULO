@@ -592,6 +592,11 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
+            HitTarget::SettingsToggleQuota(agent) => {
+                self.config.toggle_sidebar_quota(agent);
+                self.apply_config_and_save();
+                return;
+            }
             HitTarget::SettingsToggleRateLimit => {
                 self.config.notify_on_rate_limit = !self.config.notify_on_rate_limit;
                 self.apply_config_and_save();

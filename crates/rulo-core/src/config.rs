@@ -1,6 +1,16 @@
+use rulo_agents::AgentKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+/// Agents that can report a quota, in the order the sidebar shows them.
+pub const QUOTA_AGENTS: [AgentKind; 5] = [
+    AgentKind::Claude,
+    AgentKind::Codex,
+    AgentKind::Agy,
+    AgentKind::OpenCode,
+    AgentKind::Gemini,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -142,6 +152,8 @@ pub struct AppConfig {
 
     // Agent Quota Rings
     pub quota_ring_mode: QuotaRingMode,
+    /// Agents whose quota ring shows in the sidebar, in the order of [`QUOTA_AGENTS`].
+    pub sidebar_quotas: Vec<AgentKind>,
 
     // Terminal Input Mode (Classic direct PTY vs Warp-style bottom command bar)
     pub input_mode: TerminalInputMode,
@@ -185,6 +197,8 @@ impl Default for AppConfig {
             notify_on_failed: true,
             notify_on_rate_limit: true,
             quota_ring_mode: QuotaRingMode::Remaining,
+            // OpenCode only reports its quota through a browser cookie, so it is opt-in.
+            sidebar_quotas: vec![AgentKind::Claude, AgentKind::Codex, AgentKind::Agy],
             input_mode: TerminalInputMode::Classic,
             warp_dock_style: WarpDockStyle::Docked,
             macos_option_as_alt: MacosOptionAsAlt::False,
@@ -575,6 +589,16 @@ impl AppConfig {
                     "remaining" => cfg.quota_ring_mode = QuotaRingMode::Remaining,
                     _ => {}
                 },
+                "sidebar-quotas" => {
+                    let names: Vec<String> = val
+                        .split(',')
+                        .map(|n| n.trim().to_ascii_lowercase())
+                        .collect();
+                    cfg.sidebar_quotas = QUOTA_AGENTS
+                        .into_iter()
+                        .filter(|a| names.iter().any(|n| n == a.id()))
+                        .collect();
+                }
                 "input-mode" => match val.to_ascii_lowercase().as_str() {
                     "warp" | "bottom" | "dock" => cfg.input_mode = TerminalInputMode::Warp,
                     "classic" | "top" | "direct" => cfg.input_mode = TerminalInputMode::Classic,
@@ -725,6 +749,18 @@ impl AppConfig {
                 QuotaRingMode::Used => "used",
             }
         ));
+        out.push_str(
+            "# Quota rings in the sidebar: claude, codex, agy, opencode, gemini (or none).\n",
+        );
+        let quotas: Vec<&str> = self.sidebar_quotas.iter().map(|a| a.id()).collect();
+        out.push_str(&format!(
+            "sidebar-quotas = {}\n",
+            if quotas.is_empty() {
+                "none".to_string()
+            } else {
+                quotas.join(", ")
+            }
+        ));
         out.push_str(&format!(
             "input-mode = {}\n",
             match self.input_mode {
@@ -827,6 +863,19 @@ impl AppConfig {
             rulo_agents::NotificationTransition::RateLimited => self.notify_on_rate_limit,
             rulo_agents::NotificationTransition::Test => true,
         }
+    }
+
+    /// Shows or hides the quota ring of `agent`.
+    pub fn toggle_sidebar_quota(&mut self, agent: AgentKind) {
+        let was_on = self.sidebar_quotas.contains(&agent);
+        let on = |a: &AgentKind| {
+            if *a == agent {
+                !was_on
+            } else {
+                self.sidebar_quotas.contains(a)
+            }
+        };
+        self.sidebar_quotas = QUOTA_AGENTS.into_iter().filter(on).collect();
     }
 
     /// Returns the configured sound preset for an agent id (`"default"` if not overridden).
@@ -1037,6 +1086,33 @@ keybind = super+alt+digit_2=select_agent:2
         assert_eq!(reparsed.sound_repeat, 3);
         assert_eq!(reparsed.sound_for_agent("agy"), "Glass");
         assert_eq!(reparsed.keybinds, cfg.keybinds);
+    }
+
+    #[test]
+    fn sidebar_quotas_leave_opencode_out_until_it_is_turned_on() {
+        use AgentKind::*;
+        let mut cfg = AppConfig::parse_ghostty_config("font-size = 15\n");
+        assert_eq!(cfg.sidebar_quotas, [Claude, Codex, Agy]);
+
+        cfg.toggle_sidebar_quota(OpenCode);
+        cfg.toggle_sidebar_quota(Claude);
+        assert_eq!(cfg.sidebar_quotas, [Codex, Agy, OpenCode]);
+        let reparsed = AppConfig::parse_ghostty_config(&cfg.to_ghostty_config());
+        assert_eq!(reparsed.sidebar_quotas, cfg.sidebar_quotas);
+
+        // Always in the same order, whatever the file says; unknown names are ignored.
+        let cfg = AppConfig::parse_ghostty_config("sidebar-quotas = gemini, nope, Claude\n");
+        assert_eq!(cfg.sidebar_quotas, [Claude, Gemini]);
+    }
+
+    #[test]
+    fn every_sidebar_quota_can_be_turned_off() {
+        let mut cfg = AppConfig::default();
+        for agent in cfg.sidebar_quotas.clone() {
+            cfg.toggle_sidebar_quota(agent);
+        }
+        let reparsed = AppConfig::parse_ghostty_config(&cfg.to_ghostty_config());
+        assert!(reparsed.sidebar_quotas.is_empty());
     }
 
     #[test]

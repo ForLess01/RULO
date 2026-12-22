@@ -635,7 +635,7 @@ pub fn run_daemon_at(
 
     let mut quotas = QuotaTracker::new();
     if poll_quotas {
-        quotas.start();
+        quotas.start(|| crate::AppConfig::load().sidebar_quotas);
     }
 
     let state = Arc::new(Mutex::new(DaemonState {
