@@ -53,6 +53,7 @@ pub fn session(pane: &str, agent: AgentKind, status: AgentStatus) -> SessionView
         cpu_percent: 0.0,
         background_tasks: 0,
         background_detail: String::new(),
+        prompt: None,
     }
 }
 

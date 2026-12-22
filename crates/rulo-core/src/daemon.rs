@@ -185,6 +185,7 @@ impl DaemonState {
             s.status_detail.hash(&mut h);
             s.background_tasks.hash(&mut h);
             s.background_detail.hash(&mut h);
+            s.prompt.hash(&mut h);
             s.archived.hash(&mut h);
             s.git_branch.hash(&mut h);
             s.git_added.hash(&mut h);
@@ -252,6 +253,7 @@ impl DaemonState {
                 cpu_percent: s.cpu_percent,
                 background_tasks: s.background_tasks,
                 background_detail: s.background_detail.clone(),
+                prompt: s.prompt.clone(),
             })
             .collect();
 
@@ -1622,6 +1624,87 @@ mod tests {
             "daemon must close the refused connection"
         );
         let _ = fs::remove_file(&sock);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_question_reaches_the_client_and_only_its_own_answer_reaches_the_agent() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rulo-answer-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // Stands in for the agent: asks, then writes down the keys it gets.
+        let agent = dir.join("claude");
+        let keys = dir.join("keys");
+        let script = format!(
+            "#!/bin/sh\nstty raw -echo\nprintf 'Do you want to proceed?\\r\\n❯ 1. Yes\\r\\n  2. No\\r\\n\\r\\nesc to cancel'\nhead -c 4 > '{}.part'\nmv '{}.part' '{}'\nsleep 30\n",
+            keys.display(),
+            keys.display(),
+            keys.display()
+        );
+        fs::write(&agent, script).unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let sock = dir.join("d.sock");
+        let sock_srv = sock.clone();
+        thread::spawn(move || {
+            let _ = run_daemon_at(&sock_srv, None, false);
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut stream = loop {
+            match IpcStream::connect(&sock) {
+                Ok(s) => break s,
+                Err(e) if Instant::now() >= deadline => panic!("connect: {e}"),
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        let attach = ClientRequest::Attach {
+            initial_cwd: dir.clone(),
+            protocol_version: IPC_PROTOCOL_VERSION,
+            remote: false,
+            resume: false,
+            semantic_colors: true,
+        };
+        write_frame(&mut stream, &attach).unwrap();
+
+        let mut next_session = |ready: &dyn Fn(&crate::ipc::SessionView) -> bool| loop {
+            assert!(Instant::now() < deadline, "the session never got there");
+            if let DaemonMessage::State(v) = read_frame(&mut stream).unwrap()
+                && let Some(s) = v.sessions.into_iter().find(|s| ready(s))
+            {
+                break (s, stream.try_clone().unwrap());
+            }
+        };
+        let (session, mut out) = next_session(&|_| true);
+        let pane_id = session.pane_id;
+        assert_eq!(session.prompt, None);
+        let start = ClientRequest::SubmitText {
+            pane_id: pane_id.clone(),
+            text: format!("exec '{}'", agent.display()),
+        };
+        write_frame(&mut out, &start).unwrap();
+        let (session, _) = next_session(&|s| s.prompt.is_some());
+        let prompt = session.prompt.unwrap();
+        assert_eq!(prompt.options[1].label, "No");
+
+        let mut answer = |menu| {
+            let request = ClientRequest::SendNamedKeys {
+                pane_id: pane_id.clone(),
+                keys: vec!["enter".into(); 4],
+                menu_choice: Some((prompt.options[1].id.clone(), menu)),
+            };
+            write_frame(&mut out, &request).unwrap();
+        };
+        answer(prompt.menu.wrapping_add(1));
+        thread::sleep(Duration::from_millis(400));
+        assert!(!keys.exists(), "an answer to another question was sent");
+        answer(prompt.menu);
+        while !keys.exists() {
+            assert!(Instant::now() < deadline, "the answer never arrived");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(fs::read(&keys).unwrap(), b"\x1b[B\r");
+        write_frame(&mut out, &ClientRequest::ClosePane { pane_id }).unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

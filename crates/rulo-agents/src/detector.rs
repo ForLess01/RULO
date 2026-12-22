@@ -1,6 +1,6 @@
 use crate::types::{
     ActionMode, AgentKind, AgentStatus, BackgroundActivity, NotificationAction,
-    NotificationTransition, PromptPlan, PromptPlanKind,
+    NotificationTransition, PendingPrompt, PromptLine, PromptOption, PromptPlan, PromptPlanKind,
 };
 use regex::Regex;
 use std::collections::HashSet;
@@ -591,6 +591,9 @@ pub fn infer_agent_status(
     // Claude's permission sheet ends in "esc to cancel", also used during
     // generation. Only a live, selected menu may override that working hint.
     if agent == AgentKind::Claude && claude_permission_menu(&tail) {
+        return AgentStatus::Blocked;
+    }
+    if dialog_menu(screen_text) {
         return AgentStatus::Blocked;
     }
     if detect_terminal_rate_limit(&tail) {
@@ -1607,19 +1610,33 @@ fn nav_keys(selected_idx: usize, target_idx: usize) -> Vec<String> {
     keys
 }
 
-/// Collects the bottom-most run of consecutively numbered options (`1.`, `2.`, ...)
-/// in the last 24 lines. A new `1.` starts a new run, so a prose list printed above
-/// the real menu never wins over it.
-fn collect_numbered_menu(text: &str) -> Vec<(usize, bool, String)> {
-    let lines = last_n_lines(text, 24);
-    let mut best: Vec<(usize, bool, String)> = Vec::new();
-    let mut items: Vec<(usize, bool, String)> = Vec::new();
+/// One option of a numbered menu on screen.
+struct MenuOption {
+    num: usize,
+    /// The selection cursor is on it.
+    marked: bool,
+    label: String,
+    /// Its line, counted from the first line of the text.
+    line: usize,
+}
 
-    for line in &lines {
-        let Some(caps) = numbered_option_re().captures(line) else {
+/// Lines from the bottom of the screen that can hold a menu.
+const MENU_LINES: usize = 24;
+
+/// Collects the bottom-most run of consecutively numbered options (`1.`, `2.`, ...)
+/// in the last [`MENU_LINES`] lines. A new `1.` starts a new run, so a prose list printed above
+/// the real menu never wins over it.
+fn collect_numbered_menu(text: &str) -> Vec<MenuOption> {
+    let all = last_n_lines(text, usize::MAX);
+    let first = all.len().saturating_sub(MENU_LINES);
+    let mut best: Vec<MenuOption> = Vec::new();
+    let mut items: Vec<MenuOption> = Vec::new();
+
+    for (line, raw) in all.iter().enumerate().skip(first) {
+        let Some(caps) = numbered_option_re().captures(raw) else {
             continue;
         };
-        let marker = caps.get(1).is_some();
+        let marked = caps.get(1).is_some();
         let Some(num) = caps.get(2).and_then(|m| m.as_str().parse::<usize>().ok()) else {
             continue;
         };
@@ -1627,7 +1644,7 @@ fn collect_numbered_menu(text: &str) -> Vec<(usize, bool, String)> {
         if !(1..=6).contains(&num) || label.is_empty() {
             continue;
         }
-        let continues_run = items.last().is_some_and(|last| num == last.0 + 1);
+        let continues_run = items.last().is_some_and(|last| num == last.num + 1);
         if !continues_run {
             if items.len() >= 2 {
                 best = std::mem::take(&mut items);
@@ -1637,27 +1654,219 @@ fn collect_numbered_menu(text: &str) -> Vec<(usize, bool, String)> {
                 continue;
             }
         }
-        items.push((num, marker, label.to_string()));
+        items.push(MenuOption {
+            num,
+            marked,
+            label: label.to_string(),
+            line,
+        });
     }
 
     if items.len() >= 2 { items } else { best }
+}
+
+/// The dashed line Claude draws above and below the command or file it asks about.
+fn is_dashed_rule(line: &str) -> bool {
+    let line = line.trim();
+    line.chars().count() >= 10 && line.chars().all(|c| "╌╍┄┅┈┉".contains(c))
+}
+
+/// The full line that starts a dialog. It begins at the first column, unlike anything inside.
+fn is_dialog_top(line: &str) -> bool {
+    line.starts_with('╭')
+        || (line.starts_with(['─', '▔'])
+            && line.trim_end().chars().all(|c| "─▔".contains(c))
+            && line.trim_end().chars().count() >= 10)
+}
+
+/// A line of the conversation around a dialog: a message, a tool call or a progress line.
+fn is_transcript_line(line: &str) -> bool {
+    line.starts_with(['⏺', '●', '•', '❯', '›', '✻', '✶', '✽', '✢', '✳'])
+}
+
+/// A question with numbered choices that is live on screen.
+struct MenuSheet {
+    /// What is asked, from the top of the dialog down to the question.
+    lines: Vec<PromptLine>,
+    /// The top of the dialog is not on screen.
+    cut: bool,
+    options: Vec<(MenuOption, String)>,
+}
+
+/// Finds the live menu and everything that belongs to it, and nothing else: output above the
+/// dialog can keep changing while the question stays the same.
+fn menu_sheet(text: &str) -> Option<MenuSheet> {
+    let items = collect_numbered_menu(text);
+    if items.len() < 2 || items.iter().filter(|o| o.marked).count() != 1 {
+        return None;
+    }
+    let all = last_n_lines(text, usize::MAX);
+    let last = items.last()?.line;
+    // A numbered message of the user looks like a menu, but the conversation goes on under it.
+    if all[last + 1..].iter().any(|l| is_transcript_line(l)) {
+        return None;
+    }
+    let bar = |c: char| matches!(c, '│' | '┃');
+    let clean = |i: usize| all[i].trim_matches(|c: char| c.is_whitespace() || bar(c));
+
+    let mut lines = Vec::new();
+    let mut code = false;
+    let mut cut = true;
+    for i in (0..items[0].line).rev() {
+        let raw = all[i];
+        if is_dashed_rule(raw) {
+            code = !code;
+            continue;
+        }
+        if !code && (is_dialog_top(raw) || is_transcript_line(raw)) {
+            cut = false;
+            break;
+        }
+        if clean(i).is_empty() {
+            continue;
+        }
+        let text = if code {
+            let inner = raw.trim_end();
+            let inner = inner.trim_start().strip_prefix(bar).unwrap_or(inner);
+            inner.strip_prefix(' ').unwrap_or(inner)
+        } else {
+            clean(i)
+        };
+        lines.push(PromptLine {
+            text: text.to_string(),
+            code,
+        });
+    }
+    lines.reverse();
+    // Without its question it is a draft in the input box, or scrolled too far to tell.
+    if lines.last().is_none_or(|l| l.code) {
+        return None;
+    }
+
+    let ends: Vec<usize> = items[1..]
+        .iter()
+        .map(|o| o.line)
+        .chain([all.len()])
+        .collect();
+    let options = items
+        .into_iter()
+        .zip(ends)
+        .map(|(o, end)| {
+            let detail: Vec<&str> = (o.line + 1..end)
+                .map(clean)
+                .take_while(|l| {
+                    !l.is_empty()
+                        && !is_rule_line(l)
+                        && !is_banner_or_chrome_line(l)
+                        && !l.starts_with(['╰', '↑'])
+                })
+                .collect();
+            let detail = detail.join(" ");
+            (o, detail)
+        })
+        .collect();
+    Some(MenuSheet {
+        lines,
+        cut,
+        options,
+    })
+}
+
+impl MenuSheet {
+    /// Tells this question from any other. Moving the selection should change the navigation
+    /// keys, not the question.
+    fn fingerprint(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.lines.hash(&mut h);
+        for (option, detail) in &self.options {
+            (option.num, &option.label, detail).hash(&mut h);
+        }
+        h.finish()
+    }
+}
+
+/// The question an agent is waiting on, when it is a menu with one answer. Whatever cannot be
+/// shown and answered faithfully (checkboxes, longer lists, previews) is left to the chat.
+pub fn pending_prompt(text: &str) -> Option<PendingPrompt> {
+    const MAX_LINES: usize = 60;
+    let sheet = menu_sheet(text)?;
+    let last = sheet.options.last()?.0.line;
+    let goes_on = last_n_lines(text, usize::MAX)[last + 1..]
+        .iter()
+        .any(|l| numbered_option_re().is_match(l));
+    let odd = |(o, detail): &(MenuOption, String)| {
+        let label = &o.label;
+        label.starts_with(['☐', '☑', '☒', '◻', '◼'])
+            || (label.starts_with('[') && label.chars().nth(2) == Some(']'))
+            || [label, detail]
+                .iter()
+                .any(|t| t.contains(['│', '┃', '┌', '└', '╭', '╰']))
+    };
+    if goes_on || sheet.options.iter().any(odd) {
+        return None;
+    }
+
+    let menu = sheet.fingerprint();
+    // These open a text field, so they only make sense in the chat.
+    let needs_typing = |label: &str| {
+        let label = label.to_ascii_lowercase();
+        label.starts_with("type something") || label.starts_with("chat about this")
+    };
+    let options = sheet
+        .options
+        .into_iter()
+        .filter(|(o, _)| !needs_typing(&o.label))
+        .map(|(o, detail)| {
+            // Claude explains some choices on the same line.
+            let (label, detail) = match o.label.split_once(" · ") {
+                Some((label, note)) => (label, format!("{note} {detail}").trim().to_string()),
+                None => (o.label.as_str(), detail),
+            };
+            PromptOption {
+                id: menu_option_id(o.num),
+                label: label.to_string(),
+                detail,
+            }
+        })
+        .collect();
+    let mut lines = sheet.lines;
+    let extra = lines.len().saturating_sub(MAX_LINES);
+    lines.drain(..extra);
+    Some(PendingPrompt {
+        menu,
+        lines,
+        clipped: sheet.cut || extra > 0,
+        options,
+    })
+}
+
+fn menu_option_id(num: usize) -> String {
+    format!("opt_{num}")
 }
 
 /// An interactive approval menu shows a selection cursor (`❯`, `›`, ...) on one of
 /// its options; a plain numbered list in the agent's answer does not.
 fn has_selectable_tui_menu(text: &str) -> bool {
     let items = collect_numbered_menu(text);
-    items.len() >= 2 && items.iter().any(|(_, marker, _)| *marker)
+    items.len() >= 2 && items.iter().any(|o| o.marked)
+}
+
+fn last_line_lowercase(text: &str) -> String {
+    let line = text.trim_end().lines().next_back().unwrap_or("");
+    line.to_ascii_lowercase()
+}
+
+/// A dialog with choices, such as a question from Claude or an approval in Codex. Its footer also
+/// says "esc to cancel", which otherwise reads as work in progress.
+pub(crate) fn dialog_menu(screen: &str) -> bool {
+    let footer = last_line_lowercase(screen);
+    (footer.contains("enter to select") || footer.contains("enter to confirm"))
+        && footer.contains("esc to cancel")
+        && has_selectable_tui_menu(screen)
 }
 
 pub(crate) fn claude_permission_menu(tail: &str) -> bool {
-    let footer = tail
-        .trim_end()
-        .lines()
-        .next_back()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if !footer.contains("esc to cancel") {
+    if !last_line_lowercase(tail).contains("esc to cancel") {
         return false;
     }
     let Some((_, menu)) = tail.rsplit_once("Do you want to ") else {
@@ -1669,23 +1878,9 @@ pub(crate) fn claude_permission_menu(tail: &str) -> bool {
     question.trim_end().ends_with('?') && has_selectable_tui_menu(choices)
 }
 
-/// Bind an approval to the visible question and options. Moving the selection
-/// should change the navigation keys, not invalidate the question.
+/// Identity of the live menu on screen, if there is one.
 pub(crate) fn menu_fingerprint(text: &str) -> Option<u64> {
-    let lines = last_n_lines(text, 24);
-    let mut h = DefaultHasher::new();
-    let mut selected = false;
-    for line in lines {
-        let line = line.trim();
-        if let Some(caps) = numbered_option_re().captures(line) {
-            selected |= caps.get(1).is_some();
-            caps[2].hash(&mut h);
-            caps[3].hash(&mut h);
-        } else if !line.is_empty() && !line.starts_with('↑') && !is_banner_or_chrome_line(line) {
-            line.hash(&mut h);
-        }
-    }
-    selected.then(|| h.finish())
+    menu_sheet(text).map(|sheet| sheet.fingerprint())
 }
 
 /// Never deliver stale relative arrows to another prompt or a shell.
@@ -1701,14 +1896,12 @@ pub fn live_menu_keys(
         return None;
     }
     let items = collect_numbered_menu(text);
-    if items.iter().filter(|(_, marked, _)| *marked).count() != 1 {
+    if items.iter().filter(|o| o.marked).count() != 1 {
         return None;
     }
-    extract_tui_numbered_menu(text)?
-        .actions
-        .into_iter()
-        .find(|a| a.id == choice)
-        .map(|a| a.keys)
+    let selected = items.iter().position(|o| o.marked)?;
+    let target = items.iter().position(|o| menu_option_id(o.num) == choice)?;
+    Some(nav_keys(selected, target))
 }
 
 pub fn extract_tui_numbered_menu(text: &str) -> Option<PromptPlan> {
@@ -1718,15 +1911,15 @@ pub fn extract_tui_numbered_menu(text: &str) -> Option<PromptPlan> {
         return None;
     }
 
-    let selected_idx = items.iter().position(|(_, m, _)| *m).unwrap_or(0);
+    let selected_idx = items.iter().position(|o| o.marked).unwrap_or(0);
     let menu = menu_fingerprint(text);
     let mut seen = HashSet::new();
     let mut actions = Vec::new();
-    for (idx, (num, _, raw)) in items.iter().take(4).enumerate() {
-        let pretty = humanize_tui_option_label(raw);
+    for (idx, option) in items.iter().take(4).enumerate() {
+        let pretty = humanize_tui_option_label(&option.label);
         let label = sanitize_action_label(&pretty, &mut seen, 30);
         actions.push(NotificationAction {
-            id: format!("opt_{num}"),
+            id: menu_option_id(option.num),
             menu,
             label,
             mode: ActionMode::Keys,
@@ -2674,6 +2867,231 @@ Done, the fix is in place.
             subtitle("Fix login", true),
             "Background work is still running"
         );
+    }
+
+    const APPROVAL: &str = "⏺ Bash(cargo clean)\n\n────────────\n Bash command\n\n   cargo clean --release\n   Remove the release build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for\n      cargo clean commands\n   3. No, and tell Claude what to do differently (esc)\n\n Esc to cancel · Tab to amend";
+
+    fn texts(prompt: &PendingPrompt) -> Vec<&str> {
+        prompt.lines.iter().map(|l| l.text.as_str()).collect()
+    }
+
+    #[test]
+    fn a_framed_command_is_waiting_and_told_apart_from_its_explanation() {
+        let (rule, dashes) = ("─".repeat(80), "╌".repeat(80));
+        let screen = format!(
+            "● Running cd ~/dev/app…\n  ⎿  $ cd ~/dev/app; S=/tmp/scratch\n     grep -A6 'recorded' $S/build.log\n\n{rule}\n Bash command\n Run shell command\n\n{dashes}\n │ cd ~/dev/app; S=/tmp/scratch\n │ grep -A6 'recorded' $S/build.log\n{dashes}\n\n A variable in this command can't be checked before it runs\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and switch to auto mode · auto mode handles these prompts for you\n   3. No\n\n tab to amend · ctrl+x r to report unwanted prompt · esc to cancel"
+        );
+        assert_eq!(
+            infer_agent_status(AgentKind::Claude, &screen, true, AgentStatus::Working),
+            AgentStatus::Blocked
+        );
+        let prompt = pending_prompt(&screen).expect("prompt");
+        let lines: Vec<_> = prompt
+            .lines
+            .iter()
+            .map(|l| (l.text.as_str(), l.code))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("Bash command", false),
+                ("Run shell command", false),
+                ("cd ~/dev/app; S=/tmp/scratch", true),
+                ("grep -A6 'recorded' $S/build.log", true),
+                (
+                    "A variable in this command can't be checked before it runs",
+                    false
+                ),
+                ("Do you want to proceed?", false),
+            ]
+        );
+        assert!(!prompt.clipped);
+        assert_eq!(prompt.options[1].label, "Yes, and switch to auto mode");
+        assert_eq!(
+            prompt.options[1].detail,
+            "auto mode handles these prompts for you"
+        );
+    }
+
+    #[test]
+    fn a_pending_prompt_keeps_the_whole_question_and_every_option() {
+        let prompt = pending_prompt(APPROVAL).expect("prompt");
+        assert_eq!(
+            texts(&prompt),
+            [
+                "Bash command",
+                "cargo clean --release",
+                "Remove the release build",
+                "Do you want to proceed?"
+            ]
+        );
+        assert!(!prompt.clipped, "{prompt:?}");
+        let options: Vec<_> = prompt
+            .options
+            .iter()
+            .map(|o| (o.id.as_str(), o.label.as_str(), o.detail.as_str()))
+            .collect();
+        assert_eq!(
+            options,
+            [
+                ("opt_1", "Yes", ""),
+                (
+                    "opt_2",
+                    "Yes, and don't ask again for",
+                    "cargo clean commands"
+                ),
+                (
+                    "opt_3",
+                    "No, and tell Claude what to do differently (esc)",
+                    ""
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_question_from_claude_is_waiting_and_offers_its_answers() {
+        let screen = "⏺ Two ways to do this.\n\n────────────\n ☐ Storage\n\nWhere should drafts live?\n\n❯ 1. On disk\n     Survives a restart\n  2. In memory\n     Faster\n  3. Type something.\n────────────\n  4. Chat about this\n\nEnter to select · ↑/↓ to navigate · Esc to cancel";
+        for previous in [AgentStatus::Working, AgentStatus::Blocked] {
+            assert_eq!(
+                infer_agent_status(AgentKind::Claude, screen, true, previous),
+                AgentStatus::Blocked
+            );
+        }
+        let resumed = format!("{screen}\n✻ Working… (esc to interrupt)");
+        assert_eq!(
+            infer_agent_status(AgentKind::Claude, &resumed, true, AgentStatus::Blocked),
+            AgentStatus::Working
+        );
+        let prompt = pending_prompt(screen).expect("prompt");
+        assert_eq!(texts(&prompt), ["☐ Storage", "Where should drafts live?"]);
+        let options: Vec<_> = prompt
+            .options
+            .iter()
+            .map(|o| (o.label.as_str(), o.detail.as_str()))
+            .collect();
+        assert_eq!(
+            options,
+            [("On disk", "Survives a restart"), ("In memory", "Faster")]
+        );
+    }
+
+    #[test]
+    fn a_long_prompt_says_that_it_was_cut() {
+        let command: String = (0..30).map(|i| format!("  step {i}\n")).collect();
+        let prompt = pending_prompt(&format!(
+            "{command}Do you want to proceed?\n❯ 1. Yes\n  2. No"
+        ))
+        .expect("prompt");
+        assert!(prompt.clipped);
+        assert_eq!(texts(&prompt).last(), Some(&"Do you want to proceed?"));
+    }
+
+    /// A Claude permission sheet about `code`, under `above`.
+    fn sheet(above: &str, code: &[&str]) -> String {
+        let (rule, dashes) = ("─".repeat(60), "╌".repeat(60));
+        let code: String = code.iter().map(|l| format!(" │ {l}\n")).collect();
+        format!(
+            "{above}\n{rule}\n Bash command\n\n{dashes}\n{code}{dashes}\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel"
+        )
+    }
+
+    #[test]
+    fn no_line_of_a_framed_command_is_lost() {
+        let heavy = format!("echo \"{0} BUILD {0}\"", "═".repeat(10));
+        let rule = "─".repeat(20);
+        let code = [
+            "rm -rf ~/important",
+            heavy.as_str(),
+            rule.as_str(),
+            "❯ not a prompt",
+            "● not a message",
+            "if true; then",
+            "    cargo  build",
+        ];
+        let prompt = pending_prompt(&sheet("⏺ Bash(…)", &code)).expect("prompt");
+        let shown: Vec<_> = prompt
+            .lines
+            .iter()
+            .filter(|l| l.code)
+            .map(|l| l.text.as_str())
+            .collect();
+        assert_eq!(shown, code);
+        assert!(!prompt.clipped);
+    }
+
+    #[test]
+    fn a_dialog_without_its_top_on_screen_says_so() {
+        let whole = sheet("⏺ Bash(…)", &["step 1", "step 2", "step 3"]);
+        let from = |line: &str| whole[whole.find(line).unwrap()..].to_string();
+        let prompt = pending_prompt(&from(" │ step 2")).expect("prompt");
+        assert!(prompt.clipped);
+        assert_eq!(pending_prompt(&from(" ❯ 1. Yes")), None, "no question left");
+    }
+
+    #[test]
+    fn a_question_is_the_same_while_only_the_output_above_it_changes() {
+        let menu = |above: &str, code: &str| {
+            let prompt = pending_prompt(&sheet(above, &[code])).expect("prompt");
+            prompt.menu
+        };
+        let first = menu("  ⎿  Running… (3s)", "~/bin/deploy-staging.sh");
+        let later = menu("  ⎿  Running… (4s)", "~/bin/deploy-staging.sh");
+        assert_eq!(first, later);
+        let other = menu("  ⎿  Running… (3s)", "~/bin/deploy-production.sh");
+        assert_ne!(first, other, "paths look like interface text but matter");
+    }
+
+    #[test]
+    fn a_numbered_message_of_the_user_is_not_a_question() {
+        let rule = "─".repeat(40);
+        let message = "❯ 1. fix the login\n  2. delete the old table";
+        for screen in [
+            format!("⏺ Hi.\n  Anything else?\n\n{message}\n\n⏺ Both are done.\n"),
+            format!("⏺ Hi.\n\n{rule}\n{message}\n{rule}\n  ? for shortcuts"),
+        ] {
+            assert_eq!(pending_prompt(&screen), None, "{screen}");
+            assert_eq!(menu_fingerprint(&screen), None, "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_codex_approval_is_waiting() {
+        let screen = "• Ran git status\n\n  Would you like to run the following command?\n\n  $ git push origin main\n\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel";
+        assert_eq!(
+            infer_agent_status(AgentKind::Codex, screen, false, AgentStatus::Working),
+            AgentStatus::Blocked
+        );
+        let prompt = pending_prompt(screen).expect("prompt");
+        assert_eq!(texts(&prompt).last(), Some(&"$ git push origin main"));
+        assert_eq!(prompt.options.len(), 2);
+    }
+
+    #[test]
+    fn prompts_that_cannot_be_answered_faithfully_stay_in_the_chat() {
+        for screen in [
+            "Pick some\n❯ 1. [ ] Red\n  2. [x] Blue",
+            "Pick one\n  1. Red\n  2. Blue",
+            "Pick one\n❯ 1. A\n  2. B\n  3. C\n  4. D\n  5. E\n  6. F\n  7. G",
+            "Overwrite the file? [y/N]",
+            "What should I do next?",
+        ] {
+            assert_eq!(pending_prompt(screen), None, "{screen}");
+        }
+    }
+
+    #[test]
+    fn every_offered_option_can_be_chosen_only_on_its_own_prompt() {
+        let screen = "Which one?\n  1. A\n❯ 2. B\n  3. C\n  4. D\n  5. E\n\nEnter to select · ↑/↓ to navigate · Esc to cancel";
+        let menu = pending_prompt(screen).expect("prompt").menu;
+        let keys = |text: &str, id: &str| live_menu_keys(AgentKind::Claude, text, id, menu);
+        assert_eq!(keys(screen, "opt_1").unwrap(), ["up", "enter"]);
+        assert_eq!(
+            keys(screen, "opt_5").unwrap(),
+            ["down", "down", "down", "enter"]
+        );
+        assert_eq!(keys(screen, "opt_6"), None);
+        assert_eq!(keys(&screen.replace("Which", "What"), "opt_1"), None);
     }
 
     #[test]

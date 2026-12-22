@@ -196,6 +196,38 @@ impl PromptPlan {
     }
 }
 
+/// One choice of a [`PendingPrompt`], in the agent's own words.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PromptOption {
+    pub id: String,
+    pub label: String,
+    /// What the agent printed under the label.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+}
+
+/// One line of what a [`PendingPrompt`] is about.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PromptLine {
+    pub text: String,
+    /// Part of the command or file the agent framed.
+    #[serde(default)]
+    pub code: bool,
+}
+
+/// A numbered question on an agent's screen that can be answered from outside its pane.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PendingPrompt {
+    /// Fingerprint an answer must match, so it never reaches another question.
+    pub menu: u64,
+    /// What is being asked; the last line is the question itself.
+    pub lines: Vec<PromptLine>,
+    /// There is more above `lines` than fits here.
+    #[serde(default)]
+    pub clipped: bool,
+    pub options: Vec<PromptOption>,
+}
+
 #[derive(Debug, Clone)]
 pub struct PaneAgentSnapshot {
     pub pane_id: String,

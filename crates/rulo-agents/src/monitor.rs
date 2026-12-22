@@ -1,7 +1,7 @@
 use crate::detector::{
     BannerContext, agent_is_accepting_input, build_prompt_plan, claude_permission_menu,
-    compose_banner, detect_terminal_failure, detect_terminal_rate_limit, drop_stock_question,
-    extract_smart_preview, has_no_messages, last_n_lines, menu_fingerprint,
+    compose_banner, detect_terminal_failure, detect_terminal_rate_limit, dialog_menu,
+    drop_stock_question, extract_smart_preview, has_no_messages, last_n_lines, menu_fingerprint,
     strip_prompt_footer_chrome,
 };
 use crate::types::{
@@ -250,7 +250,8 @@ impl AgentMonitor {
                 let transition = if snap.status == AgentStatus::RateLimited
                     || (detect_terminal_rate_limit(&snap.screen_text)
                         && !(snap.agent == AgentKind::Claude
-                            && claude_permission_menu(&snap.screen_text)))
+                            && (claude_permission_menu(&snap.screen_text)
+                                || dialog_menu(&snap.screen_text))))
                 {
                     NotificationTransition::RateLimited
                 } else {
