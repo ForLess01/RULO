@@ -1,5 +1,6 @@
 use super::*;
 use crate::renderer::{GlyphInstance, QuadInstance};
+use rulo_core::ipc::CompactCell;
 use std::collections::{HashMap, HashSet};
 
 /// Per-pane geometry key: when every field matches the previous frame, the terminal cell grid
@@ -13,6 +14,7 @@ struct PaneCacheKey {
     cols: usize,
     rows: usize,
     visible_rows: usize,
+    semantic_colors: bool,
     origin_x: u32,
     origin_y: u32,
     cell_w: u32,
@@ -21,11 +23,63 @@ struct PaneCacheKey {
     cursor_invert: Option<(usize, usize)>,
 }
 
+impl PaneCacheKey {
+    /// Whether rows built for `other` land on the same spot with the same look, so the ones
+    /// whose cells did not change can be reused.
+    fn same_layout(&self, other: &Self) -> bool {
+        let settled = |key: &Self| Self {
+            snapshot_gen: 0,
+            cursor_invert: None,
+            ..key.clone()
+        };
+        settled(self) == settled(other)
+    }
+}
+
+/// Where a terminal row's instances end inside a [`CachedPaneGeometry`].
+#[derive(Debug, Clone, Copy, Default)]
+struct RowEnd {
+    quads: usize,
+    glyphs: usize,
+    color_glyphs: usize,
+}
+
 struct CachedPaneGeometry {
     key: PaneCacheKey,
     bg_quads: Vec<QuadInstance>,
     glyphs: Vec<GlyphInstance>,
     color_glyphs: Vec<GlyphInstance>,
+    rows: Vec<RowEnd>,
+    /// The cells this was built from, kept once a newer snapshot replaced them.
+    cells: Option<Vec<CompactCell>>,
+}
+
+impl CachedPaneGeometry {
+    fn row(&self, r: usize) -> (RowEnd, RowEnd) {
+        let start = r.checked_sub(1).map_or(RowEnd::default(), |p| self.rows[p]);
+        (start, self.rows[r])
+    }
+
+    /// For each visible row, whether its geometry is still right for `cells` under `key`.
+    fn reusable_rows(&self, key: &PaneCacheKey, cells: &[CompactCell]) -> Vec<bool> {
+        let Some(old) = self
+            .cells
+            .as_ref()
+            .filter(|old| old.len() == cells.len() && self.key.same_layout(key))
+        else {
+            return vec![false; key.visible_rows];
+        };
+        let same_cursor = key.cursor_invert == self.key.cursor_invert;
+        let inverted = |k: &PaneCacheKey, r: usize| k.cursor_invert.is_some_and(|(cr, _)| cr == r);
+        (0..key.visible_rows)
+            .map(|r| {
+                let row = r * key.cols..(r + 1) * key.cols;
+                r < self.rows.len()
+                    && (same_cursor || (!inverted(key, r) && !inverted(&self.key, r)))
+                    && old[row.clone()] == cells[row]
+            })
+            .collect()
+    }
 }
 
 /// Retains per-pane compiled `DrawList` slices across UI-only redraws (spinner ticks, sidebar
@@ -35,18 +89,30 @@ struct CachedPaneGeometry {
 pub struct PaneCellCache {
     snapshot_gens: HashMap<String, u64>,
     entries: HashMap<String, CachedPaneGeometry>,
+    #[cfg(test)]
+    pub rows_built: usize,
 }
 
 impl PaneCellCache {
-    pub fn mark_pane_dirty(&mut self, pane_id: &str) {
-        let entry = self.snapshot_gens.entry(pane_id.to_string()).or_insert(0);
-        *entry = entry.wrapping_add(1);
+    /// A newer snapshot of the pane arrived; `replaced` are the cells it takes the place of.
+    pub fn mark_pane_dirty(&mut self, pane_id: &str, replaced: Option<Vec<CompactCell>>) {
+        let current = self.snapshot_gens.entry(pane_id.to_string()).or_insert(0);
+        // Cells that were never drawn say nothing about the cached geometry.
+        if let Some(entry) = self.entries.get_mut(pane_id)
+            && entry.key.snapshot_gen == *current
+        {
+            entry.cells = replaced;
+        }
+        *current = current.wrapping_add(1);
     }
 
-    pub fn retain_panes(&mut self, live_ids: &HashSet<&str>) {
+    /// Forgets closed panes, and the geometry of panes that are not `on_screen`: it takes
+    /// about half a megabyte each and is rebuilt in a fraction of a millisecond.
+    pub fn retain_panes(&mut self, live_ids: &HashSet<&str>, on_screen: impl Fn(&str) -> bool) {
         self.snapshot_gens
             .retain(|id, _| live_ids.contains(id.as_str()));
-        self.entries.retain(|id, _| live_ids.contains(id.as_str()));
+        self.entries
+            .retain(|id, _| live_ids.contains(id.as_str()) && on_screen(id));
     }
 
     fn snapshot_gen(&self, pane_id: &str) -> u64 {
@@ -318,6 +384,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                         cols: snap_cols,
                         rows: snap_rows,
                         visible_rows: visible_row_limit,
+                        semantic_colors,
                         origin_x: origin_x.to_bits(),
                         origin_y: origin_y.to_bits(),
                         cell_w: cell_w.to_bits(),
@@ -361,14 +428,32 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
 
                     // 1. Cell backgrounds & underlines — replay from cache when unchanged, else
                     //    horizontally run-merge contiguous same-color cells into minimal quads.
-                    let mut built_bg_quads: Option<Vec<QuadInstance>> = None;
+                    let mut previous = None;
+                    let mut reusable = Vec::new();
+                    let mut row_ends = Vec::new();
+                    let bg_start = dl.quads.len();
                     if cache_hit {
                         if let Some(entry) = pane_cell_cache.entries.get(pane_id) {
                             dl.extend_quads(&entry.bg_quads);
                         }
                     } else {
-                        let bg_start = dl.quads.len();
+                        previous = pane_cell_cache.entries.remove(pane_id);
+                        reusable = previous.as_ref().map_or_else(
+                            || vec![false; visible_row_limit],
+                            |old| old.reusable_rows(&cache_key, &compact.cells),
+                        );
+                        row_ends.resize(visible_row_limit, RowEnd::default());
                         for r in 0..visible_row_limit {
+                            if let Some(old) = previous.as_ref().filter(|_| reusable[r]) {
+                                let (from, to) = old.row(r);
+                                dl.extend_quads(&old.bg_quads[from.quads..to.quads]);
+                                row_ends[r].quads = dl.quads.len() - bg_start;
+                                continue;
+                            }
+                            #[cfg(test)]
+                            {
+                                pane_cell_cache.rows_built += 1;
+                            }
                             let cy = origin_y + r as f32 * cell_h;
                             let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
 
@@ -492,9 +577,10 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                                     Some(output_rect),
                                 );
                             }
+                            row_ends[r].quads = dl.quads.len() - bg_start;
                         }
-                        built_bg_quads = Some(dl.quads[bg_start..].to_vec());
                     }
+                    let bg_end = dl.quads.len();
 
                     // Active selection highlight (drawn over cell backgrounds without busting cache)
                     if let Some(((r0, c0), (r1, c1))) = pane_sel {
@@ -638,6 +724,16 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                         let glyphs_start = dl.glyphs.len();
                         let color_start = dl.color_glyphs.len();
                         for r in 0..visible_row_limit {
+                            if let Some(old) = previous.as_ref().filter(|_| reusable[r]) {
+                                let (from, to) = old.row(r);
+                                dl.extend_glyphs(&old.glyphs[from.glyphs..to.glyphs]);
+                                dl.extend_color_glyphs(
+                                    &old.color_glyphs[from.color_glyphs..to.color_glyphs],
+                                );
+                                row_ends[r].glyphs = dl.glyphs.len() - glyphs_start;
+                                row_ends[r].color_glyphs = dl.color_glyphs.len() - color_start;
+                                continue;
+                            }
                             let cy = origin_y + r as f32 * cell_h;
                             let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
                             let cursor_on_row = cursor_invert.is_some_and(|(cr, _)| cr == r);
@@ -660,19 +756,31 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                                 };
                                 dl.cell_char(atlas, cx, cy, ch, face, fg, output_rect);
                             }
+                            row_ends[r].glyphs = dl.glyphs.len() - glyphs_start;
+                            row_ends[r].color_glyphs = dl.color_glyphs.len() - color_start;
                         }
                         if !atlas.atlas_overflowed() {
-                            if let Some(bg_quads) = built_bg_quads {
-                                pane_cell_cache.entries.insert(
-                                    pane_id.clone(),
-                                    CachedPaneGeometry {
-                                        key: cache_key,
-                                        bg_quads,
-                                        glyphs: dl.glyphs[glyphs_start..].to_vec(),
-                                        color_glyphs: dl.color_glyphs[color_start..].to_vec(),
-                                    },
-                                );
-                            }
+                            // Refill the previous buffers instead of allocating new ones.
+                            let (mut bg_quads, mut glyphs, mut color_glyphs) = previous
+                                .map(|old| (old.bg_quads, old.glyphs, old.color_glyphs))
+                                .unwrap_or_default();
+                            bg_quads.clear();
+                            bg_quads.extend_from_slice(&dl.quads[bg_start..bg_end]);
+                            glyphs.clear();
+                            glyphs.extend_from_slice(&dl.glyphs[glyphs_start..]);
+                            color_glyphs.clear();
+                            color_glyphs.extend_from_slice(&dl.color_glyphs[color_start..]);
+                            pane_cell_cache.entries.insert(
+                                pane_id.clone(),
+                                CachedPaneGeometry {
+                                    key: cache_key,
+                                    bg_quads,
+                                    glyphs,
+                                    color_glyphs,
+                                    rows: row_ends,
+                                    cells: None,
+                                },
+                            );
                         }
                     }
 
@@ -1170,14 +1278,14 @@ mod tests {
     fn pane_cell_cache_tracks_dirty_generations_prunes_and_detects_theme_changes() {
         let mut cache = PaneCellCache::default();
         assert_eq!(cache.snapshot_gen("p1"), 0);
-        cache.mark_pane_dirty("p1");
-        cache.mark_pane_dirty("p1");
-        cache.mark_pane_dirty("p2");
+        cache.mark_pane_dirty("p1", None);
+        cache.mark_pane_dirty("p1", None);
+        cache.mark_pane_dirty("p2", None);
         assert_eq!(cache.snapshot_gen("p1"), 2);
         assert_eq!(cache.snapshot_gen("p2"), 1);
 
         let live: HashSet<&str> = ["p1"].into_iter().collect();
-        cache.retain_panes(&live);
+        cache.retain_panes(&live, |_| true);
         assert_eq!(cache.snapshot_gen("p1"), 2);
         assert_eq!(cache.snapshot_gen("p2"), 0);
 

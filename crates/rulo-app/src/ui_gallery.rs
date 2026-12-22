@@ -283,6 +283,17 @@ fn build(
     icons: &IconAtlas,
     anim: f32,
 ) -> UiFrameOutput {
+    build_cached(scene, dl, atlas, icons, anim, &mut PaneCellCache::default())
+}
+
+fn build_cached(
+    scene: &Scene,
+    dl: &mut DrawList,
+    atlas: &mut GlyphAtlas,
+    icons: &IconAtlas,
+    anim: f32,
+    cache: &mut PaneCellCache,
+) -> UiFrameOutput {
     let theme = theme_from_config(&scene.config);
     build_ui_frame(UiFrameInput {
         dl,
@@ -321,7 +332,7 @@ fn build(
         warp_prompts: &WarpPromptStore::new(),
         warp_blocks: &mut WarpBlockStore::default(),
         ime_preedit: None,
-        pane_cell_cache: &mut PaneCellCache::default(),
+        pane_cell_cache: cache,
         context_menu: scene.menu.as_ref(),
     })
 }
@@ -609,6 +620,65 @@ fn an_unchanged_view_builds_an_identical_draw_list() {
     build(&s, &mut a, &mut atlas, &icons, 1.0);
     build(&s, &mut b, &mut atlas, &icons, 7.3);
     assert!(a.same_as(&b));
+}
+
+/// Replaces the focused pane's screen the way a daemon update does.
+fn update_screen(
+    s: &mut Scene,
+    cache: &mut PaneCellCache,
+    change: impl FnOnce(&mut CompactPaneSnapshot),
+) {
+    let pid = s.view.focused_pane_id().unwrap().to_string();
+    let mut next = s.view.visible_panes[&pid].clone();
+    change(&mut next);
+    let old = s.view.visible_panes.insert(pid.clone(), next);
+    cache.mark_pane_dirty(&pid, old.map(|o| o.cells));
+}
+
+#[test]
+fn a_changed_row_leaves_the_other_rows_alone() {
+    let mut s = scene(false);
+    let icons = IconAtlas::build();
+    let mut atlas = GlyphAtlas::new(SCALE, &s.config.font_family, s.config.font_size);
+    let mut cache = PaneCellCache::default();
+    let mut dl = DrawList::new();
+    let mut check = |s: &Scene, cache: &mut PaneCellCache, at_most: usize, what: &str| {
+        cache.rows_built = 0;
+        build_cached(s, &mut dl, &mut atlas, &icons, 1.0, cache);
+        let built = cache.rows_built;
+        assert!(built <= at_most, "{what}: {built} rows built");
+        let mut fresh = DrawList::new();
+        build(s, &mut fresh, &mut atlas, &icons, 1.0);
+        assert!(dl.same_as(&fresh), "{what}: differs from a full build");
+    };
+    check(&s, &mut cache, usize::MAX, "first frame");
+    let cols = 120;
+    update_screen(&mut s, &mut cache, |p| {
+        p.cells[11 * cols + 2] = CompactCell('x', pack_ansi_color(2), pack_ansi_color(4), 1 << 2);
+    });
+    check(&s, &mut cache, 1, "one cell");
+    update_screen(&mut s, &mut cache, |p| {
+        p.cells[3 * cols] = CompactCell('🚀', CELL_COLOR_DEFAULT_FG, CELL_COLOR_DEFAULT_BG, 1 << 4);
+        p.cells[3 * cols + 1] =
+            CompactCell(' ', CELL_COLOR_DEFAULT_FG, CELL_COLOR_DEFAULT_BG, 1 << 5);
+    });
+    check(&s, &mut cache, 1, "an emoji");
+    update_screen(&mut s, &mut cache, |p| p.cursor_row = 5);
+    check(&s, &mut cache, 2, "the cursor moved");
+    // Two updates between frames: the cache must compare against what it drew.
+    update_screen(&mut s, &mut cache, |p| p.cells[7 * cols].0 = 'q');
+    update_screen(&mut s, &mut cache, |p| p.cells[9 * cols].0 = 'q');
+    check(&s, &mut cache, 2, "two updates");
+    update_screen(&mut s, &mut cache, |p| p.cells.rotate_left(cols));
+    check(&s, &mut cache, usize::MAX, "scrolled");
+    cache.retain_panes(
+        &s.view.sessions.iter().map(|x| x.pane_id.as_str()).collect(),
+        |_| false,
+    );
+    check(&s, &mut cache, usize::MAX, "back on screen");
+    s.config.theme = "midnight".into();
+    update_screen(&mut s, &mut cache, |p| p.cells[0].0 = 'z');
+    check(&s, &mut cache, usize::MAX, "another theme");
 }
 
 #[test]
