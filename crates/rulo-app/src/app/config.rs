@@ -85,6 +85,9 @@ impl RuloApp {
 
     pub(crate) fn reload_config(&mut self) {
         self.config = AppConfig::load();
+        if !self.config.check_for_updates {
+            self.chrome.update = None;
+        }
         self.chrome.sidebar_width = self.config.sidebar_width;
         self.keybinds = KeybindTable::from_config(&self.config.keybinds);
         self.theme = theme_from_config(&self.config);
