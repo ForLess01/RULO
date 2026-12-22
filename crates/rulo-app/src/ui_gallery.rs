@@ -1548,6 +1548,46 @@ fn an_open_menu_covers_everything_under_it() {
 }
 
 #[test]
+fn popovers_match_the_main_window_background() {
+    let mut s = midnight_split();
+    s.config.terminal_bg_tint = 0.08;
+    let theme = crate::app::config::theme_from_config(&s.config);
+    let expected = theme.terminal_bg.to_array();
+
+    let ring = hits_of(&frame(&s).1, |t| matches!(t, HitTarget::QuickAgent(_)))[0];
+    s.mouse = (ring.x + ring.w * 0.5, ring.y + ring.h * 0.5);
+    let (dl, _, _) = frame(&s);
+    let card = dl
+        .quads
+        .iter()
+        .rev()
+        .find(|q| q.rect[2] == crate::orbital::popover_width() && q.rect[3] > 60.0)
+        .expect("quota popover");
+    assert_eq!(card.color, expected);
+
+    s.mouse = (-10.0, -10.0);
+    s.menu = Some(open_menu(
+        context_menu::pane_menu_entries(None, false),
+        (160.0, 160.0),
+        0,
+    ));
+    let (dl, out, _) = frame(&s);
+    let menu_rect = hits_of(&out, |t| matches!(t, HitTarget::ContextMenuCard))[0];
+    let menu_card = dl
+        .quads
+        .iter()
+        .rev()
+        .find(|q| {
+            (q.rect[0] - menu_rect.x).abs() < 0.5
+                && (q.rect[1] - menu_rect.y).abs() < 0.5
+                && (q.rect[2] - menu_rect.w).abs() < 0.5
+                && (q.rect[3] - menu_rect.h).abs() < 0.5
+        })
+        .expect("context menu card");
+    assert_eq!(menu_card.color, expected);
+}
+
+#[test]
 fn every_floating_surface_is_its_own_glass_panel() {
     let mut s = midnight_split();
     assert!(frame(&s).0.panels.is_empty());

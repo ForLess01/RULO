@@ -1191,7 +1191,7 @@ pub(super) fn draw_warp_palette_popover(
     mouse_pos: (f32, f32),
 ) -> Rect {
     let (mx, my) = mouse_pos;
-    let is_light = crate::syntax::is_light_surface(theme.card_bg);
+    let is_light = crate::syntax::is_light_surface(theme.terminal_bg);
 
     let header_h = 30.0f32;
     let row_h = 28.0f32;

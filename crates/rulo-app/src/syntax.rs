@@ -141,7 +141,7 @@ pub struct SyntaxToken {
 /// Resolves a token kind to its foreground color and monospace font face, adapting cleanly
 /// between dark and light RULO themes.
 pub fn token_style(kind: TokenKind, theme: &Theme) -> (Rgba, FontFace) {
-    let light = is_light_surface(theme.card_bg);
+    let light = is_light_surface(theme.terminal_bg);
     let color = if light {
         match kind {
             TokenKind::Plain => theme.text_primary,

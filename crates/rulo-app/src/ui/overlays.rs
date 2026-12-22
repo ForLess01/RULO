@@ -241,7 +241,7 @@ fn draw_file_preview_popover(
     icons: &IconAtlas,
 ) -> Rect {
     let (mx, my) = mouse_pos;
-    let is_light = crate::syntax::is_light_surface(theme.card_bg);
+    let is_light = crate::syntax::is_light_surface(theme.terminal_bg);
     let min_x = sidebar_w + 10.0;
     let avail_w = (width - min_x - 12.0).max(280.0);
     let pop_w = match &data.body {

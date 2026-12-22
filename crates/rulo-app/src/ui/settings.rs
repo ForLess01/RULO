@@ -799,7 +799,7 @@ pub(super) fn draw_settings_modal(
                     .unwrap_or(theme.accent_orange);
                 if selected {
                     dl.circle(cx, cy, 12.0, theme.text_primary, Some(body_clip));
-                    dl.circle(cx, cy, 10.5, theme.card_bg, Some(body_clip));
+                    dl.circle(cx, cy, 10.5, theme.terminal_bg, Some(body_clip));
                 }
                 dl.circle(cx, cy, 8.5, col, Some(body_clip));
                 hits.push(HitRegion {
