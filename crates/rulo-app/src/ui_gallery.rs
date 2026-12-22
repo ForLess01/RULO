@@ -145,6 +145,7 @@ fn session(
         cpu_percent: 3.5 * id as f32,
         background_tasks: 0,
         background_detail: String::new(),
+        prompt: None,
     }
 }
 

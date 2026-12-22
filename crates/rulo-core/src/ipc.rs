@@ -5,7 +5,7 @@ use crate::workspace::{
 };
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
-use rulo_agents::{AgentKind, AgentNotificationEvent, AgentQuota, AgentStatus};
+use rulo_agents::{AgentKind, AgentNotificationEvent, AgentQuota, AgentStatus, PendingPrompt};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read, Write};
@@ -595,6 +595,9 @@ pub struct SessionView {
     /// Compact label describing active background work (e.g. `"2 subagents"`, `"1 bg task"`).
     #[serde(default)]
     pub background_detail: String,
+    /// Question that can be answered from outside the pane, while the agent waits on one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<PendingPrompt>,
 }
 
 impl SessionView {
@@ -1460,6 +1463,7 @@ mod tests {
             cpu_percent: 0.0,
             background_tasks: 0,
             background_detail: String::new(),
+            prompt: None,
         }
     }
 

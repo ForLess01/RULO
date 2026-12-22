@@ -359,6 +359,8 @@ pub struct SessionMeta {
     pub background_tasks: u16,
     /// Compact label describing active background work (e.g. `"2 subagents"`, `"1 bg task"`).
     pub background_detail: String,
+    /// Question the agent waits on, when it can be answered from outside the pane.
+    pub prompt: Option<rulo_agents::PendingPrompt>,
     /// Last sampled count of distinct OS background process groups from `inspect_and_sample`.
     pub last_os_bg_procs: u16,
     pub created_at: Instant,
@@ -499,6 +501,7 @@ impl Workspace {
             },
             background_tasks: 0,
             background_detail: String::new(),
+            prompt: None,
             last_os_bg_procs: 0,
             created_at: now,
             last_activity: now,
@@ -583,6 +586,7 @@ impl Workspace {
             },
             background_tasks: 0,
             background_detail: String::new(),
+            prompt: None,
             last_os_bg_procs: 0,
             created_at: now,
             last_activity: now,
@@ -1296,6 +1300,9 @@ impl Workspace {
             let bg = detect_background_activity(s.agent, screen, s.last_os_bg_procs);
             s.background_tasks = bg.count;
             s.background_detail = bg.detail;
+            s.prompt = (new_status == AgentStatus::Blocked)
+                .then(|| rulo_agents::pending_prompt(screen))
+                .flatten();
 
             // Preserve the session/project name! Only adopt an OSC title if it's a real
             // descriptive conversation title (NOT a generic shell/agent/user@host string).

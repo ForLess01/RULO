@@ -1450,6 +1450,7 @@ mod tests {
             cpu_percent: 0.8,
             background_tasks: 0,
             background_detail: String::new(),
+            prompt: None,
         }
     }
 
