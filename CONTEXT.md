@@ -22,16 +22,16 @@ RULO replaces the multi-layer stack of **Ghostty + Herdr + external Python notif
 - Dark elevated surface (`#111114`) with a crisp 1px hairline border (`#1e1e24`) separating it from the main terminal canvas.
 - **Primary Action Button**: `New session` with compose icon and `⌘T` shortcut badge.
 - **Search Input**: `Search agents` with magnifying glass icon and `/` shortcut badge (filters sessions in real time by title, project, or agent).
-- **Status Filter Pills**:
-  - `All <N>` (active pill)
+- **Status Filters** (plain labels; only the active one is filled):
+  - `All <N>`
   - `Waiting <N>` (sessions blocked / awaiting approval or input)
   - `Working <N>` (sessions actively streaming / running tools)
 - **Repository-Grouped Session List**:
-  - Grouped under muted project headers derived from the session's Git root or working directory basename.
+  - Grouped under project headers derived from the session's Git root or working directory basename. Sessions are indented on a guide line that hangs from the project's folder icon and lights up next to selected, working and waiting sessions.
   - Each session row renders:
     - Branded agent icon (`Claude` orange starburst, `Codex` spiral, `Agy` diamond/spark, `Gemini` four-point star, `OpenCode` terminal mark, `Shell` prompt glyph).
     - Session title + right-aligned relative elapsed time (`27s`, `3m`, `21m`).
-    - Live status subtitle: green `Done`, amber `Waiting for approval`, red `Failed` / `Rate limited`, or live truncated action line (`Converting screenshot to PNG`, `Working`, etc.).
+    - Live status subtitle: quiet `Done` with a green check, amber `Waiting for approval`, red `Failed` / `Rate limited`, or live truncated action line (`Converting screenshot to PNG`, `Working`, etc.). Background tasks follow as plain text (`Done · 1 sub · 1 bg`). An idle shell takes a single line.
 - **Bottom Footer**:
   - Compact icon toolbar: quick-launch agent presets, sound/notification mute toggle, split layout toggle, theme/settings.
   - Collapsible `Archived` drawer row with count badge on the right.
@@ -39,6 +39,7 @@ RULO replaces the multi-layer stack of **Ghostty + Herdr + external Python notif
 ### 2.3 Main Terminal Canvas & Split Panes
 - Deep high-contrast dark canvas (`#0b0b0e` / `#121217` Kanagawa Wave–compatible palette with Display P3 support).
 - Vertical and horizontal binary split tree with 1px dividers (`#1c1c22`) and mouse/keyboard focus switching (`Cmd+Alt+Arrows`).
+- A working agent's pane has a light running along its border (static with Reduce Motion). Split pane headers show only the agent icon and title.
 - True GPU-accelerated cell grid via **Metal (`CAMetalLayer`)** + **CoreText** subpixel/Retina glyph atlas (`Cascadia Code` primary with automatic macOS system fallback for CJK/symbols/emoji).
 - Floating **`Jump to bottom (click) ↓`** pill overlaid at the bottom center of a pane whenever the viewport is scrolled up into scrollback history.
 

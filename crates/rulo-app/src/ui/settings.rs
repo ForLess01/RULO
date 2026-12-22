@@ -1762,14 +1762,6 @@ pub(super) fn draw_folder_tab_content(
 
     if is_zoomed && tab_rect.w >= 120.0 {
         let zr = Rect::new(right_cursor - 36.0, tab_cy - 8.0, 36.0, 16.0);
-        dl.rounded_rect(
-            zr,
-            4.0,
-            theme.accent_orange.with_alpha(0.2),
-            theme.accent_orange.with_alpha(0.6),
-            1.0,
-            Some(tab_rect),
-        );
         dl.text_centered_in(
             atlas,
             zr,
@@ -1781,7 +1773,13 @@ pub(super) fn draw_folder_tab_content(
         right_cursor -= 42.0;
     }
 
+    let title_face = if is_active {
+        FontFace::UiMedium
+    } else {
+        FontFace::UiRegular
+    };
     if let Some(branch) = git_branch.filter(|b| !b.is_empty()) {
+        let title_w = atlas.measure_text(title_face, title);
         right_cursor = draw_tab_git_chip(
             dl,
             atlas,
@@ -1789,6 +1787,7 @@ pub(super) fn draw_folder_tab_content(
             tab_rect,
             right_cursor,
             title_start + 64.0,
+            title_start + title_w,
             branch,
             git_added,
             git_deleted,
@@ -1803,11 +1802,7 @@ pub(super) fn draw_folder_tab_content(
         tab_cy,
         title_budget,
         title,
-        if is_active {
-            FontFace::UiMedium
-        } else {
-            FontFace::UiRegular
-        },
+        title_face,
         if is_active {
             theme.text_primary
         } else {
@@ -1830,30 +1825,22 @@ fn draw_tab_git_chip(
     tab_rect: Rect,
     right_x: f32,
     min_left_x: f32,
+    title_end: f32,
     branch: &str,
     git_added: u32,
     git_deleted: u32,
     is_active: bool,
 ) -> f32 {
-    use super::titlebar::{GitChipFit, compact_count, fit_git_chip};
-    const PAD: f32 = 7.0;
+    use super::titlebar::{GitChipFit, branch_name_width, compact_count, fit_git_chip};
     const GAP: f32 = 4.0;
-    const SEP: f32 = 13.0; // 6 + hairline + 6
+    const SEP: f32 = 7.0;
 
     let face = FontFace::UiTiny;
-    let branch_label = if branch.chars().count() > 12 {
-        let mut s: String = branch.chars().take(11).collect();
-        s.push('…');
-        s
-    } else {
-        branch.to_string()
-    };
     let glyph = NF_GIT_BRANCH.to_string();
     let add_s = (git_added > 0).then(|| format!("+{}", compact_count(git_added)));
     let del_s = (git_deleted > 0).then(|| format!("-{}", compact_count(git_deleted)));
 
     let glyph_w = atlas.measure_text(face, &glyph);
-    let name_w = atlas.measure_text(face, &branch_label);
     let add_w = add_s
         .as_deref()
         .map_or(0.0, |t| atlas.measure_text(face, t));
@@ -1869,9 +1856,16 @@ fn draw_tab_git_chip(
             0.0
         };
 
-    let full_w = PAD + glyph_w + GAP + name_w + if has_diff { SEP + diff_w } else { 0.0 } + PAD;
+    let fixed_w = glyph_w + GAP + if has_diff { SEP + diff_w } else { 0.0 };
+    let name_budget = branch_name_width(
+        right_x - title_end - fixed_w - 12.0,
+        atlas.measure_text(face, branch),
+    );
+    let branch_label = truncated_text(atlas, face, branch, name_budget);
+    let name_w = atlas.measure_text(face, &branch_label);
+    let full_w = fixed_w + name_w;
     let diff_only_w = if has_diff {
-        PAD + glyph_w + GAP + diff_w + PAD
+        glyph_w + GAP + diff_w
     } else {
         f32::INFINITY
     };
@@ -1885,34 +1879,16 @@ fn draw_tab_git_chip(
     let cy = tab_rect.y + tab_rect.h * 0.5;
     let fade = if is_active { 1.0 } else { 0.7 };
     let chip = Rect::new(right_x - chip_w, cy - 8.5, chip_w, 17.0);
-    dl.rounded_rect(
-        chip,
-        8.5,
-        theme
-            .branch_chip_bg
-            .with_alpha(theme.branch_chip_bg.a * fade),
-        theme
-            .branch_chip_border
-            .with_alpha(theme.branch_chip_border.a * if is_active { 1.0 } else { 0.6 }),
-        1.0,
-        Some(tab_rect),
-    );
-
     let text_col = theme
         .branch_chip_text
         .with_alpha(theme.branch_chip_text.a * fade);
-    let mut x = chip.x + PAD;
+    let mut x = chip.x;
     dl.text_vcentered(atlas, x, cy, &glyph, face, text_col, Some(chip));
     x += glyph_w + GAP;
     if fit == GitChipFit::Full {
         dl.text_vcentered(atlas, x, cy, &branch_label, face, text_col, Some(chip));
         x += name_w;
         if has_diff {
-            dl.rect(
-                Rect::new(x + 6.0, chip.y + 4.0, 1.0, chip.h - 8.0),
-                theme.branch_chip_border,
-                Some(chip),
-            );
             x += SEP;
         }
     }
@@ -1939,7 +1915,7 @@ fn draw_tab_git_chip(
             Some(chip),
         );
     }
-    chip.x - 6.0
+    chip.x - 8.0
 }
 
 /// Subtle macOS Dock-style luminous micro-bar underneath a tab's agent icon when active

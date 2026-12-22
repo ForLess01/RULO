@@ -36,7 +36,9 @@ use crate::input::{
     ImeState, KeybindTable, encode_key_for_pty, format_trigger_for_config, option_acts_as_alt,
     shortcut_allows_repeat,
 };
-use crate::interaction::{DividerDrag, InteractionState, SessionDrag, TabDrag};
+use crate::interaction::{
+    DividerDrag, InteractionState, SessionDrag, TabDrag, session_drop_target,
+};
 use crate::menu::{MenuAction, NativeMenuBar};
 use crate::path_preview::{
     DetectedPath, FilePreviewData, PathPreviewCache, build_file_preview, copy_to_clipboard,

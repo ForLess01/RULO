@@ -1148,50 +1148,30 @@ impl RuloApp {
                 self.active_preview = None;
             }
             if sdrag.active {
-                let cur_pos = self
-                    .session_row_rects
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (id, _, _))| *id == sdrag.pane_id)
-                    .map(|(i, (_, _, r))| (i, r.y));
-                if let Some((cur_order, old_y)) = cur_pos {
-                    let target = self.session_row_rects.iter().enumerate().find_map(
-                        |(other_order, (other_id, other_group, other_rect))| {
-                            if *other_id == sdrag.pane_id || *other_group != sdrag.group {
-                                return None;
-                            }
-                            let mid = other_rect.y + other_rect.h * 0.5;
-                            if (other_order > cur_order && my > mid)
-                                || (other_order < cur_order && my < mid)
-                            {
-                                Some((other_id.clone(), other_rect.y))
-                            } else {
-                                None
-                            }
-                        },
-                    );
-                    if let Some((target_id, target_y)) = target {
-                        self.client.send(ClientRequest::MoveSession {
-                            pane_id: sdrag.pane_id.clone(),
-                            target_pane_id: target_id.clone(),
-                        });
-                        // Optimistic local reorder for instant smooth visual feedback
-                        if let (Some(from_i), Some(to_i)) = (
-                            self.view
-                                .sessions
-                                .iter()
-                                .position(|s| s.pane_id == sdrag.pane_id),
-                            self.view
-                                .sessions
-                                .iter()
-                                .position(|s| s.pane_id == target_id),
-                        ) {
-                            let item = self.view.sessions.remove(from_i);
-                            let ins = to_i.min(self.view.sessions.len());
-                            self.view.sessions.insert(ins, item);
-                        }
-                        sdrag.start_y += target_y - old_y;
+                let target =
+                    session_drop_target(&self.session_row_rects, &sdrag.pane_id, &sdrag.group, my)
+                        .map(|(id, dy)| (id.to_string(), dy));
+                if let Some((target_id, dy)) = target {
+                    self.client.send(ClientRequest::MoveSession {
+                        pane_id: sdrag.pane_id.clone(),
+                        target_pane_id: target_id.clone(),
+                    });
+                    // Optimistic local reorder for instant smooth visual feedback
+                    if let (Some(from_i), Some(to_i)) = (
+                        self.view
+                            .sessions
+                            .iter()
+                            .position(|s| s.pane_id == sdrag.pane_id),
+                        self.view
+                            .sessions
+                            .iter()
+                            .position(|s| s.pane_id == target_id),
+                    ) {
+                        let item = self.view.sessions.remove(from_i);
+                        let ins = to_i.min(self.view.sessions.len());
+                        self.view.sessions.insert(ins, item);
                     }
+                    sdrag.start_y += dy;
                 }
             }
             self.interaction.dragging_session = Some(sdrag);

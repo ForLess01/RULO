@@ -165,10 +165,6 @@ pub struct Theme {
     pub toggle_off_bg: Rgba,
     /// Toggle switch knob.
     pub toggle_knob: Rgba,
-    /// Top-bar git branch chip background.
-    pub branch_chip_bg: Rgba,
-    /// Branch chip border and focused dock hairline.
-    pub branch_chip_border: Rgba,
     /// Top-bar git branch chip text.
     pub branch_chip_text: Rgba,
     /// Warp dock surface background.
@@ -251,8 +247,6 @@ impl Default for Theme {
             text_on_accent: Rgba::from_hex(0x0B0B0E),
             toggle_off_bg: Rgba::from_hex(0x23232D),
             toggle_knob: Rgba::from_hex(0xF4F4F6),
-            branch_chip_bg: Rgba::from_hex(0x20202A),
-            branch_chip_border: Rgba::from_hex(0x2D2D3A),
             branch_chip_text: Rgba::from_hex(0x9BA3BE),
             dock_bg: Rgba::from_hex(0x101015),
             dock_chip_bg: Rgba::from_hex(0x1B1B23),
