@@ -153,9 +153,8 @@ pub fn clear_legacy_bundle_icon(bundle: &std::path::Path) -> bool {
 fn apply_dock_icon(name: &str) {
     #[cfg(target_os = "macos")]
     {
-        use objc2::{AnyThread, MainThreadMarker};
-        use objc2_app_kit::{NSApplication, NSImage};
-        use objc2_foundation::NSData;
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSApplication;
 
         let Some(mtm) = MainThreadMarker::new() else {
             return;
@@ -166,14 +165,11 @@ fn apply_dock_icon(name: &str) {
             unsafe { app.setApplicationIconImage(None) };
             return;
         }
-        let Some(png) = rasterize_for_dock(variant.svg, 512).and_then(|p| p.encode_png().ok())
-        else {
+        let Some(image) = dock_image(variant.svg) else {
             tracing::warn!("failed to rasterize app icon {}", variant.name);
             return;
         };
-        let data = NSData::with_bytes(&png);
-        let image = NSImage::initWithData(NSImage::alloc(), &data);
-        unsafe { app.setApplicationIconImage(image.as_deref()) };
+        unsafe { app.setApplicationIconImage(Some(&image)) };
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -181,9 +177,36 @@ fn apply_dock_icon(name: &str) {
     }
 }
 
+/// Side of the Dock icon in points; it is drawn at twice as many pixels. The Dock never shows
+/// icons above 128 pt, and AppKit keeps a decoded copy whose size grows with this one.
+#[cfg(target_os = "macos")]
+const DOCK_ICON_PT: u32 = 256;
+
+#[cfg(target_os = "macos")]
+fn dock_image(svg: &str) -> Option<objc2::rc::Retained<objc2_app_kit::NSImage>> {
+    use objc2::AnyThread;
+    use objc2_app_kit::NSImage;
+    use objc2_foundation::{NSData, NSSize};
+
+    let png = rasterize_for_dock(svg, DOCK_ICON_PT * 2)?
+        .encode_png()
+        .ok()?;
+    let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&png))?;
+    image.setSize(NSSize::new(DOCK_ICON_PT as f64, DOCK_ICON_PT as f64));
+    Some(image)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_dock_icon_is_a_retina_image_of_its_real_size() {
+        let image = dock_image(VARIANTS[1].svg).expect("dock icon");
+        assert_eq!(image.size().width, 256.0);
+        assert_eq!(image.representations().objectAtIndex(0).pixelsWide(), 512);
+    }
 
     #[test]
     fn variant_names_match_the_core_registry_in_order() {
