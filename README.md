@@ -13,6 +13,8 @@ Written from scratch in Rust. Metal on macOS, wgpu elsewhere.
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 ![Rust](https://img.shields.io/badge/rust-2024%20edition-orange)
 
+<img src="docs/screenshots/agents.png" alt="RULO with a working Claude Code pane next to a shell, and the sidebar listing the sessions of two projects" width="900">
+
 </div>
 
 ---
@@ -33,8 +35,15 @@ one is waiting for you, and which one just finished.
 - **Interactive notifications.** On macOS, approve a prompt, pick a menu option or type a
   quick reply straight from the notification banner. Banners for the focused pane are
   suppressed and dismissed as soon as you look at it. Each agent has its own sound.
-- **Quota rings.** The sidebar footer shows each agent's usage windows (5-hour, weekly) as
-  orbital rings.
+- **Quota rings.** The sidebar footer shows what is left of each agent's usage windows
+  (5-hour, weekly) as rings with their numbers. Click a ring to launch the agent.
+- **Minimized sidebar.** `⌘B` shrinks it to a slim rail that keeps the sessions under their
+  project, each with its live status.
+- **Optional command bar.** Switch the input mode in Settings to write commands in a bar at the
+  bottom, with syntax highlighting, history search and completions, and to group each command
+  with its output so you can copy, edit or run it again.
+- **Hover previews.** Point at a link or a file path in the terminal to preview it, with
+  highlighted code and images.
 - **Sessions that survive restarts.** PTYs live in a background `rulo --daemon`. Quit the
   window and every session keeps running; reopen RULO and it re-attaches.
 - **Fast rendering.** A Metal renderer with a CoreText glyph atlas on macOS and a wgpu backend
@@ -54,6 +63,26 @@ one is waiting for you, and which one just finished.
 <div align="center">
 <img src="docs/app-icons.png" alt="App icon variants: classic, ocean, sunset, forest, rose, flat, line, paper and neon" width="760">
 </div>
+
+## Screenshots
+
+A new session:
+
+<img src="docs/screenshots/empty.png" alt="A new RULO session with an empty shell prompt" width="900">
+
+Right-click menu on a pane:
+
+<img src="docs/screenshots/menu.png" alt="Right-click menu with copy, paste, split and close actions and their shortcuts" width="900">
+
+Command bar:
+
+<img src="docs/screenshots/command-bar.png" alt="A shell command grouped with its output above the command bar" width="900">
+
+Light theme with the sidebar minimized:
+
+<img src="docs/screenshots/light-rail.png" alt="RULO in the daylight theme with the slim sidebar rail" width="900">
+
+The screenshots use sample data.
 
 ## Supported agents
 

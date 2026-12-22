@@ -2,6 +2,9 @@
 //! pipelines into PNG files, so visual changes can be reviewed without launching the app.
 //!
 //! `RULO_GALLERY_DIR=/some/dir cargo test -p rulo-app ui_gallery -- --ignored`
+//!
+//! The README screenshots are the `readme-*.png` files, rendered with `USER=dev` and copied to
+//! `docs/screenshots` without the prefix.
 
 use crate::app::config::theme_from_config;
 use crate::context_menu::{self, ContextMenu};
@@ -98,12 +101,12 @@ fn shell_screen() -> CompactPaneSnapshot {
     let fg = CELL_COLOR_DEFAULT_FG;
     snapshot(
         &[
-            ("~/dev/storefront main", pack_ansi_color(4)),
+            ("~/dev/gateway-api feat/session-store", pack_ansi_color(4)),
             ("❯ git status --short", fg),
-            (" M src/cart/total.ts", pack_ansi_color(1)),
-            ("?? src/cart/total.test.ts", pack_ansi_color(1)),
+            (" M src/session/store.rs", pack_ansi_color(1)),
+            ("?? tests/session_store.rs", pack_ansi_color(1)),
             ("", fg),
-            ("~/dev/storefront main", pack_ansi_color(4)),
+            ("~/dev/gateway-api feat/session-store", pack_ansi_color(4)),
             ("❯ ", fg),
         ],
         120,
@@ -127,7 +130,7 @@ fn session(
         tab_id: format!("t{id}"),
         title: title.into(),
         project: project.into(),
-        cwd: format!("/tmp/{project}").into(),
+        cwd: format!("/Users/dev/{project}").into(),
         agent,
         status,
         status_detail: detail.into(),
@@ -430,7 +433,74 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.mouse = (640.0, 18.0);
     s.toast = Some("Copied");
     out.push(("light-warp", s));
+    out.extend(readme_scenes());
     out
+}
+
+/// The screenshots in `docs/screenshots`, one per `readme-*.png`.
+fn readme_scenes() -> Vec<(&'static str, Scene)> {
+    let size = (1280.0, 760.0);
+    let mut empty = midnight_split();
+    empty.config.input_mode = TerminalInputMode::Classic;
+    empty.view = workspace(false);
+    empty.view.sessions = vec![session(
+        1,
+        "gateway-api",
+        "gateway-api",
+        AgentKind::Shell,
+        AgentStatus::Idle,
+        "",
+        4.0,
+        ("main", 0, 0),
+    )];
+    empty.view.tabs.truncate(1);
+    let prompt = [
+        ("~/dev/gateway-api main", pack_ansi_color(4)),
+        ("❯ ", CELL_COLOR_DEFAULT_FG),
+    ];
+    empty.view.visible_panes.clear();
+    empty
+        .view
+        .visible_panes
+        .insert("p1".into(), snapshot(&prompt, 120, 50));
+    empty.size = size;
+
+    let mut agents = midnight_split();
+    agents.config.input_mode = TerminalInputMode::Classic;
+    agents.size = size;
+
+    let mut menu = midnight_split();
+    menu.config.input_mode = TerminalInputMode::Classic;
+    menu.size = size;
+    menu.menu = Some(open_menu(
+        context_menu::pane_menu_entries(None, true),
+        (560.0, 230.0),
+        1,
+    ));
+
+    let mut command_bar = scene(false);
+    command_bar.config.theme = "midnight".into();
+    command_bar.config.input_mode = TerminalInputMode::Warp;
+    command_bar.view.active_tab = 2;
+    command_bar.view.visible_panes.clear();
+    command_bar
+        .view
+        .visible_panes
+        .insert("p3".into(), shell_screen());
+    command_bar.size = size;
+
+    let mut light = scene(true);
+    light.config.theme = "daylight".into();
+    light.chrome.sidebar_expanded = false;
+    light.size = size;
+
+    vec![
+        ("readme-empty", empty),
+        ("readme-agents", agents),
+        ("readme-menu", menu),
+        ("readme-command-bar", command_bar),
+        ("readme-light-rail", light),
+    ]
 }
 
 #[test]
