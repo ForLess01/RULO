@@ -16,7 +16,7 @@ lot. Please remove anything private (paths, account names) before pasting.
 ## Development setup
 
 You need a recent stable [Rust toolchain](https://rustup.rs). On Linux, install the desktop
-packages listed in the [README](README.md#linux).
+packages listed in the [README](README.md#linux-from-source).
 
 ```sh
 cargo build --workspace
@@ -50,6 +50,22 @@ That closes every open session.
 
 CI builds and tests on macOS, Linux and Windows. A pull request needs a green CI run before it
 is merged.
+
+## Releasing
+
+1. Set the version in `Cargo.toml` and add its section to `CHANGELOG.md`. Merge both to `main`.
+2. Tag that commit and push the tag: `git tag v1.2.3 && git push origin v1.2.3`. The Release workflow
+   builds the three platforms and publishes them with that section as notes.
+3. The [Homebrew tap](https://github.com/ForLess01/homebrew-tap) picks up a new release within the
+   hour. To do it at once: `gh workflow run update-rulo.yml -R ForLess01/homebrew-tap`.
+
+The README screenshots are the `readme-*` images of the UI gallery. Set `USER`, because the command
+bar shows it:
+
+```sh
+USER=dev RULO_GALLERY_DIR=/tmp/rulo-gallery \
+  cargo test -p rulo-app --bins render_ui_gallery -- --ignored
+```
 
 ## Project layout
 

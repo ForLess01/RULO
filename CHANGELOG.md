@@ -1,0 +1,41 @@
+# Changelog
+
+The release workflow publishes the section of each version as its release notes.
+
+## 0.2.0
+
+The first version with downloads and a Homebrew cask.
+
+### Answer agents without leaving your chat
+
+- A balloon next to the session shows what the agent wants to run and its choices as buttons. Its
+  outline counts down the time left. Settings › Notifications sets that time or turns balloons off.
+- Sessions that wait, fail or finish tint their row and their tab.
+- Approve, choose an option or reply from the macOS notification.
+- Activity (`⇧⌘I`) lists what needs you and what has finished. Focus (`⇧⌘Y`) leaves just the active pane.
+
+### A clearer window
+
+- The sidebar groups sessions by project and shows the quota left for each agent as a ring.
+- 12 themes, light and dark, nine app icons and optional Liquid Glass on macOS 26.
+- Hover a link or a path to preview it. Right-click panes, tabs, sessions and projects for their menus.
+- An optional command bar with highlighting, completions and history.
+- Settings uses the same outline icons as the rest of the app.
+
+### From your phone
+
+- `rulo mirror` shows your tabs, splits and agents in any SSH terminal, with touch controls.
+- Claude Remote Control can be turned on per project from the sidebar.
+
+### Updates
+
+- RULO says when a newer version is out. Turn that off in Settings › General.
+
+### Speed and reliability
+
+- Only the terminal rows that changed are redrawn, and hidden tabs no longer wake the window.
+- Agent states and approval menus are recognised more reliably, and a choice is checked against the
+  live question before any key is sent.
+
+If you built 0.1.0 from source, stop its background process once with `pkill -f 'rulo --daemon'`.
+That closes its open sessions.
