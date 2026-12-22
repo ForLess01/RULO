@@ -91,6 +91,34 @@ fn copy_text(label: &str, text: String, toast: &'static str) -> ContextEntry {
     item(label, IconId::Copy, Command::CopyText { text, toast })
 }
 
+/// What to do about a new version of RULO. A Homebrew installation updates through `brew`.
+pub fn update_menu_entries(version: &str, homebrew: bool) -> Vec<ContextEntry> {
+    let label = if homebrew {
+        "What's New"
+    } else {
+        "Open Download Page"
+    };
+    let mut v = vec![item(
+        label,
+        IconId::OpenExternal,
+        Command::OpenTarget(crate::update::release_url(version)),
+    )];
+    if homebrew {
+        v.push(copy_text(
+            "Copy Homebrew Command",
+            crate::update::BREW_COMMAND.to_string(),
+            "Copied. Run it, then reopen RULO",
+        ));
+    }
+    v.push(ContextEntry::Separator);
+    v.push(item(
+        "Skip This Version",
+        IconId::Close,
+        Command::SkipUpdate,
+    ));
+    v
+}
+
 /// Menu for a terminal pane. Link/path entries come first when the click hit one.
 pub fn pane_menu_entries(link: Option<&ContextLink>, has_selection: bool) -> Vec<ContextEntry> {
     let mut v = Vec::new();
@@ -459,6 +487,18 @@ mod tests {
         assert_eq!(
             right_click_behavior(RightClickAction::Select, false, true),
             RightClickBehavior::SelectWord
+        );
+    }
+
+    #[test]
+    fn only_a_homebrew_installation_offers_the_brew_command() {
+        assert_eq!(
+            labels(&update_menu_entries("0.3.0", true)),
+            ["What's New", "Copy Homebrew Command", "Skip This Version"]
+        );
+        assert_eq!(
+            labels(&update_menu_entries("0.3.0", false)),
+            ["Open Download Page", "Skip This Version"]
         );
     }
 

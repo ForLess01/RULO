@@ -32,6 +32,7 @@ line_icons! {
     Columns "columns",
     Contrast "contrast",
     Copy "copy",
+    Download "download",
     Droplet "droplet",
     Eraser "eraser",
     FolderPlus "folder-plus",

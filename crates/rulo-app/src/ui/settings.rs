@@ -72,6 +72,16 @@ pub(super) fn draw_settings_modal(
         theme.text_primary,
         Some(card),
     );
+    let title_w = atlas.measure_text(FontFace::UiMedium, "Settings");
+    dl.text_vcentered(
+        atlas,
+        card.x + 47.0 + title_w,
+        header_cy,
+        concat!("RULO ", env!("CARGO_PKG_VERSION")),
+        FontFace::UiTiny,
+        theme.text_muted,
+        Some(card),
+    );
     let close_rect = Rect::new(card.x + card.w - 38.0, header_cy - 12.0, 24.0, 24.0);
     if close_rect.contains(mx, my) {
         dl.rounded_rect(
@@ -222,7 +232,7 @@ pub(super) fn draw_settings_modal(
                 rect: font_btn,
                 target: HitTarget::SettingsCycleFont,
             });
-            y += 38.0;
+            y += GENERAL_ROW_H;
 
             draw_stepper_row(
                 dl,
@@ -241,7 +251,7 @@ pub(super) fn draw_settings_modal(
                 HitTarget::SettingsFontInc,
                 mouse_pos,
             );
-            y += 38.0;
+            y += GENERAL_ROW_H;
 
             draw_stepper_row(
                 dl,
@@ -260,7 +270,7 @@ pub(super) fn draw_settings_modal(
                 HitTarget::SettingsSidebarInc,
                 mouse_pos,
             );
-            y += 38.0;
+            y += GENERAL_ROW_H;
 
             // Terminal Input Mode: Classic direct PTY vs pinned bottom Command Bar
             let im_w = 196.0;
@@ -323,7 +333,7 @@ pub(super) fn draw_settings_modal(
                 );
                 hits.push(HitRegion { rect: r, target });
             }
-            y += 38.0;
+            y += GENERAL_ROW_H;
 
             // Command Bar Style: Docked (flush, default) vs Floating capsule
             let ds_seg = Rect::new(right_edge - im_w, y, im_w, 28.0);
@@ -385,7 +395,25 @@ pub(super) fn draw_settings_modal(
                 );
                 hits.push(HitRegion { rect: r, target });
             }
-            y += 48.0;
+            y += GENERAL_ROW_H;
+
+            draw_toggle_row(
+                dl,
+                hits,
+                theme,
+                atlas,
+                icons,
+                body_clip,
+                left_x,
+                right_edge,
+                y,
+                LineIcon::Download,
+                "Look for Updates",
+                config.check_for_updates,
+                HitTarget::SettingsToggleUpdates,
+                mouse_pos,
+            );
+            y += GENERAL_ROW_H + 9.0;
 
             draw_settings_section_header(
                 dl,
@@ -1667,12 +1695,26 @@ pub(super) fn draw_settings_modal(
     let footer_cy = footer_y + 24.0;
     dl.rect(Rect::new(card.x, footer_y, card.w, 1.0), theme.border, None);
 
-    if tab == SettingsTab::Notifications {
-        let test_btn = Rect::new(left_x, footer_cy - 14.0, 152.0, 28.0);
+    let action = match tab {
+        SettingsTab::General => Some((
+            LineIcon::Refresh,
+            "Check for Updates",
+            HitTarget::SettingsCheckUpdates,
+        )),
+        SettingsTab::Notifications => Some((
+            LineIcon::Bell,
+            "Test Notification",
+            HitTarget::NotifyTestBtn,
+        )),
+        _ => None,
+    };
+    let path_x = left_x + if action.is_some() { 164.0 } else { 0.0 };
+    if let Some((icon, label, target)) = action {
+        let action_btn = Rect::new(left_x, footer_cy - 14.0, 152.0, 28.0);
         dl.rounded_rect(
-            test_btn,
+            action_btn,
             6.5,
-            if test_btn.contains(mx, my) {
+            if action_btn.contains(mx, my) {
                 theme.pill_active_bg
             } else {
                 theme.pill_bg
@@ -1682,40 +1724,35 @@ pub(super) fn draw_settings_modal(
             None,
         );
         let bgw = 14.0;
-        let blw = atlas.measure_text(FontFace::UiSmall, "Test Notification");
-        let bsx = test_btn.x + (test_btn.w - (bgw + 5.0 + blw)) * 0.5;
+        let blw = atlas.measure_text(FontFace::UiSmall, label);
+        let bsx = action_btn.x + (action_btn.w - (bgw + 5.0 + blw)) * 0.5;
         dl.icon_tinted(
             icons,
             bsx + bgw * 0.5,
             footer_cy,
             bgw,
-            IconId::Line(LineIcon::Bell),
+            IconId::Line(icon),
             theme.accent_orange,
-            Some(test_btn),
+            Some(action_btn),
         );
         dl.text_vcentered(
             atlas,
             bsx + bgw + 5.0,
             footer_cy,
-            "Test Notification",
+            label,
             FontFace::UiSmall,
             theme.text_primary,
-            Some(test_btn),
+            Some(action_btn),
         );
         hits.push(HitRegion {
-            rect: test_btn,
-            target: HitTarget::NotifyTestBtn,
+            rect: action_btn,
+            target,
         });
     }
 
     dl.text_vcentered(
         atlas,
-        left_x
-            + if tab == SettingsTab::Notifications {
-                164.0
-            } else {
-                0.0
-            },
+        path_x,
         footer_cy,
         if cfg!(target_os = "macos") {
             "~/.config/rulo/config  ·  ⇧⌘, to reload"
@@ -1766,6 +1803,8 @@ const ICON_CELL_W: f32 = 96.0;
 const ICON_CELL_H: f32 = 78.0;
 const ICON_CELL_GAP: f32 = 6.0;
 const ICON_COLS: usize = 5;
+/// Six rows and the quota chips fit the card at the smallest window.
+const GENERAL_ROW_H: f32 = 36.0;
 /// Tabs that open with a control row instead of a heading start this much higher.
 const SETTINGS_ROWS_LEAD: f32 = 4.0;
 /// Rows that belong to the switch above them start under its label.

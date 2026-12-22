@@ -23,6 +23,7 @@ pub enum MenuAction {
     OpenSettings,
     ReloadConfig,
     TestNotification,
+    CheckForUpdates,
     NewSession,
     SplitVertical,
     SplitHorizontal,
@@ -86,6 +87,11 @@ mod macos_menu {
             #[unsafe(method(testNotification:))]
             fn test_notification(&self, _sender: Option<&AnyObject>) {
                 dispatch(MenuAction::TestNotification);
+            }
+
+            #[unsafe(method(checkForUpdates:))]
+            fn check_for_updates(&self, _sender: Option<&AnyObject>) {
+                dispatch(MenuAction::CheckForUpdates);
             }
 
             #[unsafe(method(newSession:))]
@@ -240,6 +246,15 @@ mod macos_menu {
 
             // 1. RULO Application Menu
             let app_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("RULO"));
+            add_item(
+                mtm,
+                &app_menu,
+                &target,
+                "Check for Updates…",
+                sel!(checkForUpdates:),
+                "",
+                NSEventModifierFlags::empty(),
+            );
             add_bound(
                 mtm,
                 &app_menu,

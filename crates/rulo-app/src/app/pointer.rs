@@ -603,6 +603,18 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
+            HitTarget::UpdateNotice => {
+                self.show_update_menu();
+                return;
+            }
+            HitTarget::SettingsToggleUpdates => {
+                self.toggle_update_checks();
+                return;
+            }
+            HitTarget::SettingsCheckUpdates => {
+                self.check_for_updates(true);
+                return;
+            }
             HitTarget::SettingsToggleBalloons => {
                 self.config.answer_balloons = !self.config.answer_balloons;
                 self.apply_config_and_save();
