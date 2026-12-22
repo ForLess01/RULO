@@ -27,6 +27,31 @@ pub(crate) struct SessionDrag {
     pub(crate) active: bool,
 }
 
+/// Row the dragged session swaps places with when the pointer is at `my`, and how far the dragged
+/// row moves. `rows` are `(pane, group, rect)` in display order; heights may differ.
+pub(crate) fn session_drop_target<'a>(
+    rows: &'a [(String, String, Rect)],
+    pane_id: &str,
+    group: &str,
+    my: f32,
+) -> Option<(&'a str, f32)> {
+    let cur = rows.iter().position(|(id, _, _)| id == pane_id)?;
+    let own = rows[cur].2;
+    rows.iter().enumerate().find_map(|(i, (id, g, r))| {
+        if i == cur || g != group {
+            return None;
+        }
+        let mid = r.y + r.h * 0.5;
+        if i > cur && my > mid {
+            Some((id.as_str(), r.y + r.h - (own.y + own.h)))
+        } else if i < cur && my < mid {
+            Some((id.as_str(), r.y - own.y))
+        } else {
+            None
+        }
+    })
+}
+
 /// Everything the app remembers between pointer events. `Default` is the idle state.
 #[derive(Default)]
 pub(crate) struct InteractionState {
@@ -74,6 +99,26 @@ impl InteractionState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dragged_row_lands_flush_whatever_the_row_heights() {
+        let row = |id: &str, g: &str, y: f32, h: f32| {
+            (id.to_string(), g.to_string(), Rect::new(0.0, y, 100.0, h))
+        };
+        // Tall agent, short shell, tall agent, then another project.
+        let rows = [
+            row("a", "x", 0.0, 38.0),
+            row("sh", "x", 40.0, 26.0),
+            row("b", "x", 68.0, 38.0),
+            row("c", "y", 140.0, 38.0),
+        ];
+        let drop = |id, my| session_drop_target(&rows, id, "x", my);
+        assert_eq!(drop("a", 50.0), None);
+        assert_eq!(drop("a", 54.0), Some(("sh", 28.0)));
+        assert_eq!(drop("sh", 88.0), Some(("b", 40.0)));
+        assert_eq!(drop("sh", 10.0), Some(("a", -40.0)));
+        assert_eq!(drop("b", 160.0), None, "other project");
+    }
 
     fn busy() -> InteractionState {
         InteractionState {

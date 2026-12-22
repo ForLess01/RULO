@@ -88,12 +88,8 @@ fn draw_sidebar_actions(f: &mut Frame<'_>, st: &mut ExpandedState) {
         } else {
             theme.overlay(0.06)
         },
-        if new_hover {
-            theme.overlay(0.16)
-        } else {
-            theme.overlay(0.08)
-        },
-        1.0,
+        Rgba::TRANSPARENT,
+        0.0,
         None,
     );
     // Smoothly glide icon from dead-center (resting 50%) to left-aligned (expanded with text)
@@ -153,10 +149,8 @@ fn draw_sidebar_actions(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let search_hover = !settings_open && search_rect.contains(mx, my);
     let search_border = if chrome.search_focused {
         theme.accent_orange.with_alpha(0.65)
-    } else if search_hover {
-        theme.overlay(0.16)
     } else {
-        theme.overlay(0.08)
+        Rgba::TRANSPARENT
     };
     dl.rounded_rect(
         search_rect,
@@ -320,19 +314,11 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let inner_w = st.inner_w;
     let mut y = st.y;
 
-    // Apple NSSegmentedControl-style translucent track (recessed glass, zero hard borders)
+    // Three plain filters; only the active one carries a fill.
     let (all_n, waiting_n, working_n, archived_n) = view.counts();
-    let track_rect = Rect::new(pad, y, inner_w, 30.0);
-    dl.rounded_rect(
-        track_rect,
-        8.5,
-        theme.well(0.24),
-        theme.overlay(0.06),
-        1.0,
-        None,
-    );
+    let track_rect = Rect::new(pad, y, inner_w, 28.0);
 
-    let seg_pad = 3.0;
+    let seg_pad = 1.0;
     let seg_h = track_rect.h - seg_pad * 2.0;
     let seg_y = track_rect.y + seg_pad;
     let seg_cy = seg_y + seg_h * 0.5;
@@ -419,25 +405,7 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
             Rgba::TRANSPARENT
         };
         if bg.a > 0.0 {
-            dl.rounded_rect(
-                rect,
-                6.5,
-                bg,
-                if active {
-                    theme.overlay(0.12)
-                } else {
-                    Rgba::TRANSPARENT
-                },
-                if active { 1.0 } else { 0.0 },
-                None,
-            );
-            if active {
-                dl.rect(
-                    Rect::new(rect.x + 6.0, rect.y + 0.5, (rect.w - 12.0).max(0.0), 1.0),
-                    Rgba::new(1.0, 1.0, 1.0, 0.15),
-                    Some(rect),
-                );
-            }
+            dl.rounded_rect(rect, 6.5, bg, Rgba::TRANSPARENT, 0.0, None);
         }
 
         // Animated icon + text label as in the reference ("All 12", "Waiting 2"). When the
@@ -560,6 +528,10 @@ fn row_status_label<'a>(session: &'a SessionView, shown_title: &str) -> &'a str 
         detail
     }
 }
+
+/// How far sessions sit to the right of their project's header.
+const ROW_INDENT: f32 = 20.0;
+const ROW_GAP: f32 = 2.0;
 
 fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let view = f.inp.view;
@@ -797,17 +769,8 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         })
                 });
 
-            // Zero-carditis Apple Finder/Xcode section header: borderless translucent fill
-            if is_selected_proj {
-                dl.rounded_rect(
-                    hdr_rect,
-                    7.0,
-                    theme.overlay(0.085),
-                    Rgba::TRANSPARENT,
-                    0.0,
-                    Some(list_rect),
-                );
-            } else if hdr_hover {
+            // The header is a label, not a card: weight and colour set it above its sessions.
+            if hdr_hover {
                 dl.rounded_rect(
                     hdr_rect,
                     7.0,
@@ -823,7 +786,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 hdr_cy,
                 13.0,
                 IconId::Folder,
-                if is_selected_proj { 0.96 } else { 0.56 },
+                if is_selected_proj { 0.98 } else { 0.74 },
                 Some(list_rect),
             );
 
@@ -856,9 +819,30 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             );
             let mut right_edge = badge_rect.x - 6.0;
             if let Some((root, rc, icon)) = &remote {
-                right_edge = icon.x - 4.0;
                 let tone = remote_control::tone_of(rc.map(|v| &v.state));
                 let cx = icon.x + icon.w * 0.5;
+                // Off is the usual state, so the toggle only shows while the pointer is here.
+                let phone_alpha = if tone != remote_control::Tone::Off {
+                    1.0
+                } else if remote_active {
+                    0.85
+                } else if hdr_hover {
+                    0.5
+                } else {
+                    0.0
+                };
+                if phone_alpha > 0.0 {
+                    right_edge = icon.x - 4.0;
+                    dl.icon_centered(
+                        icons,
+                        cx,
+                        hdr_cy,
+                        14.0,
+                        IconId::Phone,
+                        phone_alpha,
+                        Some(list_rect),
+                    );
+                }
                 if remote_hover {
                     dl.rounded_rect(
                         *icon,
@@ -869,21 +853,6 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         Some(list_rect),
                     );
                 }
-                dl.icon_centered(
-                    icons,
-                    cx,
-                    hdr_cy,
-                    14.0,
-                    IconId::Phone,
-                    if tone != remote_control::Tone::Off {
-                        1.0
-                    } else if remote_active {
-                        0.85
-                    } else {
-                        0.4
-                    },
-                    Some(list_rect),
-                );
                 if tone != remote_control::Tone::Off {
                     dl.circle(
                         cx + 5.5,
@@ -913,17 +882,11 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 hdr_cy,
                 (right_edge - name_x).max(32.0),
                 &group.project,
-                if is_selected_proj {
-                    FontFace::UiMedium
-                } else {
-                    FontFace::UiSmall
-                },
-                if is_selected_proj {
+                FontFace::UiMedium,
+                if is_selected_proj || hdr_hover {
                     theme.text_primary
-                } else if hdr_hover {
-                    theme.text_secondary
                 } else {
-                    theme.text_muted
+                    theme.text_secondary
                 },
                 Some(list_rect),
             );
@@ -1010,10 +973,8 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             continue;
         }
 
-        let row_x = hdr_rect.x;
-        let row_w = hdr_rect.w.max(96.0);
-        let row_h = 38.0;
-        let row_stride = 40.0;
+        let row_x = hdr_rect.x + ROW_INDENT;
+        let row_w = (hdr_rect.w - ROW_INDENT).max(96.0);
 
         let valid_panes: Vec<&str> = group
             .pane_ids
@@ -1022,10 +983,27 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             .filter(|pid| view.session(pid).is_some())
             .collect();
 
+        // Guide line from the project's folder down to its last session.
+        let guide_x = hdr_rect.x + 15.0;
+        let rows_h: f32 = valid_panes
+            .iter()
+            .filter_map(|id| view.session(id))
+            .map(|s| row_height(s) + ROW_GAP)
+            .sum();
+        if rows_h > 0.0 {
+            dl.rect(
+                Rect::new(guide_x - 0.5, sy - 3.0, 1.0, rows_h + 3.0 - ROW_GAP),
+                theme.overlay(0.12),
+                Some(list_rect),
+            );
+        }
+
         for pane_id in valid_panes {
             let Some(s) = view.session(pane_id) else {
                 continue;
             };
+            let row_h = row_height(s);
+            let one_line = is_plain_shell(s);
             let base_row = Rect::new(row_x, sy, row_w, row_h);
             let is_dragged_row = dragging_session
                 .map(|(id, _)| id == s.pane_id)
@@ -1051,14 +1029,14 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 let is_hover =
                     !settings_open && row_rect.contains(mx, my) && list_rect.contains(mx, my);
 
-                // Subtle accent tick on the separate vertical guide rail for active / live state
+                // Lit stretch of the project's guide line for the selected or a live session
                 let rail_tick_col =
                     rail_tick_color(theme, s.status, brand_col, is_selected, work_pulse);
                 if let Some(tick_col) = rail_tick_col {
-                    let tick_h = 20.0;
+                    let tick_h = row_rect.h - 12.0;
                     let tick_y = row_rect.y + (row_rect.h - tick_h) * 0.5;
                     dl.rounded_rect(
-                        Rect::new(row_rect.x, tick_y, 2.0, tick_h),
+                        Rect::new(guide_x - 1.0, tick_y, 2.0, tick_h),
                         1.0,
                         tick_col,
                         Rgba::TRANSPARENT,
@@ -1098,13 +1076,14 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     }
                 }
 
-                let top_line_cy = row_rect.y + 12.5;
+                let row_mid = row_rect.y + row_rect.h * 0.5;
+                let top_line_cy = if one_line { row_mid } else { row_rect.y + 12.5 };
                 let bot_line_cy = row_rect.y + 27.0;
-                let text_left = row_rect.x + 28.0;
+                let text_left = row_rect.x + 26.0;
                 dl.agent_icon(
                     icons,
-                    row_rect.x + 15.0,
-                    row_rect.y + 19.0,
+                    row_rect.x + 13.0,
+                    row_mid,
                     13.5,
                     s.agent,
                     if is_selected || is_hover { 0.98 } else { 0.86 },
@@ -1198,12 +1177,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     );
                     28.0
                 } else {
-                    let elapsed = s.elapsed_secs;
-                    let time_str = if elapsed < 1.0 {
-                        "now".to_string()
-                    } else {
-                        format_duration(elapsed)
-                    };
+                    let time_str = short_elapsed(s.elapsed_secs);
                     let time_w = atlas.measure_text(FontFace::UiTiny, &time_str);
                     dl.text_vcentered(
                         atlas,
@@ -1224,17 +1198,20 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 } else {
                     clean_title.to_string()
                 };
+                let title_face = if is_selected {
+                    FontFace::UiMedium
+                } else {
+                    FontFace::UiSmall
+                };
+                let title_max_w =
+                    (row_rect.x + row_rect.w - top_right_reserved - 6.0 - text_left).max(24.0);
                 dl.text_vcentered_truncated(
                     atlas,
                     text_left,
                     top_line_cy,
-                    (row_rect.w - 28.0 - top_right_reserved - 6.0).max(24.0),
+                    title_max_w,
                     &display_title,
-                    if is_selected {
-                        FontFace::UiMedium
-                    } else {
-                        FontFace::UiSmall
-                    },
+                    title_face,
                     if is_selected {
                         theme.text_primary
                     } else {
@@ -1243,142 +1220,111 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     Some(list_rect),
                 );
 
-                let status_label = row_status_label(s, &display_title);
-
-                // Line 2: TUI Nerd Font / animated Braille spinner + semantic status on left,
-                //         live background subagent/process pill when active, and quiet git branch on right
-                let sub_color = status_color(theme, s.status);
-                const TUI_SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-                let has_bg_badge = s.background_tasks > 0 && s.status != AgentStatus::Working;
-                let status_glyph: char = match s.status {
-                    AgentStatus::Working => {
-                        filter_anim_interval_ms =
-                            Some(filter_anim_interval_ms.map_or(85, |cur| cur.min(85)));
-                        let frame = (anim_time_secs * 11.5) as usize % TUI_SPINNER.len();
-                        TUI_SPINNER[frame]
-                    }
-                    AgentStatus::Blocked => '\u{f071}', // Nerd Font warning/approval
-                    AgentStatus::Done => '\u{f00c}',    // Nerd Font check
-                    AgentStatus::Failed => '\u{f00d}',  // Nerd Font cross
-                    AgentStatus::RateLimited => '\u{f017}', // Nerd Font clock/limit
-                    AgentStatus::Idle => '◦',
-                };
-                let status_text_x = text_left + STATUS_GLYPH_W + 4.0;
-                let row_right = row_rect.x + row_rect.w - 8.0;
-
-                // Measure live background badge up front so it gets priority over the static git branch
-                let bg_pill_info = if has_bg_badge {
-                    filter_anim_interval_ms =
-                        Some(filter_anim_interval_ms.map_or(85, |cur| cur.min(85)));
-                    let frame = (anim_time_secs * 10.0) as usize % TUI_SPINNER.len();
-                    let mut sp_buf = [0u8; 4];
-                    let sp_str = TUI_SPINNER[frame].encode_utf8(&mut sp_buf).to_string();
-                    let sp_w = atlas.measure_text(FontFace::UiTiny, &sp_str).max(7.5);
-                    let short_bg = format!("{} bg", s.background_tasks);
-                    let full_bg = if s.background_detail.is_empty() {
-                        short_bg.as_str()
-                    } else {
-                        s.background_detail.as_str()
-                    };
-                    let status_w = atlas.measure_text(FontFace::UiTiny, status_label).min(72.0);
-                    let pill_x = status_text_x + status_w + 6.0;
-                    let avail = (row_right - pill_x).max(0.0);
-                    let full_w =
-                        (sp_w + 3.0 + atlas.measure_text(FontFace::UiTiny, full_bg) + 10.0).ceil();
-                    let short_w =
-                        (sp_w + 3.0 + atlas.measure_text(FontFace::UiTiny, &short_bg) + 10.0)
-                            .ceil();
-                    if avail >= full_w {
-                        Some((pill_x, full_w, sp_str, sp_w, full_bg.to_string()))
-                    } else if avail >= short_w {
-                        Some((pill_x, short_w, sp_str, sp_w, short_bg))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-
-                let mut bot_right_reserved = 8.0;
-                if let Some(ref branch) = s.git_branch {
-                    if !branch.is_empty() && row_rect.w >= 160.0 {
-                        let max_branch_w = (row_rect.w * 0.36).clamp(36.0, 78.0);
-                        let branch = truncated_text(atlas, FontFace::UiTiny, branch, max_branch_w);
-                        let bw = atlas.measure_text(FontFace::UiTiny, &branch);
-                        let branch_x = row_right - bw;
-                        let fits_after_bg = bg_pill_info
-                            .as_ref()
-                            .is_none_or(|(px, pw, _, _, _)| branch_x >= px + pw + 6.0);
-                        if fits_after_bg {
+                let branch = s.git_branch.as_deref().filter(|b| !b.is_empty());
+                if one_line {
+                    // An idle shell has no status worth a line; its branch follows the name.
+                    if let Some(branch) = branch {
+                        let used = atlas.measure_text(title_face, &display_title) + 8.0;
+                        if title_max_w - used >= 40.0 {
                             dl.text_vcentered_truncated(
                                 atlas,
-                                branch_x,
-                                bot_line_cy,
-                                max_branch_w,
-                                &branch,
+                                text_left + used,
+                                top_line_cy,
+                                title_max_w - used,
+                                branch,
                                 FontFace::UiTiny,
                                 theme.text_dim,
                                 Some(list_rect),
                             );
-                            bot_right_reserved = bw + 16.0;
                         }
                     }
-                }
-
-                dl.glyph_centered_in(
-                    atlas,
-                    Rect::new(text_left, bot_line_cy - 7.0, STATUS_GLYPH_W, 14.0),
-                    status_glyph,
-                    FontFace::UiTiny,
-                    sub_color,
-                    Some(list_rect),
-                );
-                let status_right_limit = bg_pill_info
-                    .as_ref()
-                    .map(|(px, _, _, _, _)| px - 6.0)
-                    .unwrap_or(row_rect.x + row_rect.w - bot_right_reserved);
-                let status_max_w = (status_right_limit - status_text_x).max(20.0);
-                dl.text_vcentered_truncated(
-                    atlas,
-                    status_text_x,
-                    bot_line_cy,
-                    status_max_w,
-                    status_label,
-                    FontFace::UiTiny,
-                    sub_color,
-                    Some(list_rect),
-                );
-
-                if let Some((pill_x, pill_w, sp_str, sp_w, label)) = bg_pill_info {
-                    let pill_h = 14.5;
-                    let pill = Rect::new(pill_x, bot_line_cy - pill_h * 0.5, pill_w, pill_h);
-                    let bg_accent = theme.link_blue;
-                    dl.rounded_rect(
-                        pill,
-                        4.5,
-                        bg_accent.with_alpha(0.14),
-                        bg_accent.with_alpha(0.38),
-                        1.0,
-                        Some(list_rect),
-                    );
-                    dl.text_vcentered(
+                } else {
+                    // Line 2: status, then background tasks, with the branch on the right when
+                    // there is room left for it.
+                    const TUI_SPINNER: [char; 10] =
+                        ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+                    let status_glyph: char = match s.status {
+                        AgentStatus::Working => {
+                            filter_anim_interval_ms =
+                                Some(filter_anim_interval_ms.map_or(85, |cur| cur.min(85)));
+                            let frame = (anim_time_secs * 11.5) as usize % TUI_SPINNER.len();
+                            TUI_SPINNER[frame]
+                        }
+                        AgentStatus::Blocked => '\u{f071}', // Nerd Font warning/approval
+                        AgentStatus::Done => '\u{f00c}',    // Nerd Font check
+                        AgentStatus::Failed => '\u{f00d}',  // Nerd Font cross
+                        AgentStatus::RateLimited => '\u{f017}', // Nerd Font clock/limit
+                        AgentStatus::Idle => '◦',
+                    };
+                    let face = FontFace::UiTiny;
+                    let row_right = row_rect.x + row_rect.w - 8.0;
+                    let mut x = text_left + STATUS_GLYPH_W + 3.0;
+                    dl.glyph_centered_in(
                         atlas,
-                        pill.x + 5.0,
-                        bot_line_cy,
-                        &sp_str,
-                        FontFace::UiTiny,
-                        bg_accent,
+                        Rect::new(text_left - 1.0, bot_line_cy - 7.0, STATUS_GLYPH_W, 14.0),
+                        status_glyph,
+                        face,
+                        status_color(theme, s.status),
                         Some(list_rect),
                     );
-                    dl.text_vcentered(
+
+                    let status_label = row_status_label(s, &display_title);
+                    let status_w = atlas
+                        .measure_text(face, status_label)
+                        .min((row_right - x).max(20.0));
+                    dl.text_vcentered_truncated(
                         atlas,
-                        pill.x + 5.0 + sp_w + 3.0,
+                        x,
                         bot_line_cy,
-                        &label,
-                        FontFace::UiTiny,
-                        bg_accent.mix(theme.text_primary, 0.28),
+                        status_w + 0.5,
+                        status_label,
+                        face,
+                        status_text_color(theme, s.status),
                         Some(list_rect),
                     );
+                    x += status_w;
+
+                    if s.background_tasks > 0 && s.status != AgentStatus::Working {
+                        let short = format!("  ·  {} bg", s.background_tasks);
+                        let full = format!("  ·  {}", s.background_detail);
+                        let label = if s.background_detail.is_empty()
+                            || atlas.measure_text(face, &full) > row_right - x
+                        {
+                            short
+                        } else {
+                            full
+                        };
+                        let w = atlas.measure_text(face, &label);
+                        if w <= row_right - x {
+                            dl.text_vcentered(
+                                atlas,
+                                x,
+                                bot_line_cy,
+                                &label,
+                                face,
+                                theme.link_blue.mix(theme.text_primary, 0.25),
+                                Some(list_rect),
+                            );
+                            x += w;
+                        }
+                    }
+
+                    if let Some(branch) = branch {
+                        let room = row_right - x - 10.0;
+                        if room >= 44.0 {
+                            let branch = truncated_text(atlas, face, branch, room.min(84.0));
+                            let bw = atlas.measure_text(face, &branch);
+                            dl.text_vcentered(
+                                atlas,
+                                row_right - bw,
+                                bot_line_cy,
+                                &branch,
+                                face,
+                                theme.text_dim,
+                                Some(list_rect),
+                            );
+                        }
+                    }
                 }
 
                 push_hit_clipped(
@@ -1396,9 +1342,9 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     );
                 }
             }
-            sy += row_stride;
+            sy += row_h + ROW_GAP;
         }
-        sy += 8.0;
+        sy += 10.0;
     }
 
     f.filter_anim_interval_ms = filter_anim_interval_ms;
@@ -1680,7 +1626,44 @@ fn status_color(theme: &Theme, status: AgentStatus) -> Rgba {
     }
 }
 
-/// Tick on the guide rail left of a session row: brand colour for the selected row, status
+/// Colour of a session's status words. A settled session stays quiet (its glyph keeps the status
+/// colour), so the coloured text left in the list is what works or needs the user.
+fn status_text_color(theme: &Theme, status: AgentStatus) -> Rgba {
+    match status {
+        AgentStatus::Done => theme.text_dim,
+        _ => status_color(theme, status),
+    }
+}
+
+/// Time since a session's last change, in its largest unit: the daemon reports it once per
+/// minute after the first one, so finer units would be stale.
+fn short_elapsed(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    match s {
+        0 => "now".to_string(),
+        1..60 => format!("{s}s"),
+        60..3600 => format!("{}m", s / 60),
+        3600..86_400 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86_400),
+    }
+}
+
+/// A shell at its prompt, with nothing to report beyond its name.
+fn is_plain_shell(s: &SessionView) -> bool {
+    const SHELLS: [&str; 6] = ["zsh", "bash", "fish", "sh", "shell", "nu"];
+    let detail = s.display_status_detail();
+    !s.agent.is_ai_agent()
+        && s.status == AgentStatus::Idle
+        && s.background_tasks == 0
+        && (detail.eq_ignore_ascii_case(s.display_title())
+            || SHELLS.iter().any(|name| detail.eq_ignore_ascii_case(name)))
+}
+
+fn row_height(s: &SessionView) -> f32 {
+    if is_plain_shell(s) { 26.0 } else { 38.0 }
+}
+
+/// Stretch of the guide line left of a session row: brand colour for the selected row, status
 /// colour for rows that work or need attention, nothing at rest.
 fn rail_tick_color(
     theme: &Theme,
@@ -1703,6 +1686,19 @@ fn rail_tick_color(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elapsed_time_shows_its_largest_unit() {
+        for (secs, want) in [
+            (0.4, "now"),
+            (59.0, "59s"),
+            (157.0, "2m"),
+            (4380.0, "1h"),
+            (200_000.0, "2d"),
+        ] {
+            assert_eq!(short_elapsed(secs), want);
+        }
+    }
 
     #[test]
     fn the_rail_tick_matches_the_status_text() {

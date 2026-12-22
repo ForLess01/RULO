@@ -75,6 +75,9 @@ fn theme_terminal_sig(theme: &Theme) -> u64 {
 pub(super) const PANE_HEADER_H: f32 = 26.0;
 /// Corner radius of each split-pane viewport (Arc / macOS Tahoe split style).
 const SPLIT_PANE_RADIUS: f32 = 10.0;
+/// Stroke of the loading border, and the time its light takes to go around the pane once.
+const LOADING_BORDER_W: f32 = 1.75;
+const LOADING_LAP_SECS: f32 = 5.0;
 /// Breathing channel between split panes so each viewport reads as a crisp Apple surface.
 const SPLIT_DIVIDER_GAP: f32 = 6.0;
 
@@ -177,33 +180,17 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
             let is_focused = tab.focused_pane == *pane_id;
             let session_opt = view.session(pane_id);
             if multi_pane {
-                if draw_split_pane_surface(
+                draw_split_pane_surface(
                     dl,
                     theme,
                     *full_rect,
                     session_opt,
                     is_focused,
                     config.active_pane_border,
-                    anim_time_secs + pane_idx as f32 * 0.43,
-                    reduce_motion,
-                ) {
-                    needs_smooth_anim = true;
-                }
+                );
             }
             if let Some(header) = header_rect {
-                if draw_pane_header(
-                    dl,
-                    atlas,
-                    icons,
-                    theme,
-                    *header,
-                    session_opt,
-                    is_focused,
-                    anim_time_secs + pane_idx as f32 * 0.43,
-                    reduce_motion,
-                ) {
-                    needs_smooth_anim = true;
-                }
+                draw_pane_header(dl, atlas, icons, theme, *header, session_opt, is_focused);
                 hits.push(HitRegion {
                     rect: *header,
                     target: HitTarget::PaneHeader(pane_id.clone()),
@@ -814,6 +801,18 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     Some(*full_rect),
                 );
             }
+            // Last, so the light stays bright over the dimming of an unfocused pane.
+            if let Some(session) = session_opt {
+                needs_smooth_anim |= draw_loading_border(
+                    dl,
+                    theme,
+                    loading_border_rect(*full_rect, multi_pane),
+                    session,
+                    is_focused,
+                    anim_time_secs + pane_idx as f32 * 0.43,
+                    reduce_motion,
+                );
+            }
         }
 
         // Apple Split Dividers: clean open channel at rest; soft centered pill handle on hover
@@ -884,17 +883,6 @@ fn pane_accent(theme: &Theme, agent: AgentKind, status: AgentStatus) -> Rgba {
     }
 }
 
-/// Colour of a pane's live status, matching the sidebar session rows.
-pub(super) fn pane_status_color(theme: &Theme, status: AgentStatus) -> Rgba {
-    match status {
-        AgentStatus::Done => theme.status_done.with_alpha(0.82),
-        AgentStatus::Blocked => theme.status_waiting,
-        AgentStatus::Failed | AgentStatus::RateLimited => theme.status_failed,
-        AgentStatus::Working => theme.accent_orange.with_alpha(0.95),
-        AgentStatus::Idle => theme.text_dim,
-    }
-}
-
 /// Three ultra-delicate vertical silk-wave bars (Apple Live Activity / Siri waveform style):
 /// borderless, crisp on Retina, zero clunky progress bars or circular C-spinners.
 fn silk_wave_bar_height(bar_idx: usize, anim_time_secs: f32, reduce_motion: bool) -> f32 {
@@ -934,8 +922,8 @@ pub(crate) fn draw_silk_wave(
 }
 
 /// Draws one split pane's Apple rounded viewport surface: deep high-contrast fill and a
-/// continuous 1px machined-glass rim. While an AI agent is Working the rim gently breathes in
-/// luminance; a Blocked agent gets a steady amber rim, since it can wait for hours.
+/// continuous 1px machined-glass rim. A Blocked agent gets a steady amber rim, since it can wait
+/// for hours; a Working one gets [`draw_loading_border`] on top.
 #[allow(clippy::too_many_arguments)]
 fn draw_split_pane_surface(
     dl: &mut DrawList,
@@ -944,9 +932,7 @@ fn draw_split_pane_surface(
     session: Option<&SessionView>,
     is_focused: bool,
     show_focus_accent: bool,
-    anim_time_secs: f32,
-    reduce_motion: bool,
-) -> bool {
+) {
     let (agent, status) = session
         .map(|s| (s.agent, s.status))
         .unwrap_or((AgentKind::Shell, AgentStatus::Idle));
@@ -956,24 +942,10 @@ fn draw_split_pane_surface(
     } else {
         theme.terminal_bg
     };
-    let mut animating = false;
     let rim = if matches!(status, AgentStatus::Failed | AgentStatus::RateLimited) {
         accent.with_alpha(if is_focused { 0.42 } else { 0.25 })
     } else if agent.is_ai_agent() && status == AgentStatus::Blocked {
         theme.status_waiting.with_alpha(0.40)
-    } else if agent.is_ai_agent() && status == AgentStatus::Working {
-        let wave = if reduce_motion {
-            0.55
-        } else {
-            animating = true;
-            (anim_time_secs * 2.4).sin() * 0.5 + 0.5
-        };
-        let tint = accent.mix(theme.overlay(1.0), 0.35);
-        tint.with_alpha(if is_focused {
-            0.16 + 0.16 * wave
-        } else {
-            0.10 + 0.12 * wave
-        })
     } else if is_focused {
         if show_focus_accent {
             accent.mix(theme.overlay(1.0), 0.55).with_alpha(0.24)
@@ -997,12 +969,10 @@ fn draw_split_pane_surface(
             Some(full),
         );
     }
-    animating
 }
 
-/// Frameless minimalist header floating cleanly inside the top of a rounded split pane.
-/// No bordered status pills, no sliding bars: live work uses borderless silk-wave bars +
-/// softly breathing typography.
+/// Header floating inside the top of a split pane: agent icon and title only. What the agent is
+/// doing shows on the pane's border and in its sidebar row.
 #[allow(clippy::too_many_arguments)]
 fn draw_pane_header(
     dl: &mut DrawList,
@@ -1012,31 +982,11 @@ fn draw_pane_header(
     header: Rect,
     session: Option<&SessionView>,
     is_focused: bool,
-    anim_time_secs: f32,
-    reduce_motion: bool,
-) -> bool {
-    let (agent, title, status, detail, bg_tasks, bg_detail) = session
-        .map(|s| {
-            (
-                s.agent,
-                s.display_title().to_string(),
-                s.status,
-                s.display_status_detail().to_string(),
-                s.background_tasks,
-                s.background_detail.clone(),
-            )
-        })
-        .unwrap_or((
-            AgentKind::Shell,
-            "Shell".to_string(),
-            AgentStatus::Idle,
-            String::new(),
-            0,
-            String::new(),
-        ));
+) {
+    let (agent, title) = session.map_or((AgentKind::Shell, "Shell"), |s| {
+        (s.agent, s.display_title())
+    });
     let cy = header.y + header.h * 0.5 + 0.5;
-    let accent = pane_accent(theme, agent, status);
-    let mut animating = false;
 
     // Whisper-subtle inset hairline separating the floating header from terminal lines
     dl.rect(
@@ -1050,7 +1000,6 @@ fn draw_pane_header(
         Some(header),
     );
 
-    // Left: crisp agent icon + SF Pro title
     let icon_x = header.x + 14.0;
     dl.agent_icon(
         icons,
@@ -1061,192 +1010,13 @@ fn draw_pane_header(
         if is_focused { 0.96 } else { 0.55 },
         Some(header),
     );
-
-    // Right: borderless live status — silk-wave + breathing text for Working, quiet glyphs at rest
-    let mut right = header.x + header.w - 12.0;
-    let show_detail = !detail.is_empty() && header.w >= 200.0;
-    if agent.is_ai_agent() && status == AgentStatus::Working {
-        let shimmer = if reduce_motion {
-            0.82
-        } else {
-            animating = true;
-            0.54 + 0.36 * ((anim_time_secs * 2.6).sin() * 0.5 + 0.5)
-        };
-        let label_col = accent.mix(theme.text_primary, 0.35).with_alpha(shimmer);
-        if show_detail {
-            let max_w = (header.w * 0.36).min(155.0);
-            let dw = atlas.measure_text(FontFace::UiTiny, &detail).min(max_w);
-            dl.text_vcentered_truncated(
-                atlas,
-                right - dw,
-                cy,
-                max_w,
-                &detail,
-                FontFace::UiTiny,
-                label_col,
-                Some(header),
-            );
-            right -= dw + 7.0;
-        }
-        draw_silk_wave(
-            dl,
-            right - 9.0,
-            cy,
-            accent,
-            anim_time_secs,
-            reduce_motion,
-            header,
-        );
-        right -= 15.0;
-    } else if agent.is_ai_agent() && status == AgentStatus::Blocked {
-        let col = theme.status_waiting.with_alpha(0.94);
-        if show_detail {
-            let max_w = (header.w * 0.36).min(155.0);
-            let dw = atlas.measure_text(FontFace::UiTiny, &detail).min(max_w);
-            dl.text_vcentered_truncated(
-                atlas,
-                right - dw,
-                cy,
-                max_w,
-                &detail,
-                FontFace::UiTiny,
-                col,
-                Some(header),
-            );
-            right -= dw + 6.0;
-        }
-        let glyph = "\u{f071}";
-        let gw = atlas.measure_text(FontFace::UiTiny, glyph).max(9.0);
-        dl.text_vcentered(
-            atlas,
-            right - gw,
-            cy,
-            glyph,
-            FontFace::UiTiny,
-            col,
-            Some(header),
-        );
-        right -= gw + 6.0;
-    } else if agent.is_ai_agent() {
-        let status_col = match status {
-            AgentStatus::Done => theme
-                .status_done
-                .with_alpha(if is_focused { 0.62 } else { 0.42 }),
-            _ => pane_status_color(theme, status),
-        };
-        if show_detail {
-            let max_w = (header.w * 0.36).min(155.0);
-            let dw = atlas.measure_text(FontFace::UiTiny, &detail).min(max_w);
-            dl.text_vcentered_truncated(
-                atlas,
-                right - dw,
-                cy,
-                max_w,
-                &detail,
-                FontFace::UiTiny,
-                status_col,
-                Some(header),
-            );
-            right -= dw + 5.0;
-        }
-        let glyph = match status {
-            AgentStatus::Done => "\u{f00c}",
-            AgentStatus::Failed => "\u{f00d}",
-            AgentStatus::RateLimited => "\u{f017}",
-            _ => "",
-        };
-        if !glyph.is_empty() {
-            let gw = atlas.measure_text(FontFace::UiTiny, glyph).max(8.0);
-            dl.text_vcentered(
-                atlas,
-                right - gw,
-                cy,
-                glyph,
-                FontFace::UiTiny,
-                status_col,
-                Some(header),
-            );
-            right -= gw + 6.0;
-        }
-    } else if show_detail {
-        let max_w = (header.w * 0.32).min(120.0);
-        let dw = atlas.measure_text(FontFace::UiTiny, &detail).min(max_w);
-        dl.text_vcentered_truncated(
-            atlas,
-            right - dw,
-            cy,
-            max_w,
-            &detail,
-            FontFace::UiTiny,
-            theme
-                .text_dim
-                .with_alpha(if is_focused { 1.0 } else { 0.75 }),
-            Some(header),
-        );
-        right -= dw + 8.0;
-    }
-
-    if status != AgentStatus::Working && bg_tasks > 0 && header.w >= 210.0 {
-        const BG_SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-        let sp_char = if reduce_motion {
-            '◦'
-        } else {
-            animating = true;
-            BG_SPINNER[(anim_time_secs * 10.0) as usize % BG_SPINNER.len()]
-        };
-        let mut sp_buf = [0u8; 4];
-        let sp_str = sp_char.encode_utf8(&mut sp_buf);
-        let label = if bg_detail.is_empty() {
-            format!("{bg_tasks} bg")
-        } else {
-            bg_detail
-        };
-        let sp_w = atlas.measure_text(FontFace::UiTiny, sp_str).max(7.5);
-        let lw = atlas.measure_text(FontFace::UiTiny, &label).min(90.0);
-        let pill_w = (sp_w + 3.0 + lw + 10.0).ceil();
-        let pill_h = 14.5;
-        let pill_x = right - pill_w;
-        if pill_x > icon_x + 70.0 {
-            let pill = Rect::new(pill_x, cy - pill_h * 0.5, pill_w, pill_h);
-            let bg_accent = theme.link_blue;
-            dl.rounded_rect(
-                pill,
-                4.5,
-                bg_accent.with_alpha(0.14),
-                bg_accent.with_alpha(0.36),
-                1.0,
-                Some(header),
-            );
-            dl.text_vcentered(
-                atlas,
-                pill.x + 5.0,
-                cy,
-                sp_str,
-                FontFace::UiTiny,
-                bg_accent,
-                Some(header),
-            );
-            dl.text_vcentered_truncated(
-                atlas,
-                pill.x + 5.0 + sp_w + 3.0,
-                cy,
-                lw,
-                &label,
-                FontFace::UiTiny,
-                bg_accent.mix(theme.text_primary, 0.28),
-                Some(header),
-            );
-            right = pill_x - 8.0;
-        }
-    }
-
     let title_x = icon_x + 12.0;
     dl.text_vcentered_truncated(
         atlas,
         title_x,
         cy,
-        (right - title_x - 4.0).max(16.0),
-        &title,
+        (header.x + header.w - 12.0 - title_x).max(16.0),
+        title,
         if is_focused {
             FontFace::UiMedium
         } else {
@@ -1259,7 +1029,56 @@ fn draw_pane_header(
         },
         Some(header),
     );
-    animating
+}
+
+/// Outline of a pane that the loading border follows. A lone pane has no surface of its own, so
+/// its border sits just inside the window's rounded corners.
+fn loading_border_rect(full: Rect, multi_pane: bool) -> Rect {
+    if multi_pane {
+        return full;
+    }
+    const INSET: f32 = 3.0;
+    Rect::new(
+        full.x + INSET,
+        full.y + INSET,
+        (full.w - INSET * 2.0).max(1.0),
+        (full.h - INSET * 2.0).max(1.0),
+    )
+}
+
+/// Loading border of a pane whose agent is working. Returns whether it needs more frames.
+fn draw_loading_border(
+    dl: &mut DrawList,
+    theme: &Theme,
+    outline: Rect,
+    session: &SessionView,
+    is_focused: bool,
+    anim_time_secs: f32,
+    reduce_motion: bool,
+) -> bool {
+    if !session.agent.is_ai_agent() || session.status != AgentStatus::Working {
+        return false;
+    }
+    let color = pane_accent(theme, session.agent, session.status);
+    if reduce_motion {
+        dl.rounded_rect(
+            outline,
+            SPLIT_PANE_RADIUS,
+            Rgba::TRANSPARENT,
+            color.with_alpha(0.6),
+            LOADING_BORDER_W,
+            None,
+        );
+        return false;
+    }
+    dl.loading_border(
+        outline,
+        SPLIT_PANE_RADIUS,
+        LOADING_BORDER_W,
+        color.with_alpha(if is_focused { 1.0 } else { 0.8 }),
+        anim_time_secs / LOADING_LAP_SECS,
+    );
+    true
 }
 
 /// Whether the Warp Command Dock must step aside so keys reach the foreground program raw.

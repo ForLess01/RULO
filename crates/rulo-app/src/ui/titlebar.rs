@@ -435,6 +435,13 @@ pub(super) fn fit_git_chip(avail: f32, full_w: f32, diff_only_w: f32) -> GitChip
     }
 }
 
+/// Width of a tab's branch name: what the title leaves free (`room`), but never so little that
+/// the branch cannot be told apart, nor more than its natural width.
+pub(super) fn branch_name_width(room: f32, natural_w: f32) -> f32 {
+    const MIN_W: f32 = 44.0;
+    room.max(MIN_W).min(natural_w)
+}
+
 /// First tooltip line of a tab: what runs in it, plus the git branch and the exact diff
 /// counts the tab's chip shortens.
 pub(super) fn tab_tooltip_title(
@@ -950,6 +957,14 @@ fn tab_strip(count: usize, active: usize, avail: f32) -> TabStrip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_branch_name_takes_only_what_the_title_leaves() {
+        assert_eq!(branch_name_width(200.0, 130.0), 130.0);
+        assert_eq!(branch_name_width(90.0, 130.0), 90.0);
+        assert_eq!(branch_name_width(-20.0, 130.0), 44.0);
+        assert_eq!(branch_name_width(-20.0, 26.0), 26.0);
+    }
 
     /// Right edge of the new-tab button, with an overflow count at each end that needs one.
     fn strip_end(s: &TabStrip, count: usize) -> f32 {

@@ -129,6 +129,9 @@ pub fn truncated_text<'a>(
     acc.into()
 }
 
+/// Quad mode of [`DrawList::loading_border`] in `quad.wgsl`.
+pub const QUAD_MODE_LOADING_BORDER: f32 = 7.0;
+
 impl DrawList {
     pub fn new() -> Self {
         Self {
@@ -380,6 +383,19 @@ impl DrawList {
             clip_rect: clip_arr,
             params: [radius, border_width],
             ring_params: [5.0, if open_bottom { 1.0 } else { 0.0 }],
+        });
+    }
+
+    /// Light running clockwise along the rounded outline of `r` over a faint track of the same
+    /// colour. `phase` is the lap position (0..1). The inside is not painted.
+    pub fn loading_border(&mut self, r: Rect, radius: f32, stroke: f32, color: Rgba, phase: f32) {
+        self.push_quad(QuadInstance {
+            rect: [r.x, r.y, r.w, r.h],
+            color: color.to_array(),
+            border_color: color.with_alpha(color.a * 0.20).to_array(),
+            clip_rect: NO_CLIP,
+            params: [radius, stroke],
+            ring_params: [QUAD_MODE_LOADING_BORDER, phase.rem_euclid(1.0)],
         });
     }
 

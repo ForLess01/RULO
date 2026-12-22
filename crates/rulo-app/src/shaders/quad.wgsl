@@ -74,6 +74,34 @@ fn sd_squircle(p: vec2<f32>, b: vec2<f32>, n: f32) -> f32 {
     return (v - 1.0) / max(length(grad), 1e-4);
 }
 
+// Distance travelled clockwise along a rounded rectangle's outline, from the start of the top
+// edge, for a point near that outline. `s` is the half length of the straight edges.
+fn outline_distance(p: vec2<f32>, s: vec2<f32>, r: f32) -> f32 {
+    let arc = 1.57079632679 * r;
+    if (p.x > s.x && p.y < -s.y) {
+        return 2.0 * s.x + r * atan2(p.x - s.x, -(p.y + s.y));
+    }
+    if (p.x > s.x && p.y > s.y) {
+        return 2.0 * (s.x + s.y) + arc + r * atan2(p.y - s.y, p.x - s.x);
+    }
+    if (p.x < -s.x && p.y > s.y) {
+        return 4.0 * s.x + 2.0 * (s.y + arc) + r * atan2(-(p.x + s.x), p.y - s.y);
+    }
+    if (p.x < -s.x && p.y < -s.y) {
+        return 4.0 * (s.x + s.y) + 3.0 * arc + r * atan2(-(p.y + s.y), -(p.x + s.x));
+    }
+    if (p.y < -s.y) {
+        return p.x + s.x;
+    }
+    if (p.x > s.x) {
+        return 2.0 * s.x + arc + p.y + s.y;
+    }
+    if (p.y > s.y) {
+        return 2.0 * (s.x + s.y + arc) + s.x - p.x;
+    }
+    return 4.0 * s.x + 2.0 * s.y + 3.0 * arc + s.y - p.y;
+}
+
 @fragment
 fn quad_fragment(in: QuadOut) -> @location(0) vec4<f32> {
     if (in.clip_rect.z >= 0.0) {
@@ -92,6 +120,39 @@ fn quad_fragment(in: QuadOut) -> @location(0) vec4<f32> {
 
     let half_size = in.rect_size * 0.5;
     let p = in.local_pos - half_size;
+
+    // Mode 7: light running clockwise along a rounded outline over a faint track; the inside is
+    // left untouched. radius = corner radius, border_width = stroke, progress = phase (0..1).
+    if (mode > 6.5) {
+        let glow_w = 7.0;
+        // The inside of a pane is most of the quad: leave before any of the outline math.
+        let inset = half_size - abs(p);
+        if (min(inset.x, inset.y) > max(radius, border_width + glow_w)) {
+            discard;
+        }
+        let r = clamp(radius, border_width + 0.5, min(half_size.x, half_size.y));
+        let d = sd_rounded_box(p, half_size, r);
+        if (d > 0.65 || d < -(border_width + glow_w)) {
+            discard;
+        }
+        let straight = half_size - vec2<f32>(r, r);
+        let total = 4.0 * (straight.x + straight.y) + 6.28318530718 * r;
+        // Long soft tail and a soft front, so the light glides at a low redraw rate.
+        let behind = fract(progress - outline_distance(p, straight, r) / total);
+        let tail = pow(clamp(1.0 - behind / 0.36, 0.0, 1.0), 2.0);
+        let front = 1.0 - smoothstep(0.0, 0.07, 1.0 - behind);
+        let light = max(tail, front);
+
+        let edge = 1.0 - smoothstep(-0.65, 0.65, d);
+        let line = edge * smoothstep(-0.65, 0.65, d + border_width);
+        let halo = edge * pow(clamp(1.0 + (d + border_width) / glow_w, 0.0, 1.0), 2.0) * 0.20;
+        var col = in.color;
+        col.a = max(line * mix(in.border_color.a, in.color.a, light), halo * light * in.color.a);
+        if (col.a <= 0.002) {
+            discard;
+        }
+        return col;
+    }
 
     // Mode 6: Orbital arc segment with round caps (mirrors the MSL path).
     // radius = start angle (rad, clockwise from 12 o'clock), progress = sweep (rad), border_width = stroke.

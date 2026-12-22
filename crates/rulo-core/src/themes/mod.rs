@@ -284,8 +284,6 @@ fn build(p: &Palette) -> Theme {
         } else {
             Rgba::from_hex(0xF4F4F6)
         },
-        branch_chip_bg: s(0.08),
-        branch_chip_border: s(0.15),
         branch_chip_text: bg.mix(fg, 0.62),
         dock_bg: s(0.03),
         dock_chip_bg: s(0.08),

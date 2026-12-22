@@ -458,24 +458,26 @@ pub(super) fn draw_warp_command_dock(
         };
         let hist_rect = Rect::new(right_x - hw, pill_y, hw, pill_h);
         let hover = interactive && hist_rect.contains(mx, my);
-        let (fill, border, fg, icon_alpha) = if history_mode {
+        // Plain text at rest; the fill only shows that it can be clicked or is open.
+        let (fill, fg, icon_alpha) = if history_mode {
             (
                 theme.accent_orange.with_alpha(0.20),
-                theme.accent_orange.with_alpha(0.58),
                 theme.accent_orange.mix(theme.text_primary, 0.30),
                 0.98,
             )
         } else if hover {
-            (hover_pill_bg, keycap_border, theme.text_primary, 0.94)
+            (hover_pill_bg, theme.text_primary, 0.94)
         } else {
-            (
-                keycap_bg,
-                keycap_border.with_alpha(0.65),
-                theme.text_muted,
-                0.72,
-            )
+            (Rgba::TRANSPARENT, theme.text_muted, 0.72)
         };
-        dl.rounded_rect(hist_rect, 5.5, fill, border, 1.0, Some(dock_rect));
+        dl.rounded_rect(
+            hist_rect,
+            5.5,
+            fill,
+            Rgba::TRANSPARENT,
+            0.0,
+            Some(dock_rect),
+        );
         if show_key {
             dl.icon_centered(
                 icons,

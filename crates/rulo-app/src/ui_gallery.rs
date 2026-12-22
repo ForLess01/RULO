@@ -21,7 +21,7 @@ use rulo_core::ipc::{
     CELL_COLOR_DEFAULT_BG, CELL_COLOR_DEFAULT_FG, QuotaView, TabView, pack_ansi_color,
 };
 use rulo_core::workspace::{SplitDirection, SplitNode};
-use rulo_core::{AppConfig, CompactCell, CompactPaneSnapshot, SessionView, WorkspaceView};
+use rulo_core::{AppConfig, CompactCell, CompactPaneSnapshot, Rect, SessionView, WorkspaceView};
 
 const SCALE: f32 = 2.0;
 
@@ -254,6 +254,19 @@ fn scene(split: bool) -> Scene {
     }
 }
 
+/// A working agent next to a Warp-style shell, with background tasks on a settled agent.
+fn midnight_split() -> Scene {
+    let mut s = scene(true);
+    s.config.theme = "midnight".into();
+    s.config.accent_color = "#E07A3D".into();
+    s.config.input_mode = TerminalInputMode::Warp;
+    s.chrome.sidebar_width = 276.0;
+    s.size = (1420.0, 880.0);
+    s.view.sessions[3].background_tasks = 2;
+    s.view.sessions[3].background_detail = "1 sub · 1 bg".into();
+    s
+}
+
 fn build(
     scene: &Scene,
     dl: &mut DrawList,
@@ -350,7 +363,12 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.view.visible_panes.clear();
     s.view.visible_panes.insert("p3".into(), shell_screen());
     out.push(("midnight-warp", s));
-    let mut s = scene(false);
+    let mut s = midnight_split();
+    out.push(("midnight-split", s));
+    s = midnight_split();
+    s.config.theme = "daylight".into();
+    out.push(("light-split", s));
+    s = scene(false);
     s.view = WorkspaceView::default();
     out.push(("empty", s));
     let mut s = scene(true);
@@ -592,4 +610,129 @@ fn a_narrow_window_shows_three_tabs_before_it_shows_telemetry() {
     assert!(!has_metrics(&s));
     s.size = (1280.0, 800.0);
     assert!(has_metrics(&s));
+}
+
+/// Hit rectangle of the sidebar row of `pane`.
+fn row_of(out: &UiFrameOutput, pane: &str) -> Rect {
+    out.session_row_rects
+        .iter()
+        .find(|(id, _, _)| id == pane)
+        .map(|(_, _, r)| *r)
+        .expect("sidebar row")
+}
+
+fn inside(r: Rect, q: [f32; 4]) -> bool {
+    r.contains(q[0] + q[2] * 0.5, q[1] + q[3] * 0.5)
+}
+
+#[test]
+fn sessions_hang_from_a_guide_line_under_their_project() {
+    let (dl, out, _) = frame(&scene(false));
+    let headers: Vec<Rect> = out
+        .hit_regions
+        .iter()
+        .filter(|h| matches!(h.target, crate::ui::HitTarget::SelectProject(Some(_))))
+        .map(|h| h.rect)
+        .collect();
+    assert_eq!(headers.len(), 2);
+    for (header, panes) in headers.iter().zip([["p1", "p2", "p3"], ["p4", "p5", "p6"]]) {
+        let (first, last) = (row_of(&out, panes[0]), row_of(&out, panes[2]));
+        for pane in panes {
+            assert!(
+                row_of(&out, pane).x >= header.x + 16.0,
+                "{pane} not indented"
+            );
+        }
+        let guide = dl.quads.iter().find(|q| {
+            let [x, y, w, h] = q.rect;
+            w <= 1.5 && x > header.x && x < first.x && y <= first.y && y + h > last.y
+        });
+        assert!(guide.is_some(), "no guide line under the project");
+    }
+}
+
+#[test]
+fn an_idle_shell_takes_one_line() {
+    let (_, out, _) = frame(&scene(false));
+    assert!(row_of(&out, "p3").h < row_of(&out, "p1").h - 8.0);
+}
+
+#[test]
+fn pane_headers_show_no_status() {
+    for status in [
+        AgentStatus::Working,
+        AgentStatus::Done,
+        AgentStatus::Blocked,
+        AgentStatus::Failed,
+    ] {
+        let mut s = scene(true);
+        set_status(&mut s, status);
+        s.view.sessions[0].background_tasks = 1;
+        let (dl, out, _) = frame(&s);
+        let mut headers = 0;
+        for hit in &out.hit_regions {
+            if !matches!(hit.target, crate::ui::HitTarget::PaneHeader(_)) {
+                continue;
+            }
+            headers += 1;
+            let r = hit.rect;
+            let right = Rect::new(r.x + r.w * 0.6, r.y, r.w * 0.4, r.h);
+            assert!(
+                !dl.glyphs.iter().any(|g| inside(right, g.rect)),
+                "{status:?}: text in the header corner"
+            );
+        }
+        assert_eq!(headers, 2);
+    }
+}
+
+#[test]
+fn a_working_pane_has_a_loading_border() {
+    use crate::renderer::QUAD_MODE_LOADING_BORDER;
+    for split in [false, true] {
+        let mut s = scene(split);
+        let borders = |s: &Scene, anim: f32| {
+            let mut atlas = GlyphAtlas::new(SCALE, &s.config.font_family, s.config.font_size);
+            let icons = IconAtlas::build();
+            let mut dl = DrawList::new();
+            let out = build(s, &mut dl, &mut atlas, &icons, anim);
+            let pane = out.pane_rects.iter().find(|(id, _)| id == "p1").unwrap().1;
+            let found: Vec<_> = dl
+                .quads
+                .iter()
+                .filter(|q| q.ring_params[0] == QUAD_MODE_LOADING_BORDER)
+                .copied()
+                .collect();
+            (found, pane)
+        };
+        let (a, pane) = borders(&s, 1.0);
+        assert_eq!(a.len(), 1, "split {split}");
+        assert!(inside(pane, a[0].rect) && a[0].rect[2] > pane.w - 10.0);
+        let (b, _) = borders(&s, 2.0);
+        assert_ne!(a[0].ring_params[1], b[0].ring_params[1], "it must move");
+        for status in [AgentStatus::Done, AgentStatus::Blocked, AgentStatus::Idle] {
+            set_status(&mut s, status);
+            assert!(borders(&s, 1.0).0.is_empty(), "{status:?}");
+        }
+    }
+}
+
+#[test]
+fn background_tasks_and_branches_are_plain_text() {
+    let mut s = midnight_split();
+    set_status(&mut s, AgentStatus::Done);
+    let (dl, out, _) = frame(&s);
+    let boxed = |r: Rect| {
+        dl.quads
+            .iter()
+            .filter(|q| inside(r, q.rect) && q.rect[2] < r.w - 1.0)
+            .filter(|q| q.params[1] > 0.0 && q.border_color[3] > 0.0 && q.rect[3] > 10.0)
+            .count()
+    };
+    assert_eq!(boxed(row_of(&out, "p4")), 0, "sidebar row");
+    for (idx, tab) in &out.tab_rects {
+        assert_eq!(boxed(*tab), 0, "tab {idx}");
+    }
+    // A background process can live for hours, so it must not keep the window redrawing.
+    assert_eq!(ambient_interval(&s), None);
 }
