@@ -1587,6 +1587,31 @@ fn popovers_match_the_main_window_background() {
     assert_eq!(menu_card.color, expected);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn compact_rail_seam_does_not_cross_the_traffic_lights() {
+    let mut s = compact();
+    // Hovering right between the yellow and green traffic lights must not activate resize.
+    s.mouse = (crate::ui::SIDEBAR_COMPACT_W, 14.0);
+    let (dl, out, _) = frame(&s);
+    let grab = hits_of(&out, |t| matches!(t, HitTarget::SidebarResize))[0];
+    assert!(
+        grab.y >= crate::ui::TOPBAR_H,
+        "sidebar resize hitbox entered topbar: {grab:?}"
+    );
+    let seam_in_topbar = dl.quads.iter().any(|q| {
+        q.rect[0] >= crate::ui::SIDEBAR_COMPACT_W - 2.0
+            && q.rect[0] <= crate::ui::SIDEBAR_COMPACT_W
+            && q.rect[2] <= 2.5
+            && q.rect[1] < crate::ui::TOPBAR_H
+            && q.rect[3] > crate::ui::TOPBAR_H
+    });
+    assert!(
+        !seam_in_topbar,
+        "sidebar seam must start at TOPBAR_H when collapsed"
+    );
+}
+
 #[test]
 fn every_floating_surface_is_its_own_glass_panel() {
     let mut s = midnight_split();
