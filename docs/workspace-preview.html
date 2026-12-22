@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RULO · Workspace proposal</title>
+<style>
+  * { box-sizing:border-box }
+  [hidden] { display:none !important }
+  body {
+    color-scheme:dark;
+    --paper:#17191f; --panel:#12141a; --screen:#0b0d12; --line:#30333b;
+    --ink:#f3f4f7; --quiet:#adb3c0; --active:#292d36; --focus:#ff995d;
+    --review:#fbc36b; --error:#ff8b88; --success:#7edab0; --info:#90bcff;
+    margin:0 auto; max-width:1480px; padding:0 clamp(12px,3vw,48px);
+    background:var(--paper); color:var(--ink); font:14px/1.45 -apple-system,BlinkMacSystemFont,sans-serif;
+    font-variant-numeric:tabular-nums;
+  }
+  body.light {
+    color-scheme:light;
+    --paper:#e8e9ed; --panel:#f6f7f9; --screen:#fff; --line:#cfd2d9;
+    --ink:#191e29; --quiet:#515965; --active:#e1e5ec; --focus:#a03b00;
+    --review:#895000; --error:#b12635; --success:#006547; --info:#1858ad;
+  }
+  button,input { font:inherit; color:inherit; background:transparent; border:0; min-width:0 }
+  button { cursor:pointer; padding:6px 10px; border-radius:6px }
+  button:hover { transition:background-color .12s }
+  button:hover,button[aria-pressed=true] { color:var(--ink); background:var(--active) }
+  button[aria-pressed=true] { font-weight:600 }
+  :focus-visible { outline:2px solid var(--focus); outline-offset:-2px }
+  header,nav,.bar,.line,footer { display:flex; align-items:center; gap:10px }
+  header { padding:19px 0; flex-wrap:wrap }
+  h1,h2,h3,p { margin:0 }
+  h1 { font-size:17px; letter-spacing:-.4px }
+  h2 { font-size:15px; letter-spacing:-.2px }
+  h3,small,footer,.caption { font-size:12px; color:var(--quiet) }
+  .grow { flex:1; min-width:0 }
+  .switch { gap:2px; padding:3px; border-radius:8px; background:var(--screen); font-size:13px }
+  .switch button { flex:1; white-space:nowrap; color:var(--quiet) }
+  .switch [aria-pressed=true] { color:var(--ink) }
+  .outline { border:1px solid var(--line); background:var(--panel) }
+  svg { width:15px; height:15px; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; fill:none; vertical-align:-3px; margin-right:5px }
+  .window,#current { width:100%; border-radius:13px; border:1px solid var(--line); box-shadow:0 14px 32px #0002 }
+  .window { display:grid; grid-template-columns:285px minmax(0,1fr); background:var(--screen); overflow:hidden }
+  aside,article,main { display:flex; flex-direction:column; min-width:0 }
+  aside { background:var(--panel); border-right:1px solid var(--line); padding:0 12px 14px }
+  aside .bar { padding:0 5px }
+  .bar { min-height:52px; padding:8px 16px; flex-wrap:wrap }
+  main>.bar { border-bottom:1px solid var(--line); background:var(--panel) }
+  .project { margin:20px 9px 6px; display:flex; justify-content:space-between }
+  .session { text-align:left; width:100%; padding:9px 10px; margin:1px 0 }
+  .session[aria-current=true] { background:var(--active); box-shadow:inset 3px 0 var(--focus) }
+  .session strong { font-weight:540; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+  .session small { display:block; margin-top:2px }
+  .working { color:var(--info) } .waiting { color:var(--review) }
+  .failed { color:var(--error) } .done { color:var(--success) } .accent { color:var(--focus) }
+  table { margin-top:auto; padding:14px 6px 0; border-top:1px solid var(--line); font-size:12px }
+  th,td { text-align:right; padding:2px 4px }
+  th { color:var(--quiet); font-weight:500 }
+  :is(th,td):first-child { text-align:left }
+  #sessions { padding-bottom:20px }
+  .panes { display:grid; grid-template-columns:1.15fr 1fr; flex:1 }
+  .panes article+article { border-left:1px solid var(--line) }
+  article>.line { padding:14px 18px; min-height:52px; flex-wrap:wrap }
+  article:focus-within { box-shadow:inset 0 2px var(--focus) }
+  pre,.mono,#draft { font:13px/1.7 'SFMono-Regular',Menlo,monospace }
+  pre { margin:0; padding:12px 18px 24px; white-space:pre-wrap; overflow-wrap:anywhere }
+  .prompt { color:var(--quiet); background:var(--panel); padding:9px 12px; margin:0 0 18px; border-left:2px solid var(--focus); display:block }
+  .dock { margin:auto 12px 12px; padding:8px; background:var(--panel); border:1px solid var(--line); border-radius:9px }
+  .dock .line { padding-left:6px; flex-wrap:wrap }
+  .dock button { font-size:12px; color:var(--ink); background:var(--active) }
+  #draft { padding:9px 6px; flex:1 }
+  .window.focus { grid-template-columns:1fr }
+  .focus aside,.focus #shell { display:none }
+  .focus .panes { grid-template-columns:1fr }
+  footer { padding:16px 2px 26px; justify-content:space-between; flex-wrap:wrap }
+  dialog { width:min(440px,94vw); padding:18px; border:1px solid var(--line); border-radius:14px; background:var(--panel); color:var(--ink); box-shadow:0 24px 80px #0005 }
+  dialog::backdrop { background:#05070c80 }
+  dialog h3 { margin:18px 8px 6px }
+  dialog button.session { padding:12px; border-top:1px solid var(--line) }
+  #query { width:100%; padding:10px; margin:12px 0; background:var(--screen); border-radius:6px }
+  #none { padding:12px 0 }
+  @media(min-width:681px) {
+    .window { height:calc(100dvh - 144px); min-height:380px }
+    aside,pre { overflow:auto }
+    main,article,.panes { min-height:0 }
+    pre { flex:1 }
+    #sessions { overflow:auto; min-height:116px }
+    aside>.bar,aside>nav,table { flex-shrink:0 }
+  }
+  @media(max-width:1040px) {
+    .window { grid-template-columns:247px minmax(0,1fr); min-height:0 }
+    aside { padding:0 8px 10px }
+    .panes { grid-template-columns:1fr; grid-template-rows:1fr minmax(190px,1fr) }
+    .focus .panes { grid-template-rows:1fr }
+    .panes article+article { border-left:0; border-top:1px solid var(--line) }
+    .bar,.switch button { padding:6px }
+    .session { padding:6px 9px }
+    header { padding:10px 0 }
+    article>.line { min-height:32px; padding:6px 12px }
+    pre { padding:4px 12px 12px }
+    .window { height:calc(100dvh - 110px); min-height:365px }
+    .dock { margin:4px 8px 8px; padding:4px }
+  }
+  @media(min-width:681px) and (max-width:1040px) and (max-height:590px) {
+    table { display:none }
+    .bar { min-height:40px; gap:5px }
+    .bar button { padding:4px 6px }
+    #branch { flex-basis:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+    .dock .line { flex-wrap:nowrap }
+    .dock { display:flex; flex-direction:row-reverse }
+    .dock .line:last-child { flex:1; min-width:0 }
+    #path { display:none }
+    .panes { grid-template-rows:1fr minmax(138px,.8fr) }
+  }
+  @media(max-width:680px) {
+    .window { grid-template-columns:1fr; height:auto }
+    .panes { grid-template-rows:auto auto }
+    .focus main { min-height:68vh }
+    aside { border:0; border-bottom:1px solid var(--line) }
+    #sessions { max-height:174px; overflow:auto; padding-bottom:4px }
+    .project { margin-top:8px }
+    table,header .caption { display:none }
+    header { gap:6px; padding:10px 0 }
+    .bar { gap:5px; padding:8px }
+    .bar button { padding:6px }
+    pre { padding:6px 12px 18px }
+    h1 { font-size:15px }
+  }
+  @media(prefers-reduced-motion:reduce) { button { transition:none } }
+</style>
+<header>
+  <img src="../assets/AppIcon.png" width="32" height="32" alt="">
+  <h1>RULO</h1><span class="caption">Workspace study</span>
+  <div class="grow"></div>
+  <nav class="switch" aria-label="Compare designs">
+    <button id="before" aria-pressed="false">Current</button>
+    <button id="after" aria-pressed="true">Proposal</button>
+  </nav>
+  <button class="outline" id="theme">Light</button>
+</header>
+<img hidden id="current" src="screenshots/agents.png" alt="Current RULO desktop: sessions by project, a split terminal and quota rings.">
+<div class="window" id="workspace">
+  <aside>
+    <div class="bar"><h2 class="grow">Sessions</h2><small>2 projects</small></div>
+    <nav class="switch" aria-label="Filter sessions">
+      <button data-filter="all" aria-pressed="true">All 6</button>
+      <button data-filter="review" aria-pressed="false">Review 2</button>
+      <button data-filter="working" aria-pressed="false">Working 1</button>
+    </nav>
+    <div id="sessions"></div>
+    <table aria-label="Remaining quota">
+      <thead><tr><th>Remaining</th><th>5 hours</th><th>Weekly</th></tr></thead>
+      <tbody>
+        <tr><td>Claude</td><td>62%</td><td>39%</td></tr>
+        <tr><td>Codex</td><td>18%</td><td>55%</td></tr>
+        <tr><td>Antigravity</td><td>88%</td><td>80%</td></tr>
+      </tbody>
+    </table>
+  </aside>
+  <main>
+    <div class="bar">
+      <strong id="project"></strong><small class="grow" id="branch"></small>
+      <button hidden id="back" class="accent">Return to workspace</button>
+      <button id="focus">Focus</button>
+      <button id="activity" class="outline"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg>Activity</button>
+    </div>
+    <div class="panes">
+      <article tabindex="0" aria-labelledby="title">
+        <div class="line"><h2 class="grow" id="title"></h2><small id="agent"></small></div>
+        <pre id="output" aria-live="polite"></pre>
+      </article>
+      <article id="shell" aria-label="Companion shell">
+        <div class="line"><h2 class="grow"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 5 7 7-7 7m9 0h7"/></svg>Terminal</h2><small>zsh</small></div>
+        <pre id="shell-output"></pre>
+        <div class="dock">
+          <div class="line"><small class="grow" id="path"></small><button id="history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v5l3 2"/></svg>History</button></div>
+          <div class="line"><b class="accent mono">❯</b><input id="draft" aria-label="Command draft" placeholder="Draft a command" autocomplete="off" spellcheck="false"></div>
+        </div>
+      </article>
+    </div>
+  </main>
+</div>
+<footer>
+  <span id="hint">Try Review, open a session, then return to your draft.</span>
+  <span>Design proposal · Sample data · Commands never run</span>
+</footer>
+<dialog id="events" aria-labelledby="activity-title">
+  <div class="line"><h2 class="grow" id="activity-title">Activity</h2><button autofocus>Close</button></div>
+  <h3>Needs review</h3><div id="pending"></div>
+  <h3>Recently finished</h3><div id="recent"></div>
+  <p class="caption">Opening an item only takes you to the session.</p>
+</dialog>
+<dialog id="commands" aria-labelledby="history-title">
+  <div class="line"><h2 class="grow" id="history-title">Command history</h2><button>Close</button></div>
+  <input autofocus type="text" id="query" aria-label="Search commands" placeholder="Search commands" autocomplete="off">
+  <div id="results"></div>
+  <p id="none" hidden>No matching commands</p>
+  <p class="caption" id="help"></p>
+</dialog>
+<script>
+  const $ = id => document.getElementById(id);
+  const sessions = [
+    {name:'Refactor session store', agent:'Claude', state:'working', label:'Running tests', age:'27s',
+      task:'Refactor the session store and run the tests.',
+      output:'Read  src/session_store.rs\n      214 lines\n\nEdit  src/session_store.rs\n      +18 −7\n\nRun   cargo test\n\n  ✓  saves the active session\n  ✓  restores the pane order\n  ✓  keeps each draft separate\n\n42 passed · 0 failed\n\nChecking the workspace…'},
+    {name:'Review retry policy', agent:'Codex', state:'waiting', label:'Approval needed', age:'3m',
+      task:'Review the retry policy for failed requests.',
+      output:'The retry tests need access to the local fixture.\n\nAllow the test to start a local server?\n\nWaiting for approval in the session.'},
+    {name:'Gateway shell', agent:'zsh', state:'idle', label:'Ready', age:'15m',
+      task:'git branch --show-current', output:'feat/session-store'},
+    {name:'Checkout rounding', agent:'OpenCode', state:'done', label:'Finished', age:'21m',
+      task:'Check how checkout totals round.',output:'Tested 12 currencies.\n\n12 passed · 0 failed'},
+    {name:'Migrate icons to SVG', agent:'Antigravity', state:'failed', label:'Tests failed', age:'1h',
+      task:'Migrate the storefront icons to SVG.',output:'Run   npm test\n\nFAIL  icons.test.ts\n      Missing cart.svg\n\n11 passed · 1 failed'},
+    {name:'Storefront shell', agent:'zsh', state:'idle', label:'Ready', age:'2h',
+      task:'git branch --show-current',output:'main'}
+  ];
+  const projects = [
+    {name:'gateway-api', branch:'feat/session-store', draft:'cargo test --workspace',
+      status:' M src/session_store.rs\n?? tests/session_store.rs'},
+    {name:'storefront', branch:'main', draft:'npm test', status:' M src/icons.ts'}
+  ];
+  const projectOf = index => projects[index < 3 ? 0 : 1];
+  const drafts = sessions.map((_,i) => projectOf(i).draft);
+  const needsReview = s => ['waiting','failed'].includes(s.state);
+  let active = 0, filter = 'all', previous = null;
+  function row(index, detail) {
+    const s = sessions[index];
+    const button = document.createElement('button');
+    button.className = 'session';
+    if (!detail && index === active) button.setAttribute('aria-current','true');
+    button.innerHTML = `<span class="line"><strong class="grow">${s.name}</strong><small>${s.age}</small></span>
+      <small>${detail ? projectOf(index).name : s.agent} · <span class="${s.state}">${s.label}</span></small>`;
+    button.onclick = () => {
+      if (detail) $('events').close();
+      if (index !== active && (detail || filter === 'review')) {
+        previous ??= {index:active, filter:detail ? filter : 'all', scroll:$('output').scrollTop};
+      }
+      if (index === previous?.index) previous = null;
+      if (detail) filter = 'all';
+      active = index;
+      render();
+      $('output').parentElement.focus();
+    };
+    return button;
+  }
+  function renderList() {
+    $('sessions').replaceChildren();
+    for (const project of projects) {
+      const rows = [];
+      sessions.forEach((s,i) => {
+        if (projectOf(i) !== project) return;
+        if (filter === 'review' && !needsReview(s)) return;
+        if (filter === 'working' && s.state !== 'working') return;
+        rows.push(row(i,false));
+      });
+      if (rows.length) {
+        const heading = document.createElement('h3');
+        heading.className = 'project';
+        heading.innerHTML = `<span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 19V5h7l2 3h9v11z"/></svg>${project.name}</span><span>${rows.length}</span>`;
+        $('sessions').append(heading,...rows);
+      }
+    }
+    document.querySelectorAll('[data-filter]').forEach(b => b.setAttribute('aria-pressed',b.dataset.filter === filter));
+  }
+  function render() {
+    renderList();
+    const s = sessions[active], project = projectOf(active);
+    $('project').textContent = project.name;
+    $('branch').textContent = project.branch;
+    $('back').hidden = previous === null;
+    $('title').textContent = s.name;
+    $('agent').textContent = s.agent + ' · ' + s.label;
+    $('agent').className = s.state;
+    $('output').innerHTML = `<span class="prompt">${s.task}</span>${s.output}`;
+    $('path').textContent = '~/dev/' + project.name;
+    $('shell-output').innerHTML = `<span class="working">❯</span> git status --short\n${project.status}\n\n<span class="done">✓ Exit 0</span>`;
+    $('draft').value = drafts[active];
+    $('output').scrollTop = 0;
+  }
+  $('draft').oninput = () => drafts[active] = $('draft').value;
+  document.querySelectorAll('[data-filter]').forEach(b => b.onclick = () => {
+    filter = b.dataset.filter;
+    renderList();
+  });
+  $('back').onclick = () => {
+    const origin = previous;
+    active = origin.index;
+    previous = null;
+    filter = origin.filter;
+    render();
+    $('output').scrollTop = origin.scroll;
+    if ($('workspace').classList.contains('focus')) $('output').parentElement.focus();
+    else $('draft').focus();
+  };
+  $('focus').onclick = () => {
+    $('focus').textContent = $('workspace').classList.toggle('focus') ? 'Restore split' : 'Focus';
+  };
+  sessions.forEach((s,i) => {
+    if (needsReview(s)) $('pending').append(row(i,true));
+    if (s.state === 'done') $('recent').append(row(i,true));
+  });
+  $('activity').onclick = () => $('events').showModal();
+  document.querySelectorAll('dialog').forEach(d => d.querySelector('button').onclick = () => d.close());
+  function search() {
+    const query = $('query').value.toLowerCase().trim();
+    const matches = ['git status --short','cargo test --workspace','git diff --stat','npm test']
+      .filter(command => command.includes(query));
+    $('none').hidden = matches.length > 0;
+    $('help').textContent = matches.length ? 'Select to edit · Esc to return' : 'Ctrl+U to clear · Esc to return';
+    $('results').replaceChildren(...matches.map(command => {
+      const button = document.createElement('button');
+      button.className = 'session mono';
+      button.textContent = command;
+      button.onclick = () => {
+        $('commands').close();
+        drafts[active] = $('draft').value = command;
+        $('draft').focus();
+      };
+      return button;
+    }));
+  }
+  $('history').onclick = () => {
+    $('query').value = '';
+    search();
+    $('commands').showModal();
+  };
+  $('query').oninput = search;
+  $('commands').onkeydown = e => {
+    if (e.ctrlKey && e.key.toLowerCase() === 'u') {
+      e.preventDefault();
+      $('query').value = '';
+      search();
+      $('query').focus();
+    }
+  };
+  $('theme').onclick = () => $('theme').textContent = document.body.classList.toggle('light') ? 'Dark' : 'Light';
+  function compare(current) {
+    $('before').setAttribute('aria-pressed',current);
+    $('after').setAttribute('aria-pressed',!current);
+    $('current').hidden = !current;
+    $('workspace').hidden = $('theme').hidden = current;
+    $('hint').textContent = current ? 'Current design · Screenshot from the RULO repository.' :
+      'Try Review, open a session, then return to your draft.';
+  }
+  $('before').onclick = () => compare(true);
+  $('after').onclick = () => compare(false);
+  render();
+</script>
+</html>

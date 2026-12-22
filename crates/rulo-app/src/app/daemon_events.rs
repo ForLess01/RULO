@@ -58,6 +58,7 @@ impl RuloApp {
                 self.warp_blocks.retain_panes(&live_ids);
                 self.pane_cell_cache
                     .retain_panes(&live_ids, |id| view.visible_panes.contains_key(id));
+                self.chrome.project_changed(&self.view, &view);
                 self.view = view;
                 self.request_redraw();
             }

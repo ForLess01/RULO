@@ -14,13 +14,29 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
     let mut hits = std::mem::take(&mut f.hits);
 
     // 1. Base Surfaces — Vibrant macOS Translucent Sidebar & Unified Toolbar + Deep Terminal Canvas
+    let glass = f.inp.config.glass;
+    let opacity = if glass.enabled && super::settings::glass_available() {
+        // AppKit exposes two materials. Control strength with the theme veil,
+        // retaining more of it when the user deliberately mixes light and dark.
+        let mixed = glass.light.is_some_and(|light| light != theme.is_light());
+        match (mixed, glass.level) {
+            (true, 1) => 0.90,
+            (true, 2) => 0.82,
+            (true, _) => 0.74,
+            (false, 1) => 0.70,
+            (false, 2) => 0.46,
+            (false, _) => 0.24,
+        }
+    } else {
+        1.0
+    };
     let topbar_tint = if cfg!(target_os = "macos") {
-        theme.topbar_bg.with_alpha(0.44)
+        theme.topbar_bg.with_alpha(opacity)
     } else {
         theme.topbar_bg
     };
     let sidebar_tint = if cfg!(target_os = "macos") {
-        theme.sidebar_bg.with_alpha(0.38)
+        theme.sidebar_bg.with_alpha(opacity)
     } else {
         theme.sidebar_bg
     };
@@ -128,6 +144,16 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
     f.hits = hits;
 }
 
+fn workspace_actions_width(room: f32) -> f32 {
+    if room >= 660.0 {
+        160.0
+    } else if room >= 460.0 {
+        116.0
+    } else {
+        72.0
+    }
+}
+
 pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
     let view = f.inp.view;
     let chrome = f.inp.chrome;
@@ -146,11 +172,33 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
     let mut hits = std::mem::take(&mut f.hits);
     let mut deferred_tooltip = std::mem::take(&mut f.deferred_tooltip);
 
-    // Keep the left sidebar header pure Apple glass (traffic lights + sidebar toggle only).
-    // Quiet hardware telemetry sits unobtrusively to the left of the right-side toolbar icons,
-    // revealing full CPU/RAM/GPU/thermal breakdown on hover.
-    let _ = (sidebar_w, toggle_rect);
-    let base_right_controls_w = 104.0f32;
+    if chrome.sidebar_expanded {
+        let (left, right) = if cfg!(target_os = "macos") {
+            (84.0, toggle_rect.x - 8.0)
+        } else {
+            (toggle_rect.x + 34.0, sidebar_w - 12.0)
+        };
+        let project = if chrome.activity_open() {
+            "Activity"
+        } else {
+            view.focused_session()
+                .map_or("Workspace", |s| s.project.as_str())
+        };
+        if right - left >= 48.0 {
+            dl.text_vcentered_truncated(
+                atlas,
+                left,
+                topbar_cy,
+                right - left,
+                project,
+                FontFace::UiMedium,
+                theme.text_primary,
+                None,
+            );
+        }
+    }
+    let base_right_controls_w =
+        104.0 + workspace_actions_width(width - term_card_rect.x.max(108.0));
     let mut right_controls_w = base_right_controls_w;
     let avail_right = width - base_right_controls_w - 8.0;
     let tab_count = strip_tab_indices(view, chrome).len();
@@ -573,18 +621,12 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         };
 
     // Pass 3a: Terminal Canvas — single pane fills edge-to-edge; multi-pane split tabs reveal
-    // a recessed vibrant channel backing behind individual rounded Apple pane viewports.
+    // a recessed channel behind individual pane viewports.
     let active_is_split = view
         .active_tab()
-        .is_some_and(|t| !t.zoomed && t.root.pane_ids().len() > 1);
+        .is_some_and(|t| chrome.focus.is_none() && !t.zoomed && t.root.pane_ids().len() > 1);
     let term_fill = if active_is_split {
-        if cfg!(target_os = "macos") {
-            theme.topbar_bg.with_alpha(0.46)
-        } else {
-            theme.window_bg
-        }
-    } else if cfg!(target_os = "macos") {
-        theme.terminal_bg.with_alpha(0.96)
+        theme.window_bg
     } else {
         theme.terminal_bg
     };
@@ -632,6 +674,14 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             dl.rounded_rect(tab_rect, 7.5, bg, border_col, border_w, None);
         }
         let pane_badges = tab_pane_badges(view, tab);
+        let shared_git = view.focused_session().is_some_and(|active| {
+            view.session(&tab.focused_pane).is_some_and(|s| {
+                active.project == s.project
+                    && active.git_branch == s.git_branch
+                    && active.git_added == s.git_added
+                    && active.git_deleted == s.git_deleted
+            })
+        });
         if draw_folder_tab_content(
             dl,
             atlas,
@@ -643,9 +693,9 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             &title,
             status,
             is_zoomed,
-            git_branch.as_deref(),
-            git_added,
-            git_deleted,
+            git_branch.as_deref().filter(|_| !shared_git),
+            if shared_git { 0 } else { git_added },
+            if shared_git { 0 } else { git_deleted },
             &pane_badges,
             theme.topbar_bg,
             anim_time_secs,
@@ -787,7 +837,32 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
     for (rect, label, target) in overflow_btns {
         let hover = !settings_open && rect.contains(mx, my);
         if hover {
-            dl.rounded_rect(rect, 6.5, theme.overlay(0.09), Rgba::TRANSPARENT, 0.0, None);
+            dl.rounded_rect(
+                rect,
+                6.5,
+                theme.overlay(0.09),
+                theme.control_active_border,
+                1.0,
+                None,
+            );
+            if let Some(tab) = view.tabs.get(target) {
+                let (_, name, ..) = view.tab_display_info(tab);
+                let n = if label.starts_with('‹') {
+                    strip.first
+                } else {
+                    hidden_after
+                };
+                deferred_tooltip = Some((
+                    Rect::new(
+                        rect.x.min((width - 240.0).max(8.0)),
+                        TOPBAR_H + 6.0,
+                        232.0,
+                        44.0,
+                    ),
+                    name,
+                    format!("{n} hidden · Switch tab"),
+                ));
+            }
         }
         dl.text_centered_in(
             atlas,
@@ -832,6 +907,104 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             rect: plus_rect,
             target: HitTarget::NewTabBtn,
         });
+    }
+
+    let actions_w = workspace_actions_width(width - term_card_rect.x.max(108.0));
+    let compact = actions_w < 100.0;
+    let count = view.counts().1;
+    let activity = if chrome.activity_open() {
+        "Return".to_owned()
+    } else if compact {
+        format!("{count}")
+    } else {
+        format!("Activity {count}")
+    };
+    let focus = if chrome.focus.is_some() {
+        "Restore"
+    } else {
+        "Focus"
+    };
+    let start = width - 100.0 - actions_w;
+    let first = actions_w * 0.53;
+    for (rect, label, selected, target, description) in [
+        (
+            Rect::new(start, 7.0, first - 2.0, 24.0),
+            if compact && chrome.activity_open() {
+                "↩"
+            } else {
+                &activity
+            },
+            chrome.activity_open(),
+            HitTarget::ToggleActivity,
+            "Activity",
+        ),
+        (
+            Rect::new(start + first + 2.0, 7.0, actions_w - first - 2.0, 24.0),
+            if compact {
+                if chrome.focus.is_some() { "↙" } else { "↗" }
+            } else {
+                focus
+            },
+            chrome.focus.is_some(),
+            HitTarget::ToggleFocus,
+            "Focus / Restore workspace",
+        ),
+    ] {
+        if target == HitTarget::ToggleFocus
+            && ((view.active_tab().is_none() && chrome.focus.is_none()) || chrome.activity_open())
+        {
+            continue;
+        }
+        let hover = !settings_open && rect.contains(mx, my);
+        if selected || hover {
+            dl.rounded_rect(
+                rect,
+                6.0,
+                theme.pill_active_bg,
+                theme.control_active_border,
+                1.0,
+                None,
+            );
+        }
+        let ink = if target == HitTarget::ToggleActivity && count > 0 && !selected {
+            theme.status_waiting
+        } else {
+            theme.text_primary
+        };
+        let short_count = count.to_string();
+        let face = if actions_w < 150.0 {
+            FontFace::UiTiny
+        } else {
+            FontFace::UiSmall
+        };
+        let label = if target == HitTarget::ToggleActivity
+            && !chrome.activity_open()
+            && atlas.measure_text(face, label) > rect.w
+        {
+            &short_count
+        } else {
+            label
+        };
+        dl.text_centered_in(
+            atlas,
+            rect,
+            label,
+            face,
+            ink.readable_on(theme.topbar_bg, theme.text_primary),
+            Some(rect),
+        );
+        if hover {
+            deferred_tooltip = Some((
+                Rect::new((width - 254.0).max(8.0), TOPBAR_H + 6.0, 246.0, 44.0),
+                description.into(),
+                if target == HitTarget::ToggleActivity {
+                    format!("{count} need review")
+                } else {
+                    "Show only the focused pane".into()
+                },
+            ));
+        }
+        hits.push(HitRegion { rect, target });
     }
 
     // Right Topbar SVG Controls
@@ -938,7 +1111,10 @@ struct TabStrip {
 fn tab_strip(count: usize, active: usize, avail: f32) -> TabStrip {
     let room = avail - TAB_PLUS_W;
     let width_for = |n: usize, room: f32| room / n.max(1) as f32 - TAB_GAP;
-    if count == 0 || width_for(count, room) >= TAB_MIN_W {
+    // Keep up to three direct destinations ahead of overflow. Narrow tabs
+    // already suppress secondary Git metadata and truncate their title.
+    let min_w = if count <= 3 { 94.0 } else { TAB_MIN_W };
+    if count == 0 || width_for(count, room) >= min_w {
         return TabStrip {
             first: 0,
             shown: count,

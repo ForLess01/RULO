@@ -137,10 +137,10 @@ fn theme_terminal_sig(theme: &Theme) -> u64 {
     h
 }
 
-/// Height of the frameless floating header inside each rounded pane of a split tab.
+/// Height of the compact header inside each pane of a split tab.
 pub(super) const PANE_HEADER_H: f32 = 26.0;
-/// Corner radius of each split-pane viewport (Arc / macOS Tahoe split style).
-const SPLIT_PANE_RADIUS: f32 = 10.0;
+/// The fill, dimmer and loading track must all meet at the same square corner.
+const SPLIT_PANE_RADIUS: f32 = 0.0;
 /// Stroke of the loading border, and the time its light takes to go around the pane once.
 const LOADING_BORDER_W: f32 = 1.75;
 const LOADING_LAP_SECS: f32 = 5.0;
@@ -211,7 +211,8 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
 
     // 5. Main Terminal Split Panes (Classic direct PTY & Warp-style bottom-docked command bar)
     if let Some(tab) = view.active_tab() {
-        let is_split = !tab.zoomed && tab.root.pane_ids().len() > 1;
+        // Focus is local to this window; never change the daemon's zoom or split ratios.
+        let is_split = f.inp.chrome.focus.is_none() && !tab.zoomed && tab.root.pane_ids().len() > 1;
         let (rects, dividers) = if !is_split {
             (vec![(tab.focused_pane.clone(), main_rect)], Vec::new())
         } else {
@@ -967,6 +968,90 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                 },
             });
         }
+    } else {
+        let cy = main_rect.y + main_rect.h * 0.45;
+        let w = main_rect.w.min(400.0);
+        let x = main_rect.x + (main_rect.w - w) * 0.5;
+        let r = Rect::new(x, cy - 42.0, w, 32.0);
+        dl.text_centered_in(
+            atlas,
+            r,
+            "Start a session",
+            FontFace::UiMedium,
+            theme.text_primary,
+            Some(main_rect),
+        );
+        let keybinds = crate::input::KeybindTable::from_config(&config.keybinds);
+        let key = keybinds
+            .shortcut_label(&crate::command::Command::NewSession)
+            .unwrap_or_default();
+        let r = Rect::new(x, cy, w, 32.0);
+        dl.rounded_rect(
+            r,
+            7.0,
+            if r.contains(f.mx, f.my) {
+                theme.row_selected_bg
+            } else {
+                theme.pill_active_bg
+            },
+            theme.control_active_border,
+            1.0,
+            Some(main_rect),
+        );
+        dl.text_centered_in(
+            atlas,
+            r,
+            &format!("New terminal  {key}"),
+            FontFace::UiSmall,
+            theme.text_primary,
+            Some(r),
+        );
+        hits.push(HitRegion {
+            rect: r,
+            target: HitTarget::NewSessionBtn,
+        });
+        let r = Rect::new(x, cy + 44.0, w, 24.0);
+        dl.text_centered_in(
+            atlas,
+            r,
+            "Start an agent",
+            FontFace::UiSmall,
+            theme.text_secondary,
+            Some(r),
+        );
+        let agents = rulo_core::config::QUOTA_AGENTS;
+        let step = w / agents.len() as f32;
+        for (i, agent) in agents.into_iter().enumerate() {
+            let rect = Rect::new(x + i as f32 * step, cy + 72.0, step, 36.0);
+            if rect.contains(f.mx, f.my) {
+                dl.rounded_rect(
+                    rect,
+                    6.0,
+                    theme.pill_hover_bg,
+                    Rgba::TRANSPARENT,
+                    0.0,
+                    Some(main_rect),
+                );
+            }
+            dl.agent_icon(
+                icons,
+                rect.x + step * 0.5,
+                rect.y + 10.0,
+                16.0,
+                agent,
+                1.0,
+                Some(rect),
+            );
+            dl.text_centered_in(
+                atlas,
+                Rect::new(rect.x, rect.y + 20.0, rect.w, 16.0),
+                agent.display_name(),
+                FontFace::UiTiny,
+                theme.text_secondary,
+                Some(rect),
+            );
+            push_hit_clipped(&mut hits, rect, main_rect, HitTarget::QuickAgent(agent));
+        }
     }
 
     f.hits = hits;
@@ -1029,7 +1114,7 @@ pub(crate) fn draw_silk_wave(
     }
 }
 
-/// Draws one split pane's Apple rounded viewport surface: deep high-contrast fill and a
+/// Draws one split pane's viewport surface: deep high-contrast fill and a
 /// continuous 1px machined-glass rim. A Blocked agent gets a steady amber rim, since it can wait
 /// for hours; a Working one gets [`draw_loading_border`] on top.
 #[allow(clippy::too_many_arguments)]
@@ -1045,11 +1130,7 @@ fn draw_split_pane_surface(
         .map(|s| (s.agent, s.status))
         .unwrap_or((AgentKind::Shell, AgentStatus::Idle));
     let accent = pane_accent(theme, agent, status);
-    let fill = if cfg!(target_os = "macos") {
-        theme.terminal_bg.with_alpha(0.97)
-    } else {
-        theme.terminal_bg
-    };
+    let fill = theme.terminal_bg;
     let rim = if matches!(status, AgentStatus::Failed | AgentStatus::RateLimited) {
         accent.with_alpha(if is_focused { 0.42 } else { 0.25 })
     } else if agent.is_ai_agent() && status == AgentStatus::Blocked {
@@ -1079,8 +1160,7 @@ fn draw_split_pane_surface(
     }
 }
 
-/// Header floating inside the top of a split pane: agent icon and title only. What the agent is
-/// doing shows on the pane's border and in its sidebar row.
+/// Split headers pair a short title with the active program or agent state.
 #[allow(clippy::too_many_arguments)]
 fn draw_pane_header(
     dl: &mut DrawList,
@@ -1119,11 +1199,34 @@ fn draw_pane_header(
         Some(header),
     );
     let title_x = icon_x + 12.0;
+    let mut title_end = header.x + header.w - 12.0;
+    if header.w >= 172.0
+        && let Some(s) = session
+    {
+        let label = if agent.is_ai_agent() {
+            super::review_reason(s)
+        } else {
+            "Shell"
+        };
+        let w = atlas.measure_text(FontFace::UiSmall, label);
+        if w < header.w * 0.52 {
+            dl.text_vcentered(
+                atlas,
+                title_end - w,
+                cy,
+                label,
+                FontFace::UiSmall,
+                super::expanded_sidebar::status_text_color(theme, s.status),
+                Some(header),
+            );
+            title_end -= w + 12.0;
+        }
+    }
     dl.text_vcentered_truncated(
         atlas,
         title_x,
         cy,
-        (header.x + header.w - 12.0 - title_x).max(16.0),
+        (title_end - title_x).max(16.0),
         title,
         if is_focused {
             FontFace::UiMedium
@@ -1133,7 +1236,7 @@ fn draw_pane_header(
         if is_focused {
             theme.text_primary
         } else {
-            theme.text_secondary.with_alpha(0.68)
+            theme.text_secondary
         },
         Some(header),
     );

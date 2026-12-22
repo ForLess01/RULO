@@ -96,7 +96,7 @@ fn draw_rail_filter(f: &mut Frame<'_>, y: f32) {
     let (icon, n, color, frame_ms) = match filter {
         SessionFilter::All => (IconId::FilterAll, all_n, theme.text_secondary, None),
         SessionFilter::Waiting => {
-            let moving = waiting_n > 0 || hover;
+            let moving = !f.inp.reduce_motion && (waiting_n > 0 || hover);
             let frame = if moving { (anim * 1.6) as usize } else { 0 };
             (
                 IconId::hourglass_frame(frame),
@@ -106,7 +106,7 @@ fn draw_rail_filter(f: &mut Frame<'_>, y: f32) {
             )
         }
         SessionFilter::Working => {
-            let moving = working_n > 0 || hover;
+            let moving = !f.inp.reduce_motion && (working_n > 0 || hover);
             let frame = if moving { (anim * 6.5) as usize } else { 0 };
             (
                 IconId::walk_frame(frame),
@@ -123,7 +123,7 @@ fn draw_rail_filter(f: &mut Frame<'_>, y: f32) {
         hover_fill(f.inp.dl, theme, rect, None);
         let line1 = match filter {
             SessionFilter::All => format!("All AI chats · {n}"),
-            SessionFilter::Waiting => format!("Waiting for input · {n}"),
+            SessionFilter::Waiting => format!("Needs review · {n}"),
             SessionFilter::Working => format!("Working right now · {n}"),
         };
         rail_tooltip(f, rect, line1, "Click to cycle filter".to_string());

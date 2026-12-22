@@ -463,6 +463,8 @@ fn parse_action(spec: &str) -> Option<Command> {
         "cycle_pane_prev" => Some(Command::CyclePanePrev),
         "cycle_pane_next" => Some(Command::CyclePaneNext),
         "toggle_zoom" | "toggle_split_zoom" => Some(Command::ToggleZoomPane),
+        "toggle_activity" => Some(Command::ToggleActivity),
+        "toggle_focus" => Some(Command::ToggleFocus),
         "resize_split_left" => Some(Command::ResizeSplit(NavDirection::Left)),
         "resize_split_right" => Some(Command::ResizeSplit(NavDirection::Right)),
         "resize_split_up" => Some(Command::ResizeSplit(NavDirection::Up)),

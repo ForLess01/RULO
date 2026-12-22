@@ -22,6 +22,8 @@ pub enum Command {
     CyclePanePrev,
     CyclePaneNext,
     ToggleZoomPane,
+    ToggleActivity,
+    ToggleFocus,
     ResizeSplit(NavDirection),
     EqualizeSplits,
     // Projects, Agents & Sidebar
@@ -114,6 +116,8 @@ impl Command {
     /// Hit targets whose click is a plain command (no drag or focus side effects).
     pub(crate) fn from_hit_target(target: &HitTarget, shift_held: bool) -> Option<Command> {
         match target {
+            HitTarget::ToggleFocus => Some(Command::ToggleFocus),
+            HitTarget::ToggleActivity => Some(Command::ToggleActivity),
             HitTarget::NewSessionBtn | HitTarget::NewTabBtn => {
                 Some(Command::SpawnTab { agent: None })
             }
@@ -212,6 +216,20 @@ impl RuloApp {
                 self.client
                     .send(ClientRequest::CycleFocusInTab { delta: -1 });
             }
+            Command::ToggleActivity | Command::ToggleFocus => {
+                let origin = if command == Command::ToggleActivity {
+                    self.chrome.toggle_activity(&self.view)
+                } else {
+                    self.chrome.toggle_focus(&self.view)
+                };
+                if let Some(pane_id) = origin {
+                    if self.view.session(&pane_id).is_some_and(|s| !s.archived) {
+                        self.client.send(ClientRequest::FocusPane { pane_id });
+                    } else {
+                        self.show_toast("Session closed");
+                    }
+                }
+            }
             Command::ToggleZoomPane => {
                 self.client.send(ClientRequest::ToggleZoom);
             }
@@ -221,6 +239,9 @@ impl RuloApp {
             }
             Command::EqualizeSplits => {
                 self.client.send(ClientRequest::EqualizeSplits);
+            }
+            Command::ToggleSidebar if self.chrome.activity_open() => {
+                self.dispatch(Command::ToggleActivity)
             }
             Command::ToggleSidebar => {
                 self.chrome.sidebar_expanded = !self.chrome.sidebar_expanded;
@@ -244,6 +265,9 @@ impl RuloApp {
                 self.cycle_project(1);
             }
             Command::FocusSearch => {
+                if self.chrome.activity_open() {
+                    self.dispatch(Command::ToggleActivity);
+                }
                 self.settings_open = false;
                 self.chrome.sidebar_expanded = true;
                 self.chrome.search_focused = true;

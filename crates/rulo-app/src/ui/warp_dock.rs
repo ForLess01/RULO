@@ -155,8 +155,10 @@ pub(super) fn draw_warp_command_dock(
     let is_floating = inp.style == WarpDockStyle::Floating;
 
     let history_mode = inp.prompt.is_history_search_open();
-    let risk = if history_mode {
-        None
+    let risk = if let Some(DockPalette::HistorySearch(h)) = &inp.prompt.palette {
+        h.matches
+            .get(h.selected)
+            .and_then(|m| detect_command_risk(&m.command))
     } else {
         detect_command_risk(&inp.prompt.text)
     };
@@ -525,7 +527,7 @@ pub(super) fn draw_warp_command_dock(
 
     // Username with refined Lucide User icon (no generic green AI circle dot!)
     let username = current_username();
-    if !username.is_empty() && dock_rect.w >= 430.0 {
+    if !username.is_empty() && dock_rect.w >= 560.0 && risk.is_none() {
         let icon_w = 11.0f32;
         let uw = atlas.measure_text(FontFace::UiTiny, username);
         if cur_x + icon_w + 5.0 + uw + 14.0 < right_limit {
@@ -567,12 +569,15 @@ pub(super) fn draw_warp_command_dock(
     }
 
     // Reserve width for Git segment + optional Risk guard pill so CWD truncates gracefully.
-    let branch_info = inp.session.and_then(|s| {
-        s.git_branch
-            .as_deref()
-            .filter(|b| !b.is_empty())
-            .map(|b| (b, s.git_added, s.git_deleted))
-    });
+    let branch_info = inp
+        .session
+        .filter(|_| !inp.focused && risk.is_none())
+        .and_then(|s| {
+            s.git_branch
+                .as_deref()
+                .filter(|b| !b.is_empty())
+                .map(|b| (b, s.git_added, s.git_deleted))
+        });
     let git_icon_w = 11.5f32;
     let risk_reserve = risk
         .map(|r| atlas.measure_text(FontFace::UiTiny, r.label()) + 28.0)
@@ -600,7 +605,11 @@ pub(super) fn draw_warp_command_dock(
     let cwd_pad = 5.0f32;
     let cwd_chrome_w = cwd_pad * 2.0 + folder_w + 5.0;
     let cwd_natural_w = (cwd_chrome_w + cwd_text_natural).ceil();
-    let cwd_max_w = (right_limit - cur_x - branch_reserve - risk_reserve).max(76.0);
+    let cwd_max_w = (right_limit - cur_x - branch_reserve - risk_reserve).max(if risk.is_some() {
+        0.0
+    } else {
+        76.0
+    });
     let cwd_pill_w = cwd_natural_w
         .min(cwd_max_w)
         .min((right_limit - cur_x).max(0.0));

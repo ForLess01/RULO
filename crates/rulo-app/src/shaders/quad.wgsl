@@ -63,6 +63,15 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
 // Distance travelled clockwise along a rounded rectangle's outline, from the start of the top
 // edge, for a point near that outline. `s` is the half length of the straight edges.
 fn outline_distance(p: vec2<f32>, s: vec2<f32>, r: f32) -> f32 {
+    // With square corners the entire stroke is inside the straight edges.
+    // Project it onto the closest side to keep the light moving on all four.
+    if (r == 0.0) {
+        let edge = s - abs(p);
+        if (edge.y < edge.x) {
+            return select(3.0*s.x + 2.0*s.y - p.x, p.x + s.x, p.y < 0.0);
+        }
+        return select(4.0*s.x + 3.0*s.y - p.y, 2.0*s.x + p.y + s.y, p.x > 0.0);
+    }
     let arc = 1.57079632679 * r;
     if (p.x > s.x && p.y < -s.y) {
         return 2.0 * s.x + r * atan2(p.x - s.x, -(p.y + s.y));
@@ -116,7 +125,7 @@ fn quad_fragment(in: QuadOut) -> @location(0) vec4<f32> {
         if (min(inset.x, inset.y) > max(radius, border_width + glow_w)) {
             discard;
         }
-        let r = clamp(radius, border_width + 0.5, min(half_size.x, half_size.y));
+        let r = clamp(radius, 0.0, min(half_size.x, half_size.y));
         let d = sd_rounded_box(p, half_size, r);
         if (d > 0.65 || d < -(border_width + glow_w)) {
             discard;

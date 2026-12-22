@@ -31,10 +31,17 @@ one is waiting for you, and which one just finished.
   tracks its state live: `Working`, `Waiting` (approval or input needed), `Done`, `Failed`
   and `Rate limited`.
 - **Sidebar built for agents.** Sessions are grouped by repository, with filter pills
-  (`All`, `Waiting`, `Working`), live status lines, elapsed time and search.
+  (`All`, `Review`, `Working`), live status lines, elapsed time and search.
+- **Activity and Focus.** Open Activity to visit pending decisions and finished sessions.
+  Return to workspace restores the original pane and its draft. Focus temporarily shows
+  just the active pane and a narrow sidebar. Restore brings back the previous layout.
 - **Interactive notifications.** On macOS, approve a prompt, pick a menu option or type a
-  quick reply straight from the notification banner. Banners for the focused pane are
-  suppressed and dismissed as soon as you look at it. Each agent has its own sound.
+  quick reply straight from the notification banner. Numbered menus show their choices
+  even in the focused pane by default. Turn this off in Settings › Notifications.
+  Other focused alerts use sound only. Each agent has its own sound.
+- **Appearance.** Choose Light or Dark, or select a custom palette. On macOS 26+ with
+  Metal, Settings › Appearance also offers native Liquid Glass for the toolbar, sidebar
+  and floating panels. It starts off and may increase GPU and battery use.
 - **Quota rings.** The sidebar footer shows what is left of each agent's usage windows
   (5-hour, weekly) as rings with their numbers. Click a ring to launch the agent. Choose which
   agents appear in Settings › General. OpenCode is off at first: its quota needs a browser cookie.
@@ -164,6 +171,8 @@ in any pane. RULO picks them up automatically.
 | Close pane / tab | `⌘W` / `⇧⌘W` |
 | Focus pane | `⌥⌘` + arrows |
 | Zoom pane | `⇧⌘↩` |
+| Focus / restore workspace | `⇧⌘Y` |
+| Activity / return to workspace | `⇧⌘I` |
 | Equalize splits | `⌃⌘=` |
 | Select tab 1–9 | `⌘1` … `⌘9` |
 | Previous / next tab | `⇧⌘[` / `⇧⌘]` |
@@ -192,6 +201,11 @@ created on first run, and most options can also be changed in Settings.
 
 ```ini
 theme = midnight
+liquid-glass = false
+glass-style = regular              # regular | clear
+glass-tone = theme                 # theme | light | dark
+glass-level = 2                    # 1 low, 2 medium, 3 high
+notify-focused-approvals = true
 accent-color = "#7aa2f7"
 terminal-bg-tint = 0.05
 app-icon = ocean
