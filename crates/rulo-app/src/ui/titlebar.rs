@@ -1,5 +1,15 @@
 use super::*;
 
+/// Top y of the vertical seam between sidebar and terminal canvas. On macOS a collapsed rail
+/// sits inside the traffic-light zone (0..82 pt), so the seam begins below the topbar.
+pub(super) fn sidebar_seam_top(macos: bool, sidebar_w: f32) -> f32 {
+    if macos && sidebar_w < 82.0 {
+        TOPBAR_H
+    } else {
+        0.0
+    }
+}
+
 pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
     let chrome = f.inp.chrome;
     let theme = f.inp.theme;
@@ -62,7 +72,9 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
     );
 
     // Subtle translucent Apple hairline separating the sidebar from the terminal canvas
-    let sidebar_border_grab = Rect::new(sidebar_w - 4.0, 0.0, 8.0, height);
+    let seam_top = sidebar_seam_top(cfg!(target_os = "macos"), sidebar_w);
+    let seam_h = (height - seam_top).max(0.0);
+    let sidebar_border_grab = Rect::new(sidebar_w - 4.0, seam_top, 8.0, seam_h);
     let sidebar_border_active =
         chrome.sidebar_dragging || (!settings_open && sidebar_border_grab.contains(mx, my));
     let seam_col = if cfg!(target_os = "macos") {
@@ -73,9 +85,9 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
     dl.rect(
         Rect::new(
             sidebar_w - if sidebar_border_active { 1.5 } else { 1.0 },
-            0.0,
+            seam_top,
             if sidebar_border_active { 2.0 } else { 1.0 },
-            height,
+            seam_h,
         ),
         if sidebar_border_active {
             theme.accent_orange.with_alpha(0.75)
@@ -1193,5 +1205,12 @@ mod tests {
     fn avatar_stack_is_hidden_for_single_pane_tabs() {
         assert_eq!(pane_avatar_stack(1), (0, 0));
         assert_eq!(pane_avatar_stack(0), (0, 0));
+    }
+
+    #[test]
+    fn compact_rail_seam_stays_below_macos_traffic_lights() {
+        assert_eq!(sidebar_seam_top(true, SIDEBAR_COMPACT_W), TOPBAR_H);
+        assert_eq!(sidebar_seam_top(true, 260.0), 0.0);
+        assert_eq!(sidebar_seam_top(false, SIDEBAR_COMPACT_W), 0.0);
     }
 }
