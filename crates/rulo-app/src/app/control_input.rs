@@ -42,7 +42,7 @@ fn control_key(key: &Key, shift: bool) -> ControlKey {
 impl RuloApp {
     /// Puts the keyboard on the first control, or takes it off when it is already on one.
     pub(crate) fn focus_controls(&mut self) {
-        if self.settings_open {
+        if self.modal_open() {
             return;
         }
         if self.chrome.control_focus.is_some() {

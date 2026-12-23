@@ -10,7 +10,7 @@ impl RuloApp {
         }
         if event.state == ElementState::Pressed
             && matches!(event.logical_key, Key::Named(NamedKey::Escape))
-            && !self.settings_open
+            && !self.modal_open()
             && self.over_balloon()
             && self.close_balloon()
         {
@@ -19,7 +19,7 @@ impl RuloApp {
         let term_mode = self.focused_pane_term_mode();
         if event.state != ElementState::Pressed {
             // Forward key release events only when Kitty REPORT_EVENT_TYPES is enabled
-            if !self.settings_open
+            if !self.modal_open()
                 && !self.chrome.search_focused
                 && term_mode.contains(alacritty_terminal::term::TermMode::REPORT_EVENT_TYPES)
             {
@@ -69,6 +69,11 @@ impl RuloApp {
                 self.capturing_shortcut = None;
                 self.request_redraw();
             }
+            return;
+        }
+
+        if self.chrome.review.is_some() {
+            self.review_key(&event);
             return;
         }
 

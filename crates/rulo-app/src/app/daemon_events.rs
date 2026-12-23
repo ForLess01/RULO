@@ -63,6 +63,7 @@ impl RuloApp {
                 self.chrome.project_changed(&self.view, &view);
                 self.view = view;
                 self.sync_attention();
+                self.sync_review();
                 self.request_redraw();
             }
             DaemonMessage::Selection { text } => {
@@ -136,6 +137,7 @@ impl RuloApp {
                 self.show_toast(format!("Test reply received: {preview}"));
             }
             NotifyCallbackEvent::FocusPane { pane_id } => {
+                self.chrome.review = None;
                 self.client.send(ClientRequest::FocusPane {
                     pane_id: pane_id.clone(),
                 });

@@ -261,7 +261,12 @@ impl Default for AppConfig {
 }
 
 /// Actions whose default shortcut is newer than the first saved configs.
-const NEW_KEYBIND_ACTIONS: [&str; 3] = ["toggle_activity", "toggle_focus", "focus_controls"];
+const NEW_KEYBIND_ACTIONS: [&str; 4] = [
+    "toggle_activity",
+    "toggle_focus",
+    "focus_controls",
+    "review_changes",
+];
 
 /// Keys of a trigger in one spelling and order, to compare `Cmd+Shift+I` with `shift+super+i`.
 fn normalized_trigger(trigger: &str) -> Vec<String> {
@@ -300,6 +305,7 @@ pub fn default_keybinds() -> Vec<String> {
             "super+shift+i=toggle_activity".to_string(),
             "super+shift+y=toggle_focus".to_string(),
             "super+shift+o=focus_controls".to_string(),
+            "super+shift+g=review_changes".to_string(),
             "super+left_bracket=cycle_pane_prev".to_string(),
             "super+right_bracket=cycle_pane_next".to_string(),
             "super+ctrl+left=resize_split_left".to_string(),
@@ -368,6 +374,7 @@ pub fn default_keybinds() -> Vec<String> {
             "ctrl+shift+i=toggle_activity".to_string(),
             "ctrl+shift+y=toggle_focus".to_string(),
             "ctrl+shift+o=focus_controls".to_string(),
+            "ctrl+shift+g=review_changes".to_string(),
             "ctrl+alt+left_bracket=cycle_pane_prev".to_string(),
             "ctrl+alt+right_bracket=cycle_pane_next".to_string(),
             "ctrl+shift+left=resize_split_left".to_string(),
@@ -1542,7 +1549,7 @@ keybind = super+alt+digit_2=select_agent:2
                 .trigger_for_action(action)
                 .unwrap_or_else(|| panic!("{action} has no default"))
         };
-        let actions = ["toggle_activity", "toggle_focus", "focus_controls"];
+        let actions = NEW_KEYBIND_ACTIONS;
 
         let old = load("keybind = super+d=split_vertical\n");
         assert_eq!(old.keybinds[0], "super+d=split_vertical");

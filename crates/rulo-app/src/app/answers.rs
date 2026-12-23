@@ -12,14 +12,14 @@ impl RuloApp {
         let secs = self.config.answer_balloons;
         let secs = secs.then_some(f32::from(self.config.answer_balloon_secs));
         let now = self.anim_now();
-        let looking = self.window_focused && !self.settings_open;
+        let looking = self.window_focused && !self.modal_open();
         self.chrome.attention.sync(&self.view, looking, secs, now);
     }
 
     /// Marks the session an alert is about, whether or not a banner or sound goes with it.
     pub(crate) fn mark_alert(&mut self, pane_id: &str) {
         let seen = self.window_focused
-            && !self.settings_open
+            && !self.modal_open()
             && self.view.focused_pane_id() == Some(pane_id);
         let now = self.anim_now();
         self.chrome.attention.alert(pane_id, now, seen);
@@ -59,7 +59,7 @@ impl RuloApp {
         );
         let held = (self.chrome.attention.touched() && (on_row || self.over_balloon()))
             || !self.window_focused
-            || self.settings_open
+            || self.modal_open()
             || self.context_menu.is_some()
             || matches!(self.chrome.control_focus, Some(ChromeControl::Answer(_)));
         let now = self.anim_now();

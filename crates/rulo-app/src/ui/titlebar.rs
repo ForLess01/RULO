@@ -710,6 +710,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             theme.topbar_bg,
             anim_time_secs,
             reduce_motion,
+            &mut None,
         ) {
             needs_smooth_anim = true;
         }
@@ -793,6 +794,7 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             Rgba::new(1.0, 1.0, 1.0, 0.16),
             Some(tab_rect),
         );
+        let mut changes_rect = None;
         if draw_folder_tab_content(
             dl,
             atlas,
@@ -811,8 +813,14 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             theme.tab_hover_bg,
             anim_time_secs,
             reduce_motion,
+            &mut changes_rect,
         ) {
             needs_smooth_anim = true;
+        }
+        let changes_rect = changes_rect.filter(|_| dragging_tab.is_none());
+        let over_changes = !settings_open && changes_rect.is_some_and(|r| r.contains(mx, my));
+        if let Some(rect) = changes_rect.filter(|_| over_changes) {
+            dl.rounded_rect(rect, 5.0, theme.overlay(0.12), Rgba::TRANSPARENT, 0.0, None);
         }
         if !settings_open && dragging_tab.is_none() && base_rect.contains(mx, my) {
             let (tab_rss, tab_cpu) = view.tab_resource_usage(tab);
@@ -843,6 +851,12 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             rect: base_rect,
             target: HitTarget::Tab(idx),
         });
+        if let Some(rect) = changes_rect {
+            hits.push(HitRegion {
+                rect,
+                target: HitTarget::TabChanges(idx),
+            });
+        }
     }
 
     // Counts of the tabs that do not fit; clicking one activates the nearest hidden tab.

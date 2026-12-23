@@ -1833,7 +1833,7 @@ const EVENT_ROW_H: f32 = 30.0;
 const AGENT_SOUND_ROW_H: f32 = 30.0;
 
 /// Shortcuts the user can rebind: icon, label, action.
-const EDITABLE_SHORTCUTS: [(LineIcon, &str, &str); 21] = [
+const EDITABLE_SHORTCUTS: [(LineIcon, &str, &str); 22] = [
     (LineIcon::SquarePlus, "New Tab", "new_tab"),
     (LineIcon::SquareX, "Close Active Pane", "close_pane"),
     (LineIcon::XCircle, "Close Tab", "close_tab"),
@@ -1859,6 +1859,7 @@ const EDITABLE_SHORTCUTS: [(LineIcon, &str, &str); 21] = [
         "Answers, Hidden Tabs and Quotas",
         "focus_controls",
     ),
+    (LineIcon::CheckCircle, "Review Changes", "review_changes"),
     (LineIcon::Columns, "Equalize Split Sizes", "equalize_splits"),
     (LineIcon::ArrowRight, "Cycle Split Next", "cycle_pane_next"),
     (
@@ -2145,6 +2146,8 @@ pub(super) fn draw_folder_tab_content(
     tab_bg: Rgba,
     anim_time_secs: f32,
     reduce_motion: bool,
+    // Where the changed lines ended up, if they fit.
+    changes_rect: &mut Option<Rect>,
 ) -> bool {
     let mut animating = false;
     let tab_cy = tab_rect.y + tab_rect.h * 0.5;
@@ -2244,7 +2247,7 @@ pub(super) fn draw_folder_tab_content(
     };
     if let Some(branch) = git_branch.filter(|b| !b.is_empty()) {
         let title_w = atlas.measure_text(title_face, title);
-        right_cursor = draw_tab_git_chip(
+        (right_cursor, *changes_rect) = draw_tab_git_chip(
             dl,
             atlas,
             theme,
@@ -2280,7 +2283,7 @@ pub(super) fn draw_folder_tab_content(
 /// One quiet capsule with the branch and its diff: `⎇ main │ +2.5k -1.2k`. Counts are
 /// shortened (the tooltip has the exact ones), and when the tab is tight the branch name
 /// goes first, then the whole chip, so the title never gets squeezed. Returns the new
-/// right edge for the content to its left.
+/// right edge for the content to its left, and where the counts are.
 #[allow(clippy::too_many_arguments)]
 fn draw_tab_git_chip(
     dl: &mut DrawList,
@@ -2294,7 +2297,7 @@ fn draw_tab_git_chip(
     git_added: u32,
     git_deleted: u32,
     is_active: bool,
-) -> f32 {
+) -> (f32, Option<Rect>) {
     use super::titlebar::{GitChipFit, branch_name_width, compact_count, fit_git_chip};
     const GAP: f32 = 4.0;
     const SEP: f32 = 7.0;
@@ -2337,7 +2340,7 @@ fn draw_tab_git_chip(
     let chip_w = match fit {
         GitChipFit::Full => full_w,
         GitChipFit::DiffOnly => diff_only_w,
-        GitChipFit::Hidden => return right_x,
+        GitChipFit::Hidden => return (right_x, None),
     };
 
     let cy = tab_rect.y + tab_rect.h * 0.5;
@@ -2356,6 +2359,7 @@ fn draw_tab_git_chip(
             x += SEP;
         }
     }
+    let counts = has_diff.then(|| Rect::new(x - 3.0, chip.y, diff_w + 6.0, chip.h));
     if let Some(t) = add_s.as_deref() {
         dl.text_vcentered(
             atlas,
@@ -2379,7 +2383,7 @@ fn draw_tab_git_chip(
             Some(chip),
         );
     }
-    chip.x - 8.0
+    (chip.x - 8.0, counts)
 }
 
 /// Subtle macOS Dock-style luminous micro-bar underneath a tab's agent icon when active

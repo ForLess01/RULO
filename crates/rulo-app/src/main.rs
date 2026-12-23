@@ -20,6 +20,7 @@ mod path_preview;
 mod platform;
 mod preview_media;
 mod renderer;
+mod review;
 mod shaders;
 mod syntax;
 mod thermometer;
@@ -115,6 +116,12 @@ enum AppEvent {
     PreviewCopyFinished {
         is_dir: bool,
         result: Result<String, String>,
+    },
+    /// The changes of a session finished loading off the UI thread.
+    ReviewLoaded {
+        pane_id: String,
+        request: u64,
+        result: Result<rulo_core::review::Review, String>,
     },
     UpdateCheckDue,
     UpdateChecked {
@@ -448,6 +455,11 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 }
                 Err(err) => self.show_toast(err),
             },
+            AppEvent::ReviewLoaded {
+                pane_id,
+                request,
+                result,
+            } => self.finish_review(&pane_id, request, result),
             AppEvent::UpdateCheckDue => self.check_for_updates(false),
             AppEvent::UpdateChecked { asked, result } => self.finish_update_check(asked, result),
         }

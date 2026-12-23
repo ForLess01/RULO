@@ -10,6 +10,7 @@ impl RuloApp {
             return;
         }
         self.tick_balloon();
+        let modal = self.modal_open();
         let Some(renderer) = &mut self.renderer else {
             return;
         };
@@ -27,7 +28,7 @@ impl RuloApp {
         if let Some(img) = self
             .active_preview
             .as_ref()
-            .filter(|p| !self.settings_open && now >= p.show_after)
+            .filter(|p| !modal && now >= p.show_after)
             .and_then(|p| p.data.as_ref())
             .and_then(|d| d.preview_image())
         {
@@ -240,7 +241,7 @@ impl RuloApp {
             && let Some(ref w) = self.window
         {
             let in_zone =
-                !self.settings_open && platform::is_pointer_in_traffic_lights_zone(w, ui::TOPBAR_H);
+                !self.modal_open() && platform::is_pointer_in_traffic_lights_zone(w, ui::TOPBAR_H);
             let target_tl = if in_zone { 1.0f32 } else { 0.0f32 };
             let k = (dt * 20.0).min(1.0);
             let diff = target_tl - self.traffic_lights_alpha;
@@ -268,7 +269,7 @@ impl RuloApp {
         // arc easing) run at display Hz; continuous ambient indicators (loading borders,
         // sidebar spinners) use the interval the frame asked for, 20 Hz at most.
         let smooth_ui_anim =
-            !self.window_occluded && self.window_focused && !self.settings_open && self.smooth_anim;
+            !self.window_occluded && self.window_focused && !self.modal_open() && self.smooth_anim;
         if animate_traffic_lights || smooth_ui_anim {
             let (due, wake_at) = self.frame_pacer.pace(now, None);
             if due {
@@ -278,7 +279,7 @@ impl RuloApp {
                 Some(cur) => cur.min(wake_at),
                 None => wake_at,
             });
-        } else if !self.window_occluded && self.window_focused && !self.settings_open {
+        } else if !self.window_occluded && self.window_focused && !self.modal_open() {
             if let Some(interval_ms) = self.filter_anim_interval_ms {
                 let (due, wake_at) = self
                     .frame_pacer

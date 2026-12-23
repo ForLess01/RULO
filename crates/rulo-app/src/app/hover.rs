@@ -16,7 +16,7 @@ impl RuloApp {
     /// Updates Cmd+Hover (macOS) / Ctrl+Hover (Linux & Windows) URL detection under the cursor.
     pub(crate) fn update_hovered_url(&mut self) -> bool {
         if !self.link_modifier_held()
-            || self.settings_open
+            || self.modal_open()
             || self.interaction.dragging_sidebar
             || self.interaction.dragging_divider.is_some()
             || self.interaction.selecting_pane
@@ -99,7 +99,7 @@ impl RuloApp {
     pub(crate) fn update_hover_preview(&mut self) -> bool {
         const HOVER_DWELL: Duration = Duration::from_millis(160);
 
-        if self.settings_open
+        if self.modal_open()
             || self.interaction.dragging_sidebar
             || self.interaction.dragging_divider.is_some()
             || self.interaction.selecting_pane
@@ -286,7 +286,7 @@ impl RuloApp {
         let Some(ref w) = self.window else {
             return;
         };
-        if self.settings_open || self.context_menu.is_some() {
+        if self.modal_open() || self.context_menu.is_some() {
             w.set_cursor(CursorIcon::Default);
             return;
         }

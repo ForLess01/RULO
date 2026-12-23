@@ -696,7 +696,7 @@ pub fn read_git_branch_fast(cwd: &Path) -> Option<String> {
     read_git_branch_from_dir(&git_dir)
 }
 
-fn git_cmd() -> Command {
+pub(crate) fn git_cmd() -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new("git");
     #[cfg(windows)]

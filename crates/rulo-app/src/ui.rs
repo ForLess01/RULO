@@ -74,6 +74,8 @@ pub struct UiChromeState {
     pub collapsed_projects: HashSet<String>,
     pub sidebar_scroll: f32,
     pub attention: Attention,
+    /// The changes panel, while it is open.
+    pub review: Option<crate::review::ReviewState>,
     /// Newer version of RULO to tell the user about.
     pub update: Option<String>,
 }
@@ -95,6 +97,7 @@ impl UiChromeState {
             collapsed_projects: HashSet::new(),
             sidebar_scroll: 0.0,
             attention: Attention::default(),
+            review: None,
             update: None,
         }
     }
@@ -219,6 +222,14 @@ pub struct AppResourceMetrics {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HitTarget {
+    ReviewBackdrop,
+    ReviewCard,
+    ReviewClose,
+    ReviewRefresh,
+    ReviewMention,
+    ReviewFile(usize),
+    /// Changed lines on a tab.
+    TabChanges(usize),
     TitlebarDrag,
     AppMetrics,
     SidebarToggle,
@@ -638,6 +649,7 @@ mod menu_view;
 mod overlays;
 mod panes;
 mod remote_control;
+mod review;
 mod settings;
 mod sidebar;
 mod surface;
@@ -645,6 +657,7 @@ mod titlebar;
 mod warp_dock;
 
 pub(crate) use panes::{draw_silk_wave, effective_pane_padding};
+pub(crate) use review::review_line_height;
 pub(crate) use settings::settings_max_scroll;
 use settings::{draw_folder_tab_content, draw_settings_modal};
 pub(crate) use surface::{SHEET_RADIUS, SURFACE_RADIUS, popover_surface};
@@ -729,8 +742,9 @@ struct Frame<'a> {
 }
 
 pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
-    if input.context_menu.is_some() {
-        // Nothing under an open menu reacts to the pointer.
+    let pointer = input.mouse_pos;
+    if input.context_menu.is_some() || input.chrome.review.is_some() {
+        // Nothing under an open menu or panel reacts to the pointer.
         input.mouse_pos = (-100.0, -100.0);
     }
     input.dl.clear();
@@ -778,6 +792,7 @@ pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
     panes::draw_panes(&mut f);
     overlays::draw_overlays(&mut f);
     attention::draw_balloon(&mut f);
+    review::draw_review(&mut f, pointer);
     if let Some(menu) = f.inp.context_menu {
         menu_view::draw_context_menu(&mut f, menu);
     }

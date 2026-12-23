@@ -38,6 +38,9 @@ one is waiting for you, and which one just finished.
 - **Chats that come back.** After an update, a crash or a restart, RULO opens your tabs and splits
   again, with each agent in the chat it had. The flags an agent was started with do not come back, so
   one that skipped permission checks asks again. `restore-sessions = false` turns this off.
+- **Review before you trust.** `⇧⌘G`, or a click on the `+412 -96` of the active tab, shows what changed since the
+  last commit, new files included, and follows the agent while it works. It only reads, and
+  *Mention in Prompt* hands the file to the agent without sending anything.
 - **Activity and Focus.** Activity (`⇧⌘I`) lists pending decisions and finished sessions, and
   Return to workspace restores the original pane and its draft. Focus (`⇧⌘Y`) temporarily shows
   just the active pane and a narrow sidebar. Restore brings back the previous layout.
@@ -215,6 +218,7 @@ in any pane. RULO picks them up automatically.
 | Zoom pane | `⇧⌘↩` |
 | Focus / restore workspace | `⇧⌘Y` |
 | Activity / return to workspace | `⇧⌘I` |
+| Review the changes of a session | `⇧⌘G`, then `↑` `↓`, `space`, `↩` to mention the file, `esc` |
 | Answers, hidden tabs and quotas from the keyboard | `⇧⌘O`, then `⇥` or arrows, `↩`, `esc` |
 | Equalize splits | `⌃⌘=` |
 | Select tab 1–9 | `⌘1` … `⌘9` |

@@ -13,6 +13,7 @@ use crate::icons::IconAtlas;
 use crate::input::KeybindTable;
 use crate::orbital::ArcAnimator;
 use crate::renderer::{DrawList, offscreen::OffscreenRenderer};
+use crate::review::{ReviewContent, ReviewState};
 use crate::ui::{
     AppResourceMetrics, ChromeControl, HitTarget, PaneCellCache, RemoteUiState, SettingsTab,
     UiChromeState, UiFrameInput, UiFrameOutput, build_ui_frame,
@@ -25,6 +26,7 @@ use rulo_core::config::TerminalInputMode;
 use rulo_core::ipc::{
     CELL_COLOR_DEFAULT_BG, CELL_COLOR_DEFAULT_FG, QuotaView, TabView, pack_ansi_color,
 };
+use rulo_core::review::{ChangeKind, DiffLine, FileChange, LineKind, Review};
 use rulo_core::workspace::{SplitDirection, SplitNode};
 use rulo_core::{AppConfig, CompactCell, CompactPaneSnapshot, Rect, SessionView, WorkspaceView};
 
@@ -625,8 +627,173 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.mouse = (640.0, 18.0);
     s.toast = Some("Copied");
     out.push(("light-warp", s));
+    out.push(("review", reviewing()));
+    let mut s = reviewing();
+    s.config.theme = "daylight".into();
+    s.size = (720.0, 480.0);
+    out.push(("light-review-small", s));
+    let mut s = reviewing();
+    let review = s.chrome.review.as_mut().expect("panel");
+    review.content = ReviewContent::Ready(Review::default());
+    out.push(("review-empty", s));
     out.extend(readme::scenes());
     out
+}
+
+/// The changes panel over a session, with one file of each kind.
+fn reviewing() -> Scene {
+    let line = |kind, old, new, text: &str| DiffLine {
+        kind,
+        old,
+        new,
+        text: text.into(),
+    };
+    let file = |path: &str, kind, note, lines: Vec<DiffLine>| FileChange {
+        path: path.into(),
+        was: (kind == ChangeKind::Renamed).then(|| "src/token.rs".into()),
+        kind,
+        added: lines.iter().filter(|l| l.kind == LineKind::Added).count() as u32,
+        removed: lines.iter().filter(|l| l.kind == LineKind::Removed).count() as u32,
+        lines,
+        note,
+    };
+    let mut lines = vec![
+        line(LineKind::Hunk, None, Some(118), "impl Session {"),
+        line(
+            LineKind::Context,
+            Some(118),
+            Some(118),
+            "    pub fn refresh(&mut self) -> Result<(), Error> {",
+        ),
+        line(
+            LineKind::Removed,
+            Some(119),
+            None,
+            "        let token = self.token.clone().unwrap();",
+        ),
+        line(
+            LineKind::Added,
+            None,
+            Some(119),
+            "        // A session without a token has nothing to refresh.",
+        ),
+        line(
+            LineKind::Added,
+            None,
+            Some(120),
+            "        let Some(token) = self.token.as_deref() else {",
+        ),
+        line(
+            LineKind::Added,
+            None,
+            Some(121),
+            "            return Err(Error::new(\"missing token\", 401));",
+        ),
+        line(LineKind::Added, None, Some(122), "        };"),
+    ];
+    for n in 0..60 {
+        let (old, new) = (Some(120 + n), Some(123 + n));
+        lines.push(line(
+            LineKind::Context,
+            old,
+            new,
+            "        self.store(token)?;",
+        ));
+    }
+    let mut s = scene(true);
+    let mut review = ReviewState::new(
+        "p1".into(),
+        "Refresh expired sessions".into(),
+        "/work/api".into(),
+        AgentKind::Claude,
+        (4, 1),
+    );
+    review.show(Ok(Review {
+        root: "/work/api".into(),
+        branch: Some("feat/session-refresh".into()),
+        files: vec![
+            file("src/auth/session.rs", ChangeKind::Modified, None, lines),
+            file(
+                "src/auth/tokens.rs",
+                ChangeKind::Renamed,
+                Some("Only its name changed"),
+                Vec::new(),
+            ),
+            file(
+                "docs/screenshots/login.png",
+                ChangeKind::Added,
+                Some("Binary file"),
+                Vec::new(),
+            ),
+        ],
+        truncated: false,
+    }));
+    s.chrome.review = Some(review);
+    s
+}
+
+#[test]
+fn the_changes_panel_covers_the_workspace_and_offers_every_file() {
+    let mut s = reviewing();
+    for size in [(1280.0, 800.0), (720.0, 480.0)] {
+        s.size = size;
+        let (dl, out, _) = frame(&s);
+        let top = |r: Rect| {
+            let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+            let hit = out.hit_regions.iter().rev().find(|h| h.rect.contains(x, y));
+            hit.expect("hit").target.clone()
+        };
+        for tab in hits_of(&out, |t| {
+            matches!(t, HitTarget::Tab(_) | HitTarget::SessionRow(_))
+        }) {
+            assert!(
+                matches!(
+                    top(tab),
+                    HitTarget::ReviewBackdrop
+                        | HitTarget::ReviewCard
+                        | HitTarget::ReviewFile(_)
+                        | HitTarget::ReviewClose
+                        | HitTarget::ReviewRefresh
+                        | HitTarget::ReviewMention
+                ),
+                "{size:?}"
+            );
+        }
+        let files = hits_of(&out, |t| matches!(t, HitTarget::ReviewFile(_)));
+        assert_eq!(files.len(), 3, "{size:?}");
+        assert_eq!(top(files[2]), HitTarget::ReviewFile(2));
+        assert!(
+            dl.glyphs
+                .iter()
+                .filter(|g| inside(files[0], g.rect))
+                .count()
+                > 8
+        );
+        let mention = hits_of(&out, |t| *t == HitTarget::ReviewMention);
+        assert_eq!(mention.len(), 1);
+    }
+    // A shell takes no mentions.
+    s.chrome.review.as_mut().unwrap().agent = AgentKind::Shell;
+    let out = frame(&s).1;
+    assert!(hits_of(&out, |t| *t == HitTarget::ReviewMention).is_empty());
+}
+
+#[test]
+fn only_the_counts_of_the_active_tab_open_the_changes() {
+    let mut s = scene(false);
+    s.view.sessions[0].git_branch = Some("main".into());
+    s.view.sessions[0].git_added = 412;
+    s.view.sessions[0].git_deleted = 96;
+    let out = frame(&s).1;
+    let chips = hits_of(&out, |t| matches!(t, HitTarget::TabChanges(_)));
+    assert_eq!(chips.len(), 1);
+    let tab = hits_of(&out, |t| *t == HitTarget::Tab(s.view.active_tab))[0];
+    assert!(tab.contains(chips[0].x, chips[0].y + 2.0));
+    assert!(chips[0].w < tab.w * 0.5, "the rest still selects the tab");
+    s.view.sessions[0].git_added = 0;
+    s.view.sessions[0].git_deleted = 0;
+    let out = frame(&s).1;
+    assert!(hits_of(&out, |t| matches!(t, HitTarget::TabChanges(_))).is_empty());
 }
 
 #[test]

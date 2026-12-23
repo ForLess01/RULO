@@ -2,7 +2,7 @@
 //! `ui/menu_view.rs` draws it and `app/menu_input.rs` feeds it pointer and keyboard input.
 
 use crate::command::Command;
-use crate::icons::IconId;
+use crate::icons::{IconId, LineIcon};
 use crate::input::KeybindTable;
 use rulo_agents::AgentKind;
 use rulo_core::{Rect, RightClickAction, SplitDirection};
@@ -186,6 +186,11 @@ pub fn session_menu_entries(pane_id: &str, archived: bool) -> Vec<ContextEntry> 
             Command::FocusSession(pane_id.to_string()),
         ),
         item(
+            "Review Changes",
+            IconId::Line(LineIcon::CheckCircle),
+            Command::ReviewSession(pane_id.to_string()),
+        ),
+        item(
             archive_label,
             IconId::Archive,
             Command::ArchiveSession(pane_id.to_string()),
@@ -224,12 +229,22 @@ pub fn project_menu_entries(space_id: &str) -> Vec<ContextEntry> {
 }
 
 /// Menu for a top-bar tab. The tab is named by id: its index can change while the menu is open.
-pub fn tab_menu_entries(tab_id: &str, space_id: &str, cwd: Option<&Path>) -> Vec<ContextEntry> {
+pub fn tab_menu_entries(
+    tab_id: &str,
+    space_id: &str,
+    pane_id: &str,
+    cwd: Option<&Path>,
+) -> Vec<ContextEntry> {
     let mut v = vec![item(
         "New Tab",
         IconId::NewSession,
         Command::NewTabInProject(space_id.to_string()),
     )];
+    v.push(item(
+        "Review Changes",
+        IconId::Line(LineIcon::CheckCircle),
+        Command::ReviewSession(pane_id.to_string()),
+    ));
     if let Some(cwd) = cwd {
         v.push(copy_text(
             "Copy Path",
@@ -554,7 +569,12 @@ mod tests {
         let e = session_menu_entries("p7", false);
         assert_eq!(
             labels(&e),
-            ["Focus Session", "Archive Session", "Close Session"]
+            [
+                "Focus Session",
+                "Review Changes",
+                "Archive Session",
+                "Close Session"
+            ]
         );
         assert!(
             matches!(&e[0], ContextEntry::Item { command: Command::FocusSession(id), .. } if id == "p7")
@@ -585,20 +605,27 @@ mod tests {
     #[test]
     fn an_archived_session_offers_to_come_back() {
         let e = session_menu_entries("p7", true);
-        assert_eq!(labels(&e)[1], "Unarchive Session");
+        assert_eq!(labels(&e)[2], "Unarchive Session");
     }
 
     #[test]
     fn tab_menu_targets_the_tab_by_id() {
-        let e = tab_menu_entries("t3", "space-2", Some(Path::new("/work/api")));
-        assert_eq!(labels(&e), ["New Tab", "Copy Path", "Close Tab"]);
+        let e = tab_menu_entries("t3", "space-2", "p7", Some(Path::new("/work/api")));
+        assert_eq!(
+            labels(&e),
+            ["New Tab", "Review Changes", "Copy Path", "Close Tab"]
+        );
         assert!(matches!(
             e.last(),
             Some(ContextEntry::Item { command: Command::CloseTabById(id), .. }) if id == "t3"
         ));
+        assert!(matches!(
+            &e[1],
+            ContextEntry::Item { command: Command::ReviewSession(id), .. } if id == "p7"
+        ));
         assert_eq!(
-            labels(&tab_menu_entries("t3", "space-2", None)),
-            ["New Tab", "Close Tab"]
+            labels(&tab_menu_entries("t3", "space-2", "p7", None)),
+            ["New Tab", "Review Changes", "Close Tab"]
         );
     }
 
@@ -626,7 +653,7 @@ mod tests {
             pane_menu_entries(None, true),
             session_menu_entries("p", false),
             project_menu_entries("s"),
-            tab_menu_entries("t", "s", None),
+            tab_menu_entries("t", "s", "p", None),
             agent_menu_entries(AgentKind::Claude),
         ];
         let marked: Vec<&str> = menus

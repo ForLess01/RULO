@@ -9,6 +9,8 @@ The release workflow publishes the section of each version as its release notes.
 - Claude Code, Codex, OpenCode and Antigravity tell RULO whether they work, wait for you or finished (OSC 7501),
   so their status no longer depends on what the screen happens to show. A question or a sign-in is
   named as such instead of as an approval.
+- `⇧⌘G`, or a click on the changed lines of the active tab, shows what an agent changed since the last
+  commit, file by file, and can mention a file in its prompt.
 - The time next to an agent is how long it has been in its status, and the turn's tokens have their
   own place.
 

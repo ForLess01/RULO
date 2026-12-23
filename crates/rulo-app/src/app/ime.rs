@@ -39,7 +39,7 @@ impl RuloApp {
 
     /// Positions the OS IME candidate window next to the focused cursor.
     pub(crate) fn update_ime_cursor_area(&mut self) {
-        if self.settings_open {
+        if self.modal_open() {
             return;
         }
         let rect = if self.chrome.search_focused {
@@ -59,7 +59,7 @@ impl RuloApp {
 
     /// Delivers IME-committed text to whichever input target currently has focus.
     pub(crate) fn deliver_ime_commit(&mut self, text: String) {
-        if self.settings_open {
+        if self.modal_open() {
             return;
         }
         if self.chrome.search_focused {

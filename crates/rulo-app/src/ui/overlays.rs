@@ -13,7 +13,8 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
     let capturing_shortcut = f.inp.capturing_shortcut;
     let settings_scroll = f.inp.settings_scroll;
     let notification_auth = f.inp.notification_auth;
-    let toast = f.inp.toast;
+    // The changes panel shows it above itself.
+    let toast = f.inp.toast.filter(|_| f.inp.chrome.review.is_none());
     let dl = &mut *f.inp.dl;
     let atlas = &mut *f.inp.atlas;
     let hover_preview = &f.inp.hover_preview;
@@ -1216,7 +1217,7 @@ fn dir_entry_accent(kind: DirEntryKind, theme: &Theme) -> Rgba {
     }
 }
 
-fn draw_toast(
+pub(super) fn draw_toast(
     dl: &mut DrawList,
     main_rect: Rect,
     msg: &str,

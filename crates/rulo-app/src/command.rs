@@ -25,6 +25,8 @@ pub enum Command {
     ToggleActivity,
     ToggleFocus,
     FocusControls,
+    /// Shows the changes of the focused session, or closes the panel.
+    ToggleReview,
     ResizeSplit(NavDirection),
     EqualizeSplits,
     // Projects, Agents & Sidebar
@@ -72,6 +74,7 @@ pub enum Command {
     },
     FocusSession(String),
     ArchiveSession(String),
+    ReviewSession(String),
     CloseSession(String),
     CloseTabById(String),
     NewTabInProject(String),
@@ -151,7 +154,13 @@ impl RuloApp {
         if command != Command::FocusControls {
             self.chrome.control_focus = None;
         }
+        if self.chrome.review.is_some() && !self.review_allows(&command) {
+            self.request_redraw();
+            return;
+        }
         match command {
+            Command::ToggleReview => self.toggle_review(None),
+            Command::ReviewSession(pane_id) => self.toggle_review(Some(pane_id)),
             Command::FocusControls => self.focus_controls(),
             Command::OpenSettings => {
                 self.settings_open = !self.settings_open;

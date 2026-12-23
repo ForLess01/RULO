@@ -91,7 +91,7 @@ impl RuloApp {
             }
             return;
         }
-        if self.settings_open || self.modifiers.shift_key() || self.over_balloon() {
+        if self.modal_open() || self.modifiers.shift_key() || self.over_balloon() {
             return;
         }
         let (mx, my) = self.mouse_pos;
@@ -135,7 +135,7 @@ impl RuloApp {
             }
             return;
         }
-        if self.settings_open || (self.context_menu.is_none() && self.over_balloon()) {
+        if self.modal_open() || (self.context_menu.is_none() && self.over_balloon()) {
             return;
         }
         if self.context_menu.is_some() {
@@ -169,14 +169,18 @@ impl RuloApp {
             .find(|hr| hr.rect.contains(mx, my))
             .map(|hr| hr.target.clone());
         match top_target {
-            Some(HitTarget::Tab(idx)) => {
+            Some(HitTarget::Tab(idx) | HitTarget::TabChanges(idx)) => {
                 if let Some(tab) = self.view.tabs.get(idx) {
                     let cwd = self
                         .view
                         .session(&tab.focused_pane)
                         .map(|s| s.cwd.as_path());
-                    let entries =
-                        crate::context_menu::tab_menu_entries(&tab.id, &tab.space_id, cwd);
+                    let entries = crate::context_menu::tab_menu_entries(
+                        &tab.id,
+                        &tab.space_id,
+                        &tab.focused_pane,
+                        cwd,
+                    );
                     self.show_context_menu(entries, None);
                 }
                 return;
@@ -389,6 +393,17 @@ impl RuloApp {
             | HitTarget::AnswerClose
             | HitTarget::AnswerOpenChat(_)
             | HitTarget::AnswerOption { .. } => {}
+            HitTarget::ReviewBackdrop
+            | HitTarget::ReviewCard
+            | HitTarget::ReviewClose
+            | HitTarget::ReviewRefresh
+            | HitTarget::ReviewMention
+            | HitTarget::ReviewFile(_) => self.review_click(&target),
+            HitTarget::TabChanges(idx) => {
+                if let Some(tab) = self.view.tabs.get(idx) {
+                    self.dispatch(Command::ReviewSession(tab.focused_pane.clone()));
+                }
+            }
             HitTarget::SettingsBackdrop | HitTarget::SettingsClose => {
                 self.settings_open = false;
                 self.capturing_shortcut = None;
@@ -1407,7 +1422,7 @@ impl RuloApp {
                 }
             }
         } else if self.config.focus_follows_mouse
-            && !self.settings_open
+            && !self.modal_open()
             && !self.chrome.search_focused
             && self.pane_rects.len() > 1
         {
@@ -1425,7 +1440,7 @@ impl RuloApp {
             }
         }
 
-        if !self.interaction.selecting_pane && !self.settings_open && !self.modifiers.shift_key() {
+        if !self.interaction.selecting_pane && !self.modal_open() && !self.modifiers.shift_key() {
             if let Some((pid, _)) = self
                 .pane_rects
                 .iter()
@@ -1488,7 +1503,7 @@ impl RuloApp {
             && !preview_changed
             && !url_changed
             && !self.interaction.selecting_pane
-            && !self.settings_open;
+            && !self.modal_open();
         self.interaction.last_hovered_target = current_target;
         self.interaction.last_hovered_block = current_block;
 
@@ -1499,6 +1514,10 @@ impl RuloApp {
 
     pub(crate) fn on_mouse_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
         if self.context_menu.is_some() || self.over_balloon() {
+            return;
+        }
+        if self.chrome.review.is_some() {
+            self.review_wheel(delta);
             return;
         }
         if self.settings_open {
