@@ -2204,32 +2204,36 @@ mod tests {
         assert_eq!(wait_for("shell").trim(), "still here");
         assert_eq!(ws.sessions[0].agent, AgentKind::Shell);
 
-        // Interrupting it, or a mistake in it, leaves the shell too.
-        for (n, command) in [
-            "echo x > started; sleep 60; echo x > ended",
-            "echo x > started; echo 'open",
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        // However it ends, the shell is there. A script on its own is not the same as a list:
+        // shells replace themselves with the last program they run.
+        let script = dir.join("slow.sh");
+        std::fs::write(&script, "echo x > started\nsleep 60\necho x > ended\n").unwrap();
+        let slow = format!("/bin/sh '{}'", script.display());
+        let setups = [
+            ("/usr/bin/true", false),
+            ("exec /usr/bin/true", false),
+            ("echo 'open", false),
+            (&slow, true),
+            ("echo x > started; sleep 60; echo x > ended", true),
+        ];
+        for (n, (command, interrupted)) in setups.into_iter().enumerate() {
             let _ = std::fs::remove_file(dir.join("started"));
-            let command = command.into();
             let setup = TabSetup {
-                command,
+                command: command.into(),
                 env: vec![],
             };
             ws.spawn_tab_with_setup(dir.clone(), &setup, 80, 24)
                 .unwrap();
-            if n == 0 {
+            let pane = Arc::clone(&ws.sessions[n + 1].pane);
+            if interrupted {
                 wait_for("started");
                 std::thread::sleep(Duration::from_millis(200));
-                ws.sessions[1].pane.write_bytes(b"\x03");
+                pane.write_bytes(b"\x03");
             }
-            let after = format!("after-{n}");
-            let pane = Arc::clone(&ws.sessions[n + 1].pane);
             std::thread::sleep(Duration::from_millis(500));
+            let after = format!("after-{n}");
             pane.write_bytes(format!("echo here > {after}\r").as_bytes());
-            assert_eq!(wait_for(&after).trim(), "here");
+            assert_eq!(wait_for(&after).trim(), "here", "{command}");
         }
         assert!(!dir.join("ended").exists());
         drop(ws);

@@ -772,10 +772,11 @@ impl TerminalPane {
         #[cfg(unix)]
         {
             if let Some(setup) = setup {
-                // Ctrl+C ends the setup and not this script, which has the shell to open.
+                // Ctrl+C ends the setup and not this script, which has the shell to open. With job
+                // control (`set -m`) the script also gets the terminal back to hand it over.
                 cmd = CommandBuilder::new("/bin/sh");
                 cmd.arg("-c");
-                cmd.arg(r#"trap : INT; "$1" -l -i -c "$2"; exec "$1" -l"#);
+                cmd.arg(r#"set -m; trap : INT; "$1" -l -i -c "$2"; set +m; exec "$1" -l"#);
                 cmd.args(["rulo", &shell, &setup.command]);
             } else if let Some(agent_cmd) = initial_command {
                 cmd.arg("-l");
