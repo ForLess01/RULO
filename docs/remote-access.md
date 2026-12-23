@@ -16,6 +16,11 @@ socket.
   tabs, tap `!N` to jump to the next waiting agent, tap `+` to launch a new Shell, AI agent
   (`Claude`, `Agy`, `Codex`, `Gemini`, `OpenCode`) or split, tap `⊞` / `▢` to toggle
   **Split View**, or tap `?` for shortcuts.
+- **Answer with a tap**: when the agent in front of you asks something with numbered answers
+  (a permission, a plan, a choice), a card shows the command and one large button per answer.
+  Tap one to answer, `✕ Hide` to use the agent's own menu, and `Answer` in the bar to bring the
+  card back. Typing always goes to the agent. RULO checks that the question is still the same
+  one before it answers. Terminals of 100 columns or more keep the agent's own menu.
 - **Split View**: on wide terminals (or whenever toggled with `⊞` / `Ctrl+B z`), split panes
   render side-by-side or stacked with crisp Unicode dividers. Tap any pane to focus it, or
   scroll directly inside it. On narrow portrait phone screens it defaults to the focused pane
@@ -23,7 +28,7 @@ socket.
 - **Mirroring & automatic sizing**: switching tabs or typing on one device updates the other.
   Because a PTY has one size at a time, **the device you used last sets it**: when you mirror
   or type on the phone, panes resize to the phone; when you type on the Mac again (or detach),
-  the Mac gets its layout back.
+  the Mac gets its layout back. A screen smaller than the pane shows its last lines.
 - **Persistent sessions**: detaching (`Ctrl+B` then `d`, or tapping `← Detach`) or losing the
   network never stops anything. All agents keep running in the daemon.
 

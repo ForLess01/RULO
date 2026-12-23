@@ -4,6 +4,10 @@
 //! Only rows that changed since the previous frame are written, and every frame is wrapped in
 //! synchronized output (`\x1b[?2026h`..`l`), keeping redraws fast and flicker-free over mobile SSH.
 
+mod question;
+
+pub use question::{QuestionHit, QuestionTap, Questions, question_of};
+
 use crate::layout::ScreenLayout;
 use crate::overlay::{
     ActiveOverlay, HELP_ENTRIES, LauncherItem, OverlayHit, OverlayHitAction, PickerRow,
@@ -44,6 +48,8 @@ pub enum StatusBarAction {
     ToggleSplits,
     ScrollToBottom,
     ToggleHelp,
+    /// Brings back the answers the user hid.
+    ShowQuestion,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,10 +71,15 @@ pub struct FrameLayout {
     pub status_hits: Vec<StatusBarHit>,
     pub overlay_hits: Vec<OverlayHit>,
     pub overlay_card: Option<(usize, usize, usize, usize)>,
+    /// Buttons of the question card, and the first row it covers.
+    pub question_hits: Vec<QuestionHit>,
+    pub question_top: Option<usize>,
 }
 
 #[derive(Debug, Default)]
 pub struct Renderer {
+    /// Question the user answered or put away: its card stays closed.
+    pub hidden_question: Option<u64>,
     prev_rows: Vec<String>,
     size: (usize, usize),
     app_cursor: bool,
@@ -109,6 +120,16 @@ impl Renderer {
         }
 
         let mut frame_layout = FrameLayout::default();
+        let question = question_of(view, cols);
+        let hidden = question.is_some_and(|(_, q)| Some(q.menu) == self.hidden_question);
+        if let Some((session, prompt)) = question
+            && !hidden
+            && active_overlay.is_none()
+            && let Some((hits, top)) = question::draw(&mut lines, cols, session, prompt)
+        {
+            frame_layout.question_hits = hits;
+            frame_layout.question_top = Some(top);
+        }
         if let Some(overlay) = active_overlay.as_mut() {
             draw_overlay_into_lines(
                 &mut lines,
@@ -127,6 +148,7 @@ impl Renderer {
             cols,
             prefix_pending,
             scroll_offset,
+            hidden,
             active_overlay.as_ref(),
         );
         frame_layout.status_hits = status_hits;
@@ -172,6 +194,9 @@ impl Renderer {
             && let Some(row) = s.cursor_row.checked_sub(top_row(s, pane.rect.h))
             && row < pane.rect.h
             && s.cursor_col < pane.rect.w
+            && frame_layout
+                .question_top
+                .is_none_or(|top| pane.rect.y + row < top)
         {
             Some((
                 pane.rect.y + row + 1,
@@ -605,6 +630,7 @@ fn status_row(
     cols: usize,
     prefix_pending: bool,
     scroll_offset: usize,
+    question_hidden: bool,
     active_overlay: Option<&ActiveOverlay>,
 ) -> (String, Vec<StatusBarHit>) {
     if cols == 0 {
@@ -645,6 +671,15 @@ fn status_row(
                 style: ACCENT_BG,
                 action: Some(StatusBarAction::ScrollToBottom),
                 priority: 90,
+                group: 0,
+            });
+        }
+        if question_hidden {
+            right_segs.push(BarSegment {
+                text: " Answer ".into(),
+                style: ACCENT_BG,
+                action: Some(StatusBarAction::ShowQuestion),
+                priority: 95,
                 group: 0,
             });
         }
@@ -1592,7 +1627,7 @@ mod tests {
     use crate::test_support::{snapshot, view_with};
     use rulo_core::workspace::{SplitDirection, SplitNode};
 
-    fn strip_escapes(s: &str) -> String {
+    pub(super) fn strip_escapes(s: &str) -> String {
         let mut out = String::new();
         let mut chars = s.chars().peekable();
         while let Some(c) = chars.next() {

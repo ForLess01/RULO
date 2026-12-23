@@ -37,6 +37,7 @@ Touch & Mouse:
   Tap the bottom bar to open the session picker (≡), switch tabs (◂ ▸), jump to a
   waiting agent (!N), spawn a new agent/split (+), toggle Split View (⊞), or open help (?).
   Tap any split pane to focus it; swipe/scroll to browse history.
+  When the agent in front asks something, tap the answer (✕ Hide shows its own menu).
 
 Keys (press Ctrl+B, then):
   s / Space   open session & project picker (filter, 1-9 jump, close)
@@ -220,8 +221,8 @@ mod platform {
         handle_key, sync_with_view,
     };
     use crate::render::{
-        ENTER_SEQUENCE, FrameLayout, LEAVE_SEQUENCE, Renderer, StatusBarAction, help_body_rows,
-        launcher_body_rows, pane_size, picker_body_rows,
+        ENTER_SEQUENCE, FrameLayout, LEAVE_SEQUENCE, Questions, Renderer, StatusBarAction,
+        help_body_rows, launcher_body_rows, pane_size, picker_body_rows, question_of,
     };
     use crate::{Options, SizeRequests, requests_for, tty, viewport};
     use rulo_core::client::DaemonClient;
@@ -291,6 +292,7 @@ mod platform {
         let mut sizes = SizeRequests::default();
         let mut split_mode = SplitViewMode::Auto;
         let mut active_overlay: Option<ActiveOverlay> = None;
+        let mut questions = Questions::default();
         let mut open_picker_on_first_view = opts.open_picker;
         let mut frame_layout = FrameLayout::default();
         let mut screen = screen_size();
@@ -343,6 +345,7 @@ mod platform {
                                         client,
                                         &mut split_mode,
                                         &mut active_overlay,
+                                        &mut questions,
                                     );
                                     OverlayEffect::Redraw
                                 } else {
@@ -451,6 +454,7 @@ mod platform {
                                         client,
                                         &mut split_mode,
                                         &mut active_overlay,
+                                        &mut questions,
                                     );
                                     layout = ScreenLayout::compute(
                                         view.as_ref(),
@@ -458,6 +462,13 @@ mod platform {
                                         pane_rows,
                                         split_mode,
                                     );
+                                    dirty = true;
+                                } else if frame_layout.question_top.is_some_and(|top| row >= top) {
+                                    let hits = &frame_layout.question_hits;
+                                    if let Some(req) = questions.tap(hits, col, row, Instant::now())
+                                    {
+                                        client.send(req);
+                                    }
                                     dirty = true;
                                 } else if let Some(pane) = layout.pane_at(col, row) {
                                     if !pane.focused {
@@ -546,6 +557,8 @@ mod platform {
             }
 
             if dirty && last_frame.elapsed() >= BURST_FRAME_INTERVAL {
+                questions.sync(question_of(view.as_ref(), screen.0), Instant::now());
+                renderer.hidden_question = questions.hidden();
                 let (frame, next_layout) = renderer.render(
                     view.as_ref(),
                     &layout,
@@ -566,6 +579,7 @@ mod platform {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_status_bar_click(
         col: usize,
         frame_layout: &FrameLayout,
@@ -574,6 +588,7 @@ mod platform {
         client: &DaemonClient,
         split_mode: &mut SplitViewMode,
         active_overlay: &mut Option<ActiveOverlay>,
+        questions: &mut Questions,
     ) {
         let Some(hit) = frame_layout.status_hits.iter().find(|h| h.contains(col)) else {
             return;
@@ -621,6 +636,10 @@ mod platform {
                         pane_id: pane_id.to_string(),
                     });
                 }
+            }
+            StatusBarAction::ShowQuestion => {
+                *active_overlay = None;
+                questions.show();
             }
             StatusBarAction::ToggleHelp => {
                 if matches!(active_overlay, Some(ActiveOverlay::Help { .. })) {
