@@ -4,6 +4,7 @@ use crate::ipc::{
     write_frame,
 };
 use crate::process::{compute_cpu_percent, sample_pid_usage};
+use crate::push::PushNote;
 use crate::remote_control::{RemoteControlManager, store_path_beside};
 use crate::resume::AgentHomes;
 use crate::saved_workspace::WorkspaceSaver;
@@ -115,6 +116,11 @@ struct DaemonState {
     on_detached_notify: Option<DetachedNotifyCallback>,
     /// Detached notifications queued under `DaemonState` lock and dispatched after release.
     pending_detached: Vec<AgentNotificationEvent>,
+    /// Whether events also go to the user's phone; tests never send any.
+    pushes: bool,
+    pending_pushes: Vec<PushNote>,
+    /// When someone last used a desktop window, as opposed to leaving it open.
+    gui_used: Option<Instant>,
     /// Hidden `claude remote-control` services, one per enabled project. Not part of the
     /// workspace: they have no tab and no session.
     remote_control: RemoteControlManager,
@@ -122,6 +128,8 @@ struct DaemonState {
 
 /// Shortest gap between PTY-driven state broadcasts: one 60 Hz frame. Each broadcast snapshots
 /// and serializes whole panes, and the GUI cannot show more states than it draws frames.
+/// How long after its last use the desktop window still has the user in front of it.
+const AT_DESKTOP: Duration = Duration::from_secs(120);
 /// Longest text of a program that is passed on to a mirror's clipboard.
 const MAX_COPIED_BYTES: usize = 256 * 1024;
 const MIN_BROADCAST_GAP: Duration = Duration::from_millis(16);
@@ -352,10 +360,27 @@ impl DaemonState {
             .any(|c| !self.remote_clients.contains(&c.id))
     }
 
+    /// The desktop window is in front and someone used it a moment ago. A window left in front
+    /// of an empty chair does not count: that is when the phone matters.
+    fn user_at_desktop(&self, now: Instant) -> bool {
+        self.gui_frontmost
+            && self
+                .gui_used
+                .is_some_and(|used| now.saturating_duration_since(used) < AT_DESKTOP)
+    }
+
     /// Sends an agent notification to the GUI, or queues it for detached delivery when no GUI
     /// is attached (terminal clients do not show notifications). Detached callbacks always run
     /// after releasing the `DaemonState` lock so config I/O and sound spawns never stall IPC.
     fn deliver_notify(&mut self, ev: AgentNotificationEvent) {
+        if self.pushes && !self.user_at_desktop(Instant::now()) {
+            let session = self.workspace.session(&ev.pane_id);
+            self.pending_pushes.push(PushNote {
+                agent: ev.agent,
+                transition: ev.transition,
+                project: session.map(|s| s.project.clone()).unwrap_or_default(),
+            });
+        }
         if self.gui_attached() {
             self.queue_broadcast(DaemonMessage::Notify(ev));
         } else if self.on_detached_notify.is_some() {
@@ -638,12 +663,13 @@ fn deliver_state_broadcast(state: &Arc<Mutex<DaemonState>>, deliveries: Vec<Stat
     drop_dead_clients(state, &dead_ids);
 }
 
-/// Runs a daemon on `socket_path`. `poll_quotas` starts the live provider quota polling, which
-/// launches the external `codexbar` CLI; tests pass `false`.
+/// Runs a daemon on `socket_path`. `outside_services` starts the live provider quota polling,
+/// which launches the external `codexbar` CLI, and allows pushes to the user's phone; tests
+/// pass `false`.
 pub fn run_daemon_at(
     socket_path: &Path,
     on_detached_notify: Option<DetachedNotifyCallback>,
-    poll_quotas: bool,
+    outside_services: bool,
 ) -> Result<(), String> {
     if let Some(parent) = socket_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("failed to create state dir: {e}"))?;
@@ -671,7 +697,7 @@ pub fn run_daemon_at(
     });
 
     let mut quotas = QuotaTracker::new();
-    if poll_quotas {
+    if outside_services {
         quotas.start(|| crate::AppConfig::load().sidebar_quotas);
     }
 
@@ -697,6 +723,9 @@ pub fn run_daemon_at(
         daemon_last_res_sample: Instant::now() - Duration::from_secs(10),
         on_detached_notify,
         pending_detached: Vec::new(),
+        pushes: outside_services,
+        pending_pushes: Vec::new(),
+        gui_used: None,
         remote_control: RemoteControlManager::new(socket_path.parent().map(store_path_beside)),
     }));
     // Named after the socket, so a daemon on a scratch one never touches the user's tabs.
@@ -784,7 +813,7 @@ pub fn run_daemon_at(
                         break;
                     }
 
-                    let (pending, detached, deliveries, workspace) = {
+                    let (pending, detached, pushes, deliveries, workspace) = {
                         let mut st = state.lock();
                         if let Some(codex_q) = disk_codex_q {
                             st.quotas.apply_disk_codex_quota(now, codex_q);
@@ -868,6 +897,7 @@ pub fn run_daemon_at(
                         (
                             st.take_pending(),
                             st.take_detached_notifications(),
+                            std::mem::take(&mut st.pending_pushes),
                             state_deliveries,
                             st.workspace.saved(),
                         )
@@ -879,6 +909,10 @@ pub fn run_daemon_at(
                     }
                     flush_pending(&state, pending);
                     flush_detached_notifications(detached);
+                    if !pushes.is_empty() {
+                        // The network can be slow; the monitor must not wait for it.
+                        thread::spawn(move || crate::push::deliver(&pushes));
+                    }
                     deliver_state_broadcast(&state, deliveries);
                 }
             })
@@ -981,7 +1015,11 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
         let mut deferred_pty_write: Option<(PtyInput, Vec<u8>)> = None;
         let mut deferred_submit: Option<(Arc<TerminalPane>, PtyInput, Vec<u8>)> = None;
         let mut deferred_named_keys: Option<(PtyInput, Vec<String>)> = None;
-        let sizes_changed = counts_as_activity(&req) && st.mark_client_active(client_id);
+        let active = counts_as_activity(&req);
+        if active && !st.remote_clients.contains(&client_id) {
+            st.gui_used = Some(Instant::now());
+        }
+        let sizes_changed = active && st.mark_client_active(client_id);
 
         match req {
             ClientRequest::Attach {
@@ -1522,6 +1560,9 @@ mod tests {
             daemon_last_res_sample: Instant::now(),
             on_detached_notify: None,
             pending_detached: Vec::new(),
+            pushes: false,
+            pending_pushes: Vec::new(),
+            gui_used: None,
             remote_control: RemoteControlManager::with_launcher(
                 None,
                 Arc::new(|_, _| "sleep 30".to_string()),
@@ -1854,6 +1895,27 @@ mod tests {
         flush_detached_notifications(st.take_detached_notifications());
         assert_eq!(fired.load(Ordering::SeqCst), 1);
         assert!(st.take_pending().is_empty());
+    }
+
+    #[test]
+    fn the_phone_gets_a_push_unless_someone_is_using_the_window() {
+        let mut st = test_state();
+        let pushes = |st: &mut DaemonState| {
+            st.deliver_notify(sample_notification());
+            std::mem::take(&mut st.pending_pushes).len()
+        };
+        assert_eq!(pushes(&mut st), 0, "off until the daemon allows it");
+        st.pushes = true;
+        assert_eq!(pushes(&mut st), 1);
+
+        let now = Instant::now();
+        st.gui_frontmost = true;
+        st.gui_used = Some(now);
+        assert_eq!(pushes(&mut st), 0);
+        // The window stayed in front, but nobody has touched it for a while.
+        assert!(!st.user_at_desktop(now + AT_DESKTOP));
+        st.gui_frontmost = false;
+        assert_eq!(pushes(&mut st), 1);
     }
 
     #[test]

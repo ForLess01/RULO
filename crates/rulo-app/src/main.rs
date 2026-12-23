@@ -733,6 +733,14 @@ fn main() {
         return;
     }
 
+    if args.get(1).map(String::as_str) == Some("push") {
+        if let Err(err) = rulo_mirror::push::run(&args[2..]) {
+            eprintln!("rulo push: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

@@ -34,20 +34,30 @@ pub fn terminate_requested() -> bool {
     TERMINATE_REQUESTED.load(Ordering::Acquire)
 }
 
-/// Puts stdin in raw mode; the original settings come back on drop.
+/// Changes how stdin reads; the original settings come back on drop.
 pub struct RawMode {
     original: libc::termios,
 }
 
 impl RawMode {
     pub fn enable() -> io::Result<Self> {
+        // SAFETY: `cfmakeraw` only edits the struct it receives.
+        Self::with(|t| unsafe { libc::cfmakeraw(t) })
+    }
+
+    /// Reads lines as usual, without showing what is typed.
+    pub fn hidden_input() -> io::Result<Self> {
+        Self::with(|t| t.c_lflag &= !libc::ECHO)
+    }
+
+    fn with(change: impl FnOnce(&mut libc::termios)) -> io::Result<Self> {
         // SAFETY: `termios` is plain data; tcgetattr fully initializes it on success.
         let mut original: libc::termios = unsafe { std::mem::zeroed() };
         if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut original) } != 0 {
             return Err(io::Error::last_os_error());
         }
         let mut raw = original;
-        unsafe { libc::cfmakeraw(&mut raw) };
+        change(&mut raw);
         if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) } != 0 {
             return Err(io::Error::last_os_error());
         }

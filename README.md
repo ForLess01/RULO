@@ -247,7 +247,8 @@ tables are in [`crates/rulo-core/src/config.rs`](crates/rulo-core/src/config.rs)
 (Moshi, Blink, Termius...) gets the same tabs, splits, chats and agents as the desktop app,
 with a tappable bottom bar, a searchable session/project picker, a quick agent launcher, and
 optional Split View. The pane size follows whichever device you typed on last (`rulo attach`
-remains as an alias). Setup and keys are in [`docs/remote-access.md`](docs/remote-access.md).
+remains as an alias). `rulo push setup` adds optional notifications on the phone through
+Moshi. Setup and keys are in [`docs/remote-access.md`](docs/remote-access.md).
 
 ## Configuration
 

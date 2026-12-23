@@ -111,6 +111,32 @@ Run `rulo mirror --list` (or `-l`) to open directly into the Session Picker.
      fi
      ```
 
+### Swipe between tabs in Moshi
+
+Moshi's swipes switch tabs by themselves only in tmux, Zellij and Herdr. For RULO, bind them:
+
+1. Create two custom shortcuts with **Advanced binding…**: `C-b, n` (next tab) and `C-b, p`
+   (previous tab). `C-b, w` (next waiting agent) and `C-b, y` (copy the pane) are useful too.
+2. In **Settings › Gestures › Terminal**, tap the swipe row and choose those shortcuts.
+
+### Notifications on the phone (optional)
+
+RULO can tell your phone, through Moshi, that an agent waits for you, finished or failed:
+
+```sh
+rulo push setup    # paste the token from Moshi: Settings › Notifications › Webhook & Token
+rulo push test     # send a test notification
+rulo push off      # forget the token
+```
+
+- **It is off until you set it up**, because notifications pass through Moshi's servers. They
+  carry the agent, what happened and the project's name, never the question, the command or
+  anything else on the screen.
+- It follows the events chosen in Settings › Notifications, and sends nothing while you are
+  using the RULO window (in front, and used in the last two minutes).
+- The token is stored in `~/.config/rulo/moshi-token`, readable only by you. Anyone who has it
+  can send notifications to your phone; Moshi can replace it.
+
 Optional: for connections that survive network changes and sleep, install Mosh on the Mac
 (`brew install mosh`) and choose Mosh in the phone app. `rulo mirror` works the same way.
 

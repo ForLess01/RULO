@@ -10,6 +10,7 @@ pub mod input;
 pub mod layout;
 mod osc;
 pub mod overlay;
+pub mod push;
 pub mod render;
 #[cfg(test)]
 mod test_support;
