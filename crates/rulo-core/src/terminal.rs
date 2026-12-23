@@ -1468,9 +1468,20 @@ impl TerminalPane {
         self.program_status.lock().summary().cloned()
     }
 
+    /// The chat the agent named in its reports.
+    pub fn reported_chat(&self) -> Option<String> {
+        self.program_status.lock().chat().map(str::to_owned)
+    }
+
+    /// Processes running in this pane besides its shell, children first.
+    pub fn process_ids(&self) -> Vec<i32> {
+        let fg_pgid = foreground_pgid(&**self.master.lock());
+        crate::process::collect_descendant_pids(fg_pgid, self.child_pid)
+    }
+
     /// Forgets what an agent said once it is no longer the one running.
     pub fn clear_program_status(&self) {
-        self.program_status.lock().clear();
+        self.program_status.lock().forget();
     }
 
     pub fn command_hint(&self) -> &str {

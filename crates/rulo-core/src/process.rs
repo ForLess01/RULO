@@ -198,11 +198,71 @@ mod macos_proc {
             buffersize: libc::c_int,
         ) -> libc::c_int;
 
+        fn proc_pidfdinfo(
+            pid: libc::c_int,
+            fd: libc::c_int,
+            flavor: libc::c_int,
+            buffer: *mut libc::c_void,
+            buffersize: libc::c_int,
+        ) -> libc::c_int;
+
         fn proc_listchildpids(
             ppid: libc::c_int,
             buffer: *mut libc::c_void,
             buffersize: libc::c_int,
         ) -> libc::c_int;
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct ProcFdInfo {
+        fd: i32,
+        kind: u32,
+    }
+
+    #[repr(C)]
+    struct VnodeFdInfo {
+        _file: [u64; 3],
+        vnode: VnodeInfoPath,
+    }
+
+    /// Paths of the regular files and folders `pid` holds open.
+    pub fn open_files(pid: i32) -> Vec<PathBuf> {
+        const PROC_PIDLISTFDS: libc::c_int = 1;
+        const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
+        const PROX_FDTYPE_VNODE: u32 = 1;
+        let mut fds = vec![ProcFdInfo { fd: 0, kind: 0 }; 1024];
+        let bytes = unsafe {
+            proc_pidinfo(
+                pid,
+                PROC_PIDLISTFDS,
+                0,
+                fds.as_mut_ptr().cast::<libc::c_void>(),
+                std::mem::size_of_val(fds.as_slice()) as libc::c_int,
+            )
+        };
+        fds.truncate(bytes.max(0) as usize / std::mem::size_of::<ProcFdInfo>());
+        fds.iter()
+            .filter(|f| f.kind == PROX_FDTYPE_VNODE)
+            .filter_map(|f| {
+                let mut info: VnodeFdInfo = unsafe { std::mem::zeroed() };
+                let size = std::mem::size_of::<VnodeFdInfo>() as libc::c_int;
+                let got = unsafe {
+                    proc_pidfdinfo(
+                        pid,
+                        f.fd,
+                        PROC_PIDFDVNODEPATHINFO,
+                        (&mut info as *mut VnodeFdInfo).cast::<libc::c_void>(),
+                        size,
+                    )
+                };
+                if got < size {
+                    return None;
+                }
+                let path = unsafe { CStr::from_ptr(info.vnode.vip_path.as_ptr()) };
+                Some(PathBuf::from(path.to_string_lossy().as_ref()))
+            })
+            .collect()
     }
 
     fn pid_path(pid: i32) -> Option<String> {
@@ -471,6 +531,16 @@ mod linux_proc {
             let v = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
             if v > 0 { v as u64 } else { 4096 }
         })
+    }
+
+    pub fn open_files(pid: i32) -> Vec<PathBuf> {
+        fs::read_dir(format!("/proc/{pid}/fd"))
+            .map(|fds| {
+                fds.flatten()
+                    .filter_map(|fd| fs::read_link(fd.path()).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn sample_pid(pid: i32) -> ResourceUsage {
@@ -914,6 +984,19 @@ mod windows_proc {
 
     pub fn inspect(fg_pgid: Option<i32>, shell_pid: Option<u32>) -> LiveProcessInfo {
         inspect_and_sample(fg_pgid, shell_pid, false).0
+    }
+}
+
+/// Files `pid` holds open; empty where the system cannot tell.
+pub fn open_files(pid: i32) -> Vec<PathBuf> {
+    #[cfg(target_os = "macos")]
+    return macos_proc::open_files(pid);
+    #[cfg(target_os = "linux")]
+    return linux_proc::open_files(pid);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        Vec::new()
     }
 }
 

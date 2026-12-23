@@ -607,6 +607,11 @@ impl RuloApp {
                 self.show_update_menu();
                 return;
             }
+            HitTarget::SettingsToggleRestore => {
+                self.config.restore_sessions = !self.config.restore_sessions;
+                self.apply_config_and_save();
+                return;
+            }
             HitTarget::SettingsToggleUpdates => {
                 self.toggle_update_checks();
                 return;

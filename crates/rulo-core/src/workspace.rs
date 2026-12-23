@@ -1,5 +1,7 @@
 use crate::git::GitStatsCache;
 use crate::process::compute_cpu_percent;
+use crate::resume::{AgentHomes, AgentProcess, claude_has_transcript, find_chat, resume_command};
+use crate::saved_workspace::{SavedSession, SavedTab, SavedWorkspace};
 use crate::terminal::TerminalPane;
 use rulo_agents::detector::GENERIC_BLOCKED_DETAIL;
 use rulo_agents::{
@@ -412,6 +414,11 @@ pub struct SessionMeta {
     pub last_proc_check: Instant,
     pub cached_screen_text: String,
     pub archived: bool,
+    /// When the agent running now was first seen.
+    pub agent_since: SystemTime,
+    /// The chat the agent has open, to bring it back after a restart.
+    pub chat: Option<(AgentKind, String)>,
+    pub last_chat_check: Option<Instant>,
     pub git_branch: Option<String>,
     pub git_added: u32,
     pub git_deleted: u32,
@@ -432,7 +439,72 @@ impl SessionMeta {
             self.last_activity.elapsed().as_secs_f64()
         }
     }
+
+    /// Keeps track of the chat the agent has open. Codex does not say which process wrote a
+    /// rollout, so with several of them in one folder (`shared`) nothing new is assumed.
+    fn refresh_chat(&mut self, now: Instant, homes: &AgentHomes, shared: bool) {
+        if !self.agent.is_ai_agent() {
+            // While a restored agent starts, its shell is all there is to see.
+            if now.saturating_duration_since(self.created_at) > AGENT_START_GRACE {
+                self.chat = None;
+            }
+            return;
+        }
+        let due = self
+            .last_chat_check
+            .is_none_or(|at| now.saturating_duration_since(at) >= CHAT_CHECK_EVERY);
+        if !due {
+            return;
+        }
+        self.last_chat_check = Some(now);
+        let known = self
+            .chat
+            .take()
+            .filter(|(agent, _)| *agent == self.agent)
+            .map(|(_, id)| id);
+        let reported = self.pane.reported_chat();
+        let found = if self.agent == AgentKind::Codex && shared {
+            known
+        } else {
+            find_chat(
+                homes,
+                &AgentProcess {
+                    agent: self.agent,
+                    pids: &self.pane.process_ids(),
+                    command_line: &self.pane.live_process_info().command_line,
+                    cwd: &self.cwd,
+                    since: self.agent_since,
+                    reported: reported.as_deref(),
+                    known: known.as_deref(),
+                },
+            )
+        };
+        self.chat = found.map(|id| (self.agent, id));
+    }
 }
+
+/// What to run in a restored pane; nothing for a shell.
+fn restore_command(
+    agent: AgentKind,
+    chat: Option<&str>,
+    cwd: &Path,
+    homes: &AgentHomes,
+) -> Option<String> {
+    let resumable = chat
+        .filter(|id| agent != AgentKind::Claude || claude_has_transcript(homes, cwd, id))
+        .and_then(|id| resume_command(agent, id));
+    match (resumable, agent) {
+        (Some(command), _) => Some(command),
+        // Its own list of the chats of this folder, instead of guessing one.
+        (None, AgentKind::Codex) => Some("codex resume".to_owned()),
+        (None, _) => agent.launch_command().map(str::to_owned),
+    }
+}
+
+/// How often the open chat of an agent is looked up.
+const CHAT_CHECK_EVERY: Duration = Duration::from_secs(5);
+/// How long a restored agent may take to replace the shell that starts it.
+const AGENT_START_GRACE: Duration = Duration::from_secs(20);
 
 pub struct SessionGroup {
     pub project: String,
@@ -528,6 +600,28 @@ impl Workspace {
             Arc::clone(&self.wake),
         )?);
 
+        self.add_session(&pane_id, &tab_id, cwd, agent_override, pane);
+
+        self.space_last_tab.insert(space_id.clone(), tab_id.clone());
+        self.tabs.push(Tab {
+            id: tab_id,
+            space_id,
+            root: SplitNode::Leaf(pane_id.clone()),
+            focused_pane: pane_id.clone(),
+            zoomed: false,
+        });
+        self.active_tab = self.tabs.len() - 1;
+        Ok(pane_id)
+    }
+
+    fn add_session(
+        &mut self,
+        pane_id: &str,
+        tab_id: &str,
+        cwd: PathBuf,
+        agent_override: Option<AgentKind>,
+        pane: Arc<TerminalPane>,
+    ) {
         let agent = agent_override.unwrap_or(AgentKind::Shell);
         let project = resolve_project_name(&cwd);
         // Always preserve the project/session name; the SVG icon identifies the active agent
@@ -537,8 +631,8 @@ impl Workspace {
         let git = self.git_cache.get_for_cwd(&cwd, now, true);
 
         self.sessions.push(SessionMeta {
-            pane_id: pane_id.clone(),
-            tab_id: tab_id.clone(),
+            pane_id: pane_id.to_owned(),
+            tab_id: tab_id.to_owned(),
             title,
             project,
             cwd,
@@ -565,6 +659,9 @@ impl Workspace {
             last_proc_check: now - Duration::from_secs(10),
             cached_screen_text: String::new(),
             archived: false,
+            agent_since: SystemTime::now(),
+            chat: None,
+            last_chat_check: None,
             git_branch: git.branch,
             git_added: git.added,
             git_deleted: git.deleted,
@@ -574,17 +671,88 @@ impl Workspace {
             last_res_sample: now - Duration::from_secs(10),
             pane,
         });
+    }
 
-        self.space_last_tab.insert(space_id.clone(), tab_id.clone());
-        self.tabs.push(Tab {
-            id: tab_id,
-            space_id,
-            root: SplitNode::Leaf(pane_id.clone()),
-            focused_pane: pane_id.clone(),
-            zoomed: false,
+    /// What is needed to bring this workspace back.
+    pub fn saved(&self) -> SavedWorkspace {
+        let tabs = self.tabs.iter().map(|t| SavedTab {
+            id: t.id.clone(),
+            space_id: t.space_id.clone(),
+            root: t.root.clone(),
+            focused_pane: t.focused_pane.clone(),
+            zoomed: t.zoomed,
         });
-        self.active_tab = self.tabs.len() - 1;
-        Ok(pane_id)
+        let sessions = self.sessions.iter().map(|s| SavedSession {
+            pane_id: s.pane_id.clone(),
+            tab_id: s.tab_id.clone(),
+            title: s.title.clone(),
+            cwd: s.cwd.clone(),
+            // An agent that is still starting looks like the shell that launches it.
+            agent: s.chat.as_ref().map_or(s.agent, |(agent, _)| *agent),
+            chat: s.chat.as_ref().map(|(_, id)| id.clone()),
+            archived: s.archived,
+        });
+        SavedWorkspace::new(
+            self.active_tab,
+            tabs.collect(),
+            sessions.collect(),
+            &self.space_projects,
+        )
+    }
+
+    /// Opens the saved tabs again, each agent in the chat it had. A pane whose folder is gone
+    /// opens in the home folder, without its chat.
+    pub fn restore(&mut self, saved: SavedWorkspace, homes: &AgentHomes) {
+        let last_id = |id: &str| id.rsplit('-').next().and_then(|n| n.parse::<u64>().ok());
+        let used = saved
+            .tabs
+            .iter()
+            .flat_map(|t| [&t.id, &t.space_id])
+            .chain(saved.sessions.iter().map(|s| &s.pane_id));
+        self.next_id = used.filter_map(|id| last_id(id)).max().unwrap_or(0) + 1;
+        self.space_projects = saved.space_projects.into_iter().collect();
+        self.tabs = saved
+            .tabs
+            .into_iter()
+            .map(|t| Tab {
+                id: t.id,
+                space_id: t.space_id,
+                root: t.root,
+                focused_pane: t.focused_pane,
+                zoomed: t.zoomed,
+            })
+            .collect();
+        self.active_tab = saved.active_tab.min(self.tabs.len().saturating_sub(1));
+
+        for s in saved.sessions {
+            let folder_exists = s.cwd.is_dir();
+            let cwd = if folder_exists {
+                s.cwd.clone()
+            } else {
+                crate::home_dir()
+            };
+            let command = folder_exists
+                .then(|| restore_command(s.agent, s.chat.as_deref(), &cwd, homes))
+                .flatten();
+            let wake = Arc::clone(&self.wake);
+            match TerminalPane::spawn(cwd.clone(), command.as_deref(), 120, 36, wake) {
+                Ok(pane) => {
+                    let agent = command.is_some().then_some(s.agent);
+                    self.add_session(&s.pane_id, &s.tab_id, cwd, agent, Arc::new(pane));
+                    if let Some(session) = self.sessions.last_mut() {
+                        session.archived = s.archived;
+                        if folder_exists {
+                            session.title = s.title;
+                            session.chat = s.chat.map(|id| (s.agent, id));
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!("could not bring back a pane: {err}");
+                    self.close_pane(&s.pane_id);
+                }
+            }
+        }
     }
 
     pub fn split_focused(
@@ -615,52 +783,7 @@ impl Workspace {
             Arc::clone(&self.wake),
         )?);
 
-        let agent = agent_override.unwrap_or(AgentKind::Shell);
-        let project = resolve_project_name(&cwd);
-        // Always preserve the project/session name; the SVG icon identifies the active agent
-        let title = project.clone();
-        let now = Instant::now();
-        let initial_change = now.checked_sub(Duration::from_secs(10)).unwrap_or(now);
-        let git = self.git_cache.get_for_cwd(&cwd, now, true);
-
-        self.sessions.push(SessionMeta {
-            pane_id: pane_id.clone(),
-            tab_id,
-            title,
-            project,
-            cwd,
-            agent,
-            status: AgentStatus::Idle,
-            status_age: StatusAge::new(agent, AgentStatus::Idle, SystemTime::now()),
-            status_detail: if agent.is_ai_agent() {
-                "Starting...".to_string()
-            } else {
-                "zsh".to_string()
-            },
-            turn_tokens: None,
-            background_tasks: 0,
-            background_detail: String::new(),
-            prompt: None,
-            last_os_bg_procs: 0,
-            created_at: now,
-            last_activity: now,
-            last_screen_hash: 0,
-            last_screen_change: initial_change,
-            last_user_typing: None,
-            last_inspected_gen: 0,
-            last_osc7_gen: 0,
-            last_proc_check: now - Duration::from_secs(10),
-            cached_screen_text: String::new(),
-            archived: false,
-            git_branch: git.branch,
-            git_added: git.added,
-            git_deleted: git.deleted,
-            rss_bytes: 0,
-            cpu_percent: 0.0,
-            last_cpu_ns: 0,
-            last_res_sample: now - Duration::from_secs(10),
-            pane,
-        });
+        self.add_session(&pane_id, &tab_id, cwd, agent_override, pane);
 
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             tab.zoomed = false;
@@ -1273,7 +1396,7 @@ impl Workspace {
             }
             let screen = &s.cached_screen_text;
             let raw_title = s.pane.title();
-            let was_agent = s.agent.is_ai_agent();
+            let previous_agent = s.agent;
 
             if let Some(ref proc_info) = proc_info_opt {
                 let mut combined_parts = Vec::with_capacity(3);
@@ -1349,12 +1472,16 @@ impl Workspace {
                 pty_active
             };
 
+            if s.agent != previous_agent {
+                s.agent_since = SystemTime::now();
+                s.last_chat_check = None;
+            }
             // An agent's own report beats what its screen suggests.
             let reported = if s.agent.is_ai_agent() {
                 s.pane.program_status()
             } else {
                 // Only when it leaves: a new agent may report before it is recognized.
-                if was_agent {
+                if previous_agent.is_ai_agent() {
                     s.pane.clear_program_status();
                 }
                 None
@@ -1384,6 +1511,8 @@ impl Workspace {
             let clean_osc = strip_title_status_prefix(&raw_title);
             let osc_lower = clean_osc.to_ascii_lowercase();
             let osc_is_generic = clean_osc.is_empty()
+                // A pane is titled with the command it starts until the agent sets a title.
+                || clean_osc == s.pane.command_hint()
                 || matches!(
                     osc_lower.as_str(),
                     "zsh"
@@ -1421,6 +1550,15 @@ impl Workspace {
             });
         }
         self.regroup_tabs_by_project();
+        let homes = AgentHomes::current();
+        let mut codex_in_folder: HashMap<PathBuf, usize> = HashMap::new();
+        for s in self.sessions.iter().filter(|s| s.agent == AgentKind::Codex) {
+            *codex_in_folder.entry(s.cwd.clone()).or_default() += 1;
+        }
+        for s in &mut self.sessions {
+            let shared = codex_in_folder.get(&s.cwd).is_some_and(|n| *n > 1);
+            s.refresh_chat(now, &homes, shared);
+        }
         snapshots
     }
 
@@ -1844,5 +1982,64 @@ mod tests {
             "the report must leave with the agent"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_restored_agent_opens_its_chat_or_starts_clean() {
+        let homes = AgentHomes {
+            claude: std::env::temp_dir().join(format!("rulo-homes-{}", std::process::id())),
+            codex: PathBuf::from("/nonexistent"),
+        };
+        let cwd = Path::new("/work/app");
+        let chat = "01a2a2dd-b837-7502-804e-a70fe8d536d5";
+        let run = |agent, chat: Option<&str>| restore_command(agent, chat, cwd, &homes);
+        assert_eq!(run(AgentKind::Shell, None), None);
+        assert_eq!(
+            run(AgentKind::Agy, Some(chat)).unwrap(),
+            format!("agy --conversation {chat}")
+        );
+        assert_eq!(run(AgentKind::Codex, None).unwrap(), "codex resume");
+        assert_eq!(run(AgentKind::OpenCode, Some("$(x)")).unwrap(), "opencode");
+        // Nothing was said in that chat yet, so Claude Code would refuse to resume it.
+        assert_eq!(run(AgentKind::Claude, Some(chat)).unwrap(), "claude");
+        let transcripts = homes.claude.join("projects/-work-app");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        std::fs::write(transcripts.join(format!("{chat}.jsonl")), "{}").unwrap();
+        assert_eq!(
+            run(AgentKind::Claude, Some(chat)).unwrap(),
+            format!("claude --resume {chat}")
+        );
+        let _ = std::fs::remove_dir_all(&homes.claude);
+    }
+
+    #[test]
+    fn tabs_and_splits_come_back_as_they_were() {
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let folder = std::env::temp_dir();
+        let mut before = Workspace::new(Arc::clone(&wake));
+        before.spawn_tab(folder.clone(), None, 80, 24).unwrap();
+        before
+            .split_focused(SplitDirection::Horizontal, None, 80, 24)
+            .unwrap();
+        before
+            .spawn_new_space(folder.clone(), None, 80, 24)
+            .unwrap();
+        before.active_tab = 0;
+        before.sessions[0].title = "Fix the login".into();
+        let mut saved = before.saved();
+        saved.sessions[2].cwd = folder.join("a-folder-that-is-gone");
+        saved.sessions[2].agent = AgentKind::Claude;
+
+        let mut after = Workspace::new(wake);
+        after.restore(saved.clone(), &AgentHomes::current());
+
+        let shape = |w: &SavedWorkspace| serde_json::to_value((&w.tabs, w.active_tab)).unwrap();
+        assert_eq!(shape(&after.saved()), shape(&saved));
+        assert_eq!(after.sessions[0].title, "Fix the login");
+        assert_eq!(after.sessions[2].agent, AgentKind::Shell);
+        assert_eq!(after.sessions[2].cwd, crate::home_dir());
+        let ids: Vec<String> = after.sessions.iter().map(|s| s.pane_id.clone()).collect();
+        let new = after.spawn_tab(folder, None, 80, 24).unwrap();
+        assert!(!ids.contains(&new), "new ids must not repeat saved ones");
     }
 }

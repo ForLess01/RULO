@@ -189,6 +189,8 @@ pub struct AppConfig {
 
     /// Asks GitHub for the latest release now and then.
     pub check_for_updates: bool,
+    /// Bring tabs, splits and agent chats back when the daemon starts again.
+    pub restore_sessions: bool,
     /// Version the user chose not to hear about again; empty for none.
     pub skipped_update: String,
 
@@ -243,6 +245,7 @@ impl Default for AppConfig {
             notify_on_failed: true,
             notify_on_rate_limit: true,
             check_for_updates: true,
+            restore_sessions: true,
             skipped_update: String::new(),
             quota_ring_mode: QuotaRingMode::Remaining,
             // OpenCode only reports its quota through a browser cookie, so it is opt-in.
@@ -696,6 +699,11 @@ impl AppConfig {
                         cfg.notify_on_rate_limit = b;
                     }
                 }
+                "restore-sessions" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.restore_sessions = b;
+                    }
+                }
                 "check-for-updates" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.check_for_updates = b;
@@ -878,6 +886,7 @@ impl AppConfig {
             self.notify_on_rate_limit
         ));
         out.push_str("# Looks for a newer RULO on github.com a few times a day.\n");
+        out.push_str(&format!("restore-sessions = {}\n", self.restore_sessions));
         out.push_str(&format!("check-for-updates = {}\n", self.check_for_updates));
         if !self.skipped_update.is_empty() {
             out.push_str(&format!("skipped-update = {}\n", self.skipped_update));
@@ -1284,6 +1293,15 @@ keybind = super+alt+digit_2=select_agent:2
         assert!(
             !AppConfig::parse_ghostty_config(&cfg.to_ghostty_config()).notify_focused_approvals
         );
+    }
+
+    #[test]
+    fn restoring_sessions_is_on_until_turned_off_and_persists() {
+        assert!(AppConfig::default().restore_sessions);
+        let off = AppConfig::parse_ghostty_config("restore-sessions = false\n");
+        assert!(!off.restore_sessions);
+        let saved = AppConfig::parse_ghostty_config(&off.to_ghostty_config());
+        assert!(!saved.restore_sessions);
     }
 
     #[test]

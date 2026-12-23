@@ -33,8 +33,11 @@ one is waiting for you, and which one just finished.
   and `Rate limited`.
 - **Sidebar built for agents.** Sessions are grouped by repository, with filter pills
   (`All`, `Waiting`, `Working`), live status lines, elapsed time and search (`⌘F`).
-- Agents that report their own status (Claude Code, Codex and OpenCode, through OSC 7501) are taken at
-  their word; the others are read from the screen.
+- **Status from the agent itself.** Claude Code, Codex, OpenCode and Antigravity report their status
+  (OSC 7501) and RULO takes them at their word. The others are read from the screen.
+- **Chats that come back.** After an update, a crash or a restart, RULO opens your tabs and splits
+  again, with each agent in the chat it had. The flags an agent was started with do not come back, so
+  one that skipped permission checks asks again. `restore-sessions = false` turns this off.
 - **Activity and Focus.** Activity (`⇧⌘I`) lists pending decisions and finished sessions, and
   Return to workspace restores the original pane and its draft. Focus (`⇧⌘Y`) temporarily shows
   just the active pane and a narrow sidebar. Restore brings back the previous layout.
@@ -249,6 +252,7 @@ notify-focused-approvals = true
 answer-balloons = true
 answer-balloon-seconds = 12        # 4 to 60
 check-for-updates = true
+restore-sessions = true
 accent-color = "#7aa2f7"
 terminal-bg-tint = 0.05
 app-icon = ocean

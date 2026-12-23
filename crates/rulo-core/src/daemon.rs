@@ -5,6 +5,8 @@ use crate::ipc::{
 };
 use crate::process::{compute_cpu_percent, sample_pid_usage};
 use crate::remote_control::{RemoteControlManager, store_path_beside};
+use crate::resume::AgentHomes;
+use crate::saved_workspace::WorkspaceSaver;
 use crate::size_policy::{ClientId, PaneSize, PaneSizePolicy};
 use crate::terminal::{PtyInput, TerminalPane};
 use crate::theme::Theme;
@@ -103,6 +105,8 @@ struct DaemonState {
     pane_sizes: PaneSizePolicy,
     wake_signal: Arc<WakeSignal>,
     shutdown: Arc<AtomicBool>,
+    /// The last pane closed because its shell ended, not because a client closed it.
+    panes_ended: bool,
     last_broadcast_fingerprint: u64,
     daemon_rss_bytes: u64,
     daemon_cpu_percent: f32,
@@ -380,6 +384,7 @@ impl DaemonState {
                 self.queue_broadcast(DaemonMessage::Dismiss(pid));
             }
             if self.workspace.close_pane(&id) {
+                self.panes_ended = true;
                 self.queue_broadcast(DaemonMessage::ShutdownEmpty);
                 self.shutdown.store(true, Ordering::Release);
                 self.wake_signal.notify();
@@ -653,6 +658,7 @@ pub fn run_daemon_at(
         pane_sizes: PaneSizePolicy::default(),
         wake_signal: Arc::clone(&wake_signal),
         shutdown: Arc::clone(&shutdown),
+        panes_ended: false,
         last_broadcast_fingerprint: 0,
         daemon_rss_bytes: 0,
         daemon_cpu_percent: 0.0,
@@ -662,7 +668,18 @@ pub fn run_daemon_at(
         pending_detached: Vec::new(),
         remote_control: RemoteControlManager::new(socket_path.parent().map(store_path_beside)),
     }));
-    state.lock().remote_control.restore(Instant::now());
+    // Named after the socket, so a daemon on a scratch one never touches the user's tabs.
+    let mut saver = WorkspaceSaver::new(socket_path.with_extension("sessions.json"));
+    {
+        let mut st = state.lock();
+        st.remote_control.restore(Instant::now());
+        if !crate::AppConfig::load().restore_sessions {
+            saver.forget();
+        } else if let Some(saved) = saver.load() {
+            st.workspace.restore(saved, &AgentHomes::current());
+        }
+    }
+    let saver = Arc::new(Mutex::new(saver));
 
     // 1. Event-driven PTY wake broadcaster: ZERO idle wakeups (Condvar), instant first frame after
     //    idle (0ms interactive typing latency), and one broadcast per 16ms during heavy output.
@@ -696,11 +713,13 @@ pub fn run_daemon_at(
     {
         let state = Arc::clone(&state);
         let shutdown = Arc::clone(&shutdown);
+        let saver = Arc::clone(&saver);
         thread::Builder::new()
             .name("rulo-daemon-monitor".to_string())
             .spawn(move || {
                 let mut next_sleep = Duration::from_millis(250);
                 let mut last_disk_poll: Option<Instant> = None;
+                let mut keep_sessions = true;
                 while !shutdown.load(Ordering::Acquire) {
                     thread::sleep(next_sleep);
                     if shutdown.load(Ordering::Acquire) {
@@ -713,6 +732,7 @@ pub fn run_daemon_at(
                         .unwrap_or(true)
                     {
                         last_disk_poll = Some(now);
+                        keep_sessions = crate::AppConfig::load().restore_sessions;
                         QuotaTracker::read_disk_codex_quota(now)
                     } else {
                         None
@@ -729,7 +749,7 @@ pub fn run_daemon_at(
                         break;
                     }
 
-                    let (pending, detached, deliveries) = {
+                    let (pending, detached, deliveries, workspace) = {
                         let mut st = state.lock();
                         if let Some(codex_q) = disk_codex_q {
                             st.quotas.apply_disk_codex_quota(now, codex_q);
@@ -810,8 +830,14 @@ pub fn run_daemon_at(
                             st.take_pending(),
                             st.take_detached_notifications(),
                             state_deliveries,
+                            st.workspace.saved(),
                         )
                     };
+                    if keep_sessions {
+                        saver.lock().observe(&workspace, now);
+                    } else {
+                        saver.lock().forget();
+                    }
                     flush_pending(&state, pending);
                     flush_detached_notifications(detached);
                     deliver_state_broadcast(&state, deliveries);
@@ -863,6 +889,12 @@ pub fn run_daemon_at(
     }
 
     wake_signal.notify();
+    // Everything was closed. If the panes ended by themselves with agents in them, the system is
+    // shutting down and they are wanted back.
+    let mut saver = saver.lock();
+    if !(state.lock().panes_ended && saver.saved_an_agent()) {
+        saver.forget();
+    }
     let _ = fs::remove_file(socket_path);
     Ok(())
 }
@@ -1436,6 +1468,7 @@ mod tests {
             pane_sizes: PaneSizePolicy::default(),
             wake_signal,
             shutdown: Arc::new(AtomicBool::new(false)),
+            panes_ended: false,
             last_broadcast_fingerprint: 0,
             daemon_rss_bytes: 0,
             daemon_cpu_percent: 0.0,
@@ -2169,5 +2202,51 @@ mod tests {
 
         drop(remote_tx);
         let _ = conn.join();
+    }
+
+    #[test]
+    fn saved_tabs_come_back_and_closing_them_all_forgets_them() {
+        let dir = std::env::temp_dir().join(format!("rulo-restore-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("d.sock");
+        let mut before = Workspace::new(Arc::new(|| {}));
+        before.spawn_tab(dir.clone(), None, 80, 24).unwrap();
+        before.spawn_tab(dir.clone(), None, 80, 24).unwrap();
+        before.active_tab = 0;
+        let saved = sock.with_extension("sessions.json");
+        fs::write(&saved, serde_json::to_string(&before.saved()).unwrap()).unwrap();
+
+        let sock_srv = sock.clone();
+        let daemon = thread::spawn(move || run_daemon_at(&sock_srv, None, false));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut stream = loop {
+            match IpcStream::connect(&sock) {
+                Ok(s) => break s,
+                Err(e) if Instant::now() >= deadline => panic!("connect: {e}"),
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        let attach = ClientRequest::Attach {
+            initial_cwd: dir.clone(),
+            protocol_version: IPC_PROTOCOL_VERSION,
+            remote: false,
+            resume: false,
+            semantic_colors: true,
+        };
+        write_frame(&mut stream, &attach).unwrap();
+        let DaemonMessage::State(view) = read_frame(&mut stream).unwrap() else {
+            panic!("the first answer is the state");
+        };
+        let shown: Vec<_> = view.tabs.iter().map(|t| &t.id).collect();
+        assert_eq!(shown, before.tabs.iter().map(|t| &t.id).collect::<Vec<_>>());
+        assert_eq!(view.active_tab, 0);
+
+        for s in &view.sessions {
+            let pane_id = s.pane_id.clone();
+            write_frame(&mut stream, &ClientRequest::ClosePane { pane_id }).unwrap();
+        }
+        daemon.join().unwrap().unwrap();
+        assert!(!saved.exists(), "the user closed everything");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

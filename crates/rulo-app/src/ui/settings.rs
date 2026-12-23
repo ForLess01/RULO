@@ -946,7 +946,7 @@ pub(super) fn draw_settings_modal(
                 HitTarget::SettingsDimInc,
                 mouse_pos,
             );
-            y += 38.0;
+            y += GENERAL_ROW_H;
 
             draw_toggle_row(
                 dl,
@@ -964,7 +964,7 @@ pub(super) fn draw_settings_modal(
                 HitTarget::SettingsToggleFocusMouse,
                 mouse_pos,
             );
-            y += 38.0;
+            y += GENERAL_ROW_H;
 
             draw_toggle_row(
                 dl,
@@ -982,7 +982,7 @@ pub(super) fn draw_settings_modal(
                 HitTarget::SettingsToggleCopySelect,
                 mouse_pos,
             );
-            y += 38.0;
+            y += GENERAL_ROW_H;
 
             draw_toggle_row(
                 dl,
@@ -1000,7 +1000,7 @@ pub(super) fn draw_settings_modal(
                 HitTarget::SettingsToggleActiveBorder,
                 mouse_pos,
             );
-            y += 38.0;
+            y += GENERAL_ROW_H;
 
             draw_stepper_row(
                 dl,
@@ -1019,7 +1019,7 @@ pub(super) fn draw_settings_modal(
                 HitTarget::SettingsPaddingInc,
                 mouse_pos,
             );
-            y += 38.0;
+            y += GENERAL_ROW_H;
 
             // Right-click behaviour: native menu, paste, or select word + copy.
             let rc_w = 252.0;
@@ -1079,7 +1079,25 @@ pub(super) fn draw_settings_modal(
                     target: HitTarget::SettingsRightClick(action),
                 });
             }
-            y += 46.0;
+            y += GENERAL_ROW_H;
+
+            draw_toggle_row(
+                dl,
+                hits,
+                theme,
+                atlas,
+                icons,
+                body_clip,
+                left_x,
+                right_edge,
+                y,
+                LineIcon::Repeat,
+                "Restore Tabs and Chats",
+                config.restore_sessions,
+                HitTarget::SettingsToggleRestore,
+                mouse_pos,
+            );
+            y += GENERAL_ROW_H + 8.0;
 
             dl.text_vcentered(
                 atlas,

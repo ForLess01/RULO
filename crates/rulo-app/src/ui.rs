@@ -304,6 +304,7 @@ pub enum HitTarget {
     SettingsTintInc,
     SettingsAppIcon(String),
     SettingsToggleUpdates,
+    SettingsToggleRestore,
     SettingsCheckUpdates,
     /// Row or rail button that says a newer version is out.
     UpdateNotice,

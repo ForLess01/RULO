@@ -6,6 +6,8 @@ pub mod git;
 pub mod ipc;
 pub mod process;
 pub mod remote_control;
+pub mod resume;
+pub mod saved_workspace;
 pub mod shell_integration;
 pub mod size_policy;
 pub mod terminal;

@@ -1483,6 +1483,19 @@ fn general_settings_fit_the_smallest_window() {
 }
 
 #[test]
+fn pane_settings_fit_the_smallest_window() {
+    let mut s = scene(false);
+    s.settings = Some(SettingsTab::Panes);
+    s.size = (720.0, 480.0);
+    let out = frame(&s).1;
+    let done = hits_of(&out, |t| *t == HitTarget::SettingsClose);
+    let footer = done.iter().map(|r| r.y).fold(0.0, f32::max);
+    let last = hits_of(&out, |t| *t == HitTarget::SettingsToggleRestore)[0];
+    // The tip goes between the last row and the footer.
+    assert!(last.y + last.h + 16.0 <= footer, "{last:?} {footer}");
+}
+
+#[test]
 fn archived_only_takes_room_when_something_is_archived() {
     let archived = |s: &Scene| hits_of(&frame(s).1, |t| *t == HitTarget::ArchivedToggle).len();
     for expanded in [true, false] {

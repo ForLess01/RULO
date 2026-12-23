@@ -39,6 +39,7 @@ pub struct ProgramStatus {
     pub state: ProgramState,
     pub kind: Option<BlockKind>,
     pub msg: Option<String>,
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +62,8 @@ impl StatusReport {
         if body.trim() == "?" {
             return Some(Self::Probe);
         }
-        let (mut state, mut id, mut kind, mut msg) = (None, "", None, None);
+        let (mut state, mut id, mut kind) = (None, "", None);
+        let (mut msg, mut title) = (None, None);
         for pair in body.split(':') {
             let Some((key, value)) = pair.split_once('=') else {
                 continue;
@@ -90,9 +92,7 @@ impl StatusReport {
                     }
                 }
                 "msg" => msg = Some(decode_text(value, MAX_MSG)?),
-                "title" => {
-                    decode_text(value, MAX_TITLE)?;
-                }
+                "title" => title = Some(decode_text(value, MAX_TITLE)?),
                 _ => {}
             }
         }
@@ -116,6 +116,7 @@ impl StatusReport {
                 state,
                 kind: kind.filter(|_| state == ProgramState::Blocked),
                 msg: msg.filter(|m| !m.is_empty()),
+                title: title.filter(|t| !t.is_empty()),
             },
         })
     }
@@ -181,21 +182,28 @@ pub(crate) fn decode_base64(value: &str) -> Option<Vec<u8>> {
 
 /// The records of one terminal, least recently updated first.
 #[derive(Debug, Clone, Default)]
-pub struct StatusRecords(Vec<(String, ProgramStatus)>);
+pub struct StatusRecords {
+    records: Vec<(String, ProgramStatus)>,
+    /// See [`Self::chat`].
+    chat: Option<String>,
+}
 
 impl StatusRecords {
     pub fn apply(&mut self, report: StatusReport) {
         match report {
             StatusReport::Probe => {}
             StatusReport::Set { id, status } => {
-                self.0.retain(|(other, _)| *other != id);
-                if self.0.len() >= MAX_RECORDS {
-                    self.0.remove(0);
+                if self.names_the_chat(&id, &status) {
+                    self.chat = Some(id.clone());
                 }
-                self.0.push((id, status));
+                self.records.retain(|(other, _)| *other != id);
+                if self.records.len() >= MAX_RECORDS {
+                    self.records.remove(0);
+                }
+                self.records.push((id, status));
             }
             StatusReport::Clear { id } if id.is_empty() => self.clear(),
-            StatusReport::Clear { id } => self.0.retain(|(other, _)| {
+            StatusReport::Clear { id } => self.records.retain(|(other, _)| {
                 other
                     .strip_prefix(id.as_str())
                     .is_none_or(|rest| !rest.is_empty() && !rest.starts_with('/'))
@@ -205,19 +213,38 @@ impl StatusRecords {
 
     /// The program is gone: the shell shows a prompt again. Results stay for the user to see.
     pub fn program_ended(&mut self) {
-        self.0
+        self.records
             .retain(|(_, s)| matches!(s.state, ProgramState::Done | ProgramState::Error));
     }
 
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.records.clear();
+    }
+
+    /// The agent left: nothing it said is of use any more.
+    pub fn forget(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The chat the agent has open, which OpenCode uses as the id of a record. It outlives the
+    /// record, which is gone as soon as the turn ends.
+    pub fn chat(&self) -> Option<&str> {
+        self.chat.as_deref()
+    }
+
+    /// Subagents have ids as well; the open chat is the one titled like the program itself.
+    fn names_the_chat(&self, id: &str, status: &ProgramStatus) -> bool {
+        let mut own = self.records.iter().filter(|(id, _)| id.is_empty());
+        id.starts_with("ses_")
+            && status.title.is_some()
+            && own.any(|(_, program)| program.title == status.title)
     }
 
     /// What the terminal as a whole is doing. Anything blocked comes first, because only the user
     /// can move it; then what the program says about itself, then its workers.
     pub fn summary(&self) -> Option<&ProgramStatus> {
         let latest = |wanted: &dyn Fn(&str, &ProgramStatus) -> bool| {
-            let mut newest_first = self.0.iter().rev();
+            let mut newest_first = self.records.iter().rev();
             newest_first.find(|(id, s)| wanted(id, s)).map(|(_, s)| s)
         };
         latest(&|_, s| s.state == ProgramState::Blocked)
@@ -391,8 +418,8 @@ mod tests {
         for n in 0..MAX_RECORDS + 10 {
             records.apply(StatusReport::parse(&format!("state=working:id=w{n}")).unwrap());
         }
-        assert_eq!(records.0.len(), MAX_RECORDS);
-        assert_eq!(records.0[0].0, "w10");
+        assert_eq!(records.records.len(), MAX_RECORDS);
+        assert_eq!(records.records[0].0, "w10");
     }
 
     #[test]
@@ -426,5 +453,20 @@ mod tests {
         );
         assert_eq!(wants("state=blocked:kind=permission"), None);
         assert_eq!(wants("state=done"), None);
+    }
+
+    #[test]
+    fn opencode_names_its_open_chat_and_not_its_subagents() {
+        let mut records = records(&[
+            "state=working:app=opencode:title=R3JlZXRpbmc=",
+            "state=working:id=ses_main1:app=opencode:title=R3JlZXRpbmc=",
+            "state=working:id=ses_sub2:app=opencode:title=U3ViYWdlbnQ=",
+            "state=clear:id=ses_main1",
+        ]);
+        assert_eq!(records.chat(), Some("ses_main1"));
+        records.clear();
+        assert_eq!(records.chat(), Some("ses_main1"));
+        records.forget();
+        assert_eq!(records.chat(), None);
     }
 }
