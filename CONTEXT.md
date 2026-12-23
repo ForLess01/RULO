@@ -29,7 +29,7 @@ RULO replaces the multi-layer stack of **Ghostty + Herdr + external Python notif
   - Grouped under project headers derived from the session's Git root or working directory basename. A chevron on the right folds the project. Sessions are indented on a thin guide line that hangs from the project's folder icon and turns into the last one.
   - Each session row renders:
     - Branded agent icon (`Claude` orange starburst, `Codex` spiral, `Agy` diamond/spark, `Gemini` four-point star, `OpenCode` terminal mark, `Shell` prompt glyph).
-    - Session title + right-aligned relative elapsed time (`27s`, `3m`, `21m`).
+    - Session title + right-aligned relative elapsed time (`27s`, `3m`, `21m`): how long an agent has been in its current status (`StatusAge`), or how long ago a shell last printed. Typing in a finished chat does not restart it, and an agent's time includes the Mac's sleep.
     - Live status subtitle: quiet `Done` with a green check, amber `Waiting for approval`, red `Failed` / `Rate limited`, or live truncated action line (`Converting screenshot to PNG`, `Working`, etc.). Background tasks follow as plain text (`Done · 1 sub · 1 bg`). An idle shell takes a single line.
 - **Bottom Footer**:
   - Four agent quota rings (left arc 5-hour, right arc weekly) with what is left of each underneath as plain numbers. Click launches the agent, hover opens the quota details, right-click offers splits.

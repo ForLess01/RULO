@@ -164,7 +164,6 @@ impl DaemonState {
     /// Computes a lightweight hash of everything visually represented in WorkspaceView
     /// so the monitor thread NEVER broadcasts redundant identical frames when idle!
     fn visual_fingerprint(&self) -> u64 {
-        let now = Instant::now();
         let mut h = DefaultHasher::new();
         self.workspace.active_tab.hash(&mut h);
         self.workspace.tabs.len().hash(&mut h);
@@ -193,8 +192,7 @@ impl DaemonState {
             (s.rss_bytes / (1024 * 1024)).hash(&mut h);
             ((s.cpu_percent * 2.0).round() as u32).hash(&mut h);
             if !s.archived && s.agent.is_ai_agent() {
-                let elapsed = now.saturating_duration_since(s.last_activity).as_secs_f64();
-                elapsed_display_bucket(elapsed).hash(&mut h);
+                elapsed_display_bucket(s.elapsed_secs()).hash(&mut h);
             }
         }
         self.remote_control.hash_visible_state(&mut h);
@@ -230,7 +228,6 @@ impl DaemonState {
     }
 
     fn build_base_view(&self) -> WorkspaceView {
-        let now = Instant::now();
         let sessions: Vec<SessionView> = self
             .workspace
             .sessions
@@ -244,7 +241,7 @@ impl DaemonState {
                 agent: s.agent,
                 status: s.status,
                 status_detail: s.status_detail.clone(),
-                elapsed_secs: now.saturating_duration_since(s.last_activity).as_secs_f64(),
+                elapsed_secs: s.elapsed_secs(),
                 archived: s.archived,
                 git_branch: s.git_branch.clone(),
                 git_added: s.git_added,
@@ -1372,8 +1369,11 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
 mod tests {
     use super::*;
     use crate::remote_control::RestartPolicy;
+    use crate::workspace::StatusAge;
+    use rulo_agents::AgentStatus;
     use std::io::Read;
     use std::os::unix::net::UnixStream;
+    use std::time::SystemTime;
 
     #[test]
     fn sustained_output_broadcasts_at_most_once_per_frame() {
@@ -1946,6 +1946,40 @@ mod tests {
                 .iter()
                 .any(|p| matches!(p.msg, DaemonMessage::ShutdownEmpty))
         );
+    }
+
+    #[test]
+    fn agents_show_their_status_age_and_shells_their_last_output() {
+        let mut st = test_state();
+        st.workspace
+            .spawn_tab(std::env::temp_dir(), None, 80, 24)
+            .unwrap();
+        let s = &mut st.workspace.sessions[0];
+        s.agent = AgentKind::Claude;
+        s.status = AgentStatus::Done;
+        s.status_age = StatusAge::new(
+            s.agent,
+            s.status,
+            SystemTime::now() - Duration::from_secs(1_200),
+        );
+        // A letter typed in the finished chat just changed the screen.
+        s.last_activity = Instant::now();
+        let shown = st.build_base_view().sessions[0].elapsed_secs;
+        assert!((1_200.0..1_260.0).contains(&shown), "{shown}");
+
+        // The next minute reaches the clients even if nothing else changes.
+        let before = st.visual_fingerprint();
+        let s = &mut st.workspace.sessions[0];
+        s.status_age = StatusAge::new(
+            s.agent,
+            s.status,
+            SystemTime::now() - Duration::from_secs(1_290),
+        );
+        assert_ne!(st.visual_fingerprint(), before);
+
+        st.workspace.sessions[0].agent = AgentKind::Shell;
+        let shown = st.build_base_view().sessions[0].elapsed_secs;
+        assert!(shown < 60.0, "{shown}");
     }
 
     #[test]

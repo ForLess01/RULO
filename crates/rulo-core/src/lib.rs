@@ -64,5 +64,5 @@ pub use terminal::{CellFlags, RenderCell, TerminalPane, TerminalRenderSnapshot};
 pub use theme::{Rgba, Theme};
 pub use workspace::{
     NavDirection, Rect, SessionFilter, SessionGroup, SessionMeta, SplitDirection, SplitDivider,
-    SplitNode, Tab, Workspace, resolve_project_name, resolve_project_root,
+    SplitNode, StatusAge, Tab, Workspace, resolve_project_name, resolve_project_root,
 };

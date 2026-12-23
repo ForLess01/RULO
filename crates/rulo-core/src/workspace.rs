@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rect {
@@ -346,6 +346,40 @@ pub enum SessionFilter {
     Working,
 }
 
+/// When a session entered its current status. It restarts only when the status or the agent
+/// changes, so typing in a finished chat or a spinner redrawing leaves it alone. It uses the wall
+/// clock because `Instant` stops while a Mac sleeps.
+#[derive(Debug, Clone, Copy)]
+pub struct StatusAge {
+    agent: AgentKind,
+    status: AgentStatus,
+    since: SystemTime,
+}
+
+impl StatusAge {
+    pub fn new(agent: AgentKind, status: AgentStatus, now: SystemTime) -> Self {
+        Self {
+            agent,
+            status,
+            since: now,
+        }
+    }
+
+    /// Records the status seen at `now`. A clock set back also restarts it, or the age would stay
+    /// at zero until the clock caught up.
+    pub fn observe(&mut self, agent: AgentKind, status: AgentStatus, now: SystemTime) {
+        if (agent, status) != (self.agent, self.status) || now < self.since {
+            *self = Self::new(agent, status, now);
+        }
+    }
+
+    pub fn secs(&self, now: SystemTime) -> f64 {
+        now.duration_since(self.since)
+            .unwrap_or_default()
+            .as_secs_f64()
+    }
+}
+
 pub struct SessionMeta {
     pub pane_id: String,
     pub tab_id: String,
@@ -354,6 +388,7 @@ pub struct SessionMeta {
     pub cwd: PathBuf,
     pub agent: AgentKind,
     pub status: AgentStatus,
+    pub status_age: StatusAge,
     pub status_detail: String,
     /// Number of active background subagents, CLI tasks, or OS child process groups still running.
     pub background_tasks: u16,
@@ -382,6 +417,18 @@ pub struct SessionMeta {
     pub last_cpu_ns: u64,
     pub last_res_sample: Instant,
     pub pane: Arc<TerminalPane>,
+}
+
+impl SessionMeta {
+    /// The time shown for the session: an agent's is how long it has been in its status, a
+    /// shell's is how long ago it last printed.
+    pub fn elapsed_secs(&self) -> f64 {
+        if self.agent.is_ai_agent() {
+            self.status_age.secs(SystemTime::now())
+        } else {
+            self.last_activity.elapsed().as_secs_f64()
+        }
+    }
 }
 
 pub struct SessionGroup {
@@ -494,6 +541,7 @@ impl Workspace {
             cwd,
             agent,
             status: AgentStatus::Idle,
+            status_age: StatusAge::new(agent, AgentStatus::Idle, SystemTime::now()),
             status_detail: if agent.is_ai_agent() {
                 "Starting...".to_string()
             } else {
@@ -579,6 +627,7 @@ impl Workspace {
             cwd,
             agent,
             status: AgentStatus::Idle,
+            status_age: StatusAge::new(agent, AgentStatus::Idle, SystemTime::now()),
             status_detail: if agent.is_ai_agent() {
                 "Starting...".to_string()
             } else {
@@ -1296,6 +1345,7 @@ impl Workspace {
 
             let new_status = infer_agent_status(s.agent, screen, recently_active, s.status);
             s.status = new_status;
+            s.status_age.observe(s.agent, new_status, SystemTime::now());
             s.status_detail = extract_live_status_line(s.agent, new_status, screen);
             let bg = detect_background_activity(s.agent, screen, s.last_os_bg_procs);
             s.background_tasks = bg.count;
@@ -1548,6 +1598,34 @@ mod tests {
             next += 1;
             format!("new-{next}")
         })
+    }
+
+    #[test]
+    fn status_age_restarts_only_when_the_status_or_the_agent_changes() {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut age = StatusAge::new(AgentKind::Claude, AgentStatus::Working, start);
+
+        age.observe(AgentKind::Claude, AgentStatus::Working, at(90));
+        assert_eq!(age.secs(at(90)), 90.0);
+
+        age.observe(AgentKind::Claude, AgentStatus::Done, at(100));
+        assert_eq!(age.secs(at(100)), 0.0);
+        age.observe(AgentKind::Claude, AgentStatus::Done, at(1_300));
+        assert_eq!(age.secs(at(1_300)), 1_200.0);
+
+        age.observe(AgentKind::Codex, AgentStatus::Done, at(1_400));
+        assert_eq!(age.secs(at(1_405)), 5.0);
+    }
+
+    #[test]
+    fn status_age_survives_a_clock_set_back() {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let earlier = start - Duration::from_secs(600);
+        let mut age = StatusAge::new(AgentKind::Claude, AgentStatus::Done, start);
+        assert_eq!(age.secs(earlier), 0.0);
+        age.observe(AgentKind::Claude, AgentStatus::Done, earlier);
+        assert_eq!(age.secs(earlier + Duration::from_secs(30)), 30.0);
     }
 
     #[test]
