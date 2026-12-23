@@ -335,6 +335,47 @@ pub(super) fn global_rows(views: &[RemoteControlView]) -> Vec<GlobalRow> {
         .collect()
 }
 
+/// One attached `rulo mirror` in the footer list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MirrorRow {
+    /// `None` when the daemon cannot tell its mirrors apart, so none can be disconnected.
+    pub id: Option<u64>,
+    pub name: String,
+    pub detail: String,
+}
+
+/// The attached mirrors at `now` (seconds since the Unix epoch).
+pub(super) fn mirror_rows(view: &WorkspaceView, now: u64) -> Vec<MirrorRow> {
+    if view.mirrors.is_empty() && view.mirror_clients > 0 {
+        return vec![MirrorRow {
+            id: None,
+            name: "Mirror / Moshi".into(),
+            detail: format!("{} connected", view.mirror_clients),
+        }];
+    }
+    view.mirrors
+        .iter()
+        .map(|m| MirrorRow {
+            id: Some(m.id),
+            name: if m.name.is_empty() {
+                "Mirror".into()
+            } else {
+                m.name.clone()
+            },
+            detail: connected_for(now.saturating_sub(m.since)),
+        })
+        .collect()
+}
+
+fn connected_for(secs: u64) -> String {
+    match secs / 60 {
+        0 => "just now".into(),
+        m @ 1..60 => format!("{m} min"),
+        m @ 60..1440 => format!("{} h", m / 60),
+        m => format!("{} d", m / 1440),
+    }
+}
+
 pub(super) fn tone_color(theme: &Theme, tone: Tone) -> Rgba {
     match tone {
         Tone::Off => theme.text_dim,
@@ -543,22 +584,60 @@ pub(super) fn draw_popover(
 
 const GLOBAL_ROW_H: f32 = 28.0;
 const GLOBAL_W: f32 = 264.0;
+/// Room for a device's name next to its time and button.
+const GLOBAL_W_MIRRORS: f32 = 330.0;
 
 /// Size of the footer list popover (accounts for live `rulo mirror` / Moshi clients + services).
-pub(super) fn global_size(rows: &[GlobalRow], mirror_clients: usize) -> (f32, f32) {
-    let has_mirror = mirror_clients > 0;
-    let body = if !has_mirror && rows.is_empty() {
+pub(super) fn global_size(rows: &[GlobalRow], mirrors: &[MirrorRow]) -> (f32, f32) {
+    let body = if mirrors.is_empty() && rows.is_empty() {
         38.0
     } else {
-        let mirror_h = if has_mirror { GLOBAL_ROW_H } else { 0.0 };
-        let sep_h = if has_mirror && !rows.is_empty() {
+        let sep_h = if !mirrors.is_empty() && !rows.is_empty() {
             7.0
         } else {
             0.0
         };
-        mirror_h + sep_h + rows.len() as f32 * GLOBAL_ROW_H
+        sep_h + (mirrors.len() + rows.len()) as f32 * GLOBAL_ROW_H
     };
-    (GLOBAL_W, 30.0 + body + POP_PAD * 0.7)
+    let w = if mirrors.iter().any(|m| m.id.is_some()) {
+        GLOBAL_W_MIRRORS
+    } else {
+        GLOBAL_W
+    };
+    (w, 30.0 + body + POP_PAD * 0.7)
+}
+
+/// Small button at the right end of a row. Returns its rectangle.
+#[allow(clippy::too_many_arguments)]
+fn row_button(
+    dl: &mut DrawList,
+    atlas: &mut GlyphAtlas,
+    theme: &Theme,
+    hits: &mut Vec<HitRegion>,
+    mouse: (f32, f32),
+    card: Rect,
+    cy: f32,
+    label: &str,
+    target: HitTarget,
+) -> Rect {
+    let w = atlas.measure_text(FontFace::UiTiny, label) + 18.0;
+    let rect = Rect::new(card.x + card.w - POP_PAD - w, cy - 10.0, w, 20.0);
+    let hover = clickable(dl, hits, theme, mouse, rect, card, target);
+    dl.rounded_rect(
+        rect,
+        6.0,
+        theme.overlay(if hover { 0.14 } else { 0.07 }),
+        Rgba::TRANSPARENT,
+        0.0,
+        Some(card),
+    );
+    let color = if hover {
+        theme.text_primary
+    } else {
+        theme.text_secondary
+    };
+    dl.text_centered_in(atlas, rect, label, FontFace::UiTiny, color, Some(card));
+    rect
 }
 
 /// Draws the footer list of active `rulo mirror` / Moshi clients and Remote Control services,
@@ -570,7 +649,7 @@ pub(super) fn draw_global_popover(
     theme: &Theme,
     hits: &mut Vec<HitRegion>,
     rows: &[GlobalRow],
-    mirror_clients: usize,
+    mirrors: &[MirrorRow],
     rect: Rect,
     mouse: (f32, f32),
     anim_time_secs: f32,
@@ -595,9 +674,9 @@ pub(super) fn draw_global_popover(
         clip,
     );
 
-    let active_any = mirror_clients > 0 || !rows.is_empty();
+    let active_any = !mirrors.is_empty() || !rows.is_empty();
     if active_any {
-        let header_tone = if mirror_clients > 0 || rows.iter().any(|r| r.tone == Tone::Green) {
+        let header_tone = if !mirrors.is_empty() || rows.iter().any(|r| r.tone == Tone::Green) {
             Tone::Green
         } else if rows.iter().any(|r| r.tone == Tone::Amber) {
             Tone::Amber
@@ -658,8 +737,7 @@ pub(super) fn draw_global_popover(
         return false;
     }
 
-    // Live `rulo mirror` / Moshi SSH connection row
-    if mirror_clients > 0 {
+    for (idx, mirror) in mirrors.iter().enumerate() {
         let cy = y + GLOBAL_ROW_H * 0.5;
         if draw_row_signal_indicator(
             dl,
@@ -667,82 +745,65 @@ pub(super) fn draw_global_popover(
             cy,
             theme,
             Tone::Green,
-            anim_time_secs,
+            anim_time_secs + idx as f32 * 0.25,
             reduce_motion,
             clip,
         ) {
             animating = true;
         }
-        let client_label = if mirror_clients == 1 {
-            "1 connected".to_string()
-        } else {
-            format!("{mirror_clients} connected")
+        let right_x = match mirror.id {
+            Some(id) => {
+                let target = HitTarget::MirrorDisconnect(id);
+                let button = row_button(
+                    dl,
+                    atlas,
+                    theme,
+                    hits,
+                    mouse,
+                    rect,
+                    cy,
+                    "Disconnect",
+                    target,
+                );
+                button.x - 8.0
+            }
+            None => rect.x + rect.w - POP_PAD - 4.0,
         };
-        let cw = atlas.measure_text(FontFace::UiTiny, &client_label);
-        let right_x = rect.x + rect.w - POP_PAD - 4.0;
+        let detail_w = atlas.measure_text(FontFace::UiTiny, &mirror.detail);
         dl.text_vcentered(
             atlas,
-            right_x - cw,
+            right_x - detail_w,
             cy,
-            &client_label,
+            &mirror.detail,
             FontFace::UiTiny,
-            theme.status_done.with_alpha(0.92),
+            theme.text_muted,
             clip,
         );
-        let title_w = (right_x - cw - (x0 + 20.0) - 8.0).max(40.0);
         dl.text_vcentered_truncated(
             atlas,
             x0 + 20.0,
             cy,
-            title_w,
-            "Mirror / Moshi",
+            (right_x - detail_w - (x0 + 20.0) - 8.0).max(40.0),
+            &mirror.name,
             FontFace::UiSmall,
             theme.text_primary,
             clip,
         );
         y += GLOBAL_ROW_H;
-        if !rows.is_empty() {
-            dl.rect(
-                Rect::new(rect.x + 12.0, y + 3.0, rect.w - 24.0, 1.0),
-                theme.overlay(0.07),
-                clip,
-            );
-            y += 7.0;
-        }
+    }
+    if !mirrors.is_empty() && !rows.is_empty() {
+        dl.rect(
+            Rect::new(rect.x + 12.0, y + 3.0, rect.w - 24.0, 1.0),
+            theme.overlay(0.07),
+            clip,
+        );
+        y += 7.0;
     }
 
     for (idx, row) in rows.iter().enumerate() {
         let cy = y + GLOBAL_ROW_H * 0.5;
-        let off = Rect::new(rect.x + rect.w - POP_PAD - 34.0, cy - 10.0, 34.0, 20.0);
-        let off_hover = clickable(
-            dl,
-            hits,
-            theme,
-            mouse,
-            off,
-            rect,
-            HitTarget::RemoteToggle(row.root.clone()),
-        );
-        dl.rounded_rect(
-            off,
-            6.0,
-            theme.overlay(if off_hover { 0.14 } else { 0.07 }),
-            Rgba::TRANSPARENT,
-            0.0,
-            clip,
-        );
-        dl.text_centered_in(
-            atlas,
-            off,
-            "Off",
-            FontFace::UiTiny,
-            if off_hover {
-                theme.text_primary
-            } else {
-                theme.text_secondary
-            },
-            clip,
-        );
+        let target = HitTarget::RemoteToggle(row.root.clone());
+        let off = row_button(dl, atlas, theme, hits, mouse, rect, cy, "Off", target);
         if draw_row_signal_indicator(
             dl,
             x0 + 6.0,
@@ -785,6 +846,7 @@ pub(super) fn draw_global_popover(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rulo_core::ipc::MirrorView;
 
     #[test]
     fn header_roots_are_resolved_once_per_cwd() {
@@ -1009,7 +1071,7 @@ mod tests {
         let v = view(RemoteControlState::Running);
         let wide = popover_size(&popover_rows("p", Some(&v), true));
         assert!(wide.0 > narrow.0);
-        assert!(global_size(&[], 0).1 > 0.0);
+        assert!(global_size(&[], &[]).1 > 0.0);
     }
 
     #[test]
@@ -1025,6 +1087,42 @@ mod tests {
             Tone::Green
         );
         let rows = global_rows(&[view(RemoteControlState::Connected)]);
-        assert!(global_size(&rows, 1).1 > global_size(&rows, 0).1);
+        let mut ws = WorkspaceView {
+            mirror_clients: 2,
+            ..Default::default()
+        };
+        // A daemon that only counts its mirrors.
+        let counted = mirror_rows(&ws, 0);
+        assert_eq!(
+            (counted[0].id, counted[0].detail.as_str()),
+            (None, "2 connected")
+        );
+        ws.mirrors = ["Moshi · 100.64.0.3", ""]
+            .into_iter()
+            .zip(7..)
+            .map(|(name, id)| MirrorView {
+                id,
+                name: name.into(),
+                since: 1_000,
+                sizes_panes: false,
+            })
+            .collect();
+        let named = mirror_rows(&ws, 1_000 + 12 * 60);
+        assert_eq!(named[0].name, "Moshi · 100.64.0.3");
+        assert_eq!((named[0].id, named[0].detail.as_str()), (Some(7), "12 min"));
+        assert_eq!(named[1].name, "Mirror");
+        assert!(global_size(&rows, &named).1 > global_size(&rows, &[]).1);
+    }
+
+    #[test]
+    fn says_since_when_a_device_is_connected() {
+        for (secs, text) in [
+            (0, "just now"),
+            (59 * 60, "59 min"),
+            (3 * 3600 + 5, "3 h"),
+            (50 * 3600, "2 d"),
+        ] {
+            assert_eq!(connected_for(secs), text);
+        }
     }
 }

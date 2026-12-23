@@ -43,10 +43,17 @@ pub fn check_protocol_version(daemon_version: u32) -> Result<(), String> {
 /// connection drops (the daemon disconnects clients whose socket writes time out).
 const REATTACH_WINDOW: Duration = Duration::from_secs(10);
 
+/// Who attaches: the desktop window, or a terminal that may name the device it runs for.
+#[derive(Debug, Clone, Default)]
+struct Identity {
+    remote: bool,
+    device: Option<String>,
+}
+
 fn attach(
     stream: &mut IpcStream,
     initial_cwd: &Path,
-    remote: bool,
+    identity: &Identity,
     resume: bool,
 ) -> std::io::Result<()> {
     write_frame(
@@ -54,9 +61,10 @@ fn attach(
         &ClientRequest::Attach {
             initial_cwd: initial_cwd.to_path_buf(),
             protocol_version: IPC_PROTOCOL_VERSION,
-            remote,
+            remote: identity.remote,
             resume,
             semantic_colors: true,
+            device: identity.device.clone(),
         },
     )
 }
@@ -66,14 +74,14 @@ fn attach(
 fn reattach(
     socket_path: &Path,
     initial_cwd: &Path,
-    remote: bool,
+    identity: &Identity,
     closed: &AtomicBool,
 ) -> Option<IpcStream> {
     let deadline = Instant::now() + REATTACH_WINDOW;
     let mut backoff = Duration::from_millis(50);
     while !closed.load(Ordering::Acquire) && Instant::now() < deadline {
         if let Ok(mut stream) = IpcStream::connect(socket_path)
-            && attach(&mut stream, initial_cwd, remote, true).is_ok()
+            && attach(&mut stream, initial_cwd, identity, true).is_ok()
         {
             return Some(stream);
         }
@@ -89,16 +97,21 @@ impl DaemonClient {
         on_message: Arc<dyn Fn(DaemonMessage) + Send + Sync>,
     ) -> Result<Self, String> {
         let sock = default_socket_path();
-        Self::connect_or_spawn_at(&sock, initial_cwd, true, false, on_message)
+        Self::connect_or_spawn_at(&sock, initial_cwd, true, Identity::default(), on_message)
     }
 
     /// Connects as a terminal client (`rulo mirror`), spawning the daemon if none runs.
     pub fn connect_or_spawn_remote(
         initial_cwd: PathBuf,
+        device: String,
         on_message: Arc<dyn Fn(DaemonMessage) + Send + Sync>,
     ) -> Result<Self, String> {
         let sock = default_socket_path();
-        Self::connect_or_spawn_at(&sock, initial_cwd, true, true, on_message)
+        let identity = Identity {
+            remote: true,
+            device: Some(device),
+        };
+        Self::connect_or_spawn_at(&sock, initial_cwd, true, identity, on_message)
     }
 
     pub fn connect_at(
@@ -106,23 +119,34 @@ impl DaemonClient {
         initial_cwd: PathBuf,
         on_message: Arc<dyn Fn(DaemonMessage) + Send + Sync>,
     ) -> Result<Self, String> {
-        Self::connect_or_spawn_at(socket_path, initial_cwd, false, false, on_message)
+        Self::connect_or_spawn_at(
+            socket_path,
+            initial_cwd,
+            false,
+            Identity::default(),
+            on_message,
+        )
     }
 
     /// Connects as a terminal client to the daemon at `socket_path` without spawning one.
     pub fn connect_remote_at(
         socket_path: &Path,
         initial_cwd: PathBuf,
+        device: Option<String>,
         on_message: Arc<dyn Fn(DaemonMessage) + Send + Sync>,
     ) -> Result<Self, String> {
-        Self::connect_or_spawn_at(socket_path, initial_cwd, false, true, on_message)
+        let identity = Identity {
+            remote: true,
+            device,
+        };
+        Self::connect_or_spawn_at(socket_path, initial_cwd, false, identity, on_message)
     }
 
     fn connect_or_spawn_at(
         socket_path: &Path,
         initial_cwd: PathBuf,
         allow_spawn: bool,
-        remote: bool,
+        identity: Identity,
         on_message: Arc<dyn Fn(DaemonMessage) + Send + Sync>,
     ) -> Result<Self, String> {
         let stream = match IpcStream::connect(socket_path) {
@@ -158,7 +182,7 @@ impl DaemonClient {
             .map_err(|e| format!("failed to clone daemon stream: {e}"))?;
         let writer = Arc::new(Mutex::new(stream));
 
-        attach(&mut writer.lock(), &initial_cwd, remote, false)
+        attach(&mut writer.lock(), &initial_cwd, &identity, false)
             .map_err(|e| format!("failed to attach to daemon: {e}"))?;
 
         let closed = Arc::new(AtomicBool::new(false));
@@ -177,7 +201,10 @@ impl DaemonClient {
                     loop {
                         match read_frame::<_, DaemonMessage>(&mut reader) {
                             Ok(mut msg) => {
-                                if matches!(msg, DaemonMessage::ShutdownEmpty) {
+                                if matches!(
+                                    msg,
+                                    DaemonMessage::ShutdownEmpty | DaemonMessage::Disconnected
+                                ) {
                                     closed.store(true, Ordering::Release);
                                 }
                                 if let DaemonMessage::State(view) = &mut msg {
@@ -210,7 +237,7 @@ impl DaemonClient {
                                     }
                                 }
                                 tracing::warn!("lost connection to RULO daemon; re-attaching");
-                                let Some(stream) = reattach(&socket_path, &initial_cwd, remote, &closed)
+                                let Some(stream) = reattach(&socket_path, &initial_cwd, &identity, &closed)
                                 else {
                                     tracing::error!("could not re-attach to RULO daemon");
                                     break;
@@ -589,7 +616,12 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             let res = if remote {
-                DaemonClient::connect_remote_at(sock, std::env::temp_dir(), Arc::clone(&on_msg))
+                DaemonClient::connect_remote_at(
+                    sock,
+                    std::env::temp_dir(),
+                    Some("Moshi · 100.64.0.3".into()),
+                    Arc::clone(&on_msg),
+                )
             } else {
                 DaemonClient::connect_at(sock, std::env::temp_dir(), Arc::clone(&on_msg))
             };
@@ -644,6 +676,52 @@ mod tests {
         copy(&gui, "Y2hhdQ==");
         assert_eq!(copied(&phone_rx, Duration::from_millis(1500)), None);
 
+        gui.send(ClientRequest::ClosePane { pane_id });
+        thread::sleep(Duration::from_millis(120));
+        let _ = fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn the_desktop_sees_each_mirror_and_can_disconnect_it() {
+        let sock = std::env::temp_dir().join(format!("rulo-cut-test-{}.sock", std::process::id()));
+        let _ = fs::remove_file(&sock);
+        let sock_srv = sock.clone();
+        thread::spawn(move || {
+            let _ = run_daemon_at(&sock_srv, None, false);
+        });
+        let (gui, gui_rx) = connect_with_channel(&sock, false);
+        let state = |rx: &mpsc::Receiver<DaemonMessage>, mirrors: usize| loop {
+            if let DaemonMessage::State(v) = rx.recv_timeout(Duration::from_secs(5)).unwrap()
+                && v.mirrors.len() == mirrors
+            {
+                break v;
+            }
+        };
+        state(&gui_rx, 0);
+        let (phone, phone_rx) = connect_with_channel(&sock, true);
+        let view = state(&gui_rx, 1);
+        let mirror = &view.mirrors[0];
+        assert_eq!(mirror.name, "Moshi · 100.64.0.3");
+        assert!(mirror.sizes_panes, "it arrived last");
+        assert!(mirror.since > 1_700_000_000);
+
+        gui.send(ClientRequest::DisconnectMirror { id: mirror.id });
+        assert_eq!(state(&gui_rx, 0).mirror_clients, 0);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if matches!(
+                phone_rx.recv_timeout(left).unwrap(),
+                DaemonMessage::Disconnected
+            ) {
+                break;
+            }
+        }
+        // It stays out instead of coming back by itself.
+        thread::sleep(Duration::from_millis(1300));
+        assert_eq!(phone.connection_generation(), 0);
+
+        let pane_id = view.tabs[0].focused_pane.clone();
         gui.send(ClientRequest::ClosePane { pane_id });
         thread::sleep(Duration::from_millis(120));
         let _ = fs::remove_file(&sock);
@@ -723,6 +801,12 @@ mod tests {
             pane_id: pane.clone(),
             text: String::new(),
         });
+        wait_for_pane_cols(&phone_rx, &pane, 130);
+
+        // Taking the size without typing: what "Use this size" does.
+        phone.send(ClientRequest::UseMySize);
+        wait_for_pane_cols(&gui_rx, &pane, 50);
+        gui.send(ClientRequest::UseMySize);
         wait_for_pane_cols(&phone_rx, &pane, 130);
 
         // Typing on the phone again flips it back to the phone's size.

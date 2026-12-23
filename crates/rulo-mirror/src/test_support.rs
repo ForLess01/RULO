@@ -92,5 +92,6 @@ pub fn view_with(snap: CompactPaneSnapshot) -> WorkspaceView {
         daemon_cpu_percent: 0.0,
         remote_controls: Vec::new(),
         mirror_clients: 0,
+        mirrors: Vec::new(),
     }
 }

@@ -125,7 +125,9 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
     // Footer list of active Remote Control / Mirror sessions (opened by clicking the indicator).
     if let (true, Some(anchor)) = (f.inp.remote_ui.global_open, remote_global_anchor) {
         let rows = remote_control::global_rows(&view.remote_controls);
-        let (pw, ph) = remote_control::global_size(&rows, view.mirror_clients);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let mirrors = remote_control::mirror_rows(view, now.map_or(0, |d| d.as_secs()));
+        let (pw, ph) = remote_control::global_size(&rows, &mirrors);
         let (px, py) = if f.inp.chrome.sidebar_expanded {
             ((anchor.x + anchor.w - pw).max(8.0), anchor.y - ph - 8.0)
         } else {
@@ -138,7 +140,7 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
             theme,
             &mut hits,
             &rows,
-            view.mirror_clients,
+            &mirrors,
             rect,
             mouse_pos,
             f.inp.anim_time_secs,

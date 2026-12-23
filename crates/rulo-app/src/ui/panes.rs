@@ -827,6 +827,25 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                         );
                     }
 
+                    let mirror_sized = is_focused
+                        && (snap_cols, snap_rows) != (cols, rows)
+                        && view.mirrors.iter().any(|m| m.sizes_panes);
+                    if mirror_sized {
+                        draw_mirror_size_notice(
+                            dl,
+                            atlas,
+                            theme,
+                            &mut hits,
+                            output_rect,
+                            if compact.display_offset > 0 {
+                                output_rect.y + output_rect.h - 46.0
+                            } else {
+                                output_rect.y + output_rect.h - 12.0
+                            },
+                            Some((mx, my)).filter(|_| !settings_open),
+                        );
+                    }
+
                     if compact.display_offset > 0 {
                         let label = "Jump to bottom (click) ↓";
                         let lw = atlas.measure_text(FontFace::UiSmall, label);
@@ -1060,6 +1079,62 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
     f.warp_dock_layouts = warp_dock_layouts;
     f.pane_sizes = pane_sizes;
     f.needs_smooth_anim = needs_smooth_anim;
+}
+
+/// Says why the text is smaller than the pane while a mirror was used last, and offers the
+/// size back. Its bottom edge goes at `bottom`.
+fn draw_mirror_size_notice(
+    dl: &mut DrawList,
+    atlas: &mut GlyphAtlas,
+    theme: &Theme,
+    hits: &mut Vec<HitRegion>,
+    pane: Rect,
+    bottom: f32,
+    mouse: Option<(f32, f32)>,
+) {
+    const LABEL: &str = "Sized for phone";
+    const ACTION: &str = "Use this size";
+    const PAD: f32 = 12.0;
+    let label_w = atlas.measure_text(FontFace::UiSmall, LABEL);
+    let action_w = atlas.measure_text(FontFace::UiSmall, ACTION) + PAD * 2.0;
+    let (w, h) = (PAD + label_w + PAD + action_w + 4.0, 30.0);
+    let card = Rect::new(pane.x + (pane.w - w) * 0.5, bottom - h, w, h);
+    let clip = Some(pane);
+    let radius = h * 0.5;
+    dl.rounded_rect(
+        card,
+        radius,
+        theme.pill_bg.with_alpha(0.97),
+        theme.border,
+        1.0,
+        clip,
+    );
+    dl.text_vcentered(
+        atlas,
+        card.x + PAD,
+        card.y + h * 0.5,
+        LABEL,
+        FontFace::UiSmall,
+        theme.text_secondary,
+        clip,
+    );
+    let button = Rect::new(card.x + w - action_w - 4.0, card.y + 4.0, action_w, h - 8.0);
+    let hover = mouse.is_some_and(|(x, y)| button.contains(x, y));
+    let fill = if hover {
+        theme.pill_active_bg
+    } else {
+        theme.pill_hover_bg
+    };
+    dl.rounded_rect(button, button.h * 0.5, fill, Rgba::TRANSPARENT, 0.0, clip);
+    dl.text_centered_in(
+        atlas,
+        button,
+        ACTION,
+        FontFace::UiSmall,
+        theme.text_primary,
+        clip,
+    );
+    push_hit_clipped(hits, button, pane, HitTarget::UseMySize);
 }
 
 /// Accent of a pane: its agent's brand colour, the shell accent for plain shells, and the

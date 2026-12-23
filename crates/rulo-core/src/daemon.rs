@@ -1,5 +1,5 @@
 use crate::ipc::{
-    ClientRequest, CompactPaneSnapshot, DaemonMessage, IPC_PROTOCOL_VERSION, QuotaView,
+    ClientRequest, CompactPaneSnapshot, DaemonMessage, IPC_PROTOCOL_VERSION, MirrorView, QuotaView,
     SessionView, TabView, WorkspaceView, default_socket_path, default_state_dir, read_frame,
     write_frame,
 };
@@ -15,15 +15,15 @@ use crate::transport::{IpcListener, IpcStream};
 use crate::workspace::Workspace;
 use parking_lot::{Condvar, Mutex};
 use rulo_agents::{AgentKind, AgentMonitor, AgentNotificationEvent, MonitorEffect, QuotaTracker};
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 struct WakeSignal {
     flag: Mutex<bool>,
@@ -73,6 +73,33 @@ struct ClientWriter {
     semantic_colors: AtomicBool,
 }
 
+/// What is known about a client that attached with `rulo mirror`.
+struct Mirror {
+    /// `None` for one older than device names, which does not know `Disconnected` either.
+    device: Option<String>,
+    since: u64,
+}
+
+impl Mirror {
+    fn new(device: Option<String>) -> Self {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        Self {
+            device: device.map(|name| {
+                let printable = name.chars().filter(|c| !c.is_control());
+                printable.take(MAX_DEVICE_CHARS).collect()
+            }),
+            since: now.map_or(0, |d| d.as_secs()),
+        }
+    }
+
+    fn goodbye(&self) -> DaemonMessage {
+        match self.device {
+            Some(_) => DaemonMessage::Disconnected,
+            None => DaemonMessage::ShutdownEmpty,
+        }
+    }
+}
+
 /// A state frame prepared under the `DaemonState` lock and written outside it.
 struct StateDelivery {
     client: Arc<ClientWriter>,
@@ -101,7 +128,7 @@ struct DaemonState {
     next_client_id: u64,
     gui_frontmost: bool,
     /// Clients that attached as terminal clients (`rulo mirror`) instead of the GUI.
-    remote_clients: HashSet<u64>,
+    remote_clients: HashMap<u64, Mirror>,
     /// Which client owns the PTY sizes: the one that attached or interacted last.
     pane_sizes: PaneSizePolicy,
     wake_signal: Arc<WakeSignal>,
@@ -128,6 +155,8 @@ struct DaemonState {
 
 /// Shortest gap between PTY-driven state broadcasts: one 60 Hz frame. Each broadcast snapshots
 /// and serializes whole panes, and the GUI cannot show more states than it draws frames.
+/// Longest device name a mirror can give itself.
+const MAX_DEVICE_CHARS: usize = 60;
 /// How long after its last use the desktop window still has the user in front of it.
 const AT_DESKTOP: Duration = Duration::from_secs(120);
 /// Longest text of a program that is passed on to a mirror's clipboard.
@@ -309,7 +338,24 @@ impl DaemonState {
             daemon_cpu_percent: self.daemon_cpu_percent,
             remote_controls: self.remote_control.views(),
             mirror_clients: self.remote_clients.len(),
+            mirrors: self.mirror_views(),
         }
+    }
+
+    fn mirror_views(&self) -> Vec<MirrorView> {
+        let owner = self.pane_sizes.owner();
+        let mut views: Vec<_> = self
+            .remote_clients
+            .iter()
+            .map(|(&id, mirror)| MirrorView {
+                id,
+                name: mirror.device.clone().unwrap_or_default(),
+                since: mirror.since,
+                sizes_panes: owner == Some(id),
+            })
+            .collect();
+        views.sort_by_key(|v| v.id);
+        views
     }
 
     fn build_full_view(&self, semantic_colors: bool) -> WorkspaceView {
@@ -357,7 +403,7 @@ impl DaemonState {
     fn gui_attached(&self) -> bool {
         self.clients
             .iter()
-            .any(|c| !self.remote_clients.contains(&c.id))
+            .any(|c| !self.remote_clients.contains_key(&c.id))
     }
 
     /// The desktop window is in front and someone used it a moment ago. A window left in front
@@ -405,7 +451,7 @@ impl DaemonState {
         let mirror = self
             .clients
             .iter()
-            .find(|c| Some(c.id) == owner && self.remote_clients.contains(&c.id));
+            .find(|c| Some(c.id) == owner && self.remote_clients.contains_key(&c.id));
         copied
             .zip(mirror)
             .map(|(text, client)| PendingBroadcast {
@@ -553,13 +599,18 @@ impl DaemonState {
     /// Makes `client` the most recently active one; when it takes over the sizes, its own
     /// pane sizes are applied (the mirror follows whoever is typing).
     fn mark_client_active(&mut self, client: ClientId) -> bool {
+        let before = self.pane_sizes.owner();
         let sizes = self.pane_sizes.activate(client);
+        if before != self.pane_sizes.owner() && !self.remote_clients.is_empty() {
+            // Clients show who owns the sizes, even when that changes none of them.
+            self.wake_signal.notify();
+        }
         self.apply_pane_sizes(sizes)
     }
 
     fn remove_client(&mut self, id: u64) {
         self.clients.retain(|c| c.id != id);
-        if self.remote_clients.remove(&id) {
+        if self.remote_clients.remove(&id).is_some() {
             self.wake_signal.notify();
         }
         let handed_over = self.pane_sizes.remove(id);
@@ -711,7 +762,7 @@ pub fn run_daemon_at(
         state_seq: 0,
         next_client_id: 1,
         gui_frontmost: false,
-        remote_clients: HashSet::new(),
+        remote_clients: HashMap::new(),
         pane_sizes: PaneSizePolicy::default(),
         wake_signal: Arc::clone(&wake_signal),
         shutdown: Arc::clone(&shutdown),
@@ -997,6 +1048,7 @@ fn counts_as_activity(req: &ClientRequest) -> bool {
             | ClientRequest::SetClientFocus { .. }
             | ClientRequest::ExtractSelection { .. }
             | ClientRequest::ToggleRemoteControl { .. }
+            | ClientRequest::DisconnectMirror { .. }
     )
 }
 
@@ -1016,7 +1068,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
         let mut deferred_submit: Option<(Arc<TerminalPane>, PtyInput, Vec<u8>)> = None;
         let mut deferred_named_keys: Option<(PtyInput, Vec<String>)> = None;
         let active = counts_as_activity(&req);
-        if active && !st.remote_clients.contains(&client_id) {
+        if active && !st.remote_clients.contains_key(&client_id) {
             st.gui_used = Some(Instant::now());
         }
         let sizes_changed = active && st.mark_client_active(client_id);
@@ -1028,6 +1080,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                 remote,
                 resume,
                 semantic_colors,
+                device,
             } => {
                 if protocol_mismatch(protocol_version) {
                     tracing::warn!(
@@ -1050,7 +1103,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                         let _ = st.workspace.spawn_tab(cwd, None, 120, 36);
                     }
                     if remote {
-                        st.remote_clients.insert(client_id);
+                        st.remote_clients.insert(client_id, Mirror::new(device));
                     } else {
                         st.gui_frontmost = true;
                     }
@@ -1407,6 +1460,22 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
             ClientRequest::ToggleRemoteControl { root } => {
                 st.toggle_remote_control(&root, Instant::now());
             }
+            ClientRequest::DisconnectMirror { id } => {
+                let client = st.clients.iter().find(|c| c.id == id).cloned();
+                if let Some(client) = client
+                    && let Some(goodbye) = st.remote_clients.get(&id).map(Mirror::goodbye)
+                {
+                    st.remove_client(id);
+                    // Its own thread: a phone in the background may not be reading.
+                    thread::spawn(move || {
+                        if write_or_disconnect(&client, &goodbye).is_ok() {
+                            let _ = client.stream.lock().shutdown();
+                        }
+                    });
+                }
+            }
+            // Any activity makes a client the owner of the sizes, and this is one.
+            ClientRequest::UseMySize => {}
         }
 
         let reply_target = if direct_reply.is_some() {
@@ -1548,7 +1617,7 @@ mod tests {
             state_seq: 0,
             next_client_id: 1,
             gui_frontmost: false,
-            remote_clients: HashSet::new(),
+            remote_clients: HashMap::new(),
             pane_sizes: PaneSizePolicy::default(),
             wake_signal,
             shutdown: Arc::new(AtomicBool::new(false)),
@@ -1741,6 +1810,7 @@ mod tests {
                 remote: false,
                 resume: false,
                 semantic_colors: true,
+                device: None,
             },
         )
         .unwrap();
@@ -1799,6 +1869,7 @@ mod tests {
             remote: false,
             resume: false,
             semantic_colors: true,
+            device: None,
         };
         write_frame(&mut stream, &attach).unwrap();
 
@@ -1850,7 +1921,7 @@ mod tests {
         let (phone, _phone_side) = client_pair(2);
         st.clients.push(gui);
         st.clients.push(phone);
-        st.remote_clients.insert(2);
+        st.remote_clients.insert(2, Mirror::new(None));
         st.gui_frontmost = true;
 
         // The GUI quits while the phone stays attached: notifications must resume.
@@ -1888,7 +1959,7 @@ mod tests {
         let fired = counting_notify(&mut st);
         let (phone, _phone_side) = client_pair(2);
         st.clients.push(phone);
-        st.remote_clients.insert(2);
+        st.remote_clients.insert(2, Mirror::new(None));
 
         st.deliver_notify(sample_notification());
         assert_eq!(fired.load(Ordering::SeqCst), 0);
@@ -1926,7 +1997,7 @@ mod tests {
         let (phone, _phone_side) = client_pair(2);
         st.clients.push(gui);
         st.clients.push(phone);
-        st.remote_clients.insert(2);
+        st.remote_clients.insert(2, Mirror::new(None));
 
         st.deliver_notify(sample_notification());
         flush_detached_notifications(st.take_detached_notifications());
@@ -1952,7 +2023,7 @@ mod tests {
         let (phone, _phone_side) = client_pair(2);
         st.clients.push(gui);
         st.clients.push(phone);
-        st.remote_clients.insert(2);
+        st.remote_clients.insert(2, Mirror::new(None));
         st.gui_frontmost = true;
 
         st.remove_client(2);
@@ -2274,6 +2345,7 @@ mod tests {
                 remote: true,
                 resume: false,
                 semantic_colors: true,
+                device: None,
             },
         )
         .expect("send attach");
@@ -2340,6 +2412,7 @@ mod tests {
             remote: false,
             resume: false,
             semantic_colors: true,
+            device: None,
         };
         write_frame(&mut stream, &attach).unwrap();
         let DaemonMessage::State(view) = read_frame(&mut stream).unwrap() else {

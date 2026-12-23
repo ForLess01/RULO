@@ -23,12 +23,14 @@ use crate::warp_prompt::WarpPromptStore;
 use rulo_agents::quota::QuotaWindow;
 use rulo_agents::{AgentKind, AgentStatus};
 use rulo_core::config::TerminalInputMode;
+use rulo_core::ipc::MirrorView;
 use rulo_core::ipc::{
     CELL_COLOR_DEFAULT_BG, CELL_COLOR_DEFAULT_FG, QuotaView, TabView, pack_ansi_color,
 };
 use rulo_core::review::{ChangeKind, DiffLine, FileChange, LineKind, Review};
 use rulo_core::workspace::{SplitDirection, SplitNode};
 use rulo_core::{AppConfig, CompactCell, CompactPaneSnapshot, Rect, SessionView, WorkspaceView};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 mod readme;
 
@@ -47,6 +49,8 @@ struct Scene {
     scroll: f32,
     toast: Option<&'static str>,
     menu: Option<ContextMenu>,
+    /// The footer list of connected devices and services is open.
+    remote_list: bool,
     reduce_motion: bool,
 }
 
@@ -271,8 +275,24 @@ fn scene(split: bool) -> Scene {
         scroll: 0.0,
         toast: None,
         menu: None,
+        remote_list: false,
         reduce_motion: false,
     }
+}
+
+/// A phone that connected a while ago and is in use, and a laptop.
+fn mirrors() -> Vec<MirrorView> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let mirror = |id, name: &str, minutes: u64| MirrorView {
+        id,
+        name: name.into(),
+        since: now.as_secs() - minutes * 60,
+        sizes_panes: id == 7,
+    };
+    vec![
+        mirror(7, "Moshi · 100.64.0.3", 12),
+        mirror(9, "iTerm2 · 192.168.1.20", 185),
+    ]
 }
 
 /// A working agent next to a Warp-style shell, with background tasks on a settled agent.
@@ -341,7 +361,10 @@ fn build_cached(
         anim_time_secs: anim,
         reduce_motion: scene.reduce_motion,
         arc_anim: &mut ArcAnimator::new(|| true),
-        remote_ui: &mut RemoteUiState::default(),
+        remote_ui: &mut RemoteUiState {
+            global_open: scene.remote_list,
+            ..Default::default()
+        },
         dragging_tab: None,
         dragging_session: None,
         app_metrics: AppResourceMetrics {
@@ -621,6 +644,15 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.view.sessions[4].archived = true;
     s.view.mirror_clients = 1;
     out.push(("midnight-compact", s));
+    let mut s = midnight_split();
+    s.view.mirror_clients = 2;
+    s.view.mirrors = mirrors();
+    s.remote_list = true;
+    out.push(("mirrors-connected", s));
+    let mut s = scene(false);
+    s.view.mirror_clients = 1;
+    s.view.mirrors = mirrors()[..1].to_vec();
+    out.push(("mirror-size", s));
     let mut s = compact();
     s.config.theme = "daylight".into();
     s.mouse = (24.0, 170.0);
@@ -810,6 +842,33 @@ fn only_the_counts_of_the_active_tab_open_the_changes() {
     s.view.sessions[0].git_deleted = 0;
     let out = frame(&s).1;
     assert!(hits_of(&out, |t| matches!(t, HitTarget::TabChanges(_))).is_empty());
+}
+
+#[test]
+fn connected_devices_can_be_disconnected_one_by_one() {
+    let mut s = midnight_split();
+    s.view.mirror_clients = 2;
+    s.view.mirrors = mirrors();
+    s.remote_list = true;
+    let out = frame(&s).1;
+    for id in [7, 9] {
+        assert_eq!(
+            hits_of(&out, |t| *t == HitTarget::MirrorDisconnect(id)).len(),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_pane_sized_by_a_mirror_offers_this_windows_size() {
+    let offered = |s: &Scene| hits_of(&frame(s).1, |t| *t == HitTarget::UseMySize).len();
+    let mut s = scene(false);
+    assert_eq!(offered(&s), 0, "nobody else is connected");
+    s.view.mirrors = mirrors();
+    assert_eq!(offered(&s), 1);
+    // The mirror is attached, but this window was used last.
+    s.view.mirrors[0].sizes_panes = false;
+    assert_eq!(offered(&s), 0);
 }
 
 #[test]

@@ -792,6 +792,22 @@ pub struct WorkspaceView {
     /// Number of currently attached terminal mirror clients (`rulo mirror` / Moshi SSH).
     #[serde(default)]
     pub mirror_clients: usize,
+    /// The same clients one by one. Empty with a daemon that cannot tell them apart.
+    #[serde(default)]
+    pub mirrors: Vec<MirrorView>,
+}
+
+/// A terminal attached with `rulo mirror`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirrorView {
+    pub id: u64,
+    /// What it says about itself, such as "Moshi · 100.64.0.3". Empty when it said nothing.
+    pub name: String,
+    /// When it connected, in seconds since the Unix epoch.
+    pub since: u64,
+    /// It was used last, so panes have its size.
+    #[serde(default)]
+    pub sizes_panes: bool,
 }
 
 impl WorkspaceView {
@@ -1205,6 +1221,9 @@ pub enum ClientRequest {
         /// and resolves them locally against its own active theme (or SGR codes in `rulo mirror`).
         #[serde(default)]
         semantic_colors: bool,
+        /// Name a mirror gives itself, for the list of connected devices.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
     },
     SpawnTab {
         cwd: Option<PathBuf>,
@@ -1367,15 +1386,26 @@ pub enum ClientRequest {
     ToggleRemoteControl {
         root: PathBuf,
     },
+    /// Ends the connection of one of `WorkspaceView::mirrors`. Its sessions keep running.
+    DisconnectMirror {
+        id: u64,
+    },
+    /// Gives the panes the size of this client, as typing in it does. Like the request above,
+    /// only for a daemon that lists its mirrors: an older one would drop the connection.
+    UseMySize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DaemonMessage {
     State(WorkspaceView),
-    Selection { text: String },
+    Selection {
+        text: String,
+    },
     Notify(AgentNotificationEvent),
     Dismiss(String),
     ShutdownEmpty,
+    /// The user ended this mirror from the desktop. Only sent to one that gave a device name.
+    Disconnected,
 }
 
 const MAX_FRAME_LEN: usize = 32 * 1024 * 1024;
@@ -1620,6 +1650,7 @@ mod tests {
             daemon_cpu_percent: 0.0,
             remote_controls: Vec::new(),
             mirror_clients: 0,
+            mirrors: Vec::new(),
         };
 
         let projects = view.projects();
@@ -1685,6 +1716,7 @@ mod tests {
             daemon_cpu_percent: 0.0,
             remote_controls: Vec::new(),
             mirror_clients: 0,
+            mirrors: Vec::new(),
         };
 
         let spaces = view.projects();

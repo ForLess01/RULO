@@ -824,6 +824,10 @@ impl RuloApp {
                 self.client
                     .send(ClientRequest::ToggleRemoteControl { root });
             }
+            HitTarget::MirrorDisconnect(id) => {
+                self.client.send(ClientRequest::DisconnectMirror { id });
+            }
+            HitTarget::UseMySize => self.client.send(ClientRequest::UseMySize),
             HitTarget::RemoteOpenUrl(url) => {
                 if !crate::platform::open_url(&url) {
                     self.show_toast("Could not open the browser");

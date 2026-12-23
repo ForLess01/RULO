@@ -13,6 +13,7 @@ struct Inbox {
     pending: Option<WorkspaceView>,
     copied: Option<String>,
     shutdown: bool,
+    cut_off: bool,
     disconnected: bool,
 }
 
@@ -24,6 +25,8 @@ pub enum Event {
     Copied(String),
     /// The daemon closed because no session is left.
     Shutdown,
+    /// The user disconnected this mirror from the desktop.
+    CutOff,
     /// The client gave up reconnecting to the daemon.
     Disconnected,
 }
@@ -74,6 +77,10 @@ impl InboxWriter {
                     inbox.copied = Some(text);
                     true
                 }
+                DaemonMessage::Disconnected => {
+                    inbox.cut_off = true;
+                    true
+                }
                 DaemonMessage::ShutdownEmpty => {
                     inbox.shutdown = true;
                     true
@@ -103,6 +110,9 @@ impl InboxReader {
         let mut inbox = lock(&self.0);
         if inbox.shutdown {
             return Some(Event::Shutdown);
+        }
+        if inbox.cut_off {
+            return Some(Event::CutOff);
         }
         if let Some(text) = inbox.copied.take() {
             return Some(Event::Copied(text));

@@ -87,6 +87,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
     platform::run(opts)
 }
 
+/// How the desktop lists this mirror: the app, when it says which one it is, and where from.
+fn device_name(var: impl Fn(&str) -> Option<String>) -> String {
+    let var = |name| var(name).filter(|v| !v.trim().is_empty());
+    let app = match var("MOSHI_CLIENT") {
+        Some(_) => Some("Moshi".to_string()),
+        None => var("LC_TERMINAL").or_else(|| var("TERM_PROGRAM")),
+    };
+    // "client-ip client-port server-ip server-port"; Mosh inherits it from its SSH login.
+    let address = var("SSH_CONNECTION")
+        .and_then(|c| c.split_whitespace().next().map(str::to_string))
+        .map(|ip| ip.split('%').next().unwrap_or_default().to_string());
+    match address {
+        Some(ip) => format!("{} · {ip}", app.as_deref().unwrap_or("SSH")),
+        None => format!("{} · this computer", app.as_deref().unwrap_or("Terminal")),
+    }
+}
+
 /// First row of `pane` on screen, to turn screen rows into pane rows.
 fn pane_top(view: Option<&WorkspaceView>, pane: &PaneLayout) -> usize {
     view.and_then(|v| v.visible_panes.get(&pane.pane_id))
@@ -230,7 +247,7 @@ mod platform {
         help_body_rows, launcher_body_rows, pane_size, picker_body_rows, question_of,
         two_line_rows,
     };
-    use crate::{Options, SizeRequests, osc, requests_for, tty, viewport};
+    use crate::{Options, SizeRequests, device_name, osc, requests_for, tty, viewport};
     use rulo_core::client::DaemonClient;
     use rulo_core::ipc::{
         ClientRequest, TermModifiers, TermMouseAction, TermMouseButton, WorkspaceView,
@@ -249,6 +266,7 @@ mod platform {
 
     enum Exit {
         Detached,
+        CutOff,
         NoSessionsLeft,
     }
 
@@ -262,8 +280,9 @@ mod platform {
         let wake_for_inbox = Arc::clone(&wake);
         let (writer, reader) = inbox_with_wake(Some(Arc::new(move || wake_for_inbox.notify())));
         let cwd = std::env::current_dir().unwrap_or_else(|_| rulo_core::home_dir());
-        let client =
-            DaemonClient::connect_or_spawn_remote(cwd, Arc::new(move |msg| writer.push(msg)))?;
+        let device = device_name(|var| std::env::var(var).ok());
+        let on_message = Arc::new(move |msg| writer.push(msg));
+        let client = DaemonClient::connect_or_spawn_remote(cwd, device, on_message)?;
         let raw = tty::RawMode::enable()
             .map_err(|e| format!("cannot switch the terminal to raw mode: {e}"))?;
         let mut out = io::stdout().lock();
@@ -279,6 +298,7 @@ mod platform {
         drop(client);
         match result? {
             Exit::Detached => println!("[detached from RULO; sessions keep running]"),
+            Exit::CutOff => println!("[disconnected from the RULO window; sessions keep running]"),
             Exit::NoSessionsLeft => println!("[RULO has no sessions left]"),
         }
         Ok(())
@@ -557,6 +577,7 @@ mod platform {
                     dirty = true;
                 }
                 Some(Event::Shutdown) => return Ok(Exit::NoSessionsLeft),
+                Some(Event::CutOff) => return Ok(Exit::CutOff),
                 Some(Event::Disconnected) => {
                     return Err("lost the connection to the RULO daemon".into());
                 }
@@ -829,6 +850,33 @@ mod tests {
             reqs[0].starts_with(r#"ScrollLines { pane_id: "p2", delta: 3, col: 9, row: 5"#),
             "{reqs:?}"
         );
+    }
+
+    #[test]
+    fn the_device_name_says_the_app_and_where_it_connects_from() {
+        let name = |vars: &[(&str, &str)]| {
+            let get = |k: &str| {
+                let found = vars.iter().find(|(name, _)| *name == k);
+                found.map(|(_, value)| value.to_string())
+            };
+            device_name(get)
+        };
+        let ssh = ("SSH_CONNECTION", "100.64.0.3 51234 100.64.0.1 22");
+        assert_eq!(name(&[ssh, ("MOSHI_CLIENT", "1")]), "Moshi · 100.64.0.3");
+        assert_eq!(name(&[ssh, ("MOSHI_CLIENT", "")]), "SSH · 100.64.0.3");
+        assert_eq!(
+            name(&[ssh, ("LC_TERMINAL", "iTerm2")]),
+            "iTerm2 · 100.64.0.3"
+        );
+        assert_eq!(
+            name(&[("SSH_CONNECTION", "fe80::1%en0 1 fe80::2%en0 22")]),
+            "SSH · fe80::1"
+        );
+        assert_eq!(
+            name(&[("TERM_PROGRAM", "ghostty")]),
+            "ghostty · this computer"
+        );
+        assert_eq!(name(&[]), "Terminal · this computer");
     }
 
     #[test]

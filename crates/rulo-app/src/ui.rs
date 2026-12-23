@@ -258,6 +258,10 @@ pub enum HitTarget {
     SoundToggleBtn,
     /// Turns the Remote Control service of the project root on or off.
     RemoteToggle(std::path::PathBuf),
+    /// Ends the connection of a `rulo mirror` client.
+    MirrorDisconnect(u64),
+    /// Gives the panes this window's size while a mirror has shrunk them.
+    UseMySize,
     RemoteOpenUrl(String),
     RemoteConsoleToggle,
     /// Body of a Remote Control popover: swallows clicks that miss its rows.

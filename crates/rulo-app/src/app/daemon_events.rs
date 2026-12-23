@@ -110,6 +110,8 @@ impl RuloApp {
             DaemonMessage::ShutdownEmpty => {
                 event_loop.exit();
             }
+            // Only mirrors are disconnected.
+            DaemonMessage::Disconnected => {}
         }
     }
 

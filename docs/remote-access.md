@@ -30,6 +30,9 @@ socket.
   Because a PTY has one size at a time, **the device you used last sets it**: when you mirror
   or type on the phone, panes resize to the phone; when you type on the Mac again (or detach),
   the Mac gets its layout back. A screen smaller than the pane shows its last lines.
+- **On the Mac**: the phone icon at the bottom of the sidebar lists every connected device, since
+  when, and a **Disconnect** button; its sessions keep running. While a pane has the phone's
+  size, a note says **Sized for phone** and **Use this size** takes it back.
 - **Title, links and copying**: the terminal's title says the project, the agent and its state.
   Links that programs embed in their text stay links when the connection and the app support
   them (`http`, `https` and `mailto` only). `Ctrl+B y` copies the pane's text to the clipboard
