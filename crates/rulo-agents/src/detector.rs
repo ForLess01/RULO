@@ -878,6 +878,9 @@ pub fn detect_background_activity(
     }
 }
 
+/// Shown for a blocked agent whose question cannot be read from the screen.
+pub const GENERIC_BLOCKED_DETAIL: &str = "Waiting for approval";
+
 pub fn extract_live_status_line(
     agent: AgentKind,
     status: AgentStatus,
@@ -897,7 +900,7 @@ pub fn extract_live_status_line(
                     return truncate_chars(&clean, 36);
                 }
             }
-            return "Waiting for approval".to_string();
+            return GENERIC_BLOCKED_DETAIL.to_string();
         }
         AgentStatus::Idle => {
             return if agent.is_ai_agent() {

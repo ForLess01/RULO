@@ -1,6 +1,8 @@
-//! Shell integration: streaming OSC 7 (CWD) and OSC 133 (prompt/command lifecycle) parser,
+//! Shell integration: streaming OSC 7 (CWD), OSC 133 (prompt/command lifecycle) and OSC 7501
+//! (program status) parser,
 //! plus automatic `zsh` bootstrap via `ZDOTDIR` without modifying user dotfiles.
 
+use rulo_agents::StatusReport;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::OnceLock;
@@ -30,6 +32,10 @@ pub enum OscEvent {
     Cwd(PathBuf),
     /// Prompt/command lifecycle transition reported via `OSC 133;...`.
     Prompt(ShellPromptState),
+    /// A program's own status, or its question about support, via `OSC 7501;...`.
+    Status(StatusReport),
+    /// Full terminal reset, `ESC c`.
+    Reset,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +105,9 @@ impl OscScanner {
                     } else if b == 0x1b {
                         self.state = ScanState::Esc;
                     } else {
+                        if b == b'c' {
+                            out.push((idx + 1, OscEvent::Reset));
+                        }
                         self.state = ScanState::Ground;
                     }
                 }
@@ -175,10 +184,10 @@ impl OscScanner {
                 if let Some(path) = parse_osc7_uri(rest, self.local_hostname.as_deref()) {
                     out.push(OscEvent::Cwd(path));
                 }
-            } else if let Some(rest) = payload.strip_prefix("133;")
-                && let Some(prompt) = parse_osc133(rest)
-            {
-                out.push(OscEvent::Prompt(prompt));
+            } else if let Some(rest) = payload.strip_prefix("133;") {
+                out.extend(parse_osc133(rest).map(OscEvent::Prompt));
+            } else if let Some(rest) = payload.strip_prefix("7501;") {
+                out.extend(StatusReport::parse(rest).map(OscEvent::Status));
             }
         }
         self.buf.clear();
@@ -693,5 +702,24 @@ mod tests {
         assert_eq!(got, expected);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn osc7501_reports_probe_and_reset_survive_any_chunking() {
+        let stream = b"a\x1b]7501;?\x1b\\b\x1b]7501;state=working\x07\x1bc\x1b[c";
+        for size in 1..=stream.len() {
+            let mut scanner = OscScanner::with_hostname(None);
+            let mut events = Vec::new();
+            for chunk in stream.chunks(size) {
+                scanner.feed(chunk, &mut events);
+            }
+            assert_eq!(events.len(), 3, "chunks of {size}: {events:?}");
+            assert_eq!(events[0], OscEvent::Status(StatusReport::Probe));
+            assert!(matches!(
+                events[1],
+                OscEvent::Status(StatusReport::Set { .. })
+            ));
+            assert_eq!(events[2], OscEvent::Reset);
+        }
     }
 }

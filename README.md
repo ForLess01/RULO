@@ -33,6 +33,8 @@ one is waiting for you, and which one just finished.
   and `Rate limited`.
 - **Sidebar built for agents.** Sessions are grouped by repository, with filter pills
   (`All`, `Waiting`, `Working`), live status lines, elapsed time and search (`⌘F`).
+- Agents that report their own status (Claude Code, Codex and OpenCode, through OSC 7501) are taken at
+  their word; the others are read from the screen.
 - **Activity and Focus.** Activity (`⇧⌘I`) lists pending decisions and finished sessions, and
   Return to workspace restores the original pane and its draft. Focus (`⇧⌘Y`) temporarily shows
   just the active pane and a narrow sidebar. Restore brings back the previous layout.

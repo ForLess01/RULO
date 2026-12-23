@@ -1,9 +1,10 @@
 use crate::git::GitStatsCache;
 use crate::process::compute_cpu_percent;
 use crate::terminal::TerminalPane;
+use rulo_agents::detector::GENERIC_BLOCKED_DETAIL;
 use rulo_agents::{
     AgentKind, AgentStatus, PaneAgentSnapshot, detect_agent_kind, detect_background_activity,
-    extract_live_status_line, extract_turn_tokens, infer_agent_status,
+    extract_live_status_line, extract_turn_tokens, infer_agent_status, resolve_agent_status,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -1272,6 +1273,7 @@ impl Workspace {
             }
             let screen = &s.cached_screen_text;
             let raw_title = s.pane.title();
+            let was_agent = s.agent.is_ai_agent();
 
             if let Some(ref proc_info) = proc_info_opt {
                 let mut combined_parts = Vec::with_capacity(3);
@@ -1347,10 +1349,26 @@ impl Workspace {
                 pty_active
             };
 
-            let new_status = infer_agent_status(s.agent, screen, recently_active, s.status);
+            // An agent's own report beats what its screen suggests.
+            let reported = if s.agent.is_ai_agent() {
+                s.pane.program_status()
+            } else {
+                // Only when it leaves: a new agent may report before it is recognized.
+                if was_agent {
+                    s.pane.clear_program_status();
+                }
+                None
+            };
+            let on_screen = infer_agent_status(s.agent, screen, recently_active, s.status);
+            let new_status = resolve_agent_status(reported.as_ref(), on_screen);
             s.status = new_status;
             s.status_age.observe(s.agent, new_status, SystemTime::now());
             s.status_detail = extract_live_status_line(s.agent, new_status, screen);
+            if s.status_detail == GENERIC_BLOCKED_DETAIL
+                && let Some(wants) = reported.as_ref().and_then(|r| r.waiting_for())
+            {
+                s.status_detail = wants;
+            }
             s.turn_tokens = (new_status == AgentStatus::Working)
                 .then(|| extract_turn_tokens(s.agent, screen))
                 .flatten();
@@ -1773,5 +1791,58 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The agent is a process called `claude` whose screen says nothing about its state.
+    #[cfg(unix)]
+    #[test]
+    fn an_agents_own_report_sets_its_status_until_it_leaves() {
+        let dir = std::env::temp_dir().join(format!("rulo-7501-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let agent = dir.join("claude");
+        let _ = std::fs::remove_file(&agent);
+        std::os::unix::fs::symlink("/bin/sleep", &agent).unwrap();
+
+        // Job control gives the agent the foreground, as an interactive shell does.
+        let script = dir.join("shell.sh");
+        let report = "printf '\\033]7501;state=blocked:kind=question\\007'";
+        let run = format!("set -m\n{report}\n{} 3\nread line\n", agent.display());
+        std::fs::write(&script, run).unwrap();
+
+        let mut ws = Workspace::new(Arc::new(|| {}));
+        ws.spawn_tab(dir.clone(), None, 80, 24).unwrap();
+        ws.sessions[0].pane = Arc::new(
+            TerminalPane::spawn_service(
+                dir.clone(),
+                &format!("sh {}", script.display()),
+                80,
+                24,
+                Arc::new(|| {}),
+            )
+            .unwrap(),
+        );
+        let mut reaches = |wanted: &dyn Fn(&SessionMeta) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                ws.sessions[0].last_proc_check = Instant::now() - Duration::from_secs(10);
+                ws.refresh_agent_states(false);
+                if wanted(&ws.sessions[0]) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            false
+        };
+        assert!(
+            reaches(&|s| s.agent == AgentKind::Claude
+                && s.status == AgentStatus::Blocked
+                && s.status_detail == "Waiting for a reply"),
+            "the report must win over a silent screen"
+        );
+        assert!(
+            reaches(&|s| s.agent == AgentKind::Shell && s.pane.program_status().is_none()),
+            "the report must leave with the agent"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

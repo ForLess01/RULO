@@ -1,5 +1,6 @@
 pub mod detector;
 pub mod monitor;
+pub mod program_status;
 pub mod quota;
 pub mod types;
 
@@ -10,6 +11,7 @@ pub use detector::{
     infer_agent_status, pending_prompt,
 };
 pub use monitor::{AgentMonitor, MonitorEffect};
+pub use program_status::{ProgramStatus, StatusRecords, StatusReport, resolve_agent_status};
 pub use quota::{AgentQuota, QuotaTracker, parse_terminal_quota_bar};
 pub use types::{
     ActionMode, AgentKind, AgentNotificationEvent, AgentStatus, BackgroundActivity,

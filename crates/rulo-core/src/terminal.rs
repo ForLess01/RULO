@@ -13,6 +13,8 @@ use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
 use alacritty_terminal::vte::ansi;
 use parking_lot::Mutex;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use rulo_agents::program_status::PROBE_REPLY;
+use rulo_agents::{ProgramStatus, StatusRecords, StatusReport};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -682,6 +684,7 @@ pub struct TerminalPane {
     title: Arc<Mutex<String>>,
     osc7_cwd: Arc<Mutex<(Option<PathBuf>, u64)>>,
     prompt_state: Arc<Mutex<ShellPromptState>>,
+    program_status: Arc<Mutex<StatusRecords>>,
     blocks: Arc<Mutex<CommandBlockTracker>>,
     cwd: PathBuf,
     command_hint: String,
@@ -841,6 +844,7 @@ impl TerminalPane {
         let osc7_cwd: Arc<Mutex<(Option<PathBuf>, u64)>> = Arc::new(Mutex::new((None, 0)));
         let prompt_state: Arc<Mutex<ShellPromptState>> =
             Arc::new(Mutex::new(ShellPromptState::Unknown));
+        let program_status = Arc::new(Mutex::new(StatusRecords::default()));
         let exited = Arc::new(AtomicBool::new(false));
         let dirty_gen = Arc::new(AtomicU64::new(1));
         let last_output = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(60)));
@@ -881,6 +885,8 @@ impl TerminalPane {
             let ai_overlay = Arc::clone(&ai_overlay);
             let osc7_cwd = Arc::clone(&osc7_cwd);
             let prompt_state = Arc::clone(&prompt_state);
+            let program_status = Arc::clone(&program_status);
+            let replies = writer.clone();
             let blocks = Arc::clone(&blocks);
             let size = Arc::clone(&size);
             let wake = Arc::clone(&wake);
@@ -992,8 +998,20 @@ impl TerminalPane {
                                             }
                                             OscEvent::Prompt(st) => {
                                                 *prompt_state.lock() = st;
+                                                if st == ShellPromptState::Prompt {
+                                                    program_status.lock().program_ended();
+                                                }
                                                 tracker.on_prompt_event(&*guard, st);
                                             }
+                                            // Answered before the rest of the chunk, which may
+                                            // hold the query that marks the end of the wait.
+                                            OscEvent::Status(StatusReport::Probe) => {
+                                                replies.send(PROBE_REPLY);
+                                            }
+                                            OscEvent::Status(report) => {
+                                                program_status.lock().apply(report);
+                                            }
+                                            OscEvent::Reset => program_status.lock().clear(),
                                         }
                                     }
                                     if pos < chunk.len() {
@@ -1049,6 +1067,7 @@ impl TerminalPane {
             title,
             osc7_cwd,
             prompt_state,
+            program_status,
             blocks,
             cwd,
             command_hint: initial_command.unwrap_or("zsh").to_string(),
@@ -1442,6 +1461,16 @@ impl TerminalPane {
     /// Latest shell prompt/command lifecycle marker reported via OSC 133.
     pub fn shell_prompt_state(&self) -> ShellPromptState {
         *self.prompt_state.lock()
+    }
+
+    /// What the program in this pane says it is doing (OSC 7501).
+    pub fn program_status(&self) -> Option<ProgramStatus> {
+        self.program_status.lock().summary().cloned()
+    }
+
+    /// Forgets what an agent said once it is no longer the one running.
+    pub fn clear_program_status(&self) {
+        self.program_status.lock().clear();
     }
 
     pub fn command_hint(&self) -> &str {
@@ -2831,5 +2860,59 @@ mod tests {
         assert_eq!(b1.row_start, 2);
         assert_eq!(b1.output_row_start, Some(3));
         assert_eq!(b1.row_end, 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_status_probe_is_answered_before_the_device_attributes() {
+        let pane = TerminalPane::spawn_service(
+            std::env::temp_dir(),
+            "stty raw -echo min 0 time 10; printf '\\033]7501;?\\033\\\\\\033[c'; \
+             r=$(dd bs=1 count=300 2>/dev/null | cat -v); stty sane; printf 'got:%s:end' \"$r\"; sleep 5",
+            200,
+            6,
+            Arc::new(|| {}),
+        )
+        .expect("spawn service pane");
+
+        assert!(wait_for(|| pane.extract_screen_text().contains(":end")));
+        let screen = pane.extract_screen_text();
+        let status = screen.find("7501;?:states=idle,working,done,blocked,error");
+        let attributes = screen.find("^[[?");
+        assert!(status.is_some() && attributes.is_some(), "{screen}");
+        assert!(status < attributes, "{screen}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn program_status_ends_with_the_program_or_a_full_reset() {
+        let state_after = |script: &str| {
+            let pane = TerminalPane::spawn_service(
+                std::env::temp_dir(),
+                &format!("printf '{script}ready'; sleep 5"),
+                80,
+                6,
+                Arc::new(|| {}),
+            )
+            .expect("spawn service pane");
+            assert!(wait_for(|| pane.extract_screen_text().contains("ready")));
+            pane.program_status().map(|s| s.state)
+        };
+        use rulo_agents::program_status::ProgramState;
+        let working = "\\033]7501;state=working\\007";
+        let done = "\\033]7501;state=done\\007";
+        let prompt = "\\033]133;A\\007";
+        assert_eq!(state_after(working), Some(ProgramState::Working));
+        assert_eq!(state_after(&format!("{working}{prompt}")), None);
+        assert_eq!(
+            state_after(&format!("{done}{prompt}")),
+            Some(ProgramState::Done)
+        );
+        assert_eq!(state_after(&format!("{done}\\033c")), None);
+        // The alternate screen and a soft reset leave it alone.
+        assert_eq!(
+            state_after(&format!("{working}\\033[?1049h\\033[!p")),
+            Some(ProgramState::Working)
+        );
     }
 }

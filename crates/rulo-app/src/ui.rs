@@ -469,6 +469,8 @@ fn review_reason(session: &SessionView) -> &'static str {
                 "Approval needed"
             } else if detail.contains("reply") || detail.contains("response") {
                 "Reply needed"
+            } else if detail.starts_with("waiting for sign-in") {
+                "Sign-in needed"
             } else {
                 "Needs input"
             }
