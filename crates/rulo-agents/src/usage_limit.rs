@@ -1,6 +1,6 @@
 //! What an agent says when the user's plan runs out, and when it says the plan comes back.
 
-use crate::detector::strip_prompt_footer_chrome;
+use crate::detector::{is_working_hint, strip_prompt_footer_chrome};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -54,15 +54,26 @@ pattern!(
     r"(?i)\b(?:automatic(?:ally)?\s+continu|continu\w+\s+automatically)"
 );
 
+// How Claude Code and Codex start what the agent says or does.
+pattern!(agent_line_re, r"^\s*[⏺●•]\s+\S");
+
 pub(crate) fn is_limit_notice(line: &str) -> bool {
     notice_re().is_match(line)
+}
+
+/// Where the notice is that stops the agent now. One followed by more work belongs to a turn that
+/// is over: the user changed the model, or the limit has reset.
+pub(crate) fn current_notice(lines: &[String]) -> Option<usize> {
+    let at = lines.iter().rposition(|line| is_limit_notice(line))?;
+    let went_on = |line: &String| agent_line_re().is_match(line) || is_working_hint(line);
+    (!lines[at + 1..].iter().any(went_on)).then_some(at)
 }
 
 /// Finds the notice at the end of the screen.
 pub fn usage_limit(screen: &str) -> Option<UsageLimit> {
     let lines = strip_prompt_footer_chrome(screen);
     let recent = &lines[lines.len().saturating_sub(RECENT_LINES)..];
-    let at = recent.iter().rposition(|line| is_limit_notice(line))?;
+    let at = current_notice(recent)?;
     let rows = recent[at..].iter().take(NOTICE_LINES);
     let text = rows
         .flat_map(|line| line.split_whitespace())
@@ -176,6 +187,26 @@ mod tests {
             usage_limit(&screen).unwrap().notice
         };
         assert_eq!(notice(""), notice("› continue\n12% left"));
+    }
+
+    #[test]
+    fn a_notice_with_more_work_under_it_is_over() {
+        let claude = "  ⎿  You've hit your Opus limit · resets 3pm\n❯ /model sonnet\n  ⎿  Set model to Sonnet\n";
+        assert!(usage_limit(claude).is_some());
+        let codex = "■ You’ve hit your usage limit. Try again at 3:45 PM.\n› hi\n";
+        for (agent, stopped, more) in [
+            (AgentKind::Claude, claude, "❯ hi\n✻ Thinking…"),
+            (AgentKind::Claude, claude, "❯ hi\n⏺ Hello\n❯ "),
+            (AgentKind::Codex, codex, "• Working (3s • esc to interrupt)"),
+            (AgentKind::Codex, codex, "• Hello\n› "),
+        ] {
+            let screen = format!("{stopped}{more}");
+            assert_eq!(usage_limit(&screen), None, "{screen}");
+            let status = infer_agent_status(agent, &screen, false, AgentStatus::Working);
+            assert_ne!(status, AgentStatus::RateLimited, "{screen}");
+            // Reaching it again is a new notice.
+            assert!(usage_limit(&format!("{screen}\n{stopped}")).is_some());
+        }
     }
 
     #[test]

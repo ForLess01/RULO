@@ -698,6 +698,15 @@ pub struct TerminalPane {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
 }
 
+/// What a new pane runs.
+enum Start<'a> {
+    /// The command, if any, and then a shell.
+    Command(Option<&'a str>),
+    /// Only the command.
+    Service(&'a str),
+    Setup(&'a TabSetup),
+}
+
 impl TerminalPane {
     pub fn spawn(
         cwd: PathBuf,
@@ -706,11 +715,10 @@ impl TerminalPane {
         rows: usize,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
-        Self::spawn_with_tail(cwd, initial_command, true, &[], cols, rows, wake)
+        Self::spawn_started_by(cwd, Start::Command(initial_command), cols, rows, wake)
     }
 
-    /// Runs the user's setup and then opens a shell. Words in the setup, such as the name of an
-    /// agent, say nothing about what the pane runs, so it is not kept as a hint.
+    /// Runs the user's setup and then opens a shell, also when the setup fails or is interrupted.
     pub fn spawn_with_setup(
         cwd: PathBuf,
         setup: &TabSetup,
@@ -718,21 +726,7 @@ impl TerminalPane {
         rows: usize,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
-        // On a line of its own, so that a comment at its end does not hide the shell that follows.
-        #[cfg(unix)]
-        let command = format!("{}\n", setup.command);
-        #[cfg(not(unix))]
-        let command = setup.command.clone();
-        let mut pane =
-            Self::spawn_with_tail(cwd, Some(&command), true, &setup.env, cols, rows, wake)?;
-        pane.command_hint = "zsh".to_string();
-        {
-            let mut title = pane.title.lock();
-            if *title == command {
-                *title = resolve_default_shell().1;
-            }
-        }
-        Ok(pane)
+        Self::spawn_started_by(cwd, Start::Setup(setup), cols, rows, wake)
     }
 
     /// Runs `command` through the login shell like `spawn`, but without the trailing
@@ -745,19 +739,23 @@ impl TerminalPane {
         rows: usize,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
-        Self::spawn_with_tail(cwd, Some(command), false, &[], cols, rows, wake)
+        Self::spawn_started_by(cwd, Start::Service(command), cols, rows, wake)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn spawn_with_tail(
+    fn spawn_started_by(
         cwd: PathBuf,
-        initial_command: Option<&str>,
-        shell_after_command: bool,
-        env: &[(String, String)],
+        start: Start<'_>,
         cols: usize,
         rows: usize,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
+        let (initial_command, shell_after_command, setup) = match start {
+            Start::Command(command) => (command, true, None),
+            Start::Service(command) => (Some(command), false, None),
+            Start::Setup(setup) => (Some(setup.command.as_str()), true, Some(setup)),
+        };
+        // Words in a setup, such as the name of an agent, say nothing about what the pane runs.
+        let shown_command = initial_command.filter(|_| setup.is_none());
         let (cols, rows) = clamp_pty_dims(cols, rows);
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -773,16 +771,18 @@ impl TerminalPane {
         let mut cmd = CommandBuilder::new(&shell);
         #[cfg(unix)]
         {
-            if let Some(agent_cmd) = initial_command {
+            if let Some(setup) = setup {
+                // Ctrl+C ends the setup and not this script, which has the shell to open.
+                cmd = CommandBuilder::new("/bin/sh");
+                cmd.arg("-c");
+                cmd.arg(r#"trap : INT; "$1" -l -i -c "$2"; exec "$1" -l"#);
+                cmd.args(["rulo", &shell, &setup.command]);
+            } else if let Some(agent_cmd) = initial_command {
                 cmd.arg("-l");
                 cmd.arg("-i");
                 cmd.arg("-c");
                 if shell_after_command {
-                    cmd.arg(if agent_cmd.ends_with('\n') {
-                        format!("{agent_cmd}exec {shell} -l")
-                    } else {
-                        format!("{agent_cmd}; exec {shell} -l")
-                    });
+                    cmd.arg(format!("{agent_cmd}; exec {shell} -l"));
                 } else {
                     cmd.arg(agent_cmd);
                 }
@@ -814,7 +814,7 @@ impl TerminalPane {
         for var in crate::env_sanitize::stale_proxy_env_removals_current() {
             cmd.env_remove(var);
         }
-        for (name, value) in env {
+        for (name, value) in setup.iter().flat_map(|setup| &setup.env) {
             cmd.env(name, value);
         }
         cmd.env("TERM", "xterm-256color");
@@ -875,7 +875,7 @@ impl TerminalPane {
             .map_err(|e| format!("failed to clone PTY reader: {e}"))?;
 
         let title = Arc::new(Mutex::new(
-            initial_command.map(str::to_string).unwrap_or(shell_title),
+            shown_command.map(str::to_string).unwrap_or(shell_title),
         ));
         let osc7_cwd: Arc<Mutex<(Option<PathBuf>, u64)>> = Arc::new(Mutex::new((None, 0)));
         let prompt_state: Arc<Mutex<ShellPromptState>> =
@@ -1106,7 +1106,7 @@ impl TerminalPane {
             program_status,
             blocks,
             cwd,
-            command_hint: initial_command.unwrap_or("zsh").to_string(),
+            command_hint: shown_command.unwrap_or("zsh").to_string(),
             child_pid,
             last_output,
             exited,

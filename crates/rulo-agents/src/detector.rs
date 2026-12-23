@@ -2,7 +2,7 @@ use crate::types::{
     ActionMode, AgentKind, AgentStatus, BackgroundActivity, NotificationAction,
     NotificationTransition, PendingPrompt, PromptLine, PromptOption, PromptPlan, PromptPlanKind,
 };
-use crate::usage_limit::is_limit_notice;
+use crate::usage_limit::{current_notice, is_limit_notice};
 use regex::Regex;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -53,6 +53,10 @@ fn working_hint_re() -> &'static Regex {
         )
         .expect("valid regex")
     })
+}
+
+pub(crate) fn is_working_hint(text: &str) -> bool {
+    working_hint_re().is_match(text)
 }
 
 fn approval_hint_re() -> &'static Regex {
@@ -477,11 +481,14 @@ pub fn detect_terminal_rate_limit(text: &str) -> bool {
         return false;
     }
     let start = lines.len().saturating_sub(10);
+    if current_notice(&lines[start..]).is_some() {
+        return true;
+    }
     for line in &lines[start..] {
         if resolved_prose_re().is_match(line) {
             continue;
         }
-        if is_limit_notice(line) || rate_limit_re().is_match(line) {
+        if rate_limit_re().is_match(line) {
             return true;
         }
     }

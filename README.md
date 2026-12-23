@@ -41,7 +41,7 @@ one is waiting for you, and which one just finished.
 - **Goes on when the limit resets.** An agent stopped at its usage limit shows when it resets. Turn on
   Settings › Panes › *Continue When a Limit Resets*, or right-click the session, and RULO sends it
   `continue` a minute later. It is off by default because it spends your quota while you are away, and it
-  never writes over text you left in the prompt. Claude Code has its own option, and RULO stays out of its way.
+  never sends text you left in the prompt. Claude Code has its own option, and RULO stays out of its way.
 - **Review before you trust.** `⇧⌘G`, or a click on the `+412 -96` of the active tab, shows what changed since the
   last commit, new files included, and follows the agent while it works. It only reads, and
   *Mention in Prompt* hands the file to the agent without sending anything.
@@ -289,8 +289,9 @@ at the current commit. Files that Git ignores are not in it, so tell RULO once h
 worktree-setup = ~/bin/prepare-worktree.sh
 ```
 
-The command runs in the new tab, where you see its output, and a shell stays open after it. It is read only
-from your own config, never from a repository. It gets these variables:
+The command runs in the new tab, where you see its output, and a shell stays open after it, even if it
+fails or you stop it with `ctrl+c`. It is read only from your own config, never from a repository.
+It gets these variables:
 
 | Variable | Value |
 | --- | --- |
@@ -308,8 +309,8 @@ npm install
 ```
 
 *Remove Worktree…* asks first, closes its tabs and deletes the folder, including ignored files such as that
-`.env`. It refuses while there are uncommitted changes, commits on no branch, or an agent working in it. The
-branch stays, and so does anything your script made elsewhere, such as a database.
+`.env`. It is offered for the worktrees RULO created, and refuses while there are uncommitted changes, commits
+on no branch, another worktree inside, submodules in use, a lock, or an agent working in it. The branch stays, and so does anything your script made elsewhere, such as a database.
 
 ## Architecture
 

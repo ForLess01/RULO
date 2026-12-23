@@ -94,6 +94,16 @@ impl RuloApp {
             self.show_toast("Not removed: something is still running in it");
             return;
         }
+        // RULO quits with its last tab, before the folder is gone.
+        if self.sessions_in(&root).len() == self.view.sessions.len() {
+            self.client.send(ClientRequest::SpawnTab {
+                cwd: worktree::main_folder(&root),
+                agent: None,
+                cols: 100,
+                rows: 32,
+                setup: None,
+            });
+        }
         let panes: Vec<String> = self
             .sessions_in(&root)
             .iter()

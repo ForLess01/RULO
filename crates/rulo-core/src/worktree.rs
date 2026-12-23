@@ -1,8 +1,8 @@
 //! Worktrees that the user asks RULO for: a second folder of the same repository, on a branch of
 //! its own, so that two agents do not write over each other.
 //!
-//! They live beside the repository, in `<repository>.worktrees`. Only folders in there are ever
-//! removed, and never with changes that are not committed.
+//! They live beside the repository, in `<repository>.worktrees`. Only those that RULO created are
+//! ever removed, and never with changes that are not committed.
 
 use crate::git::{git_cmd, resolve_git_repo_root};
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 const MOST_WORKTREES: u32 = 999;
+/// File in the private Git folder of a worktree that says RULO created it.
+const MARK: &str = "created-by-rulo";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worktree {
@@ -35,6 +37,10 @@ impl Worktree {
     /// Creates the next free worktree of the repository `cwd` is in, from the commit it is at.
     pub fn create(cwd: &Path) -> Result<Self, String> {
         let (root, _) = resolve_git_repo_root(cwd).ok_or("This folder is not a Git repository")?;
+        let parent = git(&root, &["rev-parse", "--show-superproject-working-tree"])?;
+        if !parent.trim().is_empty() {
+            return Err("This is a submodule. Create the worktree from its main repository".into());
+        }
         let source = main_folder(&root).unwrap_or_else(|| root.clone());
         let folder = container(&source).ok_or("This repository has no folder beside it")?;
         let name = file_name(&source);
@@ -55,6 +61,10 @@ impl Worktree {
                 // Only goes away while it is empty.
                 let _ = std::fs::remove_dir(&folder);
                 return Err(err);
+            }
+            // Without the mark RULO only gives up removing it later.
+            if let Some((_, git_dir)) = resolve_git_repo_root(&path) {
+                let _ = std::fs::write(git_dir.join(MARK), "");
             }
             return Ok(Self {
                 path,
@@ -82,18 +92,57 @@ impl Worktree {
     }
 }
 
-/// The folder of the worktree `cwd` is in, when it is one of those RULO creates.
+/// The folder of the worktree `cwd` is in, when RULO created it.
 pub fn managed_root(cwd: &Path) -> Option<PathBuf> {
-    let (root, _) = resolve_git_repo_root(cwd)?;
+    let (root, git_dir) = resolve_git_repo_root(cwd)?;
     let source = main_folder(&root)?;
-    let folder = std::fs::canonicalize(container(&source)?).ok()?;
-    (root != source && root.parent() == Some(&folder)).then_some(root)
+    (root != source && git_dir.join(MARK).is_file()).then_some(root)
 }
 
-/// Whether removing the worktree would lose work: anything git sees that is not committed.
+/// Whether the worktree can be removed without losing work, and git will agree to do it.
 pub fn check_removable(root: &Path) -> Result<(), String> {
     if managed_root(root).as_deref() != Some(root) {
         return Err("RULO did not create this folder".into());
+    }
+    let (_, git_dir) = resolve_git_repo_root(root).ok_or("Its repository was not found")?;
+    if git_dir.join("locked").exists() {
+        return Err("It is locked. Run `git worktree unlock` first".into());
+    }
+    let modules = std::fs::read_dir(git_dir.join("modules"));
+    let mut has_modules = modules.is_ok_and(|mut entries| entries.next().is_some());
+    let mut hidden_change = false;
+    // `<tag> <mode> <hash> <stage>\t<path>`
+    for entry in git(root, &["ls-files", "-v", "-s", "-z"])?.split('\0') {
+        let Some((about, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let mut about = about.split(' ');
+        let (tag, mode, hash) = (about.next(), about.next(), about.next());
+        let file = root.join(path);
+        if mode == Some("160000") {
+            has_modules |= file.join(".git").exists();
+            continue;
+        }
+        // Git was told not to look at these files, so it does not report their changes.
+        let unwatched = tag.is_some_and(|t| t == "S" || t.starts_with(char::is_lowercase));
+        if unwatched && file.symlink_metadata().is_ok() {
+            let now = git(root, &["hash-object", "--", path]).unwrap_or_default();
+            hidden_change |= Some(now.trim()) != hash;
+        }
+    }
+    if has_modules {
+        return Err("Git does not remove worktrees with submodules in use".into());
+    }
+    if hidden_change {
+        return Err("It has changes in files that Git was told not to check".into());
+    }
+    let others = git(root, &["worktree", "list", "--porcelain"])?;
+    let inside = |line: &str| {
+        let other = line.strip_prefix("worktree ").map(Path::new);
+        other.is_some_and(|other| other != root && other.starts_with(root) && other.exists())
+    };
+    if others.lines().any(inside) {
+        return Err("Another worktree is inside it".into());
     }
     let every_change = [
         "status",
@@ -104,7 +153,15 @@ pub fn check_removable(root: &Path) -> Result<(), String> {
     if !git(root, &every_change)?.is_empty() {
         return Err("It has changes that are not committed".into());
     }
-    if git(root, &["for-each-ref", "--count=1", "--contains", "HEAD"])?.is_empty() {
+    let on_a_branch = [
+        "for-each-ref",
+        "--count=1",
+        "--contains=HEAD",
+        "refs/heads",
+        "refs/remotes",
+        "refs/tags",
+    ];
+    if git(root, &on_a_branch)?.is_empty() {
         return Err("It has commits that are not on any branch".into());
     }
     Ok(())
@@ -125,7 +182,7 @@ pub fn remove(root: &Path) -> Result<(), String> {
 }
 
 /// The folder a linked worktree was made from; `None` when `root` is not a linked worktree.
-fn main_folder(root: &Path) -> Option<PathBuf> {
+pub fn main_folder(root: &Path) -> Option<PathBuf> {
     // `<main>/.git/worktrees/<name>`
     let (_, git_dir) = resolve_git_repo_root(root)?;
     let worktrees = git_dir.parent()?;
@@ -145,7 +202,18 @@ fn file_name(path: &Path) -> String {
 }
 
 fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
-    let out = git_cmd()
+    let mut command = git_cmd();
+    // Set when RULO was started from a Git hook, they would point at another repository.
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_PREFIX",
+    ] {
+        command.env_remove(name);
+    }
+    let out = command
         .arg("-C")
         .arg(folder)
         .args(args)
@@ -257,20 +325,60 @@ mod tests {
     fn folders_that_rulo_did_not_create_are_left_alone() {
         let repo = Repo::new("others");
         let own = repo.0.join("mine");
-        git(
-            &repo.app(),
-            &["worktree", "add", "-q", own.to_str().unwrap()],
-        )
-        .unwrap();
+        let beside = repo.0.join("my app.worktrees/by-hand");
+        for folder in [&own, &beside] {
+            let folder = folder.to_str().unwrap();
+            git(&repo.app(), &["worktree", "add", "-q", folder]).unwrap();
+        }
         // A repository of its own that happens to be in the right place.
         let inside = repo.0.join("my app.worktrees/other");
         std::fs::create_dir_all(&inside).unwrap();
         git(&inside, &["init", "-q"]).unwrap();
-        for folder in [&repo.app(), &own, &inside, &repo.0] {
+        for folder in [&repo.app(), &own, &beside, &inside, &repo.0] {
             assert_eq!(managed_root(folder), None, "{}", folder.display());
             assert!(remove(folder).is_err());
             assert!(folder.exists());
         }
+    }
+
+    /// Everything is checked before the tabs are closed, so git must not find anything else.
+    #[test]
+    fn what_git_would_refuse_or_not_mention_is_found_first() {
+        let repo = Repo::new("refuse");
+        let tree = Worktree::create(&repo.app()).unwrap().path;
+        let refuses = |why: &str| {
+            let err = check_removable(&tree).unwrap_err();
+            assert!(err.contains(why), "{err}");
+        };
+        let name = tree.to_str().unwrap();
+        git(&repo.app(), &["worktree", "lock", name]).unwrap();
+        refuses("locked");
+        git(&repo.app(), &["worktree", "unlock", name]).unwrap();
+
+        for flag in ["skip-worktree", "assume-unchanged"] {
+            git(&tree, &["update-index", &format!("--{flag}"), "a.txt"]).unwrap();
+            check_removable(&tree).unwrap();
+            repo.write(&tree, "a.txt", "hidden\n");
+            refuses("not to check");
+            repo.write(&tree, "a.txt", "one\n");
+            git(&tree, &["update-index", &format!("--no-{flag}"), "a.txt"]).unwrap();
+        }
+
+        let nested = tree.join("secret");
+        git(&tree, &["worktree", "add", "-q", nested.to_str().unwrap()]).unwrap();
+        refuses("Another worktree");
+        git(&tree, &["worktree", "remove", nested.to_str().unwrap()]).unwrap();
+        check_removable(&tree).unwrap();
+
+        let library = Repo::new("library");
+        let from = library.app();
+        let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+        let add = [&add[..], &[from.to_str().unwrap(), "lib"]].concat();
+        git(&tree, &add).unwrap();
+        git(&tree, &["commit", "-qm", "library"]).unwrap();
+        refuses("submodules");
+        let err = Worktree::create(&tree.join("lib")).unwrap_err();
+        assert!(err.contains("submodule"), "{err}");
     }
 
     #[test]

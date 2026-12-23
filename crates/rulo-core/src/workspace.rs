@@ -412,6 +412,8 @@ pub struct SessionMeta {
     pub last_screen_change: Instant,
     /// Last interactive non-submit keystroke/paste so user typing never triggers `Working`.
     pub last_user_typing: Option<Instant>,
+    /// The prompt may hold text that was not sent.
+    pub draft: bool,
     pub last_inspected_gen: u64,
     pub last_osc7_gen: u64,
     pub last_proc_check: Instant,
@@ -471,13 +473,32 @@ impl SessionMeta {
         }
     }
 
-    /// Whether the agent goes on by itself when its limit resets.
-    fn continues(&self, by_default: bool) -> bool {
+    /// Whether the agent is meant to go on by itself when its limit resets.
+    fn wants_to_continue(&self, by_default: bool) -> bool {
         self.limit.as_ref().is_some_and(LimitWait::may_continue)
             && self.continue_choice.unwrap_or(by_default)
-            // Text left in the prompt would be sent too.
-            && self.last_user_typing.is_none()
             && !self.archived
+    }
+
+    /// Whether it does, as things are now: text left in the prompt would be sent too.
+    fn continues(&self, by_default: bool) -> bool {
+        self.wants_to_continue(by_default) && !self.draft
+    }
+
+    /// Notes what `bytes` from the user do to the text in the prompt.
+    pub fn note_typed(&mut self, bytes: &[u8]) {
+        // Alt+Enter starts another line of the same prompt.
+        let submits = bytes != b"\x1b\r" && (bytes.contains(&b'\r') || bytes.contains(&b'\n'));
+        if submits {
+            self.last_user_typing = None;
+            self.draft = false;
+        } else if !bytes.is_empty() {
+            self.last_user_typing = Some(Instant::now());
+            self.draft = match bytes {
+                b"\x03" => false,
+                _ => self.draft || !leaves_prompt_as_it_is(bytes),
+            };
+        }
     }
 
     /// The answer to "does it continue when the limit resets?", when it is a question at all.
@@ -489,7 +510,7 @@ impl SessionMeta {
                 ..limit.clone()
             }
             .may_continue();
-        offered.then(|| self.continues(by_default))
+        offered.then(|| self.wants_to_continue(by_default))
     }
 
     pub fn choose_to_continue(&mut self, on: bool) {
@@ -568,6 +589,15 @@ fn restore_command(
         (None, AgentKind::Codex) => Some("codex resume".to_owned()),
         (None, _) => agent.launch_command().map(str::to_owned),
     }
+}
+
+/// Escape, moving the cursor sideways, scrolling, the mouse and focus changes.
+fn leaves_prompt_as_it_is(bytes: &[u8]) -> bool {
+    const KEYS: [&[u8]; 9] = [
+        b"\x1b", b"\x1b[C", b"\x1b[D", b"\x1bOC", b"\x1bOD", b"\x1b[I", b"\x1b[O", b"\x1b[5~",
+        b"\x1b[6~",
+    ];
+    KEYS.contains(&bytes) || bytes.starts_with(b"\x1b[<") || bytes.starts_with(b"\x1b[M")
 }
 
 /// How often the open chat of an agent is looked up.
@@ -756,6 +786,7 @@ impl Workspace {
             last_screen_hash: 0,
             last_screen_change: initial_change,
             last_user_typing: None,
+            draft: false,
             last_inspected_gen: 0,
             last_osc7_gen: 0,
             last_proc_check: now - Duration::from_secs(10),
@@ -815,7 +846,11 @@ impl Workspace {
             .iter()
             .flat_map(|t| [&t.id, &t.space_id])
             .chain(saved.sessions.iter().map(|s| &s.pane_id));
-        self.next_id = used.filter_map(|id| last_id(id)).max().unwrap_or(0) + 1;
+        self.next_id = used
+            .filter_map(|id| last_id(id))
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
         self.space_projects = saved.space_projects.into_iter().collect();
         self.tabs = saved
             .tabs
@@ -1619,6 +1654,8 @@ impl Workspace {
                 let at = limit_wait::clock(limit.resets_at, wall_now);
                 s.status_detail = if continues {
                     format!("Continues at {at}")
+                } else if s.wants_to_continue(self.continue_after_limit) {
+                    format!("Limit resets {at}, unsent text stops continuing")
                 } else {
                     format!("Limit resets {at}")
                 };
@@ -2166,6 +2203,35 @@ mod tests {
             .write_bytes(b"echo still here > shell\r");
         assert_eq!(wait_for("shell").trim(), "still here");
         assert_eq!(ws.sessions[0].agent, AgentKind::Shell);
+
+        // Interrupting it, or a mistake in it, leaves the shell too.
+        for (n, command) in [
+            "echo x > started; sleep 60; echo x > ended",
+            "echo x > started; echo 'open",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let _ = std::fs::remove_file(dir.join("started"));
+            let command = command.into();
+            let setup = TabSetup {
+                command,
+                env: vec![],
+            };
+            ws.spawn_tab_with_setup(dir.clone(), &setup, 80, 24)
+                .unwrap();
+            if n == 0 {
+                wait_for("started");
+                std::thread::sleep(Duration::from_millis(200));
+                ws.sessions[1].pane.write_bytes(b"\x03");
+            }
+            let after = format!("after-{n}");
+            let pane = Arc::clone(&ws.sessions[n + 1].pane);
+            std::thread::sleep(Duration::from_millis(500));
+            pane.write_bytes(format!("echo here > {after}\r").as_bytes());
+            assert_eq!(wait_for(&after).trim(), "here");
+        }
+        assert!(!dir.join("ended").exists());
         drop(ws);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2247,10 +2313,28 @@ mod tests {
             undo(&mut ws.sessions[0]);
             sent.is_empty()
         };
-        assert!(refuses(
-            &|s| s.last_user_typing = Some(Instant::now()),
-            &|s| s.last_user_typing = None
-        ));
+        assert!(refuses(&|s| s.note_typed(b"wait"), &|s| s.note_typed(b"\x03")));
+        // Keys that write nothing do not cancel it, and Up may bring back an older prompt.
+        for (keys, writes) in [
+            (&b"\x1b"[..], false),
+            (b"\x1b[D", false),
+            (b"\x1b[I", false),
+            (b"\x1b[<0;5;10M", false),
+            (b"\x1b[A", true),
+            (b"\x1b[200~hi\x1b[201~", true),
+            (b"\x1b\r", true),
+        ] {
+            let s = &mut ws.sessions[0];
+            s.note_typed(keys);
+            assert_eq!(s.draft, writes, "{keys:?}");
+            s.note_typed(b"\x03");
+        }
+        let mut refuses = |change: &dyn Fn(&mut SessionMeta), undo: &dyn Fn(&mut SessionMeta)| {
+            change(&mut ws.sessions[0]);
+            let sent = ws.continue_after_limits();
+            undo(&mut ws.sessions[0]);
+            sent.is_empty()
+        };
         assert!(refuses(&|s| s.archived = true, &|s| s.archived = false));
         assert!(refuses(&|s| s.status = AgentStatus::Blocked, &|s| s
             .status =

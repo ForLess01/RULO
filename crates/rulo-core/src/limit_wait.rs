@@ -11,6 +11,7 @@ pub const LONGEST_WAIT: Duration = Duration::from_secs(24 * 3600);
 pub const RETRY_GAP: Duration = Duration::from_secs(10 * 60);
 /// The short limits last five hours; a time of day further away than this has already passed.
 const SHORT_LIMIT: i64 = 5 * 3600 + 1800;
+const JUST_PASSED: i64 = 15 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LimitWait {
@@ -95,7 +96,8 @@ fn resolve(wall: WallTime, notice: &str, now: i64, local: impl Fn(i64) -> Civil)
             .min_by_key(|at| (at - now).abs());
     }
     let at = on(today.year, today.month, today.day);
-    if at > now {
+    // A moment ago is not tomorrow: the notice was read just after its time.
+    if at + JUST_PASSED > now {
         return Some(at);
     }
     let tomorrow = local(now + 86_400);
@@ -229,6 +231,10 @@ mod tests {
         let at = |w, notice, now| resolve(w, notice, now, lima).unwrap();
         let short = "You've hit your 5-hour limit";
         assert_eq!(at(wall(15, 30), short, dec_23(12, 0)), dec_23(15, 30));
+        // Read a moment after its time, also in a weekly notice, it has passed.
+        for notice in [short, "You've hit your weekly limit"] {
+            assert_eq!(at(wall(15, 30), notice, dec_23(15, 35)), dec_23(15, 30));
+        }
         // Late at night the reset is tomorrow morning.
         assert_eq!(at(wall(2, 10), short, dec_23(22, 0)), dec_23(26, 10));
         // An old notice in a chat opened later is over, not almost a day away.
