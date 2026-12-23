@@ -43,6 +43,8 @@ pub enum Action {
         col: usize,
         row: usize,
     },
+    /// The same from the keyboard, for the focused pane.
+    ScrollPane(i32),
     /// Primary mouse click / touch tap at the given 0-based screen cell.
     Click {
         col: usize,
@@ -247,16 +249,8 @@ fn prefix_command(key: u8) -> Option<Action> {
         b'z' => Action::ToggleSplits,
         b'b' => Action::ToggleSide,
         b'x' => Action::ClosePane,
-        b'[' => Action::Scroll {
-            delta: PAGE_LINES,
-            col: 0,
-            row: 0,
-        },
-        b']' => Action::Scroll {
-            delta: -PAGE_LINES,
-            col: 0,
-            row: 0,
-        },
+        b'[' => Action::ScrollPane(PAGE_LINES),
+        b']' => Action::ScrollPane(-PAGE_LINES),
         b'y' => Action::CopyPane,
         b'?' => Action::ToggleHelp,
         _ => return None,
@@ -391,14 +385,7 @@ mod tests {
             (b"\x02z", Action::ToggleSplits),
             (b"\x02b", Action::ToggleSide),
             (b"\x02x", Action::ClosePane),
-            (
-                b"\x02[",
-                Action::Scroll {
-                    delta: PAGE_LINES,
-                    col: 0,
-                    row: 0,
-                },
-            ),
+            (b"\x02[", Action::ScrollPane(PAGE_LINES)),
             (b"\x02y", Action::CopyPane),
             (b"\x02?", Action::ToggleHelp),
         ];

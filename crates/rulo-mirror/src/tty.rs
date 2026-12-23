@@ -34,6 +34,8 @@ pub fn terminate_requested() -> bool {
     TERMINATE_REQUESTED.load(Ordering::Acquire)
 }
 
+pub const CTRL_C: u8 = 3;
+
 /// Changes how stdin reads; the original settings come back on drop.
 pub struct RawMode {
     original: libc::termios,
@@ -45,9 +47,13 @@ impl RawMode {
         Self::with(|t| unsafe { libc::cfmakeraw(t) })
     }
 
-    /// Reads lines as usual, without showing what is typed.
+    /// Reads lines as usual, without showing what is typed. `Ctrl+C` ends the line, as its last
+    /// byte, instead of killing the process: the terminal would be left without echo.
     pub fn hidden_input() -> io::Result<Self> {
-        Self::with(|t| t.c_lflag &= !libc::ECHO)
+        Self::with(|t| {
+            t.c_lflag &= !(libc::ECHO | libc::ISIG);
+            t.c_cc[libc::VEOL] = CTRL_C;
+        })
     }
 
     fn with(change: impl FnOnce(&mut libc::termios)) -> io::Result<Self> {

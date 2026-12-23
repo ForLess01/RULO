@@ -143,6 +143,15 @@ pub fn requests_for(
                 })
             }
         }
+        Action::ScrollPane(delta) => layout
+            .focused_pane()
+            .map(|pane| ClientRequest::ScrollLines {
+                pane_id: pane.pane_id.clone(),
+                delta: *delta,
+                col: 0,
+                row: pane_top(view, pane),
+                mods: TermModifiers::default(),
+            }),
         Action::SelectTab(delta) => Some(ClientRequest::SelectTabRelative { delta: *delta }),
         Action::SelectTabIndex(idx) => {
             let count = view.map(|v| v.tabs.len()).unwrap_or(0);
@@ -861,6 +870,22 @@ mod tests {
         assert!(
             requests_for(&Action::SelectTabIndex(9), Some(&view), &layout, (40, 20)).is_empty()
         );
+    }
+
+    #[test]
+    fn scroll_keys_move_the_focused_pane_beside_the_list_too() {
+        let view = view_with(snapshot(&["x"], 40));
+        for left in [0, 32] {
+            let layout =
+                ScreenLayout::compute(Some(&view), 80, 20, SplitViewMode::Auto).beside(left);
+            for (key, delta) in [(b"\x02[", 10), (b"\x02]", -10)] {
+                let actions = crate::input::InputParser::default().feed(key);
+                assert_eq!(actions, [Action::ScrollPane(delta)]);
+                let reqs = debug(requests_for(&actions[0], Some(&view), &layout, (80, 21)));
+                let wanted = format!(r#"ScrollLines {{ pane_id: "p1", delta: {delta}, col: 0"#);
+                assert!(reqs.len() == 1 && reqs[0].starts_with(&wanted), "{reqs:?}");
+            }
+        }
     }
 
     #[test]

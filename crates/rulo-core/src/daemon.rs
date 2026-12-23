@@ -153,14 +153,14 @@ struct DaemonState {
     remote_control: RemoteControlManager,
 }
 
-/// Shortest gap between PTY-driven state broadcasts: one 60 Hz frame. Each broadcast snapshots
-/// and serializes whole panes, and the GUI cannot show more states than it draws frames.
 /// Longest device name a mirror can give itself.
 const MAX_DEVICE_CHARS: usize = 60;
 /// How long after its last use the desktop window still has the user in front of it.
 const AT_DESKTOP: Duration = Duration::from_secs(120);
 /// Longest text of a program that is passed on to a mirror's clipboard.
 const MAX_COPIED_BYTES: usize = 256 * 1024;
+/// Shortest gap between PTY-driven state broadcasts: one 60 Hz frame. Each broadcast snapshots
+/// and serializes whole panes, and the GUI cannot show more states than it draws frames.
 const MIN_BROADCAST_GAP: Duration = Duration::from_millis(16);
 
 /// How long to coalesce further output before broadcasting again; `None` once the gap has

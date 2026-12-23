@@ -22,6 +22,9 @@ the project. Nothing is sent while you are using the RULO window.
 ";
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    if let [_, extra, ..] = args {
+        return Err(format!("unexpected argument {extra:?}\n\n{USAGE}"));
+    }
     let path = push::token_path().ok_or("cannot find the configuration folder")?;
     match args.first().map(String::as_str) {
         None | Some("-h" | "--help") => print!("{USAGE}"),
@@ -73,12 +76,30 @@ pub fn run(args: &[String]) -> Result<(), String> {
 /// Reads a line without showing it while it is typed or pasted.
 fn read_hidden_line() -> io::Result<String> {
     #[cfg(unix)]
-    let _hidden = if io::stdin().is_terminal() {
-        Some(crate::tty::RawMode::hidden_input()?)
-    } else {
-        None
-    };
+    if io::stdin().is_terminal() {
+        let _hidden = crate::tty::RawMode::hidden_input()?;
+        let mut buf = [0; 4096];
+        let n = crate::tty::read_stdin(&mut buf)?;
+        if buf[..n].ends_with(&[crate::tty::CTRL_C]) {
+            return Err(io::Error::other("cancelled"));
+        }
+        return Ok(String::from_utf8_lossy(&buf[..n]).into_owned());
+    }
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
     Ok(line)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn extra_arguments_stop_the_command_before_it_does_anything() {
+        for command in ["setup", "test", "status", "off", "--help"] {
+            let err = super::run(&[command.into(), "--dry-run".into()]).unwrap_err();
+            assert!(
+                err.starts_with(r#"unexpected argument "--dry-run""#),
+                "{err}"
+            );
+        }
+    }
 }
