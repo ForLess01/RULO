@@ -28,9 +28,9 @@ pub enum OverlayKey {
 
 /// Shared shortcut rows shown in the Help sheet (single source of truth for layout + scrolling).
 pub const HELP_ENTRIES: [(&str, &str); 9] = [
-    ("Tap bar / ^B s", "Session picker (filter, 1-9 jump)"),
+    ("Tap ≡   / ^B s", "Sessions: tabs, filter, 1-9 jump"),
     ("Tap +   / ^B +", "New Shell, Agent, or Split pane"),
-    ("Tap ◂ ▸ / ^B n p", "Previous / next tab (^B 1-9 direct)"),
+    ("^B n   / ^B p", "Next / previous tab (^B 1-9 direct)"),
     ("Tap !N  / ^B w", "Jump to next waiting agent"),
     ("Tap ⊞   / ^B z", "Toggle Split View vs Single Pane"),
     ("^B % / ^B \"", "Split right / Split down"),
@@ -79,18 +79,45 @@ pub struct PickerEntry {
     pub title: String,
     pub detail: String,
     pub is_focused: bool,
+    /// Listed in the first group, for sessions that wait for the user.
+    pub listed_as_waiting: bool,
 }
 
-/// One visual row inside the session picker body (either a project header or a selectable session).
+impl PickerEntry {
+    /// What the agent is doing, or what the session is about.
+    pub fn line_detail(&self) -> &str {
+        if self.detail.is_empty() {
+            &self.title
+        } else {
+            &self.detail
+        }
+    }
+}
+
+pub const WAITING_TITLE: &str = "Waiting for you";
+
+/// One visual row inside the session picker body.
 #[derive(Debug, Clone)]
 pub enum PickerRow {
-    ProjectHeader { project: String, count: usize },
-    Session { entry_idx: usize, number: usize },
+    Header {
+        title: String,
+        count: usize,
+    },
+    Session {
+        entry_idx: usize,
+        number: usize,
+    },
+    /// Second line of a session on narrow screens.
+    Detail {
+        entry_idx: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionPicker {
     pub filter: String,
+    /// Panes that were waiting when the list opened; they come first.
+    waiting: Vec<String>,
     pub selected: usize,
     pub scroll: usize,
     /// When true (keyboard navigation / filter change), rendering keeps `selected` in view.
@@ -102,6 +129,7 @@ impl Default for SessionPicker {
     fn default() -> Self {
         Self {
             filter: String::new(),
+            waiting: Vec::new(),
             selected: 0,
             scroll: 0,
             follow_selection: true,
@@ -110,84 +138,90 @@ impl Default for SessionPicker {
 }
 
 impl SessionPicker {
-    pub fn entries(view: Option<&WorkspaceView>, filter: &str) -> Vec<PickerEntry> {
+    /// Sessions in the order they are listed: the ones that were waiting when the list opened,
+    /// then the rest by project. The order is kept while the list is open, so a row never moves
+    /// away from the finger about to tap it.
+    pub fn entries(&self, view: Option<&WorkspaceView>) -> Vec<PickerEntry> {
         let Some(view) = view else {
             return Vec::new();
         };
         let focused = view.focused_pane_id().unwrap_or("");
-        let needle = filter.trim().to_ascii_lowercase();
+        let needle = self.filter.trim().to_ascii_lowercase();
+        let first = |s: &SessionView| self.waiting.contains(&s.pane_id);
+        let live = || view.sessions.iter().filter(|s| !s.archived);
 
-        // Collect non-archived sessions grouped by project in project-appearance order.
-        let mut project_order: Vec<String> = Vec::new();
-        for s in &view.sessions {
-            if s.archived {
-                continue;
-            }
-            if !project_order.iter().any(|p| p == &s.project) {
-                project_order.push(s.project.clone());
+        let mut project_order: Vec<&str> = Vec::new();
+        for s in live().filter(|s| !first(s)) {
+            if !project_order.contains(&s.project.as_str()) {
+                project_order.push(&s.project);
             }
         }
-
-        let mut out = Vec::new();
-        for project in project_order {
-            for s in view
-                .sessions
-                .iter()
-                .filter(|s| !s.archived && s.project == project)
-            {
-                if !needle.is_empty() && !matches_filter(s, &needle) {
-                    continue;
-                }
-                out.push(PickerEntry {
-                    pane_id: s.pane_id.clone(),
-                    project: s.project.clone(),
-                    agent: s.agent,
-                    status: s.status,
-                    title: s.display_title().to_string(),
-                    detail: s.display_status_detail().to_string(),
-                    is_focused: s.pane_id == focused,
-                });
-            }
-        }
-        out
+        let by_project = project_order
+            .iter()
+            .flat_map(|p| live().filter(move |s| !first(s) && s.project == *p));
+        live()
+            .filter(|s| first(s))
+            .chain(by_project)
+            .filter(|s| needle.is_empty() || matches_filter(s, &needle))
+            .map(|s| PickerEntry {
+                pane_id: s.pane_id.clone(),
+                project: s.project.clone(),
+                listed_as_waiting: first(s),
+                agent: s.agent,
+                status: s.status,
+                title: s.display_title().to_string(),
+                detail: s.display_status_detail().to_string(),
+                is_focused: s.pane_id == focused,
+            })
+            .collect()
     }
 
-    pub fn rows(entries: &[PickerEntry]) -> Vec<PickerRow> {
+    /// Visual rows of `entries`. With `two_lines` each session gets a second row for its
+    /// detail, which also makes it easier to tap.
+    pub fn rows(entries: &[PickerEntry], two_lines: bool) -> Vec<PickerRow> {
         let mut rows = Vec::new();
-        let mut i = 0;
-        let mut num = 1usize;
-        while i < entries.len() {
-            let proj = &entries[i].project;
-            let mut count = 0usize;
-            while i + count < entries.len() && entries[i + count].project == *proj {
-                count += 1;
-            }
-            rows.push(PickerRow::ProjectHeader {
-                project: proj.clone(),
-                count,
+        let mut number = 1usize;
+        let same = |a: &PickerEntry, b: &PickerEntry| {
+            a.listed_as_waiting == b.listed_as_waiting
+                && (a.listed_as_waiting || a.project == b.project)
+        };
+        let mut entry_idx = 0;
+        for group in entries.chunk_by(same) {
+            rows.push(PickerRow::Header {
+                title: if group[0].listed_as_waiting {
+                    WAITING_TITLE.into()
+                } else {
+                    group[0].project.clone()
+                },
+                count: group.len(),
             });
-            for offset in 0..count {
-                rows.push(PickerRow::Session {
-                    entry_idx: i + offset,
-                    number: num,
-                });
-                num += 1;
+            for _ in group {
+                rows.push(PickerRow::Session { entry_idx, number });
+                if two_lines {
+                    rows.push(PickerRow::Detail { entry_idx });
+                }
+                entry_idx += 1;
+                number += 1;
             }
-            i += count;
         }
         rows
     }
 
     /// Initializes selection on the currently focused pane when the picker opens.
     pub fn open_for(view: Option<&WorkspaceView>) -> Self {
-        let entries = Self::entries(view, "");
-        let selected = entries.iter().position(|e| e.is_focused).unwrap_or(0);
-        Self {
-            filter: String::new(),
-            selected,
-            scroll: 0,
-            follow_selection: true,
-        }
+        let mut picker = Self {
+            waiting: view
+                .map(|v| v.sessions.iter())
+                .into_iter()
+                .flatten()
+                .filter(|s| s.status.is_waiting())
+                .map(|s| s.pane_id.clone())
+                .collect(),
+            ..Self::default()
+        };
+        let entries = picker.entries(view);
+        picker.selected = entries.iter().position(|e| e.is_focused).unwrap_or(0);
+        picker
     }
 
     pub fn clamp_selection(&mut self, entry_count: usize, body_rows: usize, rows: &[PickerRow]) {
@@ -205,17 +239,22 @@ impl SessionPicker {
                 .iter()
                 .position(|r| matches!(r, PickerRow::Session { entry_idx, .. } if *entry_idx == self.selected))
                 .unwrap_or(0);
+            // Its detail line belongs with it.
+            let sel_end = sel_row
+                + usize::from(matches!(
+                    rows.get(sel_row + 1),
+                    Some(PickerRow::Detail { .. })
+                ));
             if sel_row < self.scroll {
                 // Keep the project header directly above visible when jumping upward.
-                self.scroll = if sel_row > 0
-                    && matches!(rows[sel_row - 1], PickerRow::ProjectHeader { .. })
-                {
-                    sel_row - 1
-                } else {
-                    sel_row
-                };
-            } else if sel_row >= self.scroll + vis {
-                self.scroll = sel_row + 1 - vis;
+                self.scroll =
+                    if sel_row > 0 && matches!(rows[sel_row - 1], PickerRow::Header { .. }) {
+                        sel_row - 1
+                    } else {
+                        sel_row
+                    };
+            } else if sel_end >= self.scroll + vis {
+                self.scroll = sel_end + 1 - vis;
             }
         }
         let max_scroll = rows.len().saturating_sub(vis);
@@ -369,6 +408,7 @@ pub enum OverlayHitAction {
     Launch(LauncherItem),
     OpenLauncher,
     OpenPicker,
+    OpenHelp,
     AskCloseSelected,
     ConfirmClose(String),
     Detach,
@@ -388,7 +428,7 @@ pub fn handle_key(
 
     match active {
         ActiveOverlay::Picker(picker) => {
-            let entries = SessionPicker::entries(view, &picker.filter);
+            let entries = picker.entries(view);
             let count = entries.len();
             match key {
                 OverlayKey::Esc | OverlayKey::CtrlC => {
@@ -641,9 +681,13 @@ pub fn handle_click(
                 *overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(view)));
                 OverlayEffect::Redraw
             }
+            OverlayHitAction::OpenHelp => {
+                *overlay = Some(ActiveOverlay::Help { scroll: 0 });
+                OverlayEffect::Redraw
+            }
             OverlayHitAction::AskCloseSelected => {
                 if let Some(ActiveOverlay::Picker(picker)) = overlay.as_ref() {
-                    let entries = SessionPicker::entries(view, &picker.filter);
+                    let entries = picker.entries(view);
                     if let Some(entry) = entries.get(picker.selected) {
                         let pane_id = entry.pane_id.clone();
                         let label = format!("{} · {}", entry.agent.display_name(), entry.project);
@@ -805,19 +849,48 @@ mod tests {
         s3.project = "api-service".into();
         view.sessions.push(s3);
 
-        let all = SessionPicker::entries(Some(&view), "");
+        view.sessions[1].status = AgentStatus::Idle;
+        let all = SessionPicker::open_for(Some(&view)).entries(Some(&view));
         assert_eq!(all.len(), 3);
-        let rows = SessionPicker::rows(&all);
+        let rows = SessionPicker::rows(&all, false);
+        assert!(matches!(rows[0], PickerRow::Header { ref title, count: 2 } if title == "RULO"));
         assert!(
-            matches!(rows[0], PickerRow::ProjectHeader { ref project, count: 2 } if project == "RULO")
-        );
-        assert!(
-            matches!(rows[3], PickerRow::ProjectHeader { ref project, count: 1 } if project == "api-service")
+            matches!(rows[3], PickerRow::Header { ref title, count: 1 } if title == "api-service")
         );
 
-        let filtered = SessionPicker::entries(Some(&view), "api");
+        let filtered = SessionPicker {
+            filter: "api".into(),
+            ..Default::default()
+        }
+        .entries(Some(&view));
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].pane_id, "p3");
+    }
+
+    #[test]
+    fn sessions_waiting_when_the_list_opens_come_first_and_rows_stay_put() {
+        let mut view = view_with(snapshot(&["hi"], 10));
+        let picker = SessionPicker::open_for(Some(&view));
+        let order = |view: &WorkspaceView| -> Vec<String> {
+            let entries = picker.entries(Some(view));
+            entries.iter().map(|e| e.pane_id.clone()).collect()
+        };
+        assert_eq!(order(&view), ["p2", "p1"]);
+        assert_eq!(picker.selected, 1, "the focused session stays selected");
+        let rows = SessionPicker::rows(&picker.entries(Some(&view)), true);
+        assert!(
+            matches!(&rows[0], PickerRow::Header { title, count: 1 } if title == WAITING_TITLE)
+        );
+        assert!(matches!(rows[2], PickerRow::Detail { entry_idx: 0 }));
+        assert!(matches!(&rows[3], PickerRow::Header { title, count: 1 } if title == "RULO"));
+
+        view.sessions[0].status = AgentStatus::Blocked;
+        view.sessions[1].status = AgentStatus::Working;
+        assert_eq!(
+            order(&view),
+            ["p2", "p1"],
+            "rows moved while the list was open"
+        );
     }
 
     #[test]
@@ -825,7 +898,7 @@ mod tests {
         let view = view_with(snapshot(&["hi"], 10));
         let mut overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(Some(&view))));
         let eff = handle_key(&mut overlay, OverlayKey::Char('2'), Some(&view));
-        assert_eq!(eff, OverlayEffect::FocusPane("p2".into()));
+        assert_eq!(eff, OverlayEffect::FocusPane("p1".into()));
         assert!(overlay.is_none());
     }
 
@@ -900,9 +973,10 @@ mod tests {
                 AgentStatus::Idle,
             ));
         }
-        let entries = SessionPicker::entries(Some(&view), "");
-        let rows = SessionPicker::rows(&entries);
+        view.sessions[1].status = AgentStatus::Idle;
         let mut picker = SessionPicker::open_for(Some(&view));
+        let entries = picker.entries(Some(&view));
+        let rows = SessionPicker::rows(&entries, false);
         assert_eq!(picker.selected, 0);
 
         // Swipe/wheel scroll down by 4 rows must NOT snap back to row 0 on render clamp.

@@ -34,8 +34,9 @@ Options:
   -h, --help   Show this help
 
 Touch & Mouse:
-  Tap the bottom bar to open the session picker (≡), switch tabs (◂ ▸), jump to a
-  waiting agent (!N), spawn a new agent/split (+), toggle Split View (⊞), or open help (?).
+  Tap the bottom bar to open the session picker (≡, waiting sessions first), jump to a
+  waiting agent (!N), spawn a new agent/split (+), or toggle Split View (⊞). Wider screens
+  also have buttons to switch tabs (◂ ▸) and open help (?); on a phone, help is in ≡.
   Tap any split pane to focus it; swipe/scroll to browse history.
   When the agent in front asks something, tap the answer (✕ Hide shows its own menu).
 
@@ -223,6 +224,7 @@ mod platform {
     use crate::render::{
         ENTER_SEQUENCE, FrameLayout, LEAVE_SEQUENCE, Questions, Renderer, StatusBarAction,
         help_body_rows, launcher_body_rows, pane_size, picker_body_rows, question_of,
+        two_line_rows,
     };
     use crate::{Options, SizeRequests, requests_for, tty, viewport};
     use rulo_core::client::DaemonClient;
@@ -362,9 +364,9 @@ mod platform {
                             OverlayInput::Scroll { delta, .. } => {
                                 match active_overlay.as_mut() {
                                     Some(ActiveOverlay::Picker(picker)) => {
-                                        let entries =
-                                            SessionPicker::entries(view.as_ref(), &picker.filter);
-                                        let rows = SessionPicker::rows(&entries);
+                                        let entries = picker.entries(view.as_ref());
+                                        let rows =
+                                            SessionPicker::rows(&entries, two_line_rows(screen.0));
                                         let body_rows = picker_body_rows(pane_rows, rows.len());
                                         picker.scroll_by(delta, rows.len(), body_rows);
                                     }

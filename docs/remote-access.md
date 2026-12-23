@@ -11,11 +11,12 @@ socket.
 
 ## How it behaves
 
-- **Tappable bottom bar**: tap `≡` on the left to open the interactive **Session Picker**
-  (grouped by project with live search, `1–9` jump, close & detach), tap `◂` / `▸` to switch
-  tabs, tap `!N` to jump to the next waiting agent, tap `+` to launch a new Shell, AI agent
-  (`Claude`, `Agy`, `Codex`, `Gemini`, `OpenCode`) or split, tap `⊞` / `▢` to toggle
-  **Split View**, or tap `?` for shortcuts.
+- **Tappable bottom bar**: it shows the project in front of you and its state. Tap it (`≡`) to
+  open the interactive **Session Picker**: sessions that wait for you first, the rest grouped by
+  project, with live search, `1–9` jump, close, help and detach. Tap `!N` to jump to the next
+  of the other agents that wait, `+` to launch a new Shell, AI agent (`Claude`, `Agy`, `Codex`,
+  `Gemini`, `OpenCode`) or split, and `⊞` / `▢` to toggle **Split View**. From 60 columns the
+  bar also has `◂` / `▸` to switch tabs and `?` for shortcuts.
 - **Answer with a tap**: when the agent in front of you asks something with numbered answers
   (a permission, a plan, a choice), a card shows the command and one large button per answer.
   Tap one to answer, `✕ Hide` to use the agent's own menu, and `Answer` in the bar to bring the

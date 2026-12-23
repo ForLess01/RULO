@@ -11,14 +11,14 @@ pub use question::{QuestionHit, QuestionTap, Questions, question_of};
 use crate::layout::ScreenLayout;
 use crate::overlay::{
     ActiveOverlay, HELP_ENTRIES, LauncherItem, OverlayHit, OverlayHitAction, PickerRow,
-    QuickLauncher, SessionPicker,
+    QuickLauncher, SessionPicker, WAITING_TITLE,
 };
 use crate::viewport::top_row;
 use alacritty_terminal::term::TermMode;
 use rulo_agents::{AgentKind, AgentStatus};
 use rulo_core::ipc::{
-    CompactPaneSnapshot, SemanticCellColor, WorkspaceView, decode_semantic_color, pack_rgba,
-    resolve_cell_color, unpack_flags,
+    CompactPaneSnapshot, SemanticCellColor, SessionView, WorkspaceView, decode_semantic_color,
+    pack_rgba, resolve_cell_color, unpack_flags,
 };
 use rulo_core::terminal::CursorShapeKind;
 use rulo_core::theme::Theme;
@@ -542,6 +542,11 @@ const ACCENT_BG_RGB: (u8, u8, u8) = (217, 119, 87);
 const WARN_BG: &str = "\x1b[0;1;48;2;245;158;11;38;2;11;11;14m";
 const LIVE_PILL_BG: &str = "\x1b[0;48;2;27;27;35;38;2;161;161;170m";
 
+/// Narrower screens are phones held upright.
+const PHONE_COLS: usize = 60;
+/// Room the bar keeps for the project and its state.
+const MIN_LEFT_COLS: usize = 18;
+
 struct BarSegment {
     text: String,
     style: &'static str,
@@ -622,6 +627,68 @@ fn segments_width(segs: &[BarSegment]) -> usize {
         .saturating_sub(1)
 }
 
+/// What the left of the bar says about the focused session.
+struct SessionLabel<'a> {
+    tab: &'a str,
+    glyph: String,
+    agent: String,
+    project: String,
+    state: String,
+}
+
+impl<'a> SessionLabel<'a> {
+    /// The fullest label that fits in `budget` columns. The project and the state go last:
+    /// first the agent's name leaves, then the tab position, and then the project shortens.
+    fn fitting(s: &SessionView, tab: &'a str, budget: usize) -> Self {
+        let shell = s.agent == AgentKind::Shell;
+        let title = s.display_title();
+        let full = Self {
+            tab,
+            glyph: if shell {
+                String::new()
+            } else {
+                format!("{} ", status_glyph(s.status))
+            },
+            agent: match shell {
+                false => format!("{} · ", s.agent.display_name()),
+                true if title == s.project => String::new(),
+                true => format!("{title} · "),
+            },
+            project: s.project.clone(),
+            state: if shell {
+                String::new()
+            } else {
+                format!(" · {}", s.status.label())
+            },
+        };
+        // " ≡ " and the space that ends the label.
+        const EDGES: usize = 4;
+        let width = |l: &Self| {
+            EDGES
+                + [l.tab, &l.glyph, &l.agent, &l.project, &l.state]
+                    .iter()
+                    .map(|t| text_width(t))
+                    .sum::<usize>()
+        };
+        if width(&full) <= budget {
+            return full;
+        }
+        let mut label = Self {
+            agent: String::new(),
+            ..full
+        };
+        if width(&label) > budget {
+            label.tab = "";
+        }
+        let over = width(&label).saturating_sub(budget);
+        if over > 0 {
+            let room = text_width(&label.project).saturating_sub(over + 1);
+            label.project = truncate_to_width(&label.project, room).0 + "…";
+        }
+        label
+    }
+}
+
 /// Interactive status bar: tappable session switcher on the left, priority-ordered tappable
 /// controls on the right, scaling cleanly down to 36-column portrait phone terminals.
 fn status_row(
@@ -659,7 +726,18 @@ fn status_row(
         });
     } else {
         let (_, waiting, working, _) = view.map(|v| v.counts()).unwrap_or((0, 0, 0, 0));
-        let tab_count = view.map(|v| v.tabs.len()).unwrap_or(0);
+        // The session in front already shows its own state on the left.
+        let here = view
+            .and_then(|v| v.focused_session())
+            .is_some_and(|s| !s.archived && s.status.is_waiting());
+        let waiting = waiting - usize::from(here);
+        let phone = cols < PHONE_COLS;
+        // On a phone the room goes to the project and its state: `≡` has every tab and `?`.
+        let tab_count = if phone {
+            0
+        } else {
+            view.map_or(0, |v| v.tabs.len())
+        };
 
         if scroll_offset > 0 {
             right_segs.push(BarSegment {
@@ -746,18 +824,20 @@ fn status_row(
                 group: 0,
             });
         }
-        right_segs.push(BarSegment {
-            text: " ? ".into(),
-            style: if help_open { ACCENT_BG } else { BTN_BG },
-            action: Some(StatusBarAction::ToggleHelp),
-            priority: 20,
-            group: 0,
-        });
+        if !phone {
+            right_segs.push(BarSegment {
+                text: " ? ".into(),
+                style: if help_open { ACCENT_BG } else { BTN_BG },
+                action: Some(StatusBarAction::ToggleHelp),
+                priority: 20,
+                group: 0,
+            });
+        }
     }
 
-    // Reserve at least 12 cols for the left session pill; drop lowest-priority controls first
+    // Reserve room on the left for the project and its state; drop lowest-priority controls first
     // so urgent badges (`!N` waiting, `↓` scroll-to-bottom) survive on narrow portrait phones.
-    let min_left = cols.min(12);
+    let min_left = cols.min(MIN_LEFT_COLS);
     let mut right_w = segments_width(&right_segs);
     while right_segs.len() > 1 && right_w + min_left + 1 > cols {
         let Some((drop_idx, _)) = right_segs
@@ -805,46 +885,26 @@ fn status_row(
             };
             match view {
                 Some(v) => {
-                    let tab_pos = format!("{}/{}", v.active_tab + 1, v.tabs.len().max(1));
-                    let lead = format!(" ≡ {tab_pos} ");
+                    let tab_pos = format!("{}/{} ", v.active_tab + 1, v.tabs.len().max(1));
                     match v.focused_session() {
-                        Some(s) if s.agent == AgentKind::Shell => {
-                            let label = if left_budget >= 32 {
-                                format!("{} · {} ", s.display_title(), s.project)
-                            } else {
-                                format!("{} ", s.project)
-                            };
-                            push_styled_runs(
-                                &mut line,
-                                &[(&muted_style, &lead), (&primary_style, &label)],
-                                left_budget,
-                            )
-                        }
                         Some(s) => {
-                            let glyph = format!("{} ", status_glyph(s.status));
-                            let glyph_style = if picker_open {
-                                fg_on_bg((11, 11, 14), pill_bg, true)
-                            } else {
-                                fg_on_bg(status_rgb(s.status, s.agent), pill_bg, true)
+                            let label = SessionLabel::fitting(s, &tab_pos, left_budget);
+                            let on = |rgb| {
+                                let rgb = if picker_open { (11, 11, 14) } else { rgb };
+                                fg_on_bg(rgb, pill_bg, true)
                             };
-                            let agent_style = if picker_open {
-                                fg_on_bg((11, 11, 14), pill_bg, true)
-                            } else {
-                                fg_on_bg(agent_rgb(s.agent), pill_bg, true)
-                            };
-                            let agent_name = s.agent.display_name().to_string();
-                            let tail = if left_budget >= 40 {
-                                format!(" · {} · {} ", s.status.label(), s.project)
-                            } else {
-                                format!(" · {} ", s.project)
-                            };
+                            let state_style = on(status_rgb(s.status, s.agent));
+                            let agent_style = on(agent_rgb(s.agent));
                             push_styled_runs(
                                 &mut line,
                                 &[
-                                    (&muted_style, &lead),
-                                    (&glyph_style, &glyph),
-                                    (&agent_style, &agent_name),
-                                    (&primary_style, &tail),
+                                    (&muted_style, " ≡ "),
+                                    (&muted_style, label.tab),
+                                    (&state_style, &label.glyph),
+                                    (&agent_style, &label.agent),
+                                    (&primary_style, &label.project),
+                                    (&state_style, &label.state),
+                                    (&muted_style, " "),
                                 ],
                                 left_budget,
                             )
@@ -918,6 +978,7 @@ const CARD_MUTED: &str = "\x1b[0;48;2;11;11;14;38;2;161;161;170m";
 const CARD_BORDER: &str = "\x1b[0;48;2;11;11;14;38;2;49;49;64m";
 const CARD_HEADER: &str = "\x1b[0;1;48;2;11;11;14;38;2;236;236;241m";
 const CARD_ACCENT: &str = "\x1b[0;1;48;2;11;11;14;38;2;217;119;87m";
+const CARD_WARN: &str = "\x1b[0;1;48;2;11;11;14;38;2;245;158;11m";
 const CARD_SEL_BG: &str = "\x1b[0;1;48;2;28;28;38;38;2;244;244;248m";
 const CARD_SEL_ACCENT: &str = "\x1b[0;1;48;2;28;28;38;38;2;217;119;87m";
 const CARD_SEL_MUTED: &str = "\x1b[0;48;2;28;28;38;38;2;168;170;182m";
@@ -925,8 +986,18 @@ const CARD_BTN: &str = "\x1b[0;48;2;27;27;35;38;2;236;236;241m";
 const CARD_DANGER: &str = "\x1b[0;1;48;2;153;38;46;38;2;255;242;242m";
 const SCRIM_BG: &str = "\x1b[0;48;2;7;7;10m";
 
+/// Whether the session list gives each session a second row on a screen this narrow.
+pub(crate) fn two_line_rows(cols: usize) -> bool {
+    cols < PHONE_COLS
+}
+
+/// Height the session list asks for; phones may fill the screen.
+fn picker_height(row_count: usize) -> usize {
+    (row_count + 7).clamp(9, 36)
+}
+
 pub(crate) fn picker_body_rows(pane_rows: usize, row_count: usize) -> usize {
-    let desired_h = (row_count + 7).clamp(9, 24);
+    let desired_h = picker_height(row_count);
     let ch = pane_rows
         .saturating_sub(1)
         .min(desired_h)
@@ -1099,9 +1170,9 @@ fn render_picker(
     picker: &mut SessionPicker,
     frame_layout: &mut FrameLayout,
 ) {
-    let entries = SessionPicker::entries(view, &picker.filter);
-    let rows = SessionPicker::rows(&entries);
-    let desired_h = (rows.len() + 7).clamp(9, 24);
+    let entries = picker.entries(view);
+    let rows = SessionPicker::rows(&entries, two_line_rows(cols));
+    let desired_h = picker_height(rows.len());
     let (cx, cy, cw, ch) = card_rect(cols, pane_rows, 76, desired_h);
     let inner_w = cw.saturating_sub(2);
     let has_dividers = ch >= 7;
@@ -1179,20 +1250,51 @@ fn render_picker(
         };
 
         match row_item {
-            PickerRow::ProjectHeader { project, count } => {
+            PickerRow::Header { title, count } => {
+                let waiting = title == WAITING_TITLE;
                 let mut inner = String::new();
                 let count_s = format!(" {count}");
                 let tw = push_styled_runs(
                     &mut inner,
                     &[
-                        (CARD_ACCENT, " ▾ "),
-                        (CARD_HEADER, project),
+                        (
+                            if waiting { CARD_WARN } else { CARD_ACCENT },
+                            if waiting { " ▲ " } else { " ▾ " },
+                        ),
+                        (CARD_HEADER, title),
                         (CARD_DIM, &count_s),
                     ],
                     inner_w,
                 );
                 lines[screen_r] =
                     overlay_full_row(cx, &framed_line(&inner, cw, tw, CARD_BG), right_pad);
+            }
+            PickerRow::Detail { entry_idx } => {
+                let e = &entries[*entry_idx];
+                let selected = *entry_idx == picker.selected;
+                let (bar, bar_style, fill, muted) = if selected {
+                    ("▎", CARD_SEL_ACCENT, CARD_SEL_BG, CARD_SEL_MUTED)
+                } else {
+                    (" ", CARD_BG, CARD_BG, CARD_DIM)
+                };
+                let mut inner = String::new();
+                let tw = push_styled_runs(
+                    &mut inner,
+                    &[
+                        (bar_style, bar),
+                        (muted, "      "),
+                        (muted, e.line_detail()),
+                    ],
+                    inner_w,
+                );
+                lines[screen_r] =
+                    overlay_full_row(cx, &framed_line(&inner, cw, tw, fill), right_pad);
+                frame_layout.overlay_hits.push(OverlayHit {
+                    row: screen_r,
+                    col_start: cx + 1,
+                    col_end: cx + cw - 1,
+                    action: OverlayHitAction::SelectSession(e.pane_id.clone()),
+                });
             }
             PickerRow::Session { entry_idx, number } => {
                 let e = &entries[*entry_idx];
@@ -1219,17 +1321,22 @@ fn render_picker(
                 } else {
                     format!("{} ", e.agent.display_name())
                 };
-                let detail = if !e.detail.is_empty() {
-                    e.detail.as_str()
-                } else {
-                    e.title.as_str()
-                };
+                let two_lines = two_line_rows(cols);
                 let active_mark = if e.is_focused { " · active" } else { "" };
                 let status_txt = if inner_w >= 54 {
                     format!("{:<8} ", e.status.label())
+                } else if two_lines && !e.listed_as_waiting && e.agent.is_ai_agent() {
+                    e.status.label().to_string()
                 } else {
                     String::new()
                 };
+                // Out of its project's group, a session has to say where it belongs.
+                let project = match (e.listed_as_waiting, two_lines) {
+                    (true, true) => e.project.clone(),
+                    (true, false) => format!("{} · ", e.project),
+                    _ => String::new(),
+                };
+                let detail = if two_lines { "" } else { e.line_detail() };
                 let mut inner = String::new();
                 let tw = push_styled_runs(
                     &mut inner,
@@ -1240,6 +1347,7 @@ fn render_picker(
                         (&glyph_style, &glyph),
                         (&agent_style, &name),
                         (&glyph_style, &status_txt),
+                        (row_fill, &project),
                         (muted_fill, detail),
                         (bar_style, active_mark),
                     ],
@@ -1267,9 +1375,10 @@ fn render_picker(
     // Footer buttons row
     let footer_row = cy + ch - 2;
     if footer_row < lines.len() {
-        let buttons: [(&str, &str, OverlayHitAction); 4] = [
+        let buttons: [(&str, &str, OverlayHitAction); 5] = [
             (" + New ", CARD_BTN, OverlayHitAction::OpenLauncher),
             (" ✕ Close ", CARD_BTN, OverlayHitAction::AskCloseSelected),
+            (" ? ", CARD_BTN, OverlayHitAction::OpenHelp),
             (" ← Detach ", CARD_BTN, OverlayHitAction::Detach),
             (" Esc ", CARD_BTN, OverlayHitAction::Dismiss),
         ];
@@ -1914,6 +2023,65 @@ mod tests {
                 .any(|h| h.action == StatusBarAction::ScrollToBottom),
             "scroll-to-bottom button dropped on narrow phone: {:?}",
             fl.status_hits
+        );
+    }
+
+    fn bar(view: &WorkspaceView, cols: usize) -> (String, Vec<StatusBarHit>) {
+        let layout = ScreenLayout::compute(Some(view), cols, 20, SplitViewMode::Auto);
+        let (line, hits) = status_row(Some(view), &layout, cols, false, 0, false, None);
+        (strip_escapes(&line), hits)
+    }
+
+    #[test]
+    fn a_phone_bar_says_the_project_and_its_state() {
+        let mut view = view_with(snapshot(&["x"], 46));
+        view.sessions[0].project = "api-gateway".into();
+        let (text, hits) = bar(&view, 46);
+        assert!(text.contains("api-gateway · Working"), "{text}");
+        assert!(text.contains("!1"), "{text}");
+        assert!(!text.contains('◂') && !text.contains('?'), "{text}");
+        assert!(
+            hits.iter()
+                .any(|h| h.action == StatusBarAction::OpenLauncher)
+        );
+
+        view.sessions[0].project = "a-very-long-project-name-that-never-fits".into();
+        let (text, _) = bar(&view, 40);
+        assert!(text.contains("… · Working"), "{text}");
+        assert_eq!(text_width(&text), 40);
+
+        // Wider screens keep every button.
+        let (text, _) = bar(&view, 130);
+        assert!(text.contains('◂') && text.contains('?') && text.contains("Claude Code"));
+    }
+
+    #[test]
+    fn the_waiting_badge_counts_the_other_sessions() {
+        let mut view = view_with(snapshot(&["x"], 46));
+        view.sessions[0].status = AgentStatus::Blocked;
+        assert!(bar(&view, 46).0.contains("!1"));
+        view.sessions[1].status = AgentStatus::Idle;
+        let (text, _) = bar(&view, 46);
+        assert!(!text.contains('!') && text.contains("Waiting"), "{text}");
+    }
+
+    #[test]
+    fn phone_rows_have_two_lines_and_both_open_the_session() {
+        let view = view_with(snapshot(&["x"], 46));
+        let layout = ScreenLayout::compute(Some(&view), 46, 39, SplitViewMode::Auto);
+        let mut overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(Some(&view))));
+        let (out, fl) =
+            Renderer::default().render(Some(&view), &layout, 46, 40, false, &mut overlay);
+        assert!(strip_escapes(&out).contains("Waiting for you"));
+        let open = OverlayHitAction::SelectSession("p2".into());
+        assert_eq!(
+            fl.overlay_hits.iter().filter(|h| h.action == open).count(),
+            2
+        );
+        assert!(
+            fl.overlay_hits
+                .iter()
+                .any(|h| h.action == OverlayHitAction::OpenHelp)
         );
     }
 
