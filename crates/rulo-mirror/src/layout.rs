@@ -70,6 +70,8 @@ pub struct PaneLayout {
 pub struct ScreenLayout {
     pub cols: usize,
     pub rows: usize,
+    /// Columns to the left of the panes that belong to the session list.
+    pub left: usize,
     pub panes: Vec<PaneLayout>,
     /// Flat row-major grid of `cols * rows`: `Some((glyph, touches_focused))` on divider cells.
     dividers: Vec<Option<(char, bool)>>,
@@ -136,6 +138,7 @@ impl ScreenLayout {
         Self {
             cols,
             rows: pane_rows,
+            left: 0,
             panes,
             dividers: vec![None; cols * pane_rows],
             is_split_active: false,
@@ -147,11 +150,21 @@ impl ScreenLayout {
         Self {
             cols,
             rows,
+            left: 0,
             panes: Vec::new(),
             dividers: vec![None; cols * rows],
             is_split_active: false,
             has_splits: false,
         }
+    }
+
+    /// Moves the panes right, to leave `left` columns for the session list.
+    pub fn beside(mut self, left: usize) -> Self {
+        self.left = left;
+        for pane in &mut self.panes {
+            pane.rect.x += left;
+        }
+        self
     }
 
     pub fn pane_at(&self, col: usize, row: usize) -> Option<&PaneLayout> {
@@ -164,6 +177,7 @@ impl ScreenLayout {
 
     #[inline]
     pub fn divider_at(&self, col: usize, row: usize) -> Option<(char, bool)> {
+        let col = col.checked_sub(self.left)?;
         if col < self.cols && row < self.rows {
             self.dividers[row * self.cols + col]
         } else {
@@ -219,6 +233,7 @@ fn build_split_layout(
     Some(ScreenLayout {
         cols,
         rows,
+        left: 0,
         is_split_active: panes.len() > 1,
         has_splits: panes.len() > 1,
         panes,

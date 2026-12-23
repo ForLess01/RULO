@@ -51,6 +51,7 @@ Keys (press Ctrl+B, then):
   o           next pane in the tab
   a           next agent
   z           toggle Split View vs focused single pane
+  b           show or hide the session list (terminals of 112 columns or more)
   % / \"       split right / split down
   c           new shell tab in the focused session's folder
   x           close focused pane (with confirmation)
@@ -186,6 +187,7 @@ pub fn requests_for(
         | Action::OpenPicker
         | Action::OpenLauncher
         | Action::ToggleSplits
+        | Action::ToggleSide
         | Action::ClosePane
         | Action::Click { .. } => None,
     };
@@ -244,7 +246,7 @@ mod platform {
     };
     use crate::render::{
         ENTER_SEQUENCE, FrameLayout, LEAVE_SEQUENCE, Questions, Renderer, StatusBarAction,
-        help_body_rows, launcher_body_rows, pane_size, picker_body_rows, question_of,
+        help_body_rows, launcher_body_rows, pane_size, picker_body_rows, question_of, scroll_list,
         two_line_rows,
     };
     use crate::{Options, SizeRequests, device_name, osc, requests_for, tty, viewport};
@@ -331,8 +333,10 @@ mod platform {
         let mut buf = [0u8; 8192];
 
         loop {
-            let (pane_cols, pane_rows) = pane_size(screen.0, screen.1);
-            let mut layout = ScreenLayout::compute(view.as_ref(), pane_cols, pane_rows, split_mode);
+            let (_, pane_rows) = pane_size(screen.0, screen.1);
+            let mut layout = layout_for(view.as_ref(), &renderer, screen, split_mode);
+            // What the panes share, for requests that need a size.
+            let panes_screen = (screen.0 - layout.left, screen.1);
 
             let timeout_ms = if dirty {
                 let elapsed = last_frame.elapsed();
@@ -392,6 +396,11 @@ mod platform {
                             OverlayInput::Scroll { delta, .. } => {
                                 match active_overlay.as_mut() {
                                     Some(ActiveOverlay::Picker(picker)) => {
+                                        if layout.left > 0 {
+                                            let view = view.as_ref();
+                                            scroll_list(picker, delta, view, pane_rows);
+                                            continue;
+                                        }
                                         let entries = picker.entries(view.as_ref());
                                         let rows =
                                             SessionPicker::rows(&entries, two_line_rows(screen.0));
@@ -418,7 +427,7 @@ mod platform {
                                 OverlayEffect::Redraw
                             }
                         };
-                        if apply_overlay_effect(effect, view.as_ref(), screen, client) {
+                        if apply_overlay_effect(effect, view.as_ref(), panes_screen, client) {
                             return Ok(Exit::Detached);
                         }
                     }
@@ -462,12 +471,16 @@ mod platform {
                                     client.send(ClientRequest::ToggleZoom);
                                 }
                                 split_mode = split_mode.toggle(layout.is_split_active);
-                                layout = ScreenLayout::compute(
-                                    view.as_ref(),
-                                    pane_cols,
-                                    pane_rows,
-                                    split_mode,
-                                );
+                                layout = layout_for(view.as_ref(), &renderer, screen, split_mode);
+                                dirty = true;
+                            }
+                            Action::ToggleSide => {
+                                renderer.side.hidden = !renderer.side.hidden;
+                                layout = layout_for(view.as_ref(), &renderer, screen, split_mode);
+                                dirty = true;
+                            }
+                            Action::Scroll { delta, col, .. } if col < layout.left => {
+                                renderer.side.scroll(delta, view.as_ref(), pane_rows);
                                 dirty = true;
                             }
                             Action::ClosePane => {
@@ -495,11 +508,23 @@ mod platform {
                                         &mut active_overlay,
                                         &mut questions,
                                     );
-                                    layout = ScreenLayout::compute(
+                                    layout =
+                                        layout_for(view.as_ref(), &renderer, screen, split_mode);
+                                    dirty = true;
+                                } else if col < layout.left {
+                                    let effect = handle_click(
+                                        &mut active_overlay,
+                                        &frame_layout.side_hits,
+                                        None,
+                                        col,
+                                        row,
                                         view.as_ref(),
-                                        pane_cols,
-                                        pane_rows,
-                                        split_mode,
+                                    );
+                                    apply_overlay_effect(
+                                        effect,
+                                        view.as_ref(),
+                                        panes_screen,
+                                        client,
                                     );
                                     dirty = true;
                                 } else if frame_layout.question_top.is_some_and(|top| row >= top) {
@@ -545,7 +570,9 @@ mod platform {
                                 // Pure remote commands (Forward, Scroll, SelectTab, etc.) do not
                                 // mutate local state; wait for the daemon's real echo frame so we
                                 // never burn our frame budget on a stale redraw.
-                                for req in requests_for(&other, view.as_ref(), &layout, screen) {
+                                for req in
+                                    requests_for(&other, view.as_ref(), &layout, panes_screen)
+                                {
                                     client.send(req);
                                 }
                             }
@@ -600,8 +627,7 @@ mod platform {
                 dirty = true;
             }
 
-            let (pane_cols, pane_rows) = pane_size(screen.0, screen.1);
-            layout = ScreenLayout::compute(view.as_ref(), pane_cols, pane_rows, split_mode);
+            layout = layout_for(view.as_ref(), &renderer, screen, split_mode);
 
             for req in sizes.next(client.connection_generation(), &layout) {
                 client.send(req);
@@ -628,6 +654,18 @@ mod platform {
                 dirty = false;
             }
         }
+    }
+
+    /// Where the panes go, beside the session list when the screen has room for it.
+    fn layout_for(
+        view: Option<&WorkspaceView>,
+        renderer: &Renderer,
+        screen: (usize, usize),
+        mode: SplitViewMode,
+    ) -> ScreenLayout {
+        let (cols, rows) = pane_size(screen.0, screen.1);
+        let left = renderer.side.width(cols, rows);
+        ScreenLayout::compute(view, cols - left, rows, mode).beside(left)
     }
 
     /// Sends `text` to the clipboard of this terminal and says how it went. Whether the

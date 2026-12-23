@@ -34,6 +34,8 @@ pub enum Action {
     SplitVertical,
     SplitHorizontal,
     ToggleSplits,
+    /// Shows or hides the session list on the left of a wide screen.
+    ToggleSide,
     ClosePane,
     /// Positive scrolls up (back in history), at the given 0-based screen cell.
     Scroll {
@@ -243,6 +245,7 @@ fn prefix_command(key: u8) -> Option<Action> {
         b'%' | b'|' => Action::SplitVertical,
         b'"' | b'-' => Action::SplitHorizontal,
         b'z' => Action::ToggleSplits,
+        b'b' => Action::ToggleSide,
         b'x' => Action::ClosePane,
         b'[' => Action::Scroll {
             delta: PAGE_LINES,
@@ -370,7 +373,7 @@ mod tests {
     #[test]
     fn prefix_commands_map_to_actions() {
         let mut p = InputParser::default();
-        let cases: [(&[u8], Action); 19] = [
+        let cases: [(&[u8], Action); 20] = [
             (b"\x02d", Action::Detach),
             (b"\x02n", Action::SelectTab(1)),
             (b"\x02p", Action::SelectTab(-1)),
@@ -386,6 +389,7 @@ mod tests {
             (b"\x02%", Action::SplitVertical),
             (b"\x02\"", Action::SplitHorizontal),
             (b"\x02z", Action::ToggleSplits),
+            (b"\x02b", Action::ToggleSide),
             (b"\x02x", Action::ClosePane),
             (
                 b"\x02[",

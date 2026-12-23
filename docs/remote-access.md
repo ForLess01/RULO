@@ -22,6 +22,9 @@ socket.
   Tap one to answer, `✕ Hide` to use the agent's own menu, and `Answer` in the bar to bring the
   card back. Typing always goes to the agent. RULO checks that the question is still the same
   one before it answers. Terminals of 100 columns or more keep the agent's own menu.
+- **List beside the panes**: from 112 columns (a tablet or another computer) the sessions stay
+  in a list on the left, and the panes keep at least 80 columns. Click a session to open it;
+  `Ctrl+B s` filters the list in place, and `Ctrl+B b` hides it or brings it back.
 - **Split View**: on wide terminals (or whenever toggled with `⊞` / `Ctrl+B z`), split panes
   render side-by-side or stacked with crisp Unicode dividers. Tap any pane to focus it, or
   scroll directly inside it. On narrow portrait phone screens it defaults to the focused pane
@@ -54,6 +57,7 @@ Press `Ctrl+B`, then:
 | `1`..`9` | Jump directly to tab 1..9 |
 | `o` | Next pane in the tab |
 | `a` | Next agent |
+| `b` | Show or hide the session list on wide terminals |
 | `z` | Toggle Split View vs focused single pane |
 | `%` / `"` | Split right / split down |
 | `c` | New shell tab in the focused session's folder |

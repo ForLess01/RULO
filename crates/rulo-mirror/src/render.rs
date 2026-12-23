@@ -5,14 +5,16 @@
 //! synchronized output (`\x1b[?2026h`..`l`), keeping redraws fast and flicker-free over mobile SSH.
 
 mod question;
+mod side;
 
 pub use question::{QuestionHit, QuestionTap, Questions, question_of};
+pub use side::{Side, scroll_list};
 
 use crate::layout::ScreenLayout;
 use crate::osc;
 use crate::overlay::{
-    ActiveOverlay, HELP_ENTRIES, LauncherItem, OverlayHit, OverlayHitAction, PickerRow,
-    QuickLauncher, SessionPicker, WAITING_TITLE,
+    ActiveOverlay, HELP_ENTRIES, LauncherItem, OverlayHit, OverlayHitAction, PickerEntry,
+    PickerRow, QuickLauncher, SessionPicker, WAITING_TITLE,
 };
 use crate::viewport::top_row;
 use alacritty_terminal::term::TermMode;
@@ -75,6 +77,8 @@ pub struct FrameLayout {
     /// Buttons of the question card, and the first row it covers.
     pub question_hits: Vec<QuestionHit>,
     pub question_top: Option<usize>,
+    /// Rows of the list on the left while nobody filters it.
+    pub side_hits: Vec<OverlayHit>,
 }
 
 #[derive(Debug, Default)]
@@ -83,6 +87,8 @@ pub struct Renderer {
     pub hidden_question: Option<u64>,
     /// Takes the bar's place for a moment.
     pub notice: Option<String>,
+    /// The list on the left of a wide screen, drawn when `layout` leaves room for it.
+    pub side: Side,
     title: String,
     prev_rows: Vec<String>,
     size: (usize, usize),
@@ -119,8 +125,10 @@ impl Renderer {
 
         let tops = pane_tops(view, layout);
         let mut lines = Vec::with_capacity(pane_rows + 1);
+        let docked = layout.left > 0;
+        let panes_cols = cols - layout.left;
         for r in 0..pane_rows {
-            lines.push(render_pane_row(view, layout, &tops, r, cols));
+            lines.push(render_pane_row(view, layout, &tops, r, panes_cols));
         }
 
         let mut frame_layout = FrameLayout::default();
@@ -134,13 +142,24 @@ impl Renderer {
             frame_layout.question_hits = hits;
             frame_layout.question_top = Some(top);
         }
-        if let Some(overlay) = active_overlay.as_mut() {
+        if let Some(overlay) = active_overlay.as_mut()
+            && !(docked && matches!(overlay, ActiveOverlay::Picker(_)))
+        {
             draw_overlay_into_lines(
                 &mut lines,
                 view,
-                cols,
+                panes_cols,
                 pane_rows,
                 overlay,
+                &mut frame_layout,
+            );
+        }
+        if docked {
+            side::draw(
+                &mut lines,
+                view,
+                &mut self.side,
+                active_overlay,
                 &mut frame_layout,
             );
         }
@@ -321,7 +340,8 @@ fn render_pane_row(
 
     // Multi-pane row: walk left to right across panes and 1-cell Unicode split dividers.
     let mut line = String::new();
-    let mut c = 0usize;
+    let mut c = layout.left;
+    let cols = layout.left + cols;
     while c < cols {
         if let Some((glyph, touches_focused)) = layout.divider_at(c, r) {
             if touches_focused {
@@ -1218,6 +1238,150 @@ fn framed_line(inner_ansi: &str, w: usize, content_w: usize, fill_style: &str) -
     s
 }
 
+/// How the rows of a session list share its width.
+struct ListColumns {
+    width: usize,
+    two_lines: bool,
+    /// Beside the panes, where the session in front is plain to see.
+    docked: bool,
+    /// Widths that line up the agents and their states, 0 where there is no room.
+    agent: usize,
+    state: usize,
+}
+
+impl ListColumns {
+    fn new(entries: &[PickerEntry], width: usize, two_lines: bool) -> Self {
+        let longest = |text: fn(&PickerEntry) -> &'static str| {
+            entries
+                .iter()
+                .map(|e| text_width(text(e)))
+                .max()
+                .unwrap_or(0)
+        };
+        let agent = longest(|e| e.agent.display_name());
+        let state = longest(|e| e.status.label());
+        Self {
+            width,
+            two_lines,
+            docked: false,
+            agent: if width >= 46 { agent } else { 0 },
+            state: if width >= 54 { state } else { 0 },
+        }
+    }
+}
+
+/// One drawn row of a session list, to be filled up to its width with `fill`.
+struct ListRow {
+    ansi: String,
+    width: usize,
+    fill: &'static str,
+    /// The session it opens.
+    pane_id: Option<String>,
+}
+
+fn list_row(
+    row: &PickerRow,
+    entries: &[PickerEntry],
+    picker: &SessionPicker,
+    columns: &ListColumns,
+) -> ListRow {
+    let mut ansi = String::new();
+    let entry_idx = match row {
+        PickerRow::Header { title, count } => {
+            let waiting = title == WAITING_TITLE;
+            let count = format!(" {count}");
+            let width = push_styled_runs(
+                &mut ansi,
+                &[
+                    (
+                        if waiting { CARD_WARN } else { CARD_ACCENT },
+                        if waiting { " ▲ " } else { " ▾ " },
+                    ),
+                    (CARD_HEADER, title),
+                    (CARD_DIM, &count),
+                ],
+                columns.width,
+            );
+            return ListRow {
+                ansi,
+                width,
+                fill: CARD_BG,
+                pane_id: None,
+            };
+        }
+        PickerRow::Session { entry_idx, .. } | PickerRow::Detail { entry_idx } => *entry_idx,
+    };
+    let e = &entries[entry_idx];
+    let selected = entry_idx == picker.selected;
+    let fill = if selected { CARD_SEL_BG } else { CARD_BG };
+    let (bar, bar_style) = if selected {
+        ("▎", CARD_SEL_ACCENT)
+    } else {
+        (" ", CARD_BG)
+    };
+    let width = if let PickerRow::Session { number, .. } = row {
+        let two_lines = columns.two_lines;
+        let mark = e.is_focused && !columns.docked;
+        let bg_rgb = if selected { CARD_SEL_RGB } else { CARD_BG_RGB };
+        let muted = if selected { CARD_SEL_MUTED } else { CARD_MUTED };
+        let number = if *number <= 9 && picker.filter.is_empty() {
+            format!("{number} ")
+        } else {
+            "· ".to_string()
+        };
+        let glyph = format!("{} ", status_glyph(e.status));
+        let glyph_style = fg_on_bg(status_rgb(e.status, e.agent), bg_rgb, true);
+        let agent_bold = selected || e.agent.is_ai_agent();
+        let agent_style = fg_on_bg(agent_rgb(e.agent), bg_rgb, agent_bold);
+        let agent = format!("{:<1$} ", e.agent.display_name(), columns.agent);
+        let state = if columns.state > 0 {
+            format!("{:<1$} ", e.status.label(), columns.state)
+        } else if two_lines && !e.listed_as_waiting && e.agent.is_ai_agent() {
+            e.status.label().to_string()
+        } else {
+            String::new()
+        };
+        // Out of its project's group, a session has to say where it belongs.
+        let project = match (e.listed_as_waiting, two_lines) {
+            (true, true) => e.project.clone(),
+            (true, false) => format!("{} · ", e.project),
+            _ => String::new(),
+        };
+        push_styled_runs(
+            &mut ansi,
+            &[
+                (bar_style, bar),
+                (muted, "  "),
+                (muted, &number),
+                (&glyph_style, &glyph),
+                (&agent_style, &agent),
+                (&glyph_style, &state),
+                (fill, &project),
+                (muted, if two_lines { "" } else { e.line_detail() }),
+                (bar_style, if mark { " · active" } else { "" }),
+            ],
+            columns.width,
+        )
+    } else {
+        let muted = if selected { CARD_SEL_MUTED } else { CARD_DIM };
+        push_styled_runs(
+            &mut ansi,
+            &[
+                (bar_style, bar),
+                (muted, "      "),
+                (muted, e.line_detail()),
+            ],
+            columns.width,
+        )
+    };
+    ListRow {
+        ansi,
+        width,
+        fill,
+        pane_id: Some(e.pane_id.clone()),
+    }
+}
+
 fn render_picker(
     lines: &mut [String],
     view: Option<&WorkspaceView>,
@@ -1288,6 +1452,7 @@ fn render_picker(
     };
 
     // Body rows
+    let columns = ListColumns::new(&entries, inner_w, two_line_rows(cols));
     for vis in 0..body_rows {
         let screen_r = body_start + vis;
         if screen_r >= lines.len() {
@@ -1305,119 +1470,19 @@ fn render_picker(
             continue;
         };
 
-        match row_item {
-            PickerRow::Header { title, count } => {
-                let waiting = title == WAITING_TITLE;
-                let mut inner = String::new();
-                let count_s = format!(" {count}");
-                let tw = push_styled_runs(
-                    &mut inner,
-                    &[
-                        (
-                            if waiting { CARD_WARN } else { CARD_ACCENT },
-                            if waiting { " ▲ " } else { " ▾ " },
-                        ),
-                        (CARD_HEADER, title),
-                        (CARD_DIM, &count_s),
-                    ],
-                    inner_w,
-                );
-                lines[screen_r] =
-                    overlay_full_row(cx, &framed_line(&inner, cw, tw, CARD_BG), right_pad);
-            }
-            PickerRow::Detail { entry_idx } => {
-                let e = &entries[*entry_idx];
-                let selected = *entry_idx == picker.selected;
-                let (bar, bar_style, fill, muted) = if selected {
-                    ("▎", CARD_SEL_ACCENT, CARD_SEL_BG, CARD_SEL_MUTED)
-                } else {
-                    (" ", CARD_BG, CARD_BG, CARD_DIM)
-                };
-                let mut inner = String::new();
-                let tw = push_styled_runs(
-                    &mut inner,
-                    &[
-                        (bar_style, bar),
-                        (muted, "      "),
-                        (muted, e.line_detail()),
-                    ],
-                    inner_w,
-                );
-                lines[screen_r] =
-                    overlay_full_row(cx, &framed_line(&inner, cw, tw, fill), right_pad);
-                frame_layout.overlay_hits.push(OverlayHit {
-                    row: screen_r,
-                    col_start: cx + 1,
-                    col_end: cx + cw - 1,
-                    action: OverlayHitAction::SelectSession(e.pane_id.clone()),
-                });
-            }
-            PickerRow::Session { entry_idx, number } => {
-                let e = &entries[*entry_idx];
-                let selected = *entry_idx == picker.selected;
-                let bg_rgb = if selected { CARD_SEL_RGB } else { CARD_BG_RGB };
-                let row_fill = if selected { CARD_SEL_BG } else { CARD_BG };
-                let muted_fill = if selected { CARD_SEL_MUTED } else { CARD_MUTED };
-                let bar = if selected { "▎" } else { " " };
-                let bar_style = if selected { CARD_SEL_ACCENT } else { CARD_BG };
-                let num_tag = if *number <= 9 && picker.filter.is_empty() {
-                    format!("{number} ")
-                } else {
-                    "· ".to_string()
-                };
-                let glyph = format!("{} ", status_glyph(e.status));
-                let glyph_style = fg_on_bg(status_rgb(e.status, e.agent), bg_rgb, true);
-                let agent_style = fg_on_bg(
-                    agent_rgb(e.agent),
-                    bg_rgb,
-                    selected || e.agent.is_ai_agent(),
-                );
-                let name = if inner_w >= 46 {
-                    format!("{:<8} ", e.agent.display_name())
-                } else {
-                    format!("{} ", e.agent.display_name())
-                };
-                let two_lines = two_line_rows(cols);
-                let active_mark = if e.is_focused { " · active" } else { "" };
-                let status_txt = if inner_w >= 54 {
-                    format!("{:<8} ", e.status.label())
-                } else if two_lines && !e.listed_as_waiting && e.agent.is_ai_agent() {
-                    e.status.label().to_string()
-                } else {
-                    String::new()
-                };
-                // Out of its project's group, a session has to say where it belongs.
-                let project = match (e.listed_as_waiting, two_lines) {
-                    (true, true) => e.project.clone(),
-                    (true, false) => format!("{} · ", e.project),
-                    _ => String::new(),
-                };
-                let detail = if two_lines { "" } else { e.line_detail() };
-                let mut inner = String::new();
-                let tw = push_styled_runs(
-                    &mut inner,
-                    &[
-                        (bar_style, bar),
-                        (muted_fill, "  "),
-                        (muted_fill, &num_tag),
-                        (&glyph_style, &glyph),
-                        (&agent_style, &name),
-                        (&glyph_style, &status_txt),
-                        (row_fill, &project),
-                        (muted_fill, detail),
-                        (bar_style, active_mark),
-                    ],
-                    inner_w,
-                );
-                lines[screen_r] =
-                    overlay_full_row(cx, &framed_line(&inner, cw, tw, row_fill), right_pad);
-                frame_layout.overlay_hits.push(OverlayHit {
-                    row: screen_r,
-                    col_start: cx + 1,
-                    col_end: cx + cw - 1,
-                    action: OverlayHitAction::SelectSession(e.pane_id.clone()),
-                });
-            }
+        let row = list_row(row_item, &entries, picker, &columns);
+        lines[screen_r] = overlay_full_row(
+            cx,
+            &framed_line(&row.ansi, cw, row.width, row.fill),
+            right_pad,
+        );
+        if let Some(pane_id) = row.pane_id {
+            frame_layout.overlay_hits.push(OverlayHit {
+                row: screen_r,
+                col_start: cx + 1,
+                col_end: cx + cw - 1,
+                action: OverlayHitAction::SelectSession(pane_id),
+            });
         }
     }
 
@@ -2220,6 +2285,90 @@ mod tests {
             "bottom launcher item unreachable on short screen: {:?}",
             fl.overlay_hits
         );
+    }
+
+    fn wide(view: &WorkspaceView, r: &mut Renderer, overlay: Option<ActiveOverlay>) -> FrameLayout {
+        let (cols, rows) = (140, 20);
+        let left = r.side.width(cols, rows);
+        let layout = ScreenLayout::compute(Some(view), cols - left, rows - 1, SplitViewMode::Auto)
+            .beside(left);
+        r.render(Some(view), &layout, cols, rows, false, &mut { overlay })
+            .1
+    }
+
+    #[test]
+    fn a_wide_terminal_keeps_the_sessions_beside_the_panes() {
+        let side = Side::default();
+        assert_eq!(side.width(111, 30), 0, "the panes keep 80 columns");
+        assert_eq!(side.width(112, 30), 32);
+
+        let mut view = view_with(snapshot(&["hello pane"; 19], 108));
+        view.sessions[0].status_detail = "Running tests".into();
+        let mut r = Renderer::default();
+        let hits = wide(&view, &mut r, None);
+        let text: Vec<String> = r.prev_rows.iter().map(|l| strip_escapes(l)).collect();
+        assert!(text[0].starts_with(" Sessions 2"), "{:?}", text[0]);
+        for row in &text[..19] {
+            assert_eq!(
+                row.chars().position(|c| "│┤".contains(c)),
+                Some(31),
+                "{row:?}"
+            );
+            assert_eq!(
+                row.chars().skip(32).take(10).collect::<String>(),
+                "hello pane"
+            );
+        }
+        let all = text.join("\n");
+        assert!(all.contains("Claude Code Working") && all.contains("Running tests"));
+        let opens = |action: &OverlayHitAction| {
+            hits.side_hits
+                .iter()
+                .filter(|h| h.action == *action)
+                .count()
+        };
+        assert_eq!(opens(&OverlayHitAction::SelectSession("p2".into())), 2);
+        assert_eq!(opens(&OverlayHitAction::OpenPicker), 1);
+    }
+
+    #[test]
+    fn filtering_a_docked_list_leaves_the_panes_in_view() {
+        let view = view_with(snapshot(&["hello pane"; 19], 108));
+        let mut r = Renderer::default();
+        let mut picker = SessionPicker::open_for(Some(&view));
+        picker.filter = "codex".into();
+        let hits = wide(&view, &mut r, Some(ActiveOverlay::Picker(picker)));
+        let text: Vec<String> = r.prev_rows.iter().map(|l| strip_escapes(l)).collect();
+        assert!(text[0].starts_with(" / codex▎"));
+        assert!(text[..19].iter().all(|row| row.contains("hello pane")));
+        assert!(
+            !text.join("\n").contains(WAITING_TITLE),
+            "rows keep their place"
+        );
+        assert_eq!(hits.overlay_card, Some((0, 0, 32, 19)));
+        assert_eq!(hits.overlay_hits.len(), 2);
+
+        // The other cards open over the panes, and their buttons are where they are drawn.
+        let hits = wide(&view, &mut r, Some(ActiveOverlay::Help { scroll: 0 }));
+        assert!(strip_escapes(&r.prev_rows[0]).starts_with(" Sessions 2"));
+        assert!(hits.overlay_card.unwrap().0 > 32);
+        assert!(hits.overlay_hits.iter().all(|h| h.col_start > 32));
+    }
+
+    #[test]
+    fn the_list_lines_up_whatever_the_agents_are_called() {
+        let view = view_with(snapshot(&["x"], 100));
+        let mut r = Renderer::default();
+        let mut overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(Some(&view))));
+        let layout = ScreenLayout::compute(Some(&view), 100, 29, SplitViewMode::Auto);
+        r.render(Some(&view), &layout, 100, 30, false, &mut overlay);
+        let text: Vec<String> = r.prev_rows.iter().map(|l| strip_escapes(l)).collect();
+        let column = |label: &str| {
+            // The last one above the bar: the first may be a group's title.
+            let row = text[..29].iter().rfind(|l| l.contains(label)).unwrap();
+            row[..row.find(label).unwrap()].chars().count()
+        };
+        assert_eq!(column("Working"), column("Waiting "));
     }
 
     #[test]

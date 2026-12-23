@@ -27,8 +27,9 @@ pub enum OverlayKey {
 }
 
 /// Shared shortcut rows shown in the Help sheet (single source of truth for layout + scrolling).
-pub const HELP_ENTRIES: [(&str, &str); 10] = [
+pub const HELP_ENTRIES: [(&str, &str); 11] = [
     ("Tap ≡   / ^B s", "Sessions: tabs, filter, 1-9 jump"),
+    ("^B b", "Show / hide the list on wide screens"),
     ("Tap +   / ^B +", "New Shell, Agent, or Split pane"),
     ("^B n   / ^B p", "Next / previous tab (^B 1-9 direct)"),
     ("Tap !N  / ^B w", "Jump to next waiting agent"),
@@ -223,6 +224,16 @@ impl SessionPicker {
         let entries = picker.entries(view);
         picker.selected = entries.iter().position(|e| e.is_focused).unwrap_or(0);
         picker
+    }
+
+    /// Lists the sessions by project only, as the list on the left of a wide screen does.
+    pub fn dock(&mut self, view: Option<&WorkspaceView>) {
+        if !self.waiting.is_empty() {
+            let selected = self.entries(view).into_iter().nth(self.selected);
+            self.waiting.clear();
+            let place = |e: &PickerEntry| selected.as_ref().is_some_and(|s| s.pane_id == e.pane_id);
+            self.selected = self.entries(view).iter().position(place).unwrap_or(0);
+        }
     }
 
     pub fn clamp_selection(&mut self, entry_count: usize, body_rows: usize, rows: &[PickerRow]) {
