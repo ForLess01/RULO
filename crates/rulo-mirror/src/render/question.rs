@@ -107,9 +107,9 @@ impl Questions {
 /// The question of the focused pane, when this screen can offer its answers.
 pub fn question_of(
     view: Option<&WorkspaceView>,
-    cols: usize,
+    (cols, rows): (usize, usize),
 ) -> Option<(&SessionView, &PendingPrompt)> {
-    if !(MIN_COLS..MAX_COLS).contains(&cols) {
+    if cols < MIN_COLS || (cols >= MAX_COLS && !is_phone(cols, rows)) {
         return None;
     }
     let session = view?.focused_session()?;
@@ -288,7 +288,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::layout::SplitViewMode;
     use crate::render::tests::strip_escapes;
@@ -453,7 +453,7 @@ mod tests {
         let start = Instant::now();
         let later = start + Duration::from_secs(1);
         let mut q = Questions::default();
-        q.sync(question_of(Some(&view), 46), start);
+        q.sync(question_of(Some(&view), (46, 40)), start);
         assert!(q.tap(&fl.question_hits, 5, hit.row, start).is_none());
         assert_eq!(q.hidden(), None, "an early tap does nothing at all");
         let sent = q.tap(&fl.question_hits, 5, hit.row, later);
@@ -468,7 +468,7 @@ mod tests {
         // The next question is offered again.
         let mut next = asking(39);
         next.sessions[0].prompt.as_mut().unwrap().menu = 78;
-        q.sync(question_of(Some(&next), 46), later);
+        q.sync(question_of(Some(&next), (46, 40)), later);
         assert_eq!(q.hidden(), None);
     }
 

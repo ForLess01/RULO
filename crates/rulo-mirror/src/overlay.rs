@@ -3,7 +3,10 @@
 //! - `QuickLauncher`: spawn Shell or any AI agent directly, or split the focused pane.
 //! - `ConfirmClose`: safe `[y/N]` guard before closing a pane.
 //! - `HelpSheet`: scannable shortcut reference with tappable quick actions.
+//! - `Menu`: on a phone, what the bar has no room for.
 
+use crate::input::Action;
+use crate::layout::ScreenLayout;
 use rulo_agents::{AgentKind, AgentStatus};
 use rulo_core::ipc::{SessionView, WorkspaceView};
 use rulo_core::workspace::SplitDirection;
@@ -41,6 +44,19 @@ pub const HELP_ENTRIES: [(&str, &str); 11] = [
     ("^B d   / ^B ^B", "Detach / send literal Ctrl+B"),
 ];
 
+/// The same for a phone, where most of it is a tap away and swipes can send the rest.
+pub const PHONE_HELP_ENTRIES: [(&str, &str); 9] = [
+    ("‹ Sessions", "Back to the list. Swipe: C-b, s"),
+    ("Next", "Go to the next agent that waits. C-b, w"),
+    ("Tap an answer", "Answers the agent; ✕ Hide shows its menu"),
+    ("Swipe up or down", "Scrolls. ↓ goes back to the end"),
+    ("Next session", "Swipe: C-b, n · Previous: C-b, p"),
+    ("Next pane of a split", "Swipe: C-b, o"),
+    ("Copy this screen", "⋯ Copy text, or C-b, y"),
+    ("Set up your swipes", "Moshi: Settings, Gestures, Terminal"),
+    ("Leave", "⋯ Disconnect. Agents keep working"),
+];
+
 /// High-level action an overlay asks the mirror event loop to perform.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayEffect {
@@ -48,9 +64,15 @@ pub enum OverlayEffect {
     Redraw,
     CloseOverlay,
     FocusPane(String),
-    SpawnTab { agent: Option<AgentKind> },
-    SplitFocused { direction: SplitDirection },
+    SpawnTab {
+        agent: Option<AgentKind>,
+    },
+    SplitFocused {
+        direction: SplitDirection,
+    },
     ClosePane(String),
+    /// Something the keys can also do.
+    Run(Action),
     Detach,
 }
 
@@ -60,6 +82,16 @@ pub enum ActiveOverlay {
     Launcher(QuickLauncher),
     ConfirmClose { pane_id: String, label: String },
     Help { scroll: usize },
+    Menu(Menu),
+}
+
+impl ActiveOverlay {
+    pub fn confirm_close(s: &SessionView) -> Self {
+        Self::ConfirmClose {
+            pane_id: s.pane_id.clone(),
+            label: format!("{} · {}", s.agent.display_name(), s.project),
+        }
+    }
 }
 
 /// Dismisses modal state that targets a pane which already closed in the background.
@@ -111,6 +143,10 @@ pub enum PickerRow {
     },
     /// Second line of a session on narrow screens.
     Detail {
+        entry_idx: usize,
+    },
+    /// Room below a session where the list has plenty, which also makes it easier to tap.
+    Space {
         entry_idx: usize,
     },
 }
@@ -275,6 +311,39 @@ impl SessionPicker {
         }
     }
 
+    /// Keys that move the selection or edit the search. Returns whether `key` was one of them.
+    pub fn navigate(&mut self, key: &OverlayKey, count: usize) -> bool {
+        let last = count.saturating_sub(1);
+        match key {
+            OverlayKey::Up if self.selected == 0 => self.selected = last,
+            OverlayKey::Up => self.selected -= 1,
+            OverlayKey::Down | OverlayKey::Tab if self.selected >= last => self.selected = 0,
+            OverlayKey::Down | OverlayKey::Tab => self.selected += 1,
+            OverlayKey::PageUp => self.selected = self.selected.saturating_sub(5),
+            OverlayKey::PageDown => self.selected = (self.selected + 5).min(last),
+            OverlayKey::Backspace => {
+                if self.filter.pop().is_some() {
+                    self.selected = 0;
+                }
+            }
+            OverlayKey::CtrlU => {
+                if !self.filter.is_empty() {
+                    self.filter.clear();
+                    self.selected = 0;
+                }
+            }
+            _ => return false,
+        }
+        self.follow_selection = true;
+        true
+    }
+
+    pub fn type_char(&mut self, ch: char) {
+        self.filter.push(ch);
+        self.selected = 0;
+        self.follow_selection = true;
+    }
+
     pub fn scroll_by(&mut self, delta: i32, total_rows: usize, body_rows: usize) {
         self.follow_selection = false;
         let max_scroll = total_rows.saturating_sub(body_rows.max(1));
@@ -286,7 +355,7 @@ impl SessionPicker {
     }
 }
 
-fn matches_filter(s: &SessionView, needle: &str) -> bool {
+pub(crate) fn matches_filter(s: &SessionView, needle: &str) -> bool {
     s.project.to_ascii_lowercase().contains(needle)
         || s.agent.display_name().to_ascii_lowercase().contains(needle)
         || s.display_title().to_ascii_lowercase().contains(needle)
@@ -353,6 +422,8 @@ impl LauncherItem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuickLauncher {
+    /// Splits need a session in front.
+    pub splits: bool,
     pub selected: usize,
     pub scroll: usize,
     pub follow_selection: bool,
@@ -361,6 +432,7 @@ pub struct QuickLauncher {
 impl Default for QuickLauncher {
     fn default() -> Self {
         Self {
+            splits: true,
             selected: 0,
             scroll: 0,
             follow_selection: true,
@@ -369,8 +441,13 @@ impl Default for QuickLauncher {
 }
 
 impl QuickLauncher {
+    pub fn items(&self) -> &'static [LauncherItem] {
+        let count = LauncherItem::ALL.len() - if self.splits { 0 } else { 2 };
+        &LauncherItem::ALL[..count]
+    }
+
     pub fn clamp_scroll(&mut self, body_rows: usize) {
-        let count = LauncherItem::ALL.len();
+        let count = self.items().len();
         if self.selected >= count {
             self.selected = count - 1;
         }
@@ -390,12 +467,109 @@ impl QuickLauncher {
 
     pub fn scroll_by(&mut self, delta: i32, body_rows: usize) {
         self.follow_selection = false;
-        let max_scroll = LauncherItem::ALL.len().saturating_sub(body_rows.max(1));
+        let max_scroll = self.items().len().saturating_sub(body_rows.max(1));
         if delta > 0 {
             self.scroll = self.scroll.saturating_sub(delta as usize);
         } else {
             self.scroll = (self.scroll + delta.unsigned_abs() as usize).min(max_scroll);
         }
+    }
+}
+
+/// What the `⋯` of the phone bar offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuItem {
+    New,
+    Copy,
+    NextPane,
+    ShowSplits,
+    OnePane,
+    Split,
+    Close,
+    Help,
+    Disconnect,
+}
+
+impl MenuItem {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::New => "New session",
+            Self::Copy => "Copy text",
+            Self::NextPane => "Next pane",
+            Self::ShowSplits => "Show all panes",
+            Self::OnePane => "One pane at a time",
+            Self::Split => "Split pane",
+            Self::Close => "Close session",
+            Self::Help => "Help",
+            Self::Disconnect => "Disconnect",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::New => "Shell or agent in this project",
+            Self::Copy => "This screen, to your phone",
+            Self::NextPane => "This tab is split",
+            Self::ShowSplits => "Side by side, smaller",
+            Self::OnePane => "Full screen, easier to read",
+            Self::Split => "Add a shell below this one",
+            Self::Close => "Ends what runs in it; asks first",
+            Self::Help => "Taps, swipes and keys",
+            Self::Disconnect => "Your agents keep working",
+        }
+    }
+
+    pub fn action(self) -> Action {
+        match self {
+            Self::New => Action::OpenLauncher,
+            Self::Copy => Action::CopyPane,
+            Self::NextPane => Action::CyclePane,
+            Self::ShowSplits | Self::OnePane => Action::ToggleSplits,
+            Self::Split => Action::SplitHorizontal,
+            Self::Close => Action::ClosePane,
+            Self::Help => Action::ToggleHelp,
+            Self::Disconnect => Action::Detach,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Menu {
+    pub items: Vec<MenuItem>,
+    pub selected: usize,
+    pub scroll: usize,
+}
+
+impl Menu {
+    fn of(items: Vec<MenuItem>) -> Self {
+        Self {
+            items,
+            selected: 0,
+            scroll: 0,
+        }
+    }
+
+    pub fn at_home() -> Self {
+        Self::of(vec![MenuItem::Help, MenuItem::Disconnect])
+    }
+
+    pub fn in_session(layout: &ScreenLayout) -> Self {
+        let mut items = vec![MenuItem::Copy, MenuItem::New];
+        if layout.has_splits {
+            items.push(MenuItem::NextPane);
+            items.push(if layout.is_split_active {
+                MenuItem::OnePane
+            } else {
+                MenuItem::ShowSplits
+            });
+        }
+        items.extend([
+            MenuItem::Split,
+            MenuItem::Close,
+            MenuItem::Help,
+            MenuItem::Disconnect,
+        ]);
+        Self::of(items)
     }
 }
 
@@ -423,6 +597,9 @@ pub enum OverlayHitAction {
     OpenHelp,
     AskCloseSelected,
     ConfirmClose(String),
+    Menu(MenuItem),
+    /// Puts the search field of the phone's home away.
+    ClearSearch,
     Detach,
     Dismiss,
 }
@@ -442,42 +619,13 @@ pub fn handle_key(
         ActiveOverlay::Picker(picker) => {
             let entries = picker.entries(view);
             let count = entries.len();
+            if picker.navigate(&key, count) {
+                return OverlayEffect::Redraw;
+            }
             match key {
                 OverlayKey::Esc | OverlayKey::CtrlC => {
                     *overlay = None;
                     OverlayEffect::CloseOverlay
-                }
-                OverlayKey::Up => {
-                    if count > 0 {
-                        picker.selected = if picker.selected == 0 {
-                            count - 1
-                        } else {
-                            picker.selected - 1
-                        };
-                        picker.follow_selection = true;
-                    }
-                    OverlayEffect::Redraw
-                }
-                OverlayKey::Down | OverlayKey::Tab => {
-                    if count > 0 {
-                        picker.selected = (picker.selected + 1) % count;
-                        picker.follow_selection = true;
-                    }
-                    OverlayEffect::Redraw
-                }
-                OverlayKey::PageUp => {
-                    if count > 0 {
-                        picker.selected = picker.selected.saturating_sub(5);
-                        picker.follow_selection = true;
-                    }
-                    OverlayEffect::Redraw
-                }
-                OverlayKey::PageDown => {
-                    if count > 0 {
-                        picker.selected = (picker.selected + 5).min(count - 1);
-                        picker.follow_selection = true;
-                    }
-                    OverlayEffect::Redraw
                 }
                 OverlayKey::Enter => {
                     if let Some(entry) = entries.get(picker.selected) {
@@ -488,21 +636,6 @@ pub fn handle_key(
                         *overlay = None;
                         OverlayEffect::CloseOverlay
                     }
-                }
-                OverlayKey::Backspace => {
-                    if picker.filter.pop().is_some() {
-                        picker.selected = 0;
-                        picker.follow_selection = true;
-                    }
-                    OverlayEffect::Redraw
-                }
-                OverlayKey::CtrlU => {
-                    if !picker.filter.is_empty() {
-                        picker.filter.clear();
-                        picker.selected = 0;
-                        picker.follow_selection = true;
-                    }
-                    OverlayEffect::Redraw
                 }
                 OverlayKey::CtrlW => {
                     if let Some(entry) = entries.get(picker.selected) {
@@ -534,16 +667,16 @@ pub fn handle_key(
                         }
                     }
                     if !ch.is_control() {
-                        picker.filter.push(ch);
-                        picker.selected = 0;
-                        picker.follow_selection = true;
+                        picker.type_char(ch);
                     }
                     OverlayEffect::Redraw
                 }
+                _ => OverlayEffect::None,
             }
         }
         ActiveOverlay::Launcher(launcher) => {
-            let count = LauncherItem::ALL.len();
+            let items = launcher.items();
+            let count = items.len();
             match key {
                 OverlayKey::Esc | OverlayKey::CtrlC => {
                     *overlay = None;
@@ -574,13 +707,13 @@ pub fn handle_key(
                     OverlayEffect::Redraw
                 }
                 OverlayKey::Enter => {
-                    let item = LauncherItem::ALL[launcher.selected.min(count - 1)];
+                    let item = items[launcher.selected.min(count - 1)];
                     *overlay = None;
                     item.to_effect()
                 }
                 OverlayKey::Char(ch) => {
                     if let Some(d) = ch.to_digit(10).filter(|&d| d >= 1 && d <= count as u32) {
-                        let item = LauncherItem::ALL[(d - 1) as usize];
+                        let item = items[(d - 1) as usize];
                         *overlay = None;
                         return item.to_effect();
                     }
@@ -661,6 +794,24 @@ pub fn handle_key(
             }
             _ => OverlayEffect::None,
         },
+        ActiveOverlay::Menu(menu) => {
+            let last = menu.items.len().saturating_sub(1);
+            match key {
+                OverlayKey::Up => menu.selected = menu.selected.saturating_sub(1),
+                OverlayKey::Down | OverlayKey::Tab => menu.selected = (menu.selected + 1).min(last),
+                OverlayKey::Enter => {
+                    let item = menu.items[menu.selected.min(last)];
+                    *overlay = None;
+                    return OverlayEffect::Run(item.action());
+                }
+                OverlayKey::Esc | OverlayKey::CtrlC => {
+                    *overlay = None;
+                    return OverlayEffect::CloseOverlay;
+                }
+                _ => return OverlayEffect::None,
+            }
+            OverlayEffect::Redraw
+        }
     }
 }
 
@@ -714,6 +865,12 @@ pub fn handle_click(
                 *overlay = None;
                 OverlayEffect::ClosePane(id)
             }
+            OverlayHitAction::Menu(item) => {
+                let action = item.action();
+                *overlay = None;
+                OverlayEffect::Run(action)
+            }
+            OverlayHitAction::ClearSearch => OverlayEffect::None,
             OverlayHitAction::Detach => {
                 *overlay = None;
                 OverlayEffect::Detach

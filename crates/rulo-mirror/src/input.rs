@@ -58,8 +58,17 @@ pub enum Action {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayInput {
     Key(OverlayKey),
-    Click { col: usize, row: usize },
-    Scroll { delta: i32, col: usize, row: usize },
+    Click {
+        col: usize,
+        row: usize,
+    },
+    Scroll {
+        delta: i32,
+        col: usize,
+        row: usize,
+    },
+    /// A `Ctrl+B` command, only where they work over lists and cards.
+    Command(Action),
 }
 
 #[derive(Debug, Default)]
@@ -139,9 +148,10 @@ impl InputParser {
     }
 
     /// Overlay-mode parser: keeps SGR mouse framing intact (clicks & wheel never leak into filter
-    /// text) and decodes keyboard bytes into `OverlayKey`s.
-    pub fn feed_overlay(&mut self, bytes: &[u8]) -> Vec<OverlayInput> {
-        self.prefix = false;
+    /// text) and decodes keyboard bytes into `OverlayKey`s. With `commands`, `Ctrl+B` keeps its
+    /// meaning: phone apps send it when the user swipes, and it must not end up as search text.
+    pub fn feed_overlay(&mut self, bytes: &[u8], commands: bool) -> Vec<OverlayInput> {
+        self.prefix &= commands;
         let mut data = std::mem::take(&mut self.pending);
         data.extend_from_slice(bytes);
 
@@ -175,6 +185,17 @@ impl InputParser {
             } else if is_incomplete_csi(&data[i..]) || is_incomplete_utf8(&data[i..]) {
                 self.pending = data[i..].to_vec();
                 break;
+            } else if self.prefix {
+                self.prefix = false;
+                // An arrow or Escape is a key of its own, not a command.
+                if data[i] != 0x1b {
+                    out.extend(prefix_command(data[i]).map(OverlayInput::Command));
+                    i += 1;
+                }
+            } else if commands && data[i] == PREFIX {
+                flush_overlay_keys(&mut key_buf, &mut out);
+                self.prefix = true;
+                i += 1;
             } else {
                 key_buf.push(data[i]);
                 i += 1;
@@ -432,9 +453,9 @@ mod tests {
         assert!(p.feed(b"\x1b[<0;").is_empty());
         assert_eq!(p.feed(b"3;4M"), vec![Action::Click { col: 2, row: 3 }]);
 
-        assert!(p.feed_overlay(b"\x1b[<64;").is_empty());
+        assert!(p.feed_overlay(b"\x1b[<64;", false).is_empty());
         assert_eq!(
-            p.feed_overlay(b"2;5M"),
+            p.feed_overlay(b"2;5M", false),
             vec![OverlayInput::Scroll {
                 delta: WHEEL_LINES,
                 col: 1,
@@ -447,7 +468,7 @@ mod tests {
     fn overlay_mode_mixes_keys_and_clicks_cleanly() {
         let mut p = InputParser::default();
         assert_eq!(
-            p.feed_overlay(b"a\x1b[<0;10;5M\r"),
+            p.feed_overlay(b"a\x1b[<0;10;5M\r", false),
             vec![
                 OverlayInput::Key(OverlayKey::Char('a')),
                 OverlayInput::Click { col: 9, row: 4 },
@@ -460,23 +481,50 @@ mod tests {
     fn split_csi_and_utf8_in_overlay_mode_do_not_leak_garbage() {
         let mut p = InputParser::default();
         // PageUp split across two SSH packets must not leak '~' into the filter box.
-        assert!(p.feed_overlay(b"\x1b[5").is_empty());
+        assert!(p.feed_overlay(b"\x1b[5", false).is_empty());
         assert_eq!(
-            p.feed_overlay(b"~"),
+            p.feed_overlay(b"~", false),
             vec![OverlayInput::Key(OverlayKey::PageUp)]
         );
 
         // UTF-8 'ñ' (0xC3 0xB1) split across two reads decodes intact.
-        assert!(p.feed_overlay(&[0xC3]).is_empty());
+        assert!(p.feed_overlay(&[0xC3], false).is_empty());
         assert_eq!(
-            p.feed_overlay(&[0xB1]),
+            p.feed_overlay(&[0xB1], false),
             vec![OverlayInput::Key(OverlayKey::Char('ñ'))]
         );
 
         // A lone Escape key still fires immediately without waiting.
         assert_eq!(
-            p.feed_overlay(b"\x1b"),
+            p.feed_overlay(b"\x1b", false),
             vec![OverlayInput::Key(OverlayKey::Esc)]
+        );
+    }
+
+    #[test]
+    fn swipes_are_commands_over_a_phone_list_and_never_search_text() {
+        let mut p = InputParser::default();
+        assert_eq!(
+            p.feed_overlay(b"a\x02n", true),
+            vec![
+                OverlayInput::Key(OverlayKey::Char('a')),
+                OverlayInput::Command(Action::SelectTab(1)),
+            ]
+        );
+        // The prefix and its key may come in separate reads, and other keys end it.
+        assert!(p.feed_overlay(b"\x02", true).is_empty());
+        assert_eq!(
+            p.feed_overlay(b"s", true),
+            vec![OverlayInput::Command(Action::OpenPicker)]
+        );
+        assert_eq!(
+            p.feed_overlay(b"\x02\x1b[A", true),
+            vec![OverlayInput::Key(OverlayKey::Up)]
+        );
+        // Elsewhere lists read plain keys, as before.
+        assert_eq!(
+            p.feed_overlay(b"\x02n", false),
+            vec![OverlayInput::Key(OverlayKey::Char('n'))]
         );
     }
 }

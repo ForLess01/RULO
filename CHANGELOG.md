@@ -43,6 +43,7 @@ The first version with downloads and a Homebrew cask.
 ### From your phone
 
 - `rulo mirror` shows your tabs, splits and agents in any SSH terminal, with touch controls.
+- On a phone it starts at your sessions, the ones that need you first, with a way back that is always in the same place.
 - Claude Remote Control can be turned on per project from the sidebar.
 
 ### Updates

@@ -5,6 +5,7 @@
 //! desktop app, with a tappable bottom bar, a searchable session/project picker, a quick agent
 //! launcher, and optional side-by-side split viewing.
 
+pub mod home;
 pub mod inbox;
 pub mod input;
 pub mod layout;
@@ -35,15 +36,20 @@ Options:
   -l, --list   Open straight into the interactive session/project picker
   -h, --help   Show this help
 
-Touch & Mouse:
+On a phone:
+  It starts at a list of your sessions, the ones that need you first. Tap one to open it and
+  \"‹ Sessions\" to come back; \"Next\" goes to another agent that waits, and \"⋯\" has the rest
+  (copy, split, close, help, disconnect).
+
+Touch & Mouse on wider screens:
   Tap the bottom bar to open the session picker (≡, waiting sessions first), jump to a
-  waiting agent (!N), spawn a new agent/split (+), or toggle Split View (⊞). Wider screens
-  also have buttons to switch tabs (◂ ▸) and open help (?); on a phone, help is in ≡.
+  waiting agent (!N), spawn a new agent/split (+), toggle Split View (⊞), switch tabs (◂ ▸)
+  or open help (?).
   Tap any split pane to focus it; swipe/scroll to browse history.
   When the agent in front asks something, tap the answer (✕ Hide shows its own menu).
 
 Keys (press Ctrl+B, then):
-  s / Space   open session & project picker (filter, 1-9 jump, close)
+  s / Space   open session & project picker (filter, 1-9 jump, close); on a phone, the list
   + / l       open quick launcher (Shell, Claude, Agy, Codex, Gemini, OpenCode, Split)
   w           jump to next agent waiting for input
   n / p       next / previous tab
@@ -246,17 +252,18 @@ mod platform {
 
 #[cfg(unix)]
 mod platform {
+    use crate::home::{Home, SETTLE, is_phone};
     use crate::inbox::{Event, InboxReader, inbox_with_wake};
     use crate::input::{Action, InputParser, OverlayInput};
     use crate::layout::{ScreenLayout, SplitViewMode};
     use crate::overlay::{
-        ActiveOverlay, HELP_ENTRIES, OverlayEffect, QuickLauncher, SessionPicker, handle_click,
-        handle_key, sync_with_view,
+        ActiveOverlay, HELP_ENTRIES, Menu, OverlayEffect, OverlayHitAction, PHONE_HELP_ENTRIES,
+        QuickLauncher, SessionPicker, handle_click, handle_key, sync_with_view,
     };
     use crate::render::{
         ENTER_SEQUENCE, FrameLayout, LEAVE_SEQUENCE, Questions, Renderer, StatusBarAction,
         help_body_rows, launcher_body_rows, pane_size, picker_body_rows, question_of, scroll_list,
-        two_line_rows,
+        sheet_rows,
     };
     use crate::{Options, SizeRequests, device_name, osc, requests_for, tty, viewport};
     use rulo_core::client::DaemonClient;
@@ -334,15 +341,22 @@ mod platform {
         let mut active_overlay: Option<ActiveOverlay> = None;
         let mut questions = Questions::default();
         let mut open_picker_on_first_view = opts.open_picker;
+        let mut first_view = true;
+        // The card on screen, and since when: a double tap must not press what it opens.
+        let mut card = (None, Instant::now());
         let mut frame_layout = FrameLayout::default();
         let mut screen = screen_size();
         let mut dirty = true;
         let mut notice_until: Option<Instant> = None;
         let mut last_frame = Instant::now() - BURST_FRAME_INTERVAL;
         let mut buf = [0u8; 8192];
+        if is_phone(screen.0, screen.1) {
+            renderer.home.open(None, Instant::now());
+        }
 
         loop {
             let (_, pane_rows) = pane_size(screen.0, screen.1);
+            let phone = is_phone(screen.0, screen.1);
             let mut layout = layout_for(view.as_ref(), &renderer, screen, split_mode);
             // What the panes share, for requests that need a size.
             let panes_screen = (screen.0 - layout.left, screen.1);
@@ -372,36 +386,79 @@ mod platform {
                     return Ok(Exit::Detached);
                 }
 
-                if active_overlay.is_some() {
-                    for ev in parser.feed_overlay(&buf[..n]) {
+                let prefix_before = parser.prefix_pending();
+                let mut actions = Vec::new();
+                if active_overlay.is_some() || renderer.home.is_open() {
+                    for ev in parser.feed_overlay(&buf[..n], phone) {
+                        let at_home = active_overlay.is_none();
+                        if at_home && !renderer.home.is_open() {
+                            // What follows was typed for a list that is no longer there.
+                            break;
+                        }
+                        let now = Instant::now();
                         let effect = match ev {
+                            OverlayInput::Command(action) if renderer.home.is_open() => renderer
+                                .home
+                                .command(&action, view.as_ref(), &mut active_overlay),
+                            OverlayInput::Command(action) => match action {
+                                Action::Detach | Action::OpenPicker => OverlayEffect::Run(action),
+                                _ => OverlayEffect::None,
+                            },
+                            OverlayInput::Click { col, row } if row >= pane_rows => {
+                                apply_status_bar_click(
+                                    col,
+                                    &frame_layout,
+                                    &layout,
+                                    view.as_ref(),
+                                    client,
+                                    &mut split_mode,
+                                    &mut active_overlay,
+                                    &mut questions,
+                                    &mut renderer.home,
+                                );
+                                OverlayEffect::Redraw
+                            }
+                            OverlayInput::Key(key) if at_home => {
+                                let home = &mut renderer.home;
+                                home.key(key, view.as_ref(), &mut active_overlay, now)
+                            }
+                            OverlayInput::Click { col, row } if at_home => {
+                                let hits = &frame_layout.overlay_hits;
+                                match hits
+                                    .iter()
+                                    .find(|h| h.contains(col, row))
+                                    .map(|h| &h.action)
+                                {
+                                    Some(OverlayHitAction::SelectSession(id)) => {
+                                        renderer.home.tap(id, now)
+                                    }
+                                    Some(OverlayHitAction::ClearSearch) => {
+                                        renderer.home.search(false);
+                                        OverlayEffect::Redraw
+                                    }
+                                    _ => OverlayEffect::None,
+                                }
+                            }
+                            OverlayInput::Scroll { delta, .. } if at_home => {
+                                renderer.home.scroll(delta, view.as_ref(), pane_rows, now);
+                                OverlayEffect::Redraw
+                            }
+                            OverlayInput::Click { .. }
+                                if phone && now.duration_since(card.1) < SETTLE =>
+                            {
+                                OverlayEffect::None
+                            }
                             OverlayInput::Key(key) => {
                                 handle_key(&mut active_overlay, key, view.as_ref())
                             }
-                            OverlayInput::Click { col, row } => {
-                                if row == screen.1.saturating_sub(1) {
-                                    apply_status_bar_click(
-                                        col,
-                                        &frame_layout,
-                                        &layout,
-                                        view.as_ref(),
-                                        client,
-                                        &mut split_mode,
-                                        &mut active_overlay,
-                                        &mut questions,
-                                    );
-                                    OverlayEffect::Redraw
-                                } else {
-                                    handle_click(
-                                        &mut active_overlay,
-                                        &frame_layout.overlay_hits,
-                                        frame_layout.overlay_card,
-                                        col,
-                                        row,
-                                        view.as_ref(),
-                                    )
-                                }
-                            }
+                            OverlayInput::Click { col, row } => handle_click(
+                                &mut active_overlay,
+                                &frame_layout.overlay_hits,
+                                frame_layout.overlay_card,
+                                col,
+                                row,
+                                view.as_ref(),
+                            ),
                             OverlayInput::Scroll { delta, .. } => {
                                 match active_overlay.as_mut() {
                                     Some(ActiveOverlay::Picker(picker)) => {
@@ -411,185 +468,198 @@ mod platform {
                                             continue;
                                         }
                                         let entries = picker.entries(view.as_ref());
-                                        let rows =
-                                            SessionPicker::rows(&entries, two_line_rows(screen.0));
+                                        let rows = SessionPicker::rows(&entries, false);
                                         let body_rows = picker_body_rows(pane_rows, rows.len());
                                         picker.scroll_by(delta, rows.len(), body_rows);
                                     }
                                     Some(ActiveOverlay::Launcher(launcher)) => {
-                                        let body_rows = launcher_body_rows(pane_rows);
+                                        let body_rows = if phone {
+                                            sheet_rows(pane_rows, launcher.items().len())
+                                        } else {
+                                            launcher_body_rows(pane_rows)
+                                        };
                                         launcher.scroll_by(delta, body_rows);
                                     }
                                     Some(ActiveOverlay::Help { scroll }) => {
-                                        let body_rows = help_body_rows(pane_rows);
-                                        let max_scroll =
-                                            HELP_ENTRIES.len().saturating_sub(body_rows);
-                                        if delta > 0 {
-                                            *scroll = scroll.saturating_sub(delta as usize);
+                                        let (count, body_rows) = if phone {
+                                            let count = PHONE_HELP_ENTRIES.len();
+                                            (count, sheet_rows(pane_rows, count))
                                         } else {
-                                            *scroll = (*scroll + delta.unsigned_abs() as usize)
-                                                .min(max_scroll);
-                                        }
+                                            (HELP_ENTRIES.len(), help_body_rows(pane_rows))
+                                        };
+                                        scroll_rows(scroll, delta, count, body_rows);
+                                    }
+                                    Some(ActiveOverlay::Menu(menu)) => {
+                                        let count = menu.items.len();
+                                        let body_rows = sheet_rows(pane_rows, count);
+                                        scroll_rows(&mut menu.scroll, delta, count, body_rows);
                                     }
                                     _ => {}
                                 }
                                 OverlayEffect::Redraw
                             }
                         };
+                        let home = &mut renderer.home;
+                        match &effect {
+                            OverlayEffect::Run(action) => actions.push(action.clone()),
+                            OverlayEffect::FocusPane(id) if home.is_open() => {
+                                home.wait_for(Some(id), view.as_ref(), now);
+                            }
+                            OverlayEffect::SpawnTab { .. } if home.is_open() => {
+                                home.wait_for(None, view.as_ref(), now);
+                            }
+                            // The session that comes to the front is not one the user chose.
+                            OverlayEffect::ClosePane(_) if phone && !home.is_open() => {
+                                home.open(view.as_ref(), now);
+                            }
+                            _ => {}
+                        }
                         if apply_overlay_effect(effect, view.as_ref(), panes_screen, client) {
                             return Ok(Exit::Detached);
                         }
+                        settle_overlay(phone, &mut active_overlay, home, view.as_ref());
                     }
                     dirty = true;
                 } else {
-                    let prefix_before = parser.prefix_pending();
-                    for action in parser.feed(&buf[..n]) {
-                        match action {
-                            Action::Detach => return Ok(Exit::Detached),
-                            Action::OpenPicker => {
-                                active_overlay = Some(ActiveOverlay::Picker(
-                                    SessionPicker::open_for(view.as_ref()),
-                                ));
+                    actions = parser.feed(&buf[..n]);
+                }
+                for action in actions {
+                    match action {
+                        Action::Detach => return Ok(Exit::Detached),
+                        Action::OpenPicker => {
+                            active_overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(
+                                view.as_ref(),
+                            )));
+                            dirty = true;
+                        }
+                        Action::OpenLauncher => {
+                            active_overlay =
+                                Some(ActiveOverlay::Launcher(QuickLauncher::default()));
+                            dirty = true;
+                        }
+                        Action::CopyPane => {
+                            let snap = view.as_ref().and_then(|v| {
+                                v.focused_pane_id().and_then(|id| v.visible_panes.get(id))
+                            });
+                            let text = snap.map(viewport::text).unwrap_or_default();
+                            renderer.notice = Some(copy_out(out, &text)?);
+                            notice_until = Some(Instant::now() + NOTICE_TIME);
+                            dirty = true;
+                        }
+                        Action::ToggleHelp => {
+                            active_overlay = Some(ActiveOverlay::Help { scroll: 0 });
+                            dirty = true;
+                        }
+                        Action::ToggleSplits => {
+                            if !layout.is_split_active
+                                && view
+                                    .as_ref()
+                                    .and_then(|v| v.active_tab())
+                                    .is_some_and(|t| t.zoomed)
+                            {
+                                client.send(ClientRequest::ToggleZoom);
+                            }
+                            split_mode = split_mode.toggle(layout.is_split_active);
+                            layout = layout_for(view.as_ref(), &renderer, screen, split_mode);
+                            dirty = true;
+                        }
+                        Action::ToggleSide => {
+                            renderer.side.hidden = !renderer.side.hidden;
+                            layout = layout_for(view.as_ref(), &renderer, screen, split_mode);
+                            dirty = true;
+                        }
+                        Action::Scroll { delta, col, .. } if col < layout.left => {
+                            renderer.side.scroll(delta, view.as_ref(), pane_rows);
+                            dirty = true;
+                        }
+                        Action::ClosePane => {
+                            if let Some(s) = view.as_ref().and_then(|v| v.focused_session()) {
+                                active_overlay = Some(ActiveOverlay::confirm_close(s));
                                 dirty = true;
                             }
-                            Action::OpenLauncher => {
-                                active_overlay =
-                                    Some(ActiveOverlay::Launcher(QuickLauncher::default()));
-                                dirty = true;
-                            }
-                            Action::CopyPane => {
-                                let snap = view.as_ref().and_then(|v| {
-                                    v.focused_pane_id().and_then(|id| v.visible_panes.get(id))
-                                });
-                                let text = snap.map(viewport::text).unwrap_or_default();
-                                renderer.notice = Some(copy_out(out, &text)?);
-                                notice_until = Some(Instant::now() + NOTICE_TIME);
-                                dirty = true;
-                            }
-                            Action::ToggleHelp => {
-                                active_overlay = Some(ActiveOverlay::Help { scroll: 0 });
-                                dirty = true;
-                            }
-                            Action::ToggleSplits => {
-                                if !layout.is_split_active
-                                    && view
-                                        .as_ref()
-                                        .and_then(|v| v.active_tab())
-                                        .is_some_and(|t| t.zoomed)
-                                {
-                                    client.send(ClientRequest::ToggleZoom);
-                                }
-                                split_mode = split_mode.toggle(layout.is_split_active);
+                        }
+                        Action::Click { col, row } => {
+                            if row >= pane_rows {
+                                apply_status_bar_click(
+                                    col,
+                                    &frame_layout,
+                                    &layout,
+                                    view.as_ref(),
+                                    client,
+                                    &mut split_mode,
+                                    &mut active_overlay,
+                                    &mut questions,
+                                    &mut renderer.home,
+                                );
                                 layout = layout_for(view.as_ref(), &renderer, screen, split_mode);
                                 dirty = true;
-                            }
-                            Action::ToggleSide => {
-                                renderer.side.hidden = !renderer.side.hidden;
-                                layout = layout_for(view.as_ref(), &renderer, screen, split_mode);
+                            } else if col < layout.left {
+                                let effect = handle_click(
+                                    &mut active_overlay,
+                                    &frame_layout.side_hits,
+                                    None,
+                                    col,
+                                    row,
+                                    view.as_ref(),
+                                );
+                                apply_overlay_effect(effect, view.as_ref(), panes_screen, client);
                                 dirty = true;
-                            }
-                            Action::Scroll { delta, col, .. } if col < layout.left => {
-                                renderer.side.scroll(delta, view.as_ref(), pane_rows);
-                                dirty = true;
-                            }
-                            Action::ClosePane => {
-                                if let Some(s) = view.as_ref().and_then(|v| v.focused_session()) {
-                                    active_overlay = Some(ActiveOverlay::ConfirmClose {
-                                        pane_id: s.pane_id.clone(),
-                                        label: format!(
-                                            "{} · {}",
-                                            s.agent.display_name(),
-                                            s.project
-                                        ),
-                                    });
-                                    dirty = true;
-                                }
-                            }
-                            Action::Click { col, row } => {
-                                if row == screen.1.saturating_sub(1) {
-                                    apply_status_bar_click(
-                                        col,
-                                        &frame_layout,
-                                        &layout,
-                                        view.as_ref(),
-                                        client,
-                                        &mut split_mode,
-                                        &mut active_overlay,
-                                        &mut questions,
-                                    );
-                                    layout =
-                                        layout_for(view.as_ref(), &renderer, screen, split_mode);
-                                    dirty = true;
-                                } else if col < layout.left {
-                                    let effect = handle_click(
-                                        &mut active_overlay,
-                                        &frame_layout.side_hits,
-                                        None,
-                                        col,
-                                        row,
-                                        view.as_ref(),
-                                    );
-                                    apply_overlay_effect(
-                                        effect,
-                                        view.as_ref(),
-                                        panes_screen,
-                                        client,
-                                    );
-                                    dirty = true;
-                                } else if frame_layout.question_top.is_some_and(|top| row >= top) {
-                                    let hits = &frame_layout.question_hits;
-                                    if let Some(req) = questions.tap(hits, col, row, Instant::now())
-                                    {
-                                        client.send(req);
-                                    }
-                                    dirty = true;
-                                } else if let Some(pane) = layout.pane_at(col, row) {
-                                    if !pane.focused {
-                                        client.send(ClientRequest::FocusPane {
-                                            pane_id: pane.pane_id.clone(),
-                                        });
-                                    } else if let Some(snap) = view
-                                        .as_ref()
-                                        .and_then(|v| v.visible_panes.get(&pane.pane_id))
-                                        && snap.mouse_reporting()
-                                    {
-                                        let local_col = col.saturating_sub(pane.rect.x);
-                                        let local_row = row.saturating_sub(pane.rect.y)
-                                            + viewport::top_row(snap, pane.rect.h);
-                                        client.send(ClientRequest::MouseEvent {
-                                            pane_id: pane.pane_id.clone(),
-                                            button: TermMouseButton::Left,
-                                            action: TermMouseAction::Press,
-                                            col: local_col,
-                                            row: local_row,
-                                            mods: TermModifiers::default(),
-                                        });
-                                        client.send(ClientRequest::MouseEvent {
-                                            pane_id: pane.pane_id.clone(),
-                                            button: TermMouseButton::Left,
-                                            action: TermMouseAction::Release,
-                                            col: local_col,
-                                            row: local_row,
-                                            mods: TermModifiers::default(),
-                                        });
-                                    }
-                                }
-                            }
-                            other => {
-                                // Pure remote commands (Forward, Scroll, SelectTab, etc.) do not
-                                // mutate local state; wait for the daemon's real echo frame so we
-                                // never burn our frame budget on a stale redraw.
-                                for req in
-                                    requests_for(&other, view.as_ref(), &layout, panes_screen)
-                                {
+                            } else if frame_layout.question_top.is_some_and(|top| row >= top) {
+                                let hits = &frame_layout.question_hits;
+                                if let Some(req) = questions.tap(hits, col, row, Instant::now()) {
                                     client.send(req);
+                                }
+                                dirty = true;
+                            } else if let Some(pane) = layout.pane_at(col, row) {
+                                if !pane.focused {
+                                    client.send(ClientRequest::FocusPane {
+                                        pane_id: pane.pane_id.clone(),
+                                    });
+                                } else if let Some(snap) = view
+                                    .as_ref()
+                                    .and_then(|v| v.visible_panes.get(&pane.pane_id))
+                                    && snap.mouse_reporting()
+                                {
+                                    let local_col = col.saturating_sub(pane.rect.x);
+                                    let local_row = row.saturating_sub(pane.rect.y)
+                                        + viewport::top_row(snap, pane.rect.h);
+                                    client.send(ClientRequest::MouseEvent {
+                                        pane_id: pane.pane_id.clone(),
+                                        button: TermMouseButton::Left,
+                                        action: TermMouseAction::Press,
+                                        col: local_col,
+                                        row: local_row,
+                                        mods: TermModifiers::default(),
+                                    });
+                                    client.send(ClientRequest::MouseEvent {
+                                        pane_id: pane.pane_id.clone(),
+                                        button: TermMouseButton::Left,
+                                        action: TermMouseAction::Release,
+                                        col: local_col,
+                                        row: local_row,
+                                        mods: TermModifiers::default(),
+                                    });
                                 }
                             }
                         }
+                        other => {
+                            // Pure remote commands (Forward, Scroll, SelectTab, etc.) do not
+                            // mutate local state; wait for the daemon's real echo frame so we
+                            // never burn our frame budget on a stale redraw.
+                            for req in requests_for(&other, view.as_ref(), &layout, panes_screen) {
+                                client.send(req);
+                            }
+                        }
                     }
-                    if parser.prefix_pending() != prefix_before {
-                        dirty = true;
-                    }
+                }
+                settle_overlay(
+                    phone,
+                    &mut active_overlay,
+                    &mut renderer.home,
+                    view.as_ref(),
+                );
+                if parser.prefix_pending() != prefix_before {
+                    dirty = true;
                 }
             }
 
@@ -599,6 +669,10 @@ mod platform {
                     next.apply_delta_cache(&mut cache);
                     view = Some(*next);
                     sync_with_view(&mut active_overlay, view.as_ref());
+                    if std::mem::take(&mut first_view) && renderer.home.is_open() {
+                        renderer.home.open(view.as_ref(), Instant::now());
+                        open_picker_on_first_view = false;
+                    }
                     if open_picker_on_first_view {
                         open_picker_on_first_view = false;
                         active_overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(
@@ -633,17 +707,34 @@ mod platform {
             let now_screen = screen_size();
             if now_screen != screen {
                 screen = now_screen;
+                if !is_phone(screen.0, screen.1) {
+                    renderer.home.close();
+                    if matches!(active_overlay, Some(ActiveOverlay::Menu(_))) {
+                        active_overlay = None;
+                    }
+                }
                 dirty = true;
             }
+            let showing = active_overlay.as_ref().map(std::mem::discriminant);
+            if showing != card.0 {
+                card = (showing, Instant::now());
+            }
+            dirty |= renderer.home.sync(view.as_ref(), Instant::now());
+            let at_home = renderer.home.is_open();
 
             layout = layout_for(view.as_ref(), &renderer, screen, split_mode);
 
-            for req in sizes.next(client.connection_generation(), &layout) {
-                client.send(req);
+            // Looking at the list must not change the panes on the computer.
+            if !at_home {
+                for req in sizes.next(client.connection_generation(), &layout) {
+                    client.send(req);
+                }
             }
 
             if dirty && last_frame.elapsed() >= BURST_FRAME_INTERVAL {
-                questions.sync(question_of(view.as_ref(), screen.0), Instant::now());
+                // At home the answers are not on screen; they count as new when they show.
+                let question = question_of(view.as_ref(), screen).filter(|_| !at_home);
+                questions.sync(question, Instant::now());
                 renderer.hidden_question = questions.hidden();
                 let (frame, next_layout) = renderer.render(
                     view.as_ref(),
@@ -677,6 +768,35 @@ mod platform {
         ScreenLayout::compute(view, cols - left, rows, mode).beside(left)
     }
 
+    /// Scrolls a card of `count` rows that shows `visible` at once.
+    fn scroll_rows(scroll: &mut usize, delta: i32, count: usize, visible: usize) {
+        let by = delta.unsigned_abs() as usize;
+        *scroll = if delta > 0 {
+            scroll.saturating_sub(by)
+        } else {
+            (*scroll + by).min(count.saturating_sub(visible))
+        };
+    }
+
+    /// On a phone the list of sessions is a place, not a card, and nothing is in front there
+    /// to split.
+    fn settle_overlay(
+        phone: bool,
+        overlay: &mut Option<ActiveOverlay>,
+        home: &mut Home,
+        view: Option<&WorkspaceView>,
+    ) {
+        if phone && matches!(overlay, Some(ActiveOverlay::Picker(_))) {
+            *overlay = None;
+            home.open(view, Instant::now());
+        }
+        if home.is_open()
+            && let Some(ActiveOverlay::Launcher(launcher)) = overlay
+        {
+            launcher.splits = false;
+        }
+    }
+
     /// Sends `text` to the clipboard of this terminal and says how it went. Whether the
     /// terminal accepts it cannot be known, so the notice only says it was sent.
     fn copy_out(out: &mut impl Write, text: &str) -> Result<String, String> {
@@ -707,10 +827,14 @@ mod platform {
         split_mode: &mut SplitViewMode,
         active_overlay: &mut Option<ActiveOverlay>,
         questions: &mut Questions,
+        home: &mut Home,
     ) {
         let Some(hit) = frame_layout.status_hits.iter().find(|h| h.contains(col)) else {
             return;
         };
+        if home.just_opened(Instant::now()) {
+            return;
+        }
         match hit.action {
             StatusBarAction::OpenPicker => {
                 if matches!(active_overlay, Some(ActiveOverlay::Picker(_))) {
@@ -759,6 +883,18 @@ mod platform {
                 *active_overlay = None;
                 questions.show();
             }
+            StatusBarAction::Search => {
+                *active_overlay = None;
+                let on = !home.searching;
+                home.search(on);
+            }
+            StatusBarAction::OpenMenu => {
+                *active_overlay = match active_overlay {
+                    Some(ActiveOverlay::Menu(_)) => None,
+                    _ if home.is_open() => Some(ActiveOverlay::Menu(Menu::at_home())),
+                    _ => Some(ActiveOverlay::Menu(Menu::in_session(layout))),
+                };
+            }
             StatusBarAction::ToggleHelp => {
                 if matches!(active_overlay, Some(ActiveOverlay::Help { .. })) {
                     *active_overlay = None;
@@ -777,7 +913,10 @@ mod platform {
         client: &DaemonClient,
     ) -> bool {
         match effect {
-            OverlayEffect::None | OverlayEffect::Redraw | OverlayEffect::CloseOverlay => false,
+            OverlayEffect::None
+            | OverlayEffect::Redraw
+            | OverlayEffect::CloseOverlay
+            | OverlayEffect::Run(_) => false,
             OverlayEffect::FocusPane(pane_id) => {
                 client.send(ClientRequest::FocusPane { pane_id });
                 false

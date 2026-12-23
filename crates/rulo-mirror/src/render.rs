@@ -4,12 +4,15 @@
 //! Only rows that changed since the previous frame are written, and every frame is wrapped in
 //! synchronized output (`\x1b[?2026h`..`l`), keeping redraws fast and flicker-free over mobile SSH.
 
+mod phone;
 mod question;
 mod side;
 
+pub(crate) use phone::sheet_rows;
 pub use question::{QuestionHit, QuestionTap, Questions, question_of};
 pub use side::{Side, scroll_list};
 
+use crate::home::{Home, is_phone};
 use crate::layout::ScreenLayout;
 use crate::osc;
 use crate::overlay::{
@@ -36,9 +39,19 @@ pub const ENTER_SEQUENCE: &str =
 /// Undoes everything `ENTER_SEQUENCE` and the mirrored pane modes turned on.
 pub const LEAVE_SEQUENCE: &str = "\x1b[?2004l\x1b[?1l\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[0 q\x1b[0m\x1b[?25h\x1b[?1049l\x1b[23;0t";
 
-/// The grid size available for panes: the whole screen minus the bottom status row.
+/// Rows of the bar at the bottom: two on a phone held upright, so fingers hit its buttons.
+fn bar_rows(cols: usize, rows: usize) -> usize {
+    if cols < PHONE_COLS && rows >= 20 {
+        2
+    } else {
+        1
+    }
+}
+
+/// The grid size available for panes: the whole screen minus the bar at the bottom.
 pub fn pane_size(cols: usize, rows: usize) -> (usize, usize) {
-    (cols.max(1), rows.saturating_sub(1).max(1))
+    let bar = bar_rows(cols, rows);
+    (cols.max(1), rows.saturating_sub(bar).max(1))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +66,10 @@ pub enum StatusBarAction {
     ToggleHelp,
     /// Brings back the answers the user hid.
     ShowQuestion,
+    /// Opens or clears the search of the phone's home.
+    Search,
+    /// What the phone's bar has no room for.
+    OpenMenu,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +106,8 @@ pub struct Renderer {
     pub notice: Option<String>,
     /// The list on the left of a wide screen, drawn when `layout` leaves room for it.
     pub side: Side,
+    /// The list of sessions that fills a phone's screen while it is open.
+    pub home: Home,
     title: String,
     prev_rows: Vec<String>,
     size: (usize, usize),
@@ -124,18 +143,26 @@ impl Renderer {
             focused_layout.and_then(|p| view.and_then(|v| v.visible_panes.get(&p.pane_id)));
 
         let tops = pane_tops(view, layout);
-        let mut lines = Vec::with_capacity(pane_rows + 1);
+        let mut lines = Vec::with_capacity(rows);
         let docked = layout.left > 0;
         let panes_cols = cols - layout.left;
-        for r in 0..pane_rows {
-            lines.push(render_pane_row(view, layout, &tops, r, panes_cols));
+        let phone = is_phone(cols, rows);
+        let at_home = phone && self.home.is_open();
+        let mut frame_layout = FrameLayout::default();
+        if at_home {
+            let size = (cols, pane_rows);
+            phone::draw_home(&mut lines, view, size, &mut self.home, &mut frame_layout);
+        } else {
+            for r in 0..pane_rows {
+                lines.push(render_pane_row(view, layout, &tops, r, panes_cols));
+            }
         }
 
-        let mut frame_layout = FrameLayout::default();
-        let question = question_of(view, cols);
+        let question = question_of(view, (cols, rows));
         let hidden = question.is_some_and(|(_, q)| Some(q.menu) == self.hidden_question);
         if let Some((session, prompt)) = question
             && !hidden
+            && !at_home
             && active_overlay.is_none()
             && let Some((hits, top)) = question::draw(&mut lines, cols, session, prompt)
         {
@@ -145,11 +172,14 @@ impl Renderer {
         if let Some(overlay) = active_overlay.as_mut()
             && !(docked && matches!(overlay, ActiveOverlay::Picker(_)))
         {
+            // Only what is on top can be tapped.
+            frame_layout.overlay_hits.clear();
             draw_overlay_into_lines(
                 &mut lines,
                 view,
                 panes_cols,
                 pane_rows,
+                phone,
                 overlay,
                 &mut frame_layout,
             );
@@ -165,27 +195,43 @@ impl Renderer {
         }
 
         let scroll_offset = focused_snap.map(|s| s.display_offset).unwrap_or(0);
-        let (status_line, status_hits) = status_row(
-            view,
-            layout,
-            cols,
-            prefix_pending,
-            scroll_offset,
-            hidden,
-            active_overlay.as_ref(),
-        );
+        let overlay = active_overlay.as_ref();
+        let bar = bar_rows(cols, rows);
+        let (bar_lines, status_hits) = if at_home {
+            phone::home_bar(cols, bar, self.home.searching, overlay)
+        } else if phone {
+            let size = (cols, bar);
+            phone::session_bar(view, size, prefix_pending, scroll_offset, hidden, overlay)
+        } else {
+            let (line, hits) = status_row(
+                view,
+                layout,
+                cols,
+                prefix_pending,
+                scroll_offset,
+                hidden,
+                overlay,
+            );
+            (vec![line], hits)
+        };
         match &self.notice {
             Some(notice) => {
-                let (text, width) = truncate_to_width(&format!(" {notice} "), cols);
-                let rest = " ".repeat(cols - width);
-                lines.push(format!("{ACCENT_BG}{text}{rest}\x1b[0m"));
+                for text in [format!(" {notice} "), String::new()].iter().take(bar) {
+                    let (text, width) = truncate_to_width(text, cols);
+                    let rest = " ".repeat(cols - width);
+                    lines.push(format!("{ACCENT_BG}{text}{rest}\x1b[0m"));
+                }
             }
             None => {
                 frame_layout.status_hits = status_hits;
-                lines.push(status_line);
+                lines.extend(bar_lines);
             }
         }
-        let title = window_title(view);
+        let title = if at_home {
+            home_title(view)
+        } else {
+            window_title(view)
+        };
         if title != self.title {
             body.push_str(&osc::title(&title));
             self.title = title;
@@ -208,12 +254,13 @@ impl Renderer {
         let mode = focused_snap
             .map(|s| TermMode::from_bits_truncate(s.term_mode))
             .unwrap_or_else(TermMode::empty);
-        let app_cursor = active_overlay.is_none() && mode.contains(TermMode::APP_CURSOR);
+        let covered = at_home || active_overlay.is_some();
+        let app_cursor = !covered && mode.contains(TermMode::APP_CURSOR);
         if app_cursor != self.app_cursor {
             self.app_cursor = app_cursor;
             body.push_str(if app_cursor { "\x1b[?1h" } else { "\x1b[?1l" });
         }
-        let bracketed = active_overlay.is_none() && mode.contains(TermMode::BRACKETED_PASTE);
+        let bracketed = !covered && mode.contains(TermMode::BRACKETED_PASTE);
         if bracketed != self.bracketed_paste {
             self.bracketed_paste = bracketed;
             body.push_str(if bracketed {
@@ -223,7 +270,7 @@ impl Renderer {
             });
         }
 
-        let next_cursor = if active_overlay.is_some() {
+        let next_cursor = if covered {
             None
         } else if let (Some(pane), Some(s)) = (focused_layout, focused_snap)
             && s.cursor_visible
@@ -313,6 +360,14 @@ fn window_title(view: Option<&WorkspaceView>) -> String {
         s.agent.display_name(),
         s.status.label()
     )
+}
+
+/// The same for the phone's home, where no session is in front.
+fn home_title(view: Option<&WorkspaceView>) -> String {
+    match view.map_or(0, |v| v.counts().1) {
+        0 => "RULO".into(),
+        waiting => format!("▲ {waiting} waiting · RULO"),
+    }
 }
 
 fn render_pane_row(
@@ -619,7 +674,7 @@ const WARN_BG: &str = "\x1b[0;1;48;2;245;158;11;38;2;11;11;14m";
 const LIVE_PILL_BG: &str = "\x1b[0;48;2;27;27;35;38;2;161;161;170m";
 
 /// Narrower screens are phones held upright.
-const PHONE_COLS: usize = 60;
+pub(crate) const PHONE_COLS: usize = 60;
 /// Room the bar keeps for the project and its state.
 const MIN_LEFT_COLS: usize = 18;
 
@@ -627,7 +682,7 @@ struct BarSegment {
     text: String,
     style: &'static str,
     action: Option<StatusBarAction>,
-    /// Higher priority stays visible longer on narrow phone screens; matching group ids drop together.
+    /// Higher priority stays visible longer on narrow screens; matching group ids drop together.
     priority: u8,
     group: u8,
 }
@@ -766,7 +821,7 @@ impl<'a> SessionLabel<'a> {
 }
 
 /// Interactive status bar: tappable session switcher on the left, priority-ordered tappable
-/// controls on the right, scaling cleanly down to 36-column portrait phone terminals.
+/// controls on the right. Phones have a bar of their own.
 fn status_row(
     view: Option<&WorkspaceView>,
     layout: &ScreenLayout,
@@ -788,10 +843,8 @@ fn status_row(
     if prefix_pending {
         let hint = if cols >= 64 {
             " s list · + new · n/p · w wait · z split · x close · d detach "
-        } else if cols >= 38 {
-            " s + n/p w z x d "
         } else {
-            " ? "
+            " s + n/p w z x d "
         };
         right_segs.push(BarSegment {
             text: hint.to_string(),
@@ -807,21 +860,11 @@ fn status_row(
             .and_then(|v| v.focused_session())
             .is_some_and(|s| !s.archived && s.status.is_waiting());
         let waiting = waiting - usize::from(here);
-        let phone = cols < PHONE_COLS;
-        // On a phone the room goes to the project and its state: `≡` has every tab and `?`.
-        let tab_count = if phone {
-            0
-        } else {
-            view.map_or(0, |v| v.tabs.len())
-        };
+        let tab_count = view.map_or(0, |v| v.tabs.len());
 
         if scroll_offset > 0 {
             right_segs.push(BarSegment {
-                text: if cols >= 54 {
-                    format!(" ↓ +{scroll_offset} ")
-                } else {
-                    " ↓ ".into()
-                },
+                text: format!(" ↓ +{scroll_offset} "),
                 style: ACCENT_BG,
                 action: Some(StatusBarAction::ScrollToBottom),
                 priority: 90,
@@ -900,19 +943,17 @@ fn status_row(
                 group: 0,
             });
         }
-        if !phone {
-            right_segs.push(BarSegment {
-                text: " ? ".into(),
-                style: if help_open { ACCENT_BG } else { BTN_BG },
-                action: Some(StatusBarAction::ToggleHelp),
-                priority: 20,
-                group: 0,
-            });
-        }
+        right_segs.push(BarSegment {
+            text: " ? ".into(),
+            style: if help_open { ACCENT_BG } else { BTN_BG },
+            action: Some(StatusBarAction::ToggleHelp),
+            priority: 20,
+            group: 0,
+        });
     }
 
     // Reserve room on the left for the project and its state; drop lowest-priority controls first
-    // so urgent badges (`!N` waiting, `↓` scroll-to-bottom) survive on narrow portrait phones.
+    // so urgent badges (`!N` waiting, `↓` scroll-to-bottom) survive on narrow terminals.
     let min_left = cols.min(MIN_LEFT_COLS);
     let mut right_w = segments_width(&right_segs);
     while right_segs.len() > 1 && right_w + min_left + 1 > cols {
@@ -1040,7 +1081,6 @@ fn status_row(
         line.extend(std::iter::repeat_n(' ', cols - col));
     }
     line.push_str("\x1b[0m");
-    let _ = BAR_BG_RGB;
     (line, hits)
 }
 
@@ -1062,12 +1102,7 @@ const CARD_BTN: &str = "\x1b[0;48;2;27;27;35;38;2;236;236;241m";
 const CARD_DANGER: &str = "\x1b[0;1;48;2;153;38;46;38;2;255;242;242m";
 const SCRIM_BG: &str = "\x1b[0;48;2;7;7;10m";
 
-/// Whether the session list gives each session a second row on a screen this narrow.
-pub(crate) fn two_line_rows(cols: usize) -> bool {
-    cols < PHONE_COLS
-}
-
-/// Height the session list asks for; phones may fill the screen.
+/// Height the session list asks for.
 fn picker_height(row_count: usize) -> usize {
     (row_count + 7).clamp(9, 36)
 }
@@ -1107,10 +1142,15 @@ fn draw_overlay_into_lines(
     view: Option<&WorkspaceView>,
     cols: usize,
     pane_rows: usize,
+    phone: bool,
     overlay: &mut ActiveOverlay,
     frame_layout: &mut FrameLayout,
 ) {
     if cols < 16 || pane_rows < 5 {
+        return;
+    }
+    if phone {
+        phone::draw_sheet(lines, view, cols, overlay, frame_layout);
         return;
     }
     match overlay {
@@ -1126,6 +1166,8 @@ fn draw_overlay_into_lines(
         ActiveOverlay::Help { scroll } => {
             render_help(lines, cols, pane_rows, scroll, frame_layout);
         }
+        // Only the phone's bar opens it.
+        ActiveOverlay::Menu(_) => {}
     }
 }
 
@@ -1309,7 +1351,9 @@ fn list_row(
                 pane_id: None,
             };
         }
-        PickerRow::Session { entry_idx, .. } | PickerRow::Detail { entry_idx } => *entry_idx,
+        PickerRow::Session { entry_idx, .. }
+        | PickerRow::Detail { entry_idx }
+        | PickerRow::Space { entry_idx } => *entry_idx,
     };
     let e = &entries[entry_idx];
     let selected = entry_idx == picker.selected;
@@ -1391,7 +1435,7 @@ fn render_picker(
     frame_layout: &mut FrameLayout,
 ) {
     let entries = picker.entries(view);
-    let rows = SessionPicker::rows(&entries, two_line_rows(cols));
+    let rows = SessionPicker::rows(&entries, false);
     let desired_h = picker_height(rows.len());
     let (cx, cy, cw, ch) = card_rect(cols, pane_rows, 76, desired_h);
     let inner_w = cw.saturating_sub(2);
@@ -1452,7 +1496,7 @@ fn render_picker(
     };
 
     // Body rows
-    let columns = ListColumns::new(&entries, inner_w, two_line_rows(cols));
+    let columns = ListColumns::new(&entries, inner_w, false);
     for vis in 0..body_rows {
         let screen_r = body_start + vis;
         if screen_r >= lines.len() {
@@ -1520,6 +1564,15 @@ fn render_picker(
     }
 }
 
+fn launcher_glyph(item: LauncherItem) -> (&'static str, (u8, u8, u8)) {
+    match item {
+        LauncherItem::SpawnShell => ("❯", (161, 161, 170)),
+        LauncherItem::SpawnAgent(a) => ("●", agent_rgb(a)),
+        LauncherItem::SplitVertical => ("│", ACCENT_BG_RGB),
+        LauncherItem::SplitHorizontal => ("─", ACCENT_BG_RGB),
+    }
+}
+
 fn render_launcher(
     lines: &mut [String],
     view: Option<&WorkspaceView>,
@@ -1528,7 +1581,7 @@ fn render_launcher(
     launcher: &mut QuickLauncher,
     frame_layout: &mut FrameLayout,
 ) {
-    let items = LauncherItem::ALL;
+    let items = launcher.items();
     let desired_h = items.len() + 4;
     let (cx, cy, cw, ch) = card_rect(cols, pane_rows, 54, desired_h);
     let inner_w = cw.saturating_sub(2);
@@ -1561,12 +1614,7 @@ fn render_launcher(
         let muted = if is_sel { CARD_SEL_MUTED } else { CARD_DIM };
         let bar = if is_sel { "▎" } else { " " };
         let bar_style = if is_sel { CARD_SEL_ACCENT } else { CARD_BG };
-        let (dot, dot_rgb) = match item {
-            LauncherItem::SpawnShell => ("❯ ", (161, 161, 170)),
-            LauncherItem::SpawnAgent(a) => ("● ", agent_rgb(*a)),
-            LauncherItem::SplitVertical => ("│ ", (217, 119, 87)),
-            LauncherItem::SplitHorizontal => ("─ ", (217, 119, 87)),
-        };
+        let (dot, dot_rgb) = launcher_glyph(*item);
         let dot_style = fg_on_bg(dot_rgb, bg_rgb, true);
         let label_style = fg_on_bg(
             if is_sel { (244, 244, 248) } else { dot_rgb },
@@ -1587,6 +1635,7 @@ fn render_launcher(
                 (bar_style, bar),
                 (muted, &num),
                 (&dot_style, dot),
+                (&dot_style, " "),
                 (&label_style, &label),
                 (muted, sub),
             ],
@@ -1885,10 +1934,10 @@ mod tests {
     #[test]
     fn renders_single_pane_and_tappable_status_bar() {
         let view = view_with(snapshot(&["hello", "world"], 10));
-        let layout = ScreenLayout::compute(Some(&view), 60, 2, SplitViewMode::Auto);
+        let layout = ScreenLayout::compute(Some(&view), 60, 29, SplitViewMode::Auto);
         let mut overlay = None;
         let (out, fl) =
-            Renderer::default().render(Some(&view), &layout, 60, 3, false, &mut overlay);
+            Renderer::default().render(Some(&view), &layout, 60, 30, false, &mut overlay);
         let plain = strip_escapes(&out);
         assert!(plain.contains("hello"));
         assert!(plain.contains("world"));
@@ -1944,10 +1993,10 @@ mod tests {
             first: Box::new(SplitNode::Leaf("p1".into())),
             second: Box::new(SplitNode::Leaf("p2".into())),
         };
-        let layout = ScreenLayout::compute(Some(&view), 81, 12, SplitViewMode::Auto);
+        let layout = ScreenLayout::compute(Some(&view), 81, 29, SplitViewMode::Auto);
         let mut overlay = None;
         let (out, fl) =
-            Renderer::default().render(Some(&view), &layout, 81, 13, false, &mut overlay);
+            Renderer::default().render(Some(&view), &layout, 81, 30, false, &mut overlay);
         let plain = strip_escapes(&out);
         assert!(plain.contains("LEFT"));
         assert!(plain.contains("RIGHT"));
@@ -1962,10 +2011,10 @@ mod tests {
     #[test]
     fn picker_and_launcher_emit_row_hit_targets() {
         let view = view_with(snapshot(&["x"], 10));
-        let layout = ScreenLayout::compute(Some(&view), 70, 15, SplitViewMode::Auto);
+        let layout = ScreenLayout::compute(Some(&view), 70, 29, SplitViewMode::Auto);
 
         let mut overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(Some(&view))));
-        let (_, fl) = Renderer::default().render(Some(&view), &layout, 70, 16, false, &mut overlay);
+        let (_, fl) = Renderer::default().render(Some(&view), &layout, 70, 30, false, &mut overlay);
         assert!(fl.overlay_card.is_some());
         assert!(
             fl.overlay_hits
@@ -1979,7 +2028,7 @@ mod tests {
         );
 
         let mut overlay = Some(ActiveOverlay::Launcher(QuickLauncher::default()));
-        let (_, fl) = Renderer::default().render(Some(&view), &layout, 70, 16, false, &mut overlay);
+        let (_, fl) = Renderer::default().render(Some(&view), &layout, 70, 30, false, &mut overlay);
         assert!(
             fl.overlay_hits.iter().any(|h| h.action
                 == OverlayHitAction::Launch(LauncherItem::SpawnAgent(AgentKind::Claude)))
@@ -2143,7 +2192,7 @@ mod tests {
                     })
                     .collect();
                 let mut fl = FrameLayout::default();
-                draw_overlay_into_lines(&mut lines, Some(&view), cols, pr, &mut ov, &mut fl);
+                draw_overlay_into_lines(&mut lines, Some(&view), cols, pr, false, &mut ov, &mut fl);
                 let (cx, cy, cw, ch) = fl.overlay_card.expect("card bounds");
                 assert!(cy + ch <= pr, "{name} overflows {cols}x{rows}");
 
@@ -2180,35 +2229,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn narrow_status_bar_keeps_urgent_waiting_and_scroll_buttons() {
-        let mut view = view_with(snapshot(&["x"], 38));
-        view.visible_panes.get_mut("p1").unwrap().display_offset = 42;
-        view.tabs[0].root = SplitNode::Split {
-            direction: SplitDirection::Vertical,
-            ratio: 0.5,
-            first: Box::new(SplitNode::Leaf("p1".into())),
-            second: Box::new(SplitNode::Leaf("p2".into())),
-        };
-        let layout = ScreenLayout::compute(Some(&view), 38, 17, SplitViewMode::Auto);
-        let mut overlay = None;
-        let (_, fl) = Renderer::default().render(Some(&view), &layout, 38, 18, false, &mut overlay);
-        assert!(
-            fl.status_hits
-                .iter()
-                .any(|h| h.action == StatusBarAction::NextWaitingAgent),
-            "waiting badge dropped on narrow phone: {:?}",
-            fl.status_hits
-        );
-        assert!(
-            fl.status_hits
-                .iter()
-                .any(|h| h.action == StatusBarAction::ScrollToBottom),
-            "scroll-to-bottom button dropped on narrow phone: {:?}",
-            fl.status_hits
-        );
-    }
-
     fn bar(view: &WorkspaceView, cols: usize) -> (String, Vec<StatusBarHit>) {
         let layout = ScreenLayout::compute(Some(view), cols, 20, SplitViewMode::Auto);
         let (line, hits) = status_row(Some(view), &layout, cols, false, 0, false, None);
@@ -2216,24 +2236,12 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_bar_says_the_project_and_its_state() {
-        let mut view = view_with(snapshot(&["x"], 46));
-        view.sessions[0].project = "api-gateway".into();
-        let (text, hits) = bar(&view, 46);
-        assert!(text.contains("api-gateway · Working"), "{text}");
-        assert!(text.contains("!1"), "{text}");
-        assert!(!text.contains('◂') && !text.contains('?'), "{text}");
-        assert!(
-            hits.iter()
-                .any(|h| h.action == StatusBarAction::OpenLauncher)
-        );
-
-        view.sessions[0].project = "a-very-long-project-name-that-never-fits".into();
-        let (text, _) = bar(&view, 40);
+    fn a_long_project_shortens_before_its_state_leaves_the_bar() {
+        let mut view = view_with(snapshot(&["x"], 64));
+        view.sessions[0].project = "a-very-long-project-name-that-never-fits-in-here".into();
+        let (text, _) = bar(&view, 62);
         assert!(text.contains("… · Working"), "{text}");
-        assert_eq!(text_width(&text), 40);
-
-        // Wider screens keep every button.
+        assert_eq!(text_width(&text), 62);
         let (text, _) = bar(&view, 130);
         assert!(text.contains('◂') && text.contains('?') && text.contains("Claude Code"));
     }
@@ -2242,30 +2250,10 @@ mod tests {
     fn the_waiting_badge_counts_the_other_sessions() {
         let mut view = view_with(snapshot(&["x"], 46));
         view.sessions[0].status = AgentStatus::Blocked;
-        assert!(bar(&view, 46).0.contains("!1"));
+        assert!(bar(&view, 64).0.contains("!1"));
         view.sessions[1].status = AgentStatus::Idle;
-        let (text, _) = bar(&view, 46);
+        let (text, _) = bar(&view, 64);
         assert!(!text.contains('!') && text.contains("Waiting"), "{text}");
-    }
-
-    #[test]
-    fn phone_rows_have_two_lines_and_both_open_the_session() {
-        let view = view_with(snapshot(&["x"], 46));
-        let layout = ScreenLayout::compute(Some(&view), 46, 39, SplitViewMode::Auto);
-        let mut overlay = Some(ActiveOverlay::Picker(SessionPicker::open_for(Some(&view))));
-        let (out, fl) =
-            Renderer::default().render(Some(&view), &layout, 46, 40, false, &mut overlay);
-        assert!(strip_escapes(&out).contains("Waiting for you"));
-        let open = OverlayHitAction::SelectSession("p2".into());
-        assert_eq!(
-            fl.overlay_hits.iter().filter(|h| h.action == open).count(),
-            2
-        );
-        assert!(
-            fl.overlay_hits
-                .iter()
-                .any(|h| h.action == OverlayHitAction::OpenHelp)
-        );
     }
 
     #[test]

@@ -11,17 +11,27 @@ socket.
 
 ## How it behaves
 
-- **Tappable bottom bar**: it shows the project in front of you and its state. Tap it (`≡`) to
+- **On a phone it starts at your sessions**: a full-screen list with the ones that need you
+  first and what they ask, then the ones working, then the rest. Tap one to open it. At the
+  bottom, `+ New` starts a shell or an agent and `Search` filters by project, agent or state.
+  Rows do not change place while you scroll or tap, and looking at the list leaves the panes on
+  your computer at their size: that changes only when you open a session.
+- **Inside a session**, `‹ Sessions` is always at the bottom left and takes you back. `Next ▲N`
+  shows only when another agent waits for you. `⋯` has the rest: copy text, new session, split,
+  close (it asks first), help and disconnect.
+- **Bar on wider screens**: it shows the project in front of you and its state. Tap it (`≡`) to
   open the interactive **Session Picker**: sessions that wait for you first, the rest grouped by
   project, with live search, `1–9` jump, close, help and detach. Tap `!N` to jump to the next
   of the other agents that wait, `+` to launch a new Shell, AI agent (`Claude`, `Agy`, `Codex`,
-  `Gemini`, `OpenCode`) or split, and `⊞` / `▢` to toggle **Split View**. From 60 columns the
-  bar also has `◂` / `▸` to switch tabs and `?` for shortcuts.
+  `Gemini`, `OpenCode`) or split, and `⊞` / `▢` to toggle **Split View**. `◂` / `▸` switch
+  tabs and `?` shows the shortcuts. A phone is a screen under 60 columns, or under 112 columns
+  and 22 rows when it lies on its side.
 - **Answer with a tap**: when the agent in front of you asks something with numbered answers
   (a permission, a plan, a choice), a card shows the command and one large button per answer.
   Tap one to answer, `✕ Hide` to use the agent's own menu, and `Answer` in the bar to bring the
   card back. Typing always goes to the agent. RULO checks that the question is still the same
-  one before it answers. Terminals of 100 columns or more keep the agent's own menu.
+  one before it answers. Except on a phone, terminals of 100 columns or more keep the agent's
+  own menu.
 - **List beside the panes**: from 112 columns (a tablet or another computer) the sessions stay
   in a list on the left, and the panes keep at least 80 columns. Click a session to open it;
   `Ctrl+B s` filters the list in place, and `Ctrl+B b` hides it or brings it back.
@@ -50,7 +60,7 @@ Press `Ctrl+B`, then:
 
 | Key | Action |
 | --- | --- |
-| `s` / `Space` | Open interactive session & project picker (filter, `1–9` jump, `Ctrl+W` close) |
+| `s` / `Space` | On a phone, back to the list of sessions. Elsewhere, open interactive session & project picker (filter, `1–9` jump, `Ctrl+W` close) |
 | `+` / `l` | Open quick launcher (Shell, Claude, Agy, Codex, Gemini, OpenCode, Split) |
 | `w` | Jump to next agent waiting for input |
 | `n` / `p` | Next / previous tab |
@@ -124,11 +134,27 @@ keys: it only looks at whether `~/.ssh/authorized_keys` has something in it. By 
 
 ### Swipe between tabs in Moshi
 
-Moshi's swipes switch tabs by themselves only in tmux, Zellij and Herdr. For RULO, bind them:
+You never need a swipe: everything is a tap away. Moshi's swipes work by themselves only in
+tmux, Zellij and Herdr, but you can make them send RULO's keys. `C-b` means `Ctrl+B`.
 
-1. Create two custom shortcuts with **Advanced binding…**: `C-b, n` (next tab) and `C-b, p`
-   (previous tab). `C-b, w` (next waiting agent) and `C-b, y` (copy the pane) are useful too.
-2. In **Settings › Gestures › Terminal**, tap the swipe row and choose those shortcuts.
+1. On the phone, open Moshi's **Settings › Gestures** and find **Terminal**.
+2. Tap a swipe, choose **Custom shortcut** and then **Advanced binding…**, and type one of these:
+
+   | Swipe | Type | What it does |
+   | --- | --- | --- |
+   | One finger | `C-b, n` | Next tab; after the last one it starts again |
+   | Two fingers | `C-b, o` | Next pane of a split |
+   | Two fingers, up or down | `C-b, s` | Back to your sessions |
+
+`C-b, p` (previous tab), `C-b, w` (next waiting agent) and `C-b, y` (copy the pane) work too. In
+the list of sessions, a swipe that has nothing to act on does nothing.
+
+### Claude and Codex usage in Moshi
+
+Moshi shows how much of your plan is left in its own **Inbox**, in the pill at the bottom, and in
+its widgets. It does not depend on RULO or on tmux: its `moshi-hook` service reads it on the
+computer with the accounts you are already signed in to. If nothing shows, run
+`moshi-hook doctor`. See [Moshi's guide](https://getmoshi.app/docs/agents-usages).
 
 ### Notifications on the phone (optional)
 
