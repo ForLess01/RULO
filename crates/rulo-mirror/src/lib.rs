@@ -257,8 +257,8 @@ mod platform {
     use crate::input::{Action, InputParser, OverlayInput};
     use crate::layout::{ScreenLayout, SplitViewMode};
     use crate::overlay::{
-        ActiveOverlay, HELP_ENTRIES, Menu, OverlayEffect, OverlayHitAction, PHONE_HELP_ENTRIES,
-        QuickLauncher, SessionPicker, handle_click, handle_key, sync_with_view,
+        ActiveOverlay, HELP_ENTRIES, Menu, OverlayEffect, OverlayHitAction, OverlayKey,
+        PHONE_HELP_ENTRIES, QuickLauncher, SessionPicker, handle_click, handle_key, sync_with_view,
     };
     use crate::render::{
         ENTER_SEQUENCE, FrameLayout, LEAVE_SEQUENCE, Questions, Renderer, StatusBarAction,
@@ -281,6 +281,9 @@ mod platform {
 
     /// How long the bar says what just happened.
     const NOTICE_TIME: Duration = Duration::from_millis(1800);
+
+    /// Nobody types this much between two reads: it was pasted.
+    const PASTED_BYTES: usize = 16;
 
     enum Exit {
         Detached,
@@ -342,6 +345,7 @@ mod platform {
         let mut questions = Questions::default();
         let mut open_picker_on_first_view = opts.open_picker;
         let mut first_view = true;
+        let mut untouched = true;
         // The card on screen, and since when: a double tap must not press what it opens.
         let mut card = (None, Instant::now());
         let mut frame_layout = FrameLayout::default();
@@ -387,7 +391,9 @@ mod platform {
                 }
 
                 let prefix_before = parser.prefix_pending();
+                untouched = false;
                 let mut actions = Vec::new();
+                let mut typed = false;
                 if active_overlay.is_some() || renderer.home.is_open() {
                     for ev in parser.feed_overlay(&buf[..n], phone) {
                         let at_home = active_overlay.is_none();
@@ -404,6 +410,18 @@ mod platform {
                                 Action::Detach | Action::OpenPicker => OverlayEffect::Run(action),
                                 _ => OverlayEffect::None,
                             },
+                            // The second half of a double tap on what opened this card.
+                            OverlayInput::Click { .. }
+                                if phone && !at_home && now.duration_since(card.1) < SETTLE =>
+                            {
+                                OverlayEffect::None
+                            }
+                            // Pasted lines are a search at most, never a choice.
+                            OverlayInput::Key(OverlayKey::Enter)
+                                if at_home && n >= PASTED_BYTES =>
+                            {
+                                OverlayEffect::None
+                            }
                             OverlayInput::Click { col, row } if row >= pane_rows => {
                                 apply_status_bar_click(
                                     col,
@@ -442,11 +460,6 @@ mod platform {
                             OverlayInput::Scroll { delta, .. } if at_home => {
                                 renderer.home.scroll(delta, view.as_ref(), pane_rows, now);
                                 OverlayEffect::Redraw
-                            }
-                            OverlayInput::Click { .. }
-                                if phone && now.duration_since(card.1) < SETTLE =>
-                            {
-                                OverlayEffect::None
                             }
                             OverlayInput::Key(key) => {
                                 handle_key(&mut active_overlay, key, view.as_ref())
@@ -522,8 +535,13 @@ mod platform {
                     dirty = true;
                 } else {
                     actions = parser.feed(&buf[..n]);
+                    typed = true;
                 }
                 for action in actions {
+                    if typed && renderer.home.is_open() {
+                        // The rest was for the session that is no longer on screen.
+                        break;
+                    }
                     match action {
                         Action::Detach => return Ok(Exit::Detached),
                         Action::OpenPicker => {
@@ -590,6 +608,12 @@ mod platform {
                                     &mut active_overlay,
                                     &mut questions,
                                     &mut renderer.home,
+                                );
+                                settle_overlay(
+                                    phone,
+                                    &mut active_overlay,
+                                    &mut renderer.home,
+                                    view.as_ref(),
                                 );
                                 layout = layout_for(view.as_ref(), &renderer, screen, split_mode);
                                 dirty = true;
@@ -707,12 +731,9 @@ mod platform {
             let now_screen = screen_size();
             if now_screen != screen {
                 screen = now_screen;
-                if !is_phone(screen.0, screen.1) {
-                    renderer.home.close();
-                    if matches!(active_overlay, Some(ActiveOverlay::Menu(_))) {
-                        active_overlay = None;
-                    }
-                }
+                let phone = is_phone(screen.0, screen.1);
+                let home = &mut renderer.home;
+                adapt_to_size(phone, untouched, &mut active_overlay, home, view.as_ref());
                 dirty = true;
             }
             let showing = active_overlay.as_ref().map(std::mem::discriminant);
@@ -776,6 +797,31 @@ mod platform {
         } else {
             (*scroll + by).min(count.saturating_sub(visible))
         };
+    }
+
+    /// Keeps the list of sessions on screen when the terminal becomes a phone or stops being
+    /// one, for example when it turns.
+    fn adapt_to_size(
+        phone: bool,
+        untouched: bool,
+        overlay: &mut Option<ActiveOverlay>,
+        home: &mut Home,
+        view: Option<&WorkspaceView>,
+    ) {
+        if !phone {
+            if matches!(overlay, Some(ActiveOverlay::Menu(_))) {
+                *overlay = None;
+            }
+            if home.is_open() {
+                // The list goes on as a card, and is home again if the screen shrinks.
+                home.close();
+                overlay.get_or_insert(ActiveOverlay::Picker(SessionPicker::open_for(view)));
+            }
+        } else if untouched && !home.is_open() {
+            // Some connections learn the real size of the phone a moment later.
+            home.open(view, Instant::now());
+        }
+        settle_overlay(phone, overlay, home, view);
     }
 
     /// On a phone the list of sessions is a place, not a card, and nothing is in front there
@@ -953,6 +999,31 @@ mod platform {
                 false
             }
             OverlayEffect::Detach => true,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::test_support::{snapshot, view_with};
+
+        #[test]
+        fn the_list_stays_on_screen_when_the_size_changes() {
+            let view = view_with(snapshot(&["x"], 4));
+            let mut home = Home::default();
+            let picker = || Some(ActiveOverlay::Picker(SessionPicker::open_for(None)));
+            let mut resize = |phone, untouched, overlay: &mut Option<ActiveOverlay>| {
+                adapt_to_size(phone, untouched, overlay, &mut home, Some(&view));
+                home.is_open()
+            };
+            let mut card = picker();
+            assert!(resize(true, false, &mut card), "nobody draws that card");
+            assert!(card.is_none());
+            assert!(!resize(false, false, &mut card));
+            assert!(matches!(card, Some(ActiveOverlay::Picker(_))));
+            card = None;
+            assert!(!resize(true, false, &mut card), "a session stays open");
+            assert!(resize(true, true, &mut card), "the real size came late");
         }
     }
 }

@@ -162,6 +162,7 @@ impl InputParser {
             if data[i..].starts_with(MOUSE_REPORT) {
                 match parse_sgr_mouse(&data[i..]) {
                     MouseParse::Complete { len, event } => {
+                        self.prefix = false;
                         flush_overlay_keys(&mut key_buf, &mut out);
                         if let Some(ev) = event {
                             out.push(match ev {
@@ -520,6 +521,12 @@ mod tests {
         assert_eq!(
             p.feed_overlay(b"\x02\x1b[A", true),
             vec![OverlayInput::Key(OverlayKey::Up)]
+        );
+        // A tap ends it too: what is typed next is text.
+        assert_eq!(p.feed_overlay(b"\x02\x1b[<0;3;4M", true).len(), 1);
+        assert_eq!(
+            p.feed_overlay(b"n", true),
+            vec![OverlayInput::Key(OverlayKey::Char('n'))]
         );
         // Elsewhere lists read plain keys, as before.
         assert_eq!(

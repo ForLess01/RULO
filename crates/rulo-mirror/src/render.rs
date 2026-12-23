@@ -214,15 +214,18 @@ impl Renderer {
             );
             (vec![line], hits)
         };
-        match &self.notice {
-            Some(notice) => {
-                for text in [format!(" {notice} "), String::new()].iter().take(bar) {
-                    let (text, width) = truncate_to_width(text, cols);
-                    let rest = " ".repeat(cols - width);
-                    lines.push(format!("{ACCENT_BG}{text}{rest}\x1b[0m"));
+        let notice = self.notice.as_ref().map(|notice| {
+            let (text, width) = truncate_to_width(&format!(" {notice} "), cols);
+            let rest = " ".repeat(cols - width);
+            format!("{ACCENT_BG}{text}{rest}\x1b[0m")
+        });
+        match notice {
+            Some(notice) if !phone => lines.push(notice),
+            notice => {
+                // A phone's bar is its only way back: it stays, with the notice above.
+                if let (Some(notice), Some(last)) = (notice, lines.last_mut()) {
+                    *last = notice;
                 }
-            }
-            None => {
                 frame_layout.status_hits = status_hits;
                 lines.extend(bar_lines);
             }
@@ -2079,17 +2082,24 @@ mod tests {
     #[test]
     fn a_notice_takes_the_bar_for_a_moment() {
         let view = view_with(snapshot(&["abc"], 10));
-        let layout = ScreenLayout::compute(Some(&view), 40, 2, SplitViewMode::Auto);
+        let layout = ScreenLayout::compute(Some(&view), 80, 29, SplitViewMode::Auto);
         let mut r = Renderer {
             notice: Some("Copy sent · 3 lines".into()),
             ..Default::default()
         };
-        let (out, fl) = r.render(Some(&view), &layout, 40, 3, false, &mut None);
+        let (out, fl) = r.render(Some(&view), &layout, 80, 30, false, &mut None);
         assert!(out.contains("Copy sent · 3 lines"));
         assert!(fl.status_hits.is_empty());
         r.notice = None;
-        let (out, fl) = r.render(Some(&view), &layout, 40, 3, false, &mut None);
+        let (out, fl) = r.render(Some(&view), &layout, 80, 30, false, &mut None);
         assert!(!out.contains("Copy sent") && !fl.status_hits.is_empty());
+
+        r.notice = Some("Copy sent · 3 lines".into());
+        let layout = ScreenLayout::compute(Some(&view), 46, 38, SplitViewMode::Auto);
+        let (out, fl) = r.render(Some(&view), &layout, 46, 40, false, &mut None);
+        assert!(out.contains("Copy sent"));
+        let back = StatusBarAction::OpenPicker;
+        assert!(fl.status_hits.iter().any(|h| h.action == back));
     }
 
     #[test]
