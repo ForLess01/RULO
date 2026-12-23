@@ -3,7 +3,7 @@ use crate::process::compute_cpu_percent;
 use crate::terminal::TerminalPane;
 use rulo_agents::{
     AgentKind, AgentStatus, PaneAgentSnapshot, detect_agent_kind, detect_background_activity,
-    extract_live_status_line, infer_agent_status,
+    extract_live_status_line, extract_turn_tokens, infer_agent_status,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -390,6 +390,8 @@ pub struct SessionMeta {
     pub status: AgentStatus,
     pub status_age: StatusAge,
     pub status_detail: String,
+    /// Tokens of the turn in progress as its agent reports them, such as `↓ 7.6k`.
+    pub turn_tokens: Option<String>,
     /// Number of active background subagents, CLI tasks, or OS child process groups still running.
     pub background_tasks: u16,
     /// Compact label describing active background work (e.g. `"2 subagents"`, `"1 bg task"`).
@@ -547,6 +549,7 @@ impl Workspace {
             } else {
                 "zsh".to_string()
             },
+            turn_tokens: None,
             background_tasks: 0,
             background_detail: String::new(),
             prompt: None,
@@ -633,6 +636,7 @@ impl Workspace {
             } else {
                 "zsh".to_string()
             },
+            turn_tokens: None,
             background_tasks: 0,
             background_detail: String::new(),
             prompt: None,
@@ -1347,6 +1351,9 @@ impl Workspace {
             s.status = new_status;
             s.status_age.observe(s.agent, new_status, SystemTime::now());
             s.status_detail = extract_live_status_line(s.agent, new_status, screen);
+            s.turn_tokens = (new_status == AgentStatus::Working)
+                .then(|| extract_turn_tokens(s.agent, screen))
+                .flatten();
             let bg = detect_background_activity(s.agent, screen, s.last_os_bg_procs);
             s.background_tasks = bg.count;
             s.background_detail = bg.detail;

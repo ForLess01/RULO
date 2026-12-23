@@ -1166,7 +1166,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         AgentStatus::Idle => '◦',
                     };
                     let face = FontFace::UiTiny;
-                    let row_right = row_rect.x + row_rect.w - 8.0;
+                    let mut row_right = row_rect.x + row_rect.w - 8.0;
                     let mut x = text_left + STATUS_GLYPH_W + 3.0;
                     dl.glyph_centered_in(
                         atlas,
@@ -1176,6 +1176,21 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         status_color(theme, s.status),
                         Some(list_rect),
                     );
+
+                    // The turn's tokens sit under the elapsed time, apart from the status.
+                    if let Some(tokens) = &s.turn_tokens {
+                        let w = atlas.measure_text(face, tokens);
+                        dl.text_vcentered(
+                            atlas,
+                            row_right - w,
+                            bot_line_cy,
+                            tokens,
+                            face,
+                            theme.text_dim,
+                            Some(list_rect),
+                        );
+                        row_right -= w + 8.0;
+                    }
 
                     let finished = news && s.status == AgentStatus::Done;
                     let status_label = if finished {
@@ -1546,6 +1561,7 @@ mod tests {
             agent: AgentKind::Claude,
             status: AgentStatus::Working,
             status_detail: "Running command".into(),
+            turn_tokens: None,
             elapsed_secs: 0.2,
             archived: false,
             git_branch: None,

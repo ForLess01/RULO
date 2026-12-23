@@ -335,6 +335,13 @@ fn draw_rail_session(
             title => title.to_string(),
         };
         let mut line2 = s.display_status_detail().to_string();
+        if s.elapsed_secs >= 1.0 {
+            let age = expanded_sidebar::short_elapsed(s.elapsed_secs);
+            line2.push_str(&format!("  ·  {age}"));
+        }
+        if let Some(tokens) = &s.turn_tokens {
+            line2.push_str(&format!("  ·  {tokens} tokens"));
+        }
         if s.background_tasks > 0 {
             let work = expanded_sidebar::background_label(s);
             line2.push_str(&format!("  ·  {work}"));

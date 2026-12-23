@@ -577,6 +577,9 @@ pub struct SessionView {
     pub agent: AgentKind,
     pub status: AgentStatus,
     pub status_detail: String,
+    /// Tokens of the turn in progress, such as `↓ 7.6k`, when the agent reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_tokens: Option<String>,
     pub elapsed_secs: f64,
     pub archived: bool,
     #[serde(default)]
@@ -1454,6 +1457,7 @@ mod tests {
             agent,
             status,
             status_detail: String::new(),
+            turn_tokens: None,
             elapsed_secs: 1.0,
             archived: false,
             git_branch: None,

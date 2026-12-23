@@ -140,6 +140,7 @@ fn session(
         agent,
         status,
         status_detail: detail.into(),
+        turn_tokens: (status == AgentStatus::Working).then(|| "↓ 7.6k".into()),
         elapsed_secs: elapsed,
         archived: false,
         git_branch: Some(git.0.into()),

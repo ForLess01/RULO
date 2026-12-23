@@ -30,6 +30,7 @@ RULO replaces the multi-layer stack of **Ghostty + Herdr + external Python notif
   - Each session row renders:
     - Branded agent icon (`Claude` orange starburst, `Codex` spiral, `Agy` diamond/spark, `Gemini` four-point star, `OpenCode` terminal mark, `Shell` prompt glyph).
     - Session title + right-aligned relative elapsed time (`27s`, `3m`, `21m`): how long an agent has been in its current status (`StatusAge`), or how long ago a shell last printed. Typing in a finished chat does not restart it, and an agent's time includes the Mac's sleep.
+    - The turn's tokens (`↓ 7.6k`), dim and right-aligned under the elapsed time while the agent works and reports them (`SessionView.turn_tokens`). The agent's own timer and token count are cut from its status text.
     - Live status subtitle: quiet `Done` with a green check, amber `Waiting for approval`, red `Failed` / `Rate limited`, or live truncated action line (`Converting screenshot to PNG`, `Working`, etc.). Background tasks follow as plain text (`Done · 1 sub · 1 bg`). An idle shell takes a single line.
 - **Bottom Footer**:
   - Four agent quota rings (left arc 5-hour, right arc weekly) with what is left of each underneath as plain numbers. Click launches the agent, hover opens the quota details, right-click offers splits.

@@ -182,6 +182,7 @@ impl DaemonState {
             (s.agent as u8).hash(&mut h);
             (s.status as u8).hash(&mut h);
             s.status_detail.hash(&mut h);
+            s.turn_tokens.hash(&mut h);
             s.background_tasks.hash(&mut h);
             s.background_detail.hash(&mut h);
             s.prompt.hash(&mut h);
@@ -241,6 +242,7 @@ impl DaemonState {
                 agent: s.agent,
                 status: s.status,
                 status_detail: s.status_detail.clone(),
+                turn_tokens: s.turn_tokens.clone(),
                 elapsed_secs: s.elapsed_secs(),
                 archived: s.archived,
                 git_branch: s.git_branch.clone(),

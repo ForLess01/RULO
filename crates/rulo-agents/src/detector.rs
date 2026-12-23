@@ -926,10 +926,31 @@ fn is_braille_spinner(c: char) -> bool {
     ('\u{2801}'..='\u{28ff}').contains(&c)
 }
 
-/// Cleans a CLI's native spinner status line into a crisp header label: strips trailing
-/// shortcut hints like `(esc to interrupt · 12s)`, trailing ellipses, and extra padding.
+/// Start of the turn meter some agents append to their status line: `(2m 4s · ↓ 7.6k tokens)`.
+fn turn_meter_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"\(\s*(?:(?:\d+[dhms]\s*)+(?:[·•,)…]|$)|[↑↓]\s*\d)").expect("valid regex")
+    })
+}
+
+fn turn_tokens(line: &str) -> Option<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"([↑↓])\s*(\d[\d.,]*\s?[kKmM]?)\s*tokens?\b").expect("valid regex")
+    });
+    let cap = re.captures(line)?;
+    Some(format!("{} {}", &cap[1], cap[2].trim()))
+}
+
+/// Cleans a CLI's native spinner status line into a crisp header label: strips the turn meter,
+/// shortcut hints like `(esc to interrupt · 12s)`, trailing ellipses, and extra padding. RULO
+/// shows the time and the tokens on their own.
 fn clean_native_status_label(raw: &str) -> Option<String> {
     let mut s = raw.trim();
+    if let Some(meter) = turn_meter_re().find(s) {
+        s = s[..meter.start()].trim();
+    }
     // Strip trailing shortcut/timer parentheticals like `(esc to cancel)` or `(12s • esc to interrupt)`
     if let Some(idx) = s.find('(') {
         let paren_lower = s[idx..].to_ascii_lowercase();
@@ -971,6 +992,17 @@ fn clean_native_status_label(raw: &str) -> Option<String> {
 /// so the header reflects each agent's exact state (`Working`, `Running command`, `Churning`,
 /// `Thinking`, etc.) instead of guessing from older scrollback lines.
 pub fn extract_native_agent_status(agent: AgentKind, screen_text: &str) -> Option<String> {
+    native_status(agent, screen_text).map(|(label, _)| label)
+}
+
+/// Tokens of the turn in progress as the agent's status line reports them, such as `↓ 7.6k`.
+pub fn extract_turn_tokens(agent: AgentKind, screen_text: &str) -> Option<String> {
+    native_status(agent, screen_text)?.1
+}
+
+/// The label of the live status line and the tokens it reports.
+fn native_status(agent: AgentKind, screen_text: &str) -> Option<(String, Option<String>)> {
+    let read = |line: &str| clean_native_status_label(line).map(|label| (label, turn_tokens(line)));
     let tail = last_n_lines(screen_text, 10);
     for raw in tail.iter().rev() {
         let trimmed = raw.trim();
@@ -986,8 +1018,8 @@ pub fn extract_native_agent_status(agent: AgentKind, screen_text: &str) -> Optio
         match agent {
             AgentKind::Agy => {
                 if is_braille_spinner(first) && !rest.is_empty() {
-                    if let Some(label) = clean_native_status_label(rest) {
-                        return Some(label);
+                    if let Some(found) = read(rest) {
+                        return Some(found);
                     }
                 }
             }
@@ -1001,8 +1033,8 @@ pub fn extract_native_agent_status(agent: AgentKind, screen_text: &str) -> Optio
                         || lower.contains("esc to")
                         || lower.contains("ctrl+c")
                     {
-                        if let Some(label) = clean_native_status_label(rest) {
-                            return Some(label);
+                        if let Some(found) = read(rest) {
+                            return Some(found);
                         }
                     }
                 }
@@ -1013,8 +1045,8 @@ pub fn extract_native_agent_status(agent: AgentKind, screen_text: &str) -> Optio
                     || ((first == '•' || first == '◦')
                         && (lower.contains("esc to") || rest.contains("...") || rest.contains('…')))
                 {
-                    if let Some(label) = clean_native_status_label(rest) {
-                        return Some(label);
+                    if let Some(found) = read(rest) {
+                        return Some(found);
                     }
                 }
             }
@@ -1024,8 +1056,8 @@ pub fn extract_native_agent_status(agent: AgentKind, screen_text: &str) -> Optio
                         .chars()
                         .filter(|&c| !is_opencode_spinner_glyph(c) && !is_braille_spinner(c))
                         .collect();
-                    if let Some(label) = clean_native_status_label(&without_blocks) {
-                        return Some(label);
+                    if let Some(found) = read(&without_blocks) {
+                        return Some(found);
                     }
                     // No explicit label next to the spinner bar: let `classify_working_activity`
                     // inspect recent tool lines (Edit, Read, Bash, Thinking, ...) before falling
@@ -1035,8 +1067,8 @@ pub fn extract_native_agent_status(agent: AgentKind, screen_text: &str) -> Optio
             }
             AgentKind::Gemini => {
                 if (is_braille_spinner(first) || first == '✦') && !rest.is_empty() {
-                    if let Some(label) = clean_native_status_label(rest) {
-                        return Some(label);
+                    if let Some(found) = read(rest) {
+                        return Some(found);
                     }
                 }
             }
@@ -2590,6 +2622,58 @@ Done, the fix is in place.
             ),
             AgentStatus::Working
         );
+    }
+
+    #[test]
+    fn the_turn_meter_stays_out_of_the_status_label() {
+        let label = |line: &str| {
+            let screen = format!("⏺ Reading files\n\n{line}\n\n❯ \n");
+            extract_live_status_line(AgentKind::Claude, AgentStatus::Working, &screen)
+        };
+        for line in [
+            "✻ Enchanting… (2m 4s · ↓ 7.6k tokens)",
+            "✻ Enchanting… (1h 2m 4s · ↑ 812 tokens · thinking)",
+            "✻ Enchanting… (↓ 7.6k tokens)",
+            "✻ Enchanting… (4s)",
+            "✻ Enchanting… (2m 4s · ↓ 7.6…",
+            "✻ Enchanting… (esc to interrupt · 2m 4s · ↓ 7.6k tokens)",
+        ] {
+            assert_eq!(label(line), "Enchanting", "{line}");
+        }
+        // The verb changes all the time, so nothing may depend on it.
+        for verb in ["Frosting", "Baking", "Flibbertigibbeting", "Reading docs"] {
+            for dots in ["…", "..."] {
+                let line = format!("✽ {verb}{dots} (1m 43s · ↓ 9.4k tokens)");
+                assert_eq!(label(&line), verb, "{line}");
+                assert_eq!(
+                    extract_turn_tokens(AgentKind::Claude, &line).as_deref(),
+                    Some("↓ 9.4k")
+                );
+            }
+        }
+        // Parentheses that belong to the task stay.
+        assert_eq!(label("✻ Fixing ui (3 files)… (9s)"), "Fixing ui (3 files)");
+        assert_eq!(label("✻ Porting (3d view)…"), "Porting (3d view)");
+    }
+
+    #[test]
+    fn turn_tokens_come_only_from_the_live_status_line() {
+        let tokens = |line: &str| {
+            let screen = format!("⏺ It used ↓ 99k tokens before\n\n{line}\n\n❯ \n");
+            extract_turn_tokens(AgentKind::Claude, &screen)
+        };
+        assert_eq!(
+            tokens("✻ Enchanting… (2m 4s · ↓ 7.6k tokens)").as_deref(),
+            Some("↓ 7.6k")
+        );
+        assert_eq!(
+            tokens("✻ Enchanting… (esc to interrupt · 4s · ↑ 812 tokens · thinking)").as_deref(),
+            Some("↑ 812")
+        );
+        assert_eq!(tokens("✻ Enchanting… (4s)"), None);
+        // A number cut by a narrow pane would be wrong.
+        assert_eq!(tokens("✻ Enchanting… (2m 4s · ↓ 7."), None);
+        assert_eq!(tokens(""), None);
     }
 
     #[test]

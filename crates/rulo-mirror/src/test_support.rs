@@ -44,6 +44,7 @@ pub fn session(pane: &str, agent: AgentKind, status: AgentStatus) -> SessionView
         agent,
         status,
         status_detail: String::new(),
+        turn_tokens: None,
         elapsed_secs: 0.0,
         archived: false,
         git_branch: None,
