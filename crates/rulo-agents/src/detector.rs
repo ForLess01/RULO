@@ -2,6 +2,7 @@ use crate::types::{
     ActionMode, AgentKind, AgentStatus, BackgroundActivity, NotificationAction,
     NotificationTransition, PendingPrompt, PromptLine, PromptOption, PromptPlan, PromptPlanKind,
 };
+use crate::usage_limit::is_limit_notice;
 use regex::Regex;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -480,7 +481,7 @@ pub fn detect_terminal_rate_limit(text: &str) -> bool {
         if resolved_prose_re().is_match(line) {
             continue;
         }
-        if rate_limit_re().is_match(line) {
+        if is_limit_notice(line) || rate_limit_re().is_match(line) {
             return true;
         }
     }
@@ -1556,10 +1557,10 @@ pub fn extract_smart_preview(
             }
         }
         NotificationTransition::RateLimited => {
-            if let Some(rl_idx) = entries
-                .iter()
-                .rposition(|l| !resolved_prose_re().is_match(l) && rate_limit_re().is_match(l))
-            {
+            if let Some(rl_idx) = entries.iter().rposition(|l| {
+                is_limit_notice(l)
+                    || !resolved_prose_re().is_match(l) && rate_limit_re().is_match(l)
+            }) {
                 let mut picked = vec![truncate_chars(&entries[rl_idx], 150)];
                 if rl_idx + 1 < entries.len() && entries[rl_idx + 1].chars().count() >= 6 {
                     picked.push(truncate_chars(&entries[rl_idx + 1], 90));

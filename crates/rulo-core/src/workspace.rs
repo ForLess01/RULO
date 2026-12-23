@@ -1,9 +1,11 @@
 use crate::git::GitStatsCache;
+use crate::limit_wait::{self, LimitWait, RETRY_GAP};
 use crate::process::compute_cpu_percent;
 use crate::resume::{AgentHomes, AgentProcess, claude_has_transcript, find_chat, resume_command};
 use crate::saved_workspace::{SavedSession, SavedTab, SavedWorkspace};
 use crate::terminal::TerminalPane;
 use rulo_agents::detector::GENERIC_BLOCKED_DETAIL;
+use rulo_agents::usage_limit::usage_limit;
 use rulo_agents::{
     AgentKind, AgentStatus, PaneAgentSnapshot, detect_agent_kind, detect_background_activity,
     extract_live_status_line, extract_turn_tokens, infer_agent_status, resolve_agent_status,
@@ -419,6 +421,12 @@ pub struct SessionMeta {
     /// The chat the agent has open, to bring it back after a restart.
     pub chat: Option<(AgentKind, String)>,
     pub last_chat_check: Option<Instant>,
+    /// Usage limit the agent stopped at, while its notice is on screen.
+    pub limit: Option<LimitWait>,
+    /// The user's choice for this limit, over the one in the settings.
+    pub continue_choice: Option<bool>,
+    last_working: Option<Instant>,
+    last_continued: Option<Instant>,
     pub git_branch: Option<String>,
     pub git_added: u32,
     pub git_deleted: u32,
@@ -430,6 +438,66 @@ pub struct SessionMeta {
 }
 
 impl SessionMeta {
+    /// Keeps track of the limit the agent is stopped at.
+    fn observe_limit(&mut self, status: AgentStatus) {
+        if status == AgentStatus::Working {
+            self.last_working = Some(Instant::now());
+        }
+        let found = matches!(status, AgentStatus::RateLimited | AgentStatus::Blocked)
+            .then(|| usage_limit(&self.cached_screen_text))
+            .flatten();
+        let Some(found) = found else {
+            self.limit = None;
+            self.continue_choice = None;
+            return;
+        };
+        match &mut self.limit {
+            Some(limit) if limit.notice == found.notice => {
+                limit.handled_by_agent = found.handled_by_agent;
+            }
+            _ => {
+                let within = |at: Option<Instant>, time| at.is_some_and(|at| at.elapsed() < time);
+                // A chat that was just opened shows notices of turns that ended long ago.
+                let interrupted = within(self.last_working, TURN_END_GRACE)
+                    && !within(self.last_continued, RETRY_GAP)
+                    && self
+                        .agent_since
+                        .elapsed()
+                        .is_ok_and(|age| age > AGENT_START_GRACE);
+                self.limit = LimitWait::new(found, interrupted, SystemTime::now());
+                self.continue_choice = None;
+            }
+        }
+    }
+
+    /// Whether the agent goes on by itself when its limit resets.
+    fn continues(&self, by_default: bool) -> bool {
+        self.limit.as_ref().is_some_and(LimitWait::may_continue)
+            && self.continue_choice.unwrap_or(by_default)
+            // Text left in the prompt would be sent too.
+            && self.last_user_typing.is_none()
+            && !self.archived
+    }
+
+    /// The answer to "does it continue when the limit resets?", when it is a question at all.
+    pub fn continue_state(&self, by_default: bool) -> Option<bool> {
+        let limit = self.limit.as_ref()?;
+        let offered = self.status == AgentStatus::RateLimited
+            && LimitWait {
+                interrupted: true,
+                ..limit.clone()
+            }
+            .may_continue();
+        offered.then(|| self.continues(by_default))
+    }
+
+    pub fn choose_to_continue(&mut self, on: bool) {
+        if let Some(limit) = &mut self.limit {
+            limit.interrupted |= on;
+            self.continue_choice = Some(on);
+        }
+    }
+
     /// The time shown for the session: an agent's is how long it has been in its status, a
     /// shell's is how long ago it last printed.
     pub fn elapsed_secs(&self) -> f64 {
@@ -505,6 +573,12 @@ fn restore_command(
 const CHAT_CHECK_EVERY: Duration = Duration::from_secs(5);
 /// How long a restored agent may take to replace the shell that starts it.
 const AGENT_START_GRACE: Duration = Duration::from_secs(20);
+/// Time between the last sign of work and the notice that ended the turn.
+const TURN_END_GRACE: Duration = Duration::from_secs(15);
+/// What an interrupted agent is told once its limit resets.
+const CONTINUE_PROMPT: &str = "continue";
+/// Codex takes an Enter that comes right after the text for part of a paste.
+const CONTINUE_ENTER_DELAY: Duration = Duration::from_millis(400);
 
 pub struct SessionGroup {
     pub project: String,
@@ -526,6 +600,8 @@ pub struct Workspace {
     pub archived_expanded: bool,
     pub sidebar_scroll: f32,
     git_cache: GitStatsCache,
+    /// Whether interrupted agents go on by themselves when their limit resets.
+    pub continue_after_limit: bool,
     next_id: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -546,6 +622,7 @@ impl Workspace {
             archived_expanded: false,
             sidebar_scroll: 0.0,
             git_cache: GitStatsCache::new(Some(Arc::clone(&wake))),
+            continue_after_limit: false,
             next_id: 1,
             wake,
         }
@@ -662,6 +739,10 @@ impl Workspace {
             agent_since: SystemTime::now(),
             chat: None,
             last_chat_check: None,
+            limit: None,
+            continue_choice: None,
+            last_working: None,
+            last_continued: None,
             git_branch: git.branch,
             git_added: git.added,
             git_deleted: git.deleted,
@@ -1487,7 +1568,18 @@ impl Workspace {
                 None
             };
             let on_screen = infer_agent_status(s.agent, screen, recently_active, s.status);
-            let new_status = resolve_agent_status(reported.as_ref(), on_screen);
+            let mut new_status = resolve_agent_status(reported.as_ref(), on_screen);
+            s.observe_limit(new_status);
+            let screen = &s.cached_screen_text;
+            let wall_now = SystemTime::now();
+            let continues = s.continues(self.continue_after_limit);
+            // The notice stays on screen, but the agent takes prompts again.
+            if new_status == AgentStatus::RateLimited
+                && !continues
+                && s.limit.as_ref().is_some_and(|l| l.is_over(wall_now))
+            {
+                new_status = AgentStatus::Idle;
+            }
             s.status = new_status;
             s.status_age.observe(s.agent, new_status, SystemTime::now());
             s.status_detail = extract_live_status_line(s.agent, new_status, screen);
@@ -1495,6 +1587,16 @@ impl Workspace {
                 && let Some(wants) = reported.as_ref().and_then(|r| r.waiting_for())
             {
                 s.status_detail = wants;
+            }
+            if new_status == AgentStatus::RateLimited
+                && let Some(limit) = &s.limit
+            {
+                let at = limit_wait::clock(limit.resets_at, wall_now);
+                s.status_detail = if continues {
+                    format!("Continues at {at}")
+                } else {
+                    format!("Limit resets {at}")
+                };
             }
             s.turn_tokens = (new_status == AgentStatus::Working)
                 .then(|| extract_turn_tokens(s.agent, screen))
@@ -1560,6 +1662,31 @@ impl Workspace {
             s.refresh_chat(now, &homes, shared);
         }
         snapshots
+    }
+
+    /// Tells each interrupted agent to go on, once, when its limit has reset. Returns their panes.
+    pub fn continue_after_limits(&mut self) -> Vec<String> {
+        let now = SystemTime::now();
+        let by_default = self.continue_after_limit;
+        let mut continued = Vec::new();
+        for s in &mut self.sessions {
+            let due = s.status == AgentStatus::RateLimited
+                && s.continues(by_default)
+                && s.limit.as_ref().is_some_and(|l| l.is_over(now));
+            if !due {
+                continue;
+            }
+            if let Some(limit) = &mut s.limit {
+                limit.interrupted = false;
+            }
+            s.last_continued = Some(Instant::now());
+            let writer = s.pane.input();
+            writer.send(CONTINUE_PROMPT.as_bytes());
+            writer.pause(CONTINUE_ENTER_DELAY);
+            writer.send(b"\r");
+            continued.push(s.pane_id.clone());
+        }
+        continued
     }
 
     /// Moves tabs whose project changed (a `cd` into another repo, or a tab opened on another
@@ -1981,6 +2108,109 @@ mod tests {
             reaches(&|s| s.agent == AgentKind::Shell && s.pane.program_status().is_none()),
             "the report must leave with the agent"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_interrupted_agent_goes_on_once_when_its_limit_resets() {
+        let dir = std::env::temp_dir().join(format!("rulo-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let agent = dir.join("codex");
+        std::os::unix::fs::symlink("/usr/bin/tee", &agent).unwrap();
+        let heard = dir.join("heard");
+        let resets = limit_wait::clock(
+            SystemTime::now() + Duration::from_secs(3 * 3600),
+            SystemTime::now() + Duration::from_secs(3 * 3600),
+        );
+        let script = dir.join("shell.sh");
+        let run = format!(
+            "set -m\nprintf 'You’ve hit your usage limit. Try again at {resets}.\\n'\n{} {}\n",
+            agent.display(),
+            heard.display()
+        );
+        std::fs::write(&script, run).unwrap();
+
+        let mut ws = Workspace::new(Arc::new(|| {}));
+        ws.spawn_tab(dir.clone(), None, 80, 24).unwrap();
+        let command = format!("sh {}", script.display());
+        let pane = TerminalPane::spawn_service(dir.clone(), &command, 80, 24, Arc::new(|| {}));
+        ws.sessions[0].pane = Arc::new(pane.unwrap());
+
+        fn refresh(ws: &mut Workspace) {
+            ws.sessions[0].last_proc_check = Instant::now() - Duration::from_secs(10);
+            ws.refresh_agent_states(false);
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ws.sessions[0].limit.is_none() || ws.sessions[0].agent != AgentKind::Codex {
+            assert!(
+                Instant::now() < deadline,
+                "the agent never showed its notice"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+            refresh(&mut ws);
+        }
+        // The notice of a chat that was just opened belongs to an older turn.
+        assert!(!ws.sessions[0].limit.as_ref().unwrap().interrupted);
+
+        // The same notice after a turn that RULO saw running.
+        let s = &mut ws.sessions[0];
+        s.agent_since = SystemTime::now() - Duration::from_secs(600);
+        s.last_working = Some(Instant::now());
+        s.limit = None;
+        refresh(&mut ws);
+        let s = &ws.sessions[0];
+        assert_eq!(s.status, AgentStatus::RateLimited);
+        assert!(
+            s.status_detail.starts_with("Limit resets "),
+            "{}",
+            s.status_detail
+        );
+        assert_eq!(s.continue_state(false), Some(false), "off by default");
+
+        ws.continue_after_limit = true;
+        refresh(&mut ws);
+        assert!(ws.sessions[0].status_detail.starts_with("Continues at "));
+        assert!(
+            ws.continue_after_limits().is_empty(),
+            "not before the reset"
+        );
+
+        // From here on the limit has reset.
+        let past = SystemTime::now() - Duration::from_secs(120);
+        let limit = ws.sessions[0].limit.as_mut().unwrap();
+        limit.resets_at = past;
+        limit.seen_at = past - Duration::from_secs(3600);
+        let mut refuses = |change: &dyn Fn(&mut SessionMeta), undo: &dyn Fn(&mut SessionMeta)| {
+            change(&mut ws.sessions[0]);
+            let sent = ws.continue_after_limits();
+            undo(&mut ws.sessions[0]);
+            sent.is_empty()
+        };
+        assert!(refuses(
+            &|s| s.last_user_typing = Some(Instant::now()),
+            &|s| s.last_user_typing = None
+        ));
+        assert!(refuses(&|s| s.archived = true, &|s| s.archived = false));
+        assert!(refuses(&|s| s.status = AgentStatus::Blocked, &|s| s
+            .status =
+            AgentStatus::RateLimited));
+        assert!(refuses(&|s| s.choose_to_continue(false), &|s| s
+            .continue_choice =
+            None));
+
+        assert_eq!(ws.continue_after_limits().len(), 1);
+        assert!(ws.continue_after_limits().is_empty(), "only once");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let said = || std::fs::read_to_string(&heard).unwrap_or_default();
+        while !said().ends_with('\n') && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(said(), "continue\n");
+        // The old notice is still there, but it no longer stops the agent.
+        refresh(&mut ws);
+        assert_eq!(ws.sessions[0].status, AgentStatus::Idle);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

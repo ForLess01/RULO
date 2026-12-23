@@ -601,6 +601,9 @@ pub struct SessionView {
     /// Question that can be answered from outside the pane, while the agent waits on one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<PendingPrompt>,
+    /// Whether the agent goes on by itself when its usage limit resets, while it waits for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continues_after_limit: Option<bool>,
 }
 
 impl SessionView {
@@ -1288,6 +1291,11 @@ pub enum ClientRequest {
     ArchivePane {
         pane_id: String,
     },
+    /// Chooses whether an agent stopped at its usage limit goes on when it resets.
+    ContinueAfterLimit {
+        pane_id: String,
+        on: bool,
+    },
     ResizePane {
         pane_id: String,
         cols: usize,
@@ -1468,6 +1476,7 @@ mod tests {
             background_tasks: 0,
             background_detail: String::new(),
             prompt: None,
+            continues_after_limit: None,
         }
     }
 

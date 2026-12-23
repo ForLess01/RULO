@@ -191,6 +191,8 @@ pub struct AppConfig {
     pub check_for_updates: bool,
     /// Bring tabs, splits and agent chats back when the daemon starts again.
     pub restore_sessions: bool,
+    /// Tell agents that a usage limit interrupted to go on when it resets.
+    pub continue_after_limit: bool,
     /// Version the user chose not to hear about again; empty for none.
     pub skipped_update: String,
 
@@ -246,6 +248,7 @@ impl Default for AppConfig {
             notify_on_rate_limit: true,
             check_for_updates: true,
             restore_sessions: true,
+            continue_after_limit: false,
             skipped_update: String::new(),
             quota_ring_mode: QuotaRingMode::Remaining,
             // OpenCode only reports its quota through a browser cookie, so it is opt-in.
@@ -706,6 +709,11 @@ impl AppConfig {
                         cfg.notify_on_rate_limit = b;
                     }
                 }
+                "continue-after-limit" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.continue_after_limit = b;
+                    }
+                }
                 "restore-sessions" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.restore_sessions = b;
@@ -894,6 +902,10 @@ impl AppConfig {
         ));
         out.push_str("# Looks for a newer RULO on github.com a few times a day.\n");
         out.push_str(&format!("restore-sessions = {}\n", self.restore_sessions));
+        out.push_str(&format!(
+            "continue-after-limit = {}\n",
+            self.continue_after_limit
+        ));
         out.push_str(&format!("check-for-updates = {}\n", self.check_for_updates));
         if !self.skipped_update.is_empty() {
             out.push_str(&format!("skipped-update = {}\n", self.skipped_update));
@@ -1309,6 +1321,15 @@ keybind = super+alt+digit_2=select_agent:2
         assert!(!off.restore_sessions);
         let saved = AppConfig::parse_ghostty_config(&off.to_ghostty_config());
         assert!(!saved.restore_sessions);
+    }
+
+    #[test]
+    fn continuing_after_a_limit_is_off_until_turned_on_and_persists() {
+        assert!(!AppConfig::default().continue_after_limit);
+        let on = AppConfig::parse_ghostty_config("continue-after-limit = true\n");
+        assert!(on.continue_after_limit);
+        let saved = AppConfig::parse_ghostty_config(&on.to_ghostty_config());
+        assert!(saved.continue_after_limit);
     }
 
     #[test]

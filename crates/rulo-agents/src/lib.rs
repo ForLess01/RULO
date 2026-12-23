@@ -3,6 +3,7 @@ pub mod monitor;
 pub mod program_status;
 pub mod quota;
 pub mod types;
+pub mod usage_limit;
 
 pub use detector::{
     BannerContext, agent_is_accepting_input, build_prompt_plan, compose_banner, detect_agent_kind,

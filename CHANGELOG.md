@@ -11,6 +11,9 @@ The release workflow publishes the section of each version as its release notes.
   named as such instead of as an approval.
 - `⇧⌘G`, or a click on the changed lines of the active tab, shows what an agent changed since the last
   commit, file by file, and can mention a file in its prompt.
+- Agents stopped at a usage limit show when it resets, and can go on by themselves then (off by default,
+  Settings › Panes or the session menu). The current notices of Claude Code and Codex are recognized,
+  which used to pass for a finished turn.
 - The time next to an agent is how long it has been in its status, and the turn's tokens have their
   own place.
 

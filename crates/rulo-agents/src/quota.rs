@@ -124,9 +124,14 @@ impl AgentQuota {
     }
 }
 
+/// Every chat is looked at more often than this, so a limit not seen for longer is over.
+const LIMIT_MEMORY: Duration = Duration::from_secs(10);
+
 pub struct QuotaTracker {
     quotas: Arc<Mutex<HashMap<AgentKind, AgentQuota>>>,
     last_disk_poll: Option<Instant>,
+    /// When an agent was last seen stopped at its limit.
+    limit_seen: HashMap<AgentKind, Instant>,
 }
 
 impl Default for QuotaTracker {
@@ -141,6 +146,7 @@ impl QuotaTracker {
         Self {
             quotas: Arc::new(Mutex::new(HashMap::new())),
             last_disk_poll: None,
+            limit_seen: HashMap::new(),
         }
     }
 
@@ -206,7 +212,20 @@ impl QuotaTracker {
             entry.rate_limited = true;
             entry.used_percent = Some(100.0);
             entry.updated_at = Some(now);
+            self.limit_seen.insert(agent, now);
             return;
+        }
+        // No chat of this agent is stopped any more, so what is left is unknown again.
+        if self
+            .limit_seen
+            .get(&agent)
+            .is_some_and(|seen| now.saturating_duration_since(*seen) > LIMIT_MEMORY)
+        {
+            self.limit_seen.remove(&agent);
+            if entry.rate_limited {
+                entry.rate_limited = false;
+                entry.used_percent = None;
+            }
         }
 
         if let Some((used_pct, reset, window)) = parse_terminal_quota_bar(agent, screen_text) {
@@ -1047,10 +1066,30 @@ mod tests {
     }
 
     #[test]
+    fn a_limit_that_no_chat_shows_any_more_does_not_count_as_used_up() {
+        let mut t = QuotaTracker::new();
+        let start = Instant::now();
+        let mut look = |status, after| {
+            t.observe_pane(
+                AgentKind::Claude,
+                status,
+                "",
+                start + Duration::from_secs(after),
+            );
+            t.get(AgentKind::Claude).remaining_percent()
+        };
+        assert_eq!(look(AgentStatus::RateLimited, 0), Some(0.0));
+        // Another chat of the same agent may be idle while the first one is still stopped.
+        assert_eq!(look(AgentStatus::Idle, 5), Some(0.0));
+        assert_eq!(look(AgentStatus::Idle, 20), None);
+    }
+
+    #[test]
     fn terminal_footer_week_fills_only_weekly_slot() {
         let mut t = QuotaTracker {
             quotas: Arc::new(Mutex::new(HashMap::new())),
             last_disk_poll: None,
+            limit_seen: HashMap::new(),
         };
         t.observe_pane(
             AgentKind::Claude,

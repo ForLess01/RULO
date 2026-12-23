@@ -1097,6 +1097,24 @@ pub(super) fn draw_settings_modal(
                 HitTarget::SettingsToggleRestore,
                 mouse_pos,
             );
+            y += GENERAL_ROW_H;
+
+            draw_toggle_row(
+                dl,
+                hits,
+                theme,
+                atlas,
+                icons,
+                body_clip,
+                left_x,
+                right_edge,
+                y,
+                LineIcon::Timer,
+                "Continue When a Limit Resets",
+                config.continue_after_limit,
+                HitTarget::SettingsToggleContinue,
+                mouse_pos,
+            );
             y += GENERAL_ROW_H + 8.0;
 
             dl.text_vcentered(

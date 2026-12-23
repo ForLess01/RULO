@@ -75,6 +75,10 @@ pub enum Command {
     FocusSession(String),
     ArchiveSession(String),
     ReviewSession(String),
+    ContinueAfterLimit {
+        pane_id: String,
+        on: bool,
+    },
     CloseSession(String),
     CloseTabById(String),
     NewTabInProject(String),
@@ -421,6 +425,10 @@ impl RuloApp {
             Command::FocusSession(pane_id) => {
                 self.notifier.dismiss_pane(&pane_id);
                 self.client.send(ClientRequest::FocusPane { pane_id });
+            }
+            Command::ContinueAfterLimit { pane_id, on } => {
+                self.client
+                    .send(ClientRequest::ContinueAfterLimit { pane_id, on });
             }
             Command::ArchiveSession(pane_id) => {
                 self.client.send(ClientRequest::ArchivePane { pane_id });

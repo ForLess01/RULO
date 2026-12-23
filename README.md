@@ -38,6 +38,10 @@ one is waiting for you, and which one just finished.
 - **Chats that come back.** After an update, a crash or a restart, RULO opens your tabs and splits
   again, with each agent in the chat it had. The flags an agent was started with do not come back, so
   one that skipped permission checks asks again. `restore-sessions = false` turns this off.
+- **Goes on when the limit resets.** An agent stopped at its usage limit shows when it resets. Turn on
+  Settings › Panes › *Continue When a Limit Resets*, or right-click the session, and RULO sends it
+  `continue` a minute later. It is off by default because it spends your quota while you are away, and it
+  never writes over text you left in the prompt. Claude Code has its own option, and RULO stays out of its way.
 - **Review before you trust.** `⇧⌘G`, or a click on the `+412 -96` of the active tab, shows what changed since the
   last commit, new files included, and follows the agent while it works. It only reads, and
   *Mention in Prompt* hands the file to the agent without sending anything.
@@ -257,6 +261,7 @@ answer-balloons = true
 answer-balloon-seconds = 12        # 4 to 60
 check-for-updates = true
 restore-sessions = true
+continue-after-limit = false
 accent-color = "#7aa2f7"
 terminal-bg-tint = 0.05
 app-icon = ocean

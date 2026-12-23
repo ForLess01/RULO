@@ -173,13 +173,19 @@ pub fn pane_menu_entries(link: Option<&ContextLink>, has_selection: bool) -> Vec
 
 /// Menu for a sidebar session row: the actions the row already offers (click to focus,
 /// archive button / Alt-click, and closing the session's pane).
-pub fn session_menu_entries(pane_id: &str, archived: bool) -> Vec<ContextEntry> {
+///
+/// `continues` says whether an agent stopped at its usage limit goes on when it resets.
+pub fn session_menu_entries(
+    pane_id: &str,
+    archived: bool,
+    continues: Option<bool>,
+) -> Vec<ContextEntry> {
     let archive_label = if archived {
         "Unarchive Session"
     } else {
         "Archive Session"
     };
-    vec![
+    let mut v = vec![
         item(
             "Focus Session",
             IconId::PromptChevron,
@@ -201,7 +207,26 @@ pub fn session_menu_entries(pane_id: &str, archived: bool) -> Vec<ContextEntry> 
             IconId::Close,
             Command::CloseSession(pane_id.to_string()),
         ),
-    ]
+    ];
+    if let Some(continues) = continues {
+        let label = if continues {
+            "Do Not Continue at the Reset"
+        } else {
+            "Continue When the Limit Resets"
+        };
+        v.insert(
+            1,
+            item(
+                label,
+                IconId::Line(LineIcon::Timer),
+                Command::ContinueAfterLimit {
+                    pane_id: pane_id.to_string(),
+                    on: !continues,
+                },
+            ),
+        );
+    }
+    v
 }
 
 /// Menu for a sidebar project header: spawn a tab in the project, terminate all running
@@ -566,7 +591,7 @@ mod tests {
 
     #[test]
     fn session_menu_targets_the_clicked_row() {
-        let e = session_menu_entries("p7", false);
+        let e = session_menu_entries("p7", false, None);
         assert_eq!(
             labels(&e),
             [
@@ -579,6 +604,22 @@ mod tests {
         assert!(
             matches!(&e[0], ContextEntry::Item { command: Command::FocusSession(id), .. } if id == "p7")
         );
+    }
+
+    #[test]
+    fn a_session_at_its_limit_offers_the_opposite_of_what_it_will_do() {
+        for (continues, label) in [
+            (false, "Continue When the Limit Resets"),
+            (true, "Do Not Continue at the Reset"),
+        ] {
+            let e = session_menu_entries("p7", false, Some(continues));
+            assert_eq!(labels(&e)[1], label);
+            assert!(matches!(
+                &e[1],
+                ContextEntry::Item { command: Command::ContinueAfterLimit { pane_id, on }, .. }
+                    if pane_id == "p7" && *on != continues
+            ));
+        }
     }
 
     #[test]
@@ -604,7 +645,7 @@ mod tests {
 
     #[test]
     fn an_archived_session_offers_to_come_back() {
-        let e = session_menu_entries("p7", true);
+        let e = session_menu_entries("p7", true, None);
         assert_eq!(labels(&e)[2], "Unarchive Session");
     }
 
@@ -651,7 +692,7 @@ mod tests {
     fn only_actions_that_end_processes_are_marked() {
         let menus = [
             pane_menu_entries(None, true),
-            session_menu_entries("p", false),
+            session_menu_entries("p", false, None),
             project_menu_entries("s"),
             tab_menu_entries("t", "s", "p", None),
             agent_menu_entries(AgentKind::Claude),

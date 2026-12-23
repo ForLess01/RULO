@@ -157,8 +157,10 @@ impl RuloApp {
                 _ => None,
             });
         if let Some(pane_id) = row_pane {
-            let archived = self.view.session(&pane_id).is_some_and(|s| s.archived);
-            let entries = crate::context_menu::session_menu_entries(&pane_id, archived);
+            let session = self.view.session(&pane_id);
+            let archived = session.is_some_and(|s| s.archived);
+            let continues = session.and_then(|s| s.continues_after_limit);
+            let entries = crate::context_menu::session_menu_entries(&pane_id, archived, continues);
             self.show_context_menu(entries, None);
             return;
         }
@@ -620,6 +622,11 @@ impl RuloApp {
             }
             HitTarget::UpdateNotice => {
                 self.show_update_menu();
+                return;
+            }
+            HitTarget::SettingsToggleContinue => {
+                self.config.continue_after_limit = !self.config.continue_after_limit;
+                self.apply_config_and_save();
                 return;
             }
             HitTarget::SettingsToggleRestore => {

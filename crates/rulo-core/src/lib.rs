@@ -4,6 +4,7 @@ pub mod daemon;
 mod env_sanitize;
 pub mod git;
 pub mod ipc;
+pub mod limit_wait;
 pub mod process;
 pub mod remote_control;
 pub mod resume;

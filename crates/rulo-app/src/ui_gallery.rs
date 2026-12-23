@@ -153,6 +153,7 @@ fn session(
         background_tasks: 0,
         background_detail: String::new(),
         prompt: None,
+        continues_after_limit: None,
     }
 }
 
@@ -1657,7 +1658,7 @@ fn pane_settings_fit_the_smallest_window() {
     let out = frame(&s).1;
     let done = hits_of(&out, |t| *t == HitTarget::SettingsClose);
     let footer = done.iter().map(|r| r.y).fold(0.0, f32::max);
-    let last = hits_of(&out, |t| *t == HitTarget::SettingsToggleRestore)[0];
+    let last = hits_of(&out, |t| *t == HitTarget::SettingsToggleContinue)[0];
     // The tip goes between the last row and the footer.
     assert!(last.y + last.h + 16.0 <= footer, "{last:?} {footer}");
 }

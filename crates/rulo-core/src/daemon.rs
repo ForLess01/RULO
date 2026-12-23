@@ -257,6 +257,7 @@ impl DaemonState {
                 background_tasks: s.background_tasks,
                 background_detail: s.background_detail.clone(),
                 prompt: s.prompt.clone(),
+                continues_after_limit: s.continue_state(self.workspace.continue_after_limit),
             })
             .collect();
 
@@ -720,6 +721,7 @@ pub fn run_daemon_at(
                 let mut next_sleep = Duration::from_millis(250);
                 let mut last_disk_poll: Option<Instant> = None;
                 let mut keep_sessions = true;
+                let mut continue_after_limit = false;
                 while !shutdown.load(Ordering::Acquire) {
                     thread::sleep(next_sleep);
                     if shutdown.load(Ordering::Acquire) {
@@ -732,7 +734,9 @@ pub fn run_daemon_at(
                         .unwrap_or(true)
                     {
                         last_disk_poll = Some(now);
-                        keep_sessions = crate::AppConfig::load().restore_sessions;
+                        let config = crate::AppConfig::load();
+                        keep_sessions = config.restore_sessions;
+                        continue_after_limit = config.continue_after_limit;
                         QuotaTracker::read_disk_codex_quota(now)
                     } else {
                         None
@@ -762,7 +766,11 @@ pub fn run_daemon_at(
                             continue;
                         }
                         let has_clients = !st.clients.is_empty();
+                        st.workspace.continue_after_limit = continue_after_limit;
                         let snapshots = st.workspace.refresh_agent_states(has_clients);
+                        for pane in st.workspace.continue_after_limits() {
+                            tracing::info!("the usage limit reset; told {pane} to continue");
+                        }
                         if has_clients
                             && now.saturating_duration_since(st.daemon_last_res_sample)
                                 >= Duration::from_secs(2)
@@ -1161,6 +1169,13 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
             ClientRequest::ResizeFocusedSplit { dir, step } => {
                 st.workspace.resize_focused_split(dir, step);
             }
+            ClientRequest::ContinueAfterLimit { pane_id, on } => {
+                if let Some(s) = st.workspace.session_mut(&pane_id) {
+                    s.choose_to_continue(on);
+                    // Its status line names the choice.
+                    s.last_proc_check = Instant::now() - Duration::from_secs(10);
+                }
+            }
             ClientRequest::ArchivePane { pane_id } => {
                 st.workspace.archive_pane(&pane_id);
             }
@@ -1190,7 +1205,10 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                     if bytes == b"\r" {
                         s.pane.enter_ai_overlay_if_launching();
                     }
-                    if bytes.contains(&b'\r') || bytes.contains(&b'\n') {
+                    // Alt+Enter starts another line of the same prompt.
+                    let submits =
+                        bytes != b"\x1b\r" && (bytes.contains(&b'\r') || bytes.contains(&b'\n'));
+                    if submits {
                         s.last_user_typing = None;
                     } else if !bytes.is_empty() {
                         s.last_user_typing = Some(Instant::now());
