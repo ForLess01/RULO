@@ -123,6 +123,20 @@ enum AppEvent {
         request: u64,
         result: Result<rulo_core::review::Review, String>,
     },
+    WorktreeCreated {
+        /// The session it was asked from, whose project it joins.
+        pane_id: String,
+        result: Result<rulo_core::worktree::Worktree, String>,
+    },
+    /// A worktree has nothing to lose, so its tabs can be closed.
+    WorktreeChecked {
+        root: PathBuf,
+        result: Result<(), String>,
+    },
+    WorktreeRemoved {
+        root: PathBuf,
+        result: Result<(), String>,
+    },
     UpdateCheckDue,
     UpdateChecked {
         /// The user asked for this check and expects an answer.
@@ -460,6 +474,15 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 request,
                 result,
             } => self.finish_review(&pane_id, request, result),
+            AppEvent::WorktreeCreated { pane_id, result } => {
+                self.open_worktree(pane_id, result);
+            }
+            AppEvent::WorktreeChecked { root, result } => {
+                self.close_and_remove_worktree(root, result);
+            }
+            AppEvent::WorktreeRemoved { root, result } => {
+                self.finish_removing_worktree(&root, result);
+            }
             AppEvent::UpdateCheckDue => self.check_for_updates(false),
             AppEvent::UpdateChecked { asked, result } => self.finish_update_check(asked, result),
         }

@@ -742,6 +742,7 @@ mod tests {
             agent: None,
             cols: 80,
             rows: 24,
+            setup: None,
         });
 
         // Wait until 2 tabs are live

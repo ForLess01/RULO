@@ -17,6 +17,7 @@ pub mod theme;
 pub mod themes;
 pub mod transport;
 pub mod workspace;
+pub mod worktree;
 
 use std::path::PathBuf;
 

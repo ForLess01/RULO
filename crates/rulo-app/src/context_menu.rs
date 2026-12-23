@@ -232,8 +232,8 @@ pub fn session_menu_entries(
 /// Menu for a sidebar project header: spawn a tab in the project, terminate all running
 /// child processes across every tab/chat in the project (`killall`), or close the project
 /// (every tab and process tree belonging to it).
-pub fn project_menu_entries(space_id: &str) -> Vec<ContextEntry> {
-    vec![
+pub fn project_menu_entries(space_id: &str, repo: Option<RepoPlace<'_>>) -> Vec<ContextEntry> {
+    let mut v = vec![
         item(
             "New Tab",
             IconId::NewSession,
@@ -250,6 +250,53 @@ pub fn project_menu_entries(space_id: &str) -> Vec<ContextEntry> {
             IconId::Close,
             Command::CloseProject(space_id.to_string()),
         ),
+    ];
+    if let Some(repo) = repo {
+        repo.add_entries(&mut v);
+    }
+    v
+}
+
+/// Where a session is, for the actions that need a Git repository.
+pub struct RepoPlace<'a> {
+    pub pane_id: &'a str,
+    /// Folder of the worktree the session is in, if RULO created it.
+    pub worktree: Option<std::path::PathBuf>,
+}
+
+impl RepoPlace<'_> {
+    /// Offers a new worktree under "New Tab", and to remove this one at the end.
+    fn add_entries(self, entries: &mut Vec<ContextEntry>) {
+        entries.insert(
+            1,
+            item(
+                "New Worktree Tab",
+                IconId::GitBranch,
+                Command::NewWorktree(self.pane_id.to_string()),
+            ),
+        );
+        if let Some(root) = self.worktree {
+            entries.push(danger(
+                "Remove Worktree…",
+                IconId::Line(LineIcon::Eraser),
+                Command::AskRemoveWorktree(root),
+            ));
+        }
+    }
+}
+
+/// Asked before a worktree goes away, because the files git ignores in it cannot come back.
+pub fn remove_worktree_entries(root: &Path) -> Vec<ContextEntry> {
+    let name = root.file_name().unwrap_or_default().to_string_lossy();
+    vec![
+        // This one is under the pointer, so that a double click does not delete anything.
+        copy_text("Copy Path", root.display().to_string(), "Copied path"),
+        ContextEntry::Separator,
+        danger(
+            &format!("Close Its Tabs and Delete {name}, Ignored Files Too"),
+            IconId::Line(LineIcon::Eraser),
+            Command::RemoveWorktree(root.to_owned()),
+        ),
     ]
 }
 
@@ -259,6 +306,7 @@ pub fn tab_menu_entries(
     space_id: &str,
     pane_id: &str,
     cwd: Option<&Path>,
+    repo: Option<RepoPlace<'_>>,
 ) -> Vec<ContextEntry> {
     let mut v = vec![item(
         "New Tab",
@@ -283,6 +331,9 @@ pub fn tab_menu_entries(
         IconId::Close,
         Command::CloseTabById(tab_id.to_string()),
     ));
+    if let Some(repo) = repo {
+        repo.add_entries(&mut v);
+    }
     v
 }
 
@@ -624,7 +675,7 @@ mod tests {
 
     #[test]
     fn project_menu_targets_the_clicked_project() {
-        let e = project_menu_entries("space-2");
+        let e = project_menu_entries("space-2", None);
         assert_eq!(
             labels(&e),
             ["New Tab", "Kill All Processes", "Close Project"]
@@ -651,7 +702,7 @@ mod tests {
 
     #[test]
     fn tab_menu_targets_the_tab_by_id() {
-        let e = tab_menu_entries("t3", "space-2", "p7", Some(Path::new("/work/api")));
+        let e = tab_menu_entries("t3", "space-2", "p7", Some(Path::new("/work/api")), None);
         assert_eq!(
             labels(&e),
             ["New Tab", "Review Changes", "Copy Path", "Close Tab"]
@@ -665,9 +716,32 @@ mod tests {
             ContextEntry::Item { command: Command::ReviewSession(id), .. } if id == "p7"
         ));
         assert_eq!(
-            labels(&tab_menu_entries("t3", "space-2", "p7", None)),
+            labels(&tab_menu_entries("t3", "space-2", "p7", None, None)),
             ["New Tab", "Review Changes", "Close Tab"]
         );
+    }
+
+    #[test]
+    fn worktrees_are_offered_in_a_repository_and_removed_only_after_asking() {
+        let place = |worktree: Option<&str>| {
+            Some(RepoPlace {
+                pane_id: "p7",
+                worktree: worktree.map(Into::into),
+            })
+        };
+        let e = project_menu_entries("s", place(None));
+        assert_eq!(labels(&e)[..2], ["New Tab", "New Worktree Tab"]);
+        assert!(!labels(&e).contains(&"Remove Worktree…"));
+        let e = tab_menu_entries("t", "s", "p7", None, place(Some("/w/app-1")));
+        assert_eq!(labels(&e).last(), Some(&"Remove Worktree…"));
+        assert!(matches!(
+            e.last(),
+            Some(ContextEntry::Item { command: Command::AskRemoveWorktree(root), .. })
+                if root == Path::new("/w/app-1")
+        ));
+        let asked = remove_worktree_entries(Path::new("/w/app-1"));
+        assert_eq!(labels(&asked)[0], "Copy Path");
+        assert!(labels(&asked)[1].contains("app-1, Ignored Files Too"));
     }
 
     #[test]
@@ -693,8 +767,8 @@ mod tests {
         let menus = [
             pane_menu_entries(None, true),
             session_menu_entries("p", false, None),
-            project_menu_entries("s"),
-            tab_menu_entries("t", "s", "p", None),
+            project_menu_entries("s", None),
+            tab_menu_entries("t", "s", "p", None, None),
             agent_menu_entries(AgentKind::Claude),
         ];
         let marked: Vec<&str> = menus

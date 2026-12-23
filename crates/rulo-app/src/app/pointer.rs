@@ -182,6 +182,7 @@ impl RuloApp {
                         &tab.space_id,
                         &tab.focused_pane,
                         cwd,
+                        self.repo_place(&tab.focused_pane),
                     );
                     self.show_context_menu(entries, None);
                 }
@@ -214,7 +215,15 @@ impl RuloApp {
                 _ => None,
             });
         if let Some(space_id) = project_space {
-            self.show_context_menu(crate::context_menu::project_menu_entries(&space_id), None);
+            let pane = self
+                .view
+                .tabs
+                .iter()
+                .find(|t| t.space_id == space_id)
+                .map(|t| t.focused_pane.as_str());
+            let repo = pane.and_then(|pane| self.repo_place(pane));
+            let entries = crate::context_menu::project_menu_entries(&space_id, repo);
+            self.show_context_menu(entries, None);
             return;
         }
         let Some((pane_id, _)) = self

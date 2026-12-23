@@ -75,6 +75,11 @@ pub enum Command {
     FocusSession(String),
     ArchiveSession(String),
     ReviewSession(String),
+    /// Creates a worktree of the repository of this session.
+    NewWorktree(String),
+    /// Asks before removing the worktree at this folder.
+    AskRemoveWorktree(std::path::PathBuf),
+    RemoveWorktree(std::path::PathBuf),
     ContinueAfterLimit {
         pane_id: String,
         on: bool,
@@ -426,6 +431,9 @@ impl RuloApp {
                 self.notifier.dismiss_pane(&pane_id);
                 self.client.send(ClientRequest::FocusPane { pane_id });
             }
+            Command::NewWorktree(pane_id) => self.create_worktree(&pane_id),
+            Command::AskRemoveWorktree(root) => self.ask_to_remove_worktree(root),
+            Command::RemoveWorktree(root) => self.remove_worktree(root),
             Command::ContinueAfterLimit { pane_id, on } => {
                 self.client
                     .send(ClientRequest::ContinueAfterLimit { pane_id, on });
@@ -486,6 +494,7 @@ impl RuloApp {
             agent,
             cols: 100,
             rows: 32,
+            setup: None,
         });
     }
 

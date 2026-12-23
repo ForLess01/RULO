@@ -4,6 +4,7 @@ use crate::process::compute_cpu_percent;
 use crate::resume::{AgentHomes, AgentProcess, claude_has_transcript, find_chat, resume_command};
 use crate::saved_workspace::{SavedSession, SavedTab, SavedWorkspace};
 use crate::terminal::TerminalPane;
+use crate::worktree::TabSetup;
 use rulo_agents::detector::GENERIC_BLOCKED_DETAIL;
 use rulo_agents::usage_limit::usage_limit;
 use rulo_agents::{
@@ -645,6 +646,20 @@ impl Workspace {
         self.spawn_tab_in_space(current_space, cwd, agent_override, cols, rows)
     }
 
+    /// Opens a tab that runs `setup` before its prompt.
+    pub fn spawn_tab_with_setup(
+        &mut self,
+        cwd: PathBuf,
+        setup: &TabSetup,
+        cols: usize,
+        rows: usize,
+    ) -> Result<String, String> {
+        let wake = Arc::clone(&self.wake);
+        let pane = TerminalPane::spawn_with_setup(cwd.clone(), setup, cols, rows, wake)?;
+        let space = self.active_tab().map(|t| t.space_id.clone());
+        Ok(self.add_tab(space, cwd, None, Arc::new(pane)))
+    }
+
     /// Creates a brand-new Space (Project workspace) with a fresh tab inside it — no Finder popup.
     pub fn spawn_new_space(
         &mut self,
@@ -665,9 +680,6 @@ impl Workspace {
         cols: usize,
         rows: usize,
     ) -> Result<String, String> {
-        let pane_id = self.alloc_id("pane");
-        let tab_id = self.alloc_id("tab");
-        let space_id = space_id.unwrap_or_else(|| self.alloc_id("space"));
         let cmd = agent_override.and_then(|a| a.launch_command());
         let pane = Arc::new(TerminalPane::spawn(
             cwd.clone(),
@@ -676,7 +688,20 @@ impl Workspace {
             rows,
             Arc::clone(&self.wake),
         )?);
+        Ok(self.add_tab(space_id, cwd, agent_override, pane))
+    }
 
+    /// Adds a tab with one pane and selects it. Returns the id of the pane.
+    fn add_tab(
+        &mut self,
+        space_id: Option<String>,
+        cwd: PathBuf,
+        agent_override: Option<AgentKind>,
+        pane: Arc<TerminalPane>,
+    ) -> String {
+        let pane_id = self.alloc_id("pane");
+        let tab_id = self.alloc_id("tab");
+        let space_id = space_id.unwrap_or_else(|| self.alloc_id("space"));
         self.add_session(&pane_id, &tab_id, cwd, agent_override, pane);
 
         self.space_last_tab.insert(space_id.clone(), tab_id.clone());
@@ -688,7 +713,7 @@ impl Workspace {
             zoomed: false,
         });
         self.active_tab = self.tabs.len() - 1;
-        Ok(pane_id)
+        pane_id
     }
 
     fn add_session(
@@ -2108,6 +2133,40 @@ mod tests {
             reaches(&|s| s.agent == AgentKind::Shell && s.pane.program_status().is_none()),
             "the report must leave with the agent"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_tab_runs_its_setup_and_then_leaves_a_shell() {
+        let dir = std::env::temp_dir().join(format!("rulo-setup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ws = Workspace::new(Arc::new(|| {}));
+        let setup = TabSetup {
+            command: r#"echo "$RULO_WORKTREE_PATH" > told; false # claude"#.into(),
+            env: vec![("RULO_WORKTREE_PATH".into(), "/w/it's $HOME-2".into())],
+        };
+        ws.spawn_tab_with_setup(dir.clone(), &setup, 80, 24)
+            .unwrap();
+        let wait_for = |name: &str| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                match std::fs::read_to_string(dir.join(name)) {
+                    Ok(text) if !text.is_empty() => return text,
+                    _ if Instant::now() > deadline => panic!("{name} was never written"),
+                    _ => std::thread::sleep(Duration::from_millis(50)),
+                }
+            }
+        };
+        assert!(!ws.sessions[0].pane.title().contains("RULO_WORKTREE_PATH"));
+        assert_eq!(wait_for("told").trim(), "/w/it's $HOME-2");
+        ws.sessions[0]
+            .pane
+            .write_bytes(b"echo still here > shell\r");
+        assert_eq!(wait_for("shell").trim(), "still here");
+        assert_eq!(ws.sessions[0].agent, AgentKind::Shell);
+        drop(ws);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

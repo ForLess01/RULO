@@ -1017,11 +1017,17 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                 agent,
                 cols,
                 rows,
+                setup,
             } => {
                 let target_cwd = cwd
                     .or_else(|| st.workspace.focused_session().map(|s| s.cwd.clone()))
                     .unwrap_or_else(crate::home_dir);
-                let _ = st.workspace.spawn_tab(target_cwd, agent, cols, rows);
+                let _ = match (agent, setup) {
+                    (None, Some(setup)) => st
+                        .workspace
+                        .spawn_tab_with_setup(target_cwd, &setup, cols, rows),
+                    _ => st.workspace.spawn_tab(target_cwd, agent, cols, rows),
+                };
             }
             ClientRequest::SpawnTabInSpace {
                 space_id,

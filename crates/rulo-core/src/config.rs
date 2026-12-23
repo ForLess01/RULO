@@ -193,6 +193,8 @@ pub struct AppConfig {
     pub restore_sessions: bool,
     /// Tell agents that a usage limit interrupted to go on when it resets.
     pub continue_after_limit: bool,
+    /// Command that runs in the tab of a new worktree; empty for none.
+    pub worktree_setup: String,
     /// Version the user chose not to hear about again; empty for none.
     pub skipped_update: String,
 
@@ -249,6 +251,7 @@ impl Default for AppConfig {
             check_for_updates: true,
             restore_sessions: true,
             continue_after_limit: false,
+            worktree_setup: String::new(),
             skipped_update: String::new(),
             quota_ring_mode: QuotaRingMode::Remaining,
             // OpenCode only reports its quota through a browser cookie, so it is opt-in.
@@ -709,6 +712,8 @@ impl AppConfig {
                         cfg.notify_on_rate_limit = b;
                     }
                 }
+                // Its quotes belong to the shell.
+                "worktree-setup" => cfg.worktree_setup = v_raw.trim().to_string(),
                 "continue-after-limit" => {
                     if let Some(b) = parse_bool(val) {
                         cfg.continue_after_limit = b;
@@ -906,6 +911,7 @@ impl AppConfig {
             "continue-after-limit = {}\n",
             self.continue_after_limit
         ));
+        out.push_str(&format!("worktree-setup = {}\n", self.worktree_setup));
         out.push_str(&format!("check-for-updates = {}\n", self.check_for_updates));
         if !self.skipped_update.is_empty() {
             out.push_str(&format!("skipped-update = {}\n", self.skipped_update));
@@ -1330,6 +1336,20 @@ keybind = super+alt+digit_2=select_agent:2
         assert!(on.continue_after_limit);
         let saved = AppConfig::parse_ghostty_config(&on.to_ghostty_config());
         assert!(saved.continue_after_limit);
+    }
+
+    #[test]
+    fn the_worktree_setup_keeps_its_quotes_and_signs() {
+        assert!(AppConfig::default().worktree_setup.is_empty());
+        for raw in [
+            r#"cp "$RULO_WORKTREE_SOURCE/.env" . && PORT=$((3000 + 1)) ./up.sh # go"#,
+            r#""/my scripts/up.sh" "$RULO_WORKTREE_PATH""#,
+        ] {
+            let cfg = AppConfig::parse_ghostty_config(&format!("worktree-setup = {raw}\n"));
+            assert_eq!(cfg.worktree_setup, raw);
+            let saved = AppConfig::parse_ghostty_config(&cfg.to_ghostty_config());
+            assert_eq!(saved.worktree_setup, raw);
+        }
     }
 
     #[test]

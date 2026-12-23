@@ -596,11 +596,26 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     let mut s = scene(false);
     s.config.theme = "daylight".into();
     s.menu = Some(open_menu(
-        context_menu::project_menu_entries("gateway-api"),
+        context_menu::project_menu_entries(
+            "gateway-api",
+            Some(context_menu::RepoPlace {
+                pane_id: "p1",
+                worktree: Some("/work/gateway-api.worktrees/gateway-api-1".into()),
+            }),
+        ),
         (120.0, 190.0),
         3,
     ));
     out.push(("light-menu-project", s));
+    let mut s = midnight_split();
+    s.menu = Some(open_menu(
+        context_menu::remove_worktree_entries(std::path::Path::new(
+            "/work/gateway-api.worktrees/gateway-api-1",
+        )),
+        (120.0, 190.0),
+        0,
+    ));
+    out.push(("menu-remove-worktree", s));
     let mut s = midnight_split();
     s.chrome.sidebar_expanded = false;
     s.view.sessions[4].archived = true;

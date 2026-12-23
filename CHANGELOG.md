@@ -14,6 +14,9 @@ The release workflow publishes the section of each version as its release notes.
 - Agents stopped at a usage limit show when it resets, and can go on by themselves then (off by default,
   Settings › Panes or the session menu). The current notices of Claude Code and Codex are recognized,
   which used to pass for a finished turn.
+- *New Worktree Tab*, in the menu of a project or a tab, opens a second folder of the repository on its own
+  branch and runs your `worktree-setup` command in it. *Remove Worktree…* deletes it only when nothing
+  uncommitted would be lost.
 - The time next to an agent is how long it has been in its status, and the turn's tokens have their
   own place.
 

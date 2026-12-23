@@ -3,6 +3,7 @@ use crate::theme::{Rgba, Theme};
 use crate::workspace::{
     NavDirection, Rect, SessionFilter, SessionGroup, SplitDirection, SplitNode,
 };
+use crate::worktree::TabSetup;
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use rulo_agents::{AgentKind, AgentNotificationEvent, AgentQuota, AgentStatus, PendingPrompt};
@@ -1210,6 +1211,9 @@ pub enum ClientRequest {
         agent: Option<AgentKind>,
         cols: usize,
         rows: usize,
+        /// Runs before the prompt of a tab without an agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        setup: Option<TabSetup>,
     },
     SpawnTabInSpace {
         space_id: String,

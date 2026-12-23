@@ -130,6 +130,7 @@ pub fn requests_for(
                 agent: None,
                 cols,
                 rows,
+                setup: None,
             })
         }
         Action::SplitVertical => {
@@ -645,6 +646,7 @@ mod platform {
                     agent,
                     cols,
                     rows,
+                    setup: None,
                 });
                 false
             }

@@ -45,6 +45,10 @@ one is waiting for you, and which one just finished.
 - **Review before you trust.** `⇧⌘G`, or a click on the `+412 -96` of the active tab, shows what changed since the
   last commit, new files included, and follows the agent while it works. It only reads, and
   *Mention in Prompt* hands the file to the agent without sending anything.
+- **Worktrees when you want them.** Right-click a project or a tab › *New Worktree Tab* opens a second
+  folder of the repository, on its own branch, so two agents do not write over each other. RULO never
+  makes one by itself. `worktree-setup` runs your own command in it, for the files and ports that Git does
+  not carry ([details](#worktrees)). *Remove Worktree…* refuses while there is uncommitted work.
 - **Activity and Focus.** Activity (`⇧⌘I`) lists pending decisions and finished sessions, and
   Return to workspace restores the original pane and its draft. Focus (`⇧⌘Y`) temporarily shows
   just the active pane and a narrow sidebar. Restore brings back the previous layout.
@@ -275,6 +279,37 @@ keybind = super+k=text:\x0c
 
 See [`CONTEXT.md`](CONTEXT.md) for the full list of options and the design notes behind
 them.
+
+### Worktrees
+
+*New Worktree Tab* creates `my-app.worktrees/my-app-1` beside `my-app`, on a new branch `worktree-1` that starts
+at the current commit. Files that Git ignores are not in it, so tell RULO once how to prepare one:
+
+```ini
+worktree-setup = ~/bin/prepare-worktree.sh
+```
+
+The command runs in the new tab, where you see its output, and a shell stays open after it. It is read only
+from your own config, never from a repository. It gets these variables:
+
+| Variable | Value |
+| --- | --- |
+| `RULO_WORKTREE_SOURCE` | Folder of the original repository |
+| `RULO_WORKTREE_PATH` | Folder of the new worktree |
+| `RULO_WORKTREE_BRANCH` | Its branch |
+| `RULO_WORKTREE_NUMBER` | Its number, useful to give each one its own port or database |
+
+```sh
+#!/bin/sh
+cp "$RULO_WORKTREE_SOURCE/.env" .
+echo "PORT=$((3000 + RULO_WORKTREE_NUMBER))" >> .env
+createdb "my_app_$RULO_WORKTREE_NUMBER"
+npm install
+```
+
+*Remove Worktree…* asks first, closes its tabs and deletes the folder, including ignored files such as that
+`.env`. It refuses while there are uncommitted changes, commits on no branch, or an agent working in it. The
+branch stays, and so does anything your script made elsewhere, such as a database.
 
 ## Architecture
 

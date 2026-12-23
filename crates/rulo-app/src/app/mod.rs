@@ -12,3 +12,4 @@ pub(crate) mod pane_size_sync;
 mod pointer;
 mod review;
 pub(crate) mod updates;
+mod worktrees;

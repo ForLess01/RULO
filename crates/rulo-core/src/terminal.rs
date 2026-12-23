@@ -5,6 +5,7 @@ use crate::process::{
 };
 use crate::shell_integration::{OscEvent, OscScanner, ShellPromptState};
 use crate::theme::{Rgba, Theme};
+use crate::worktree::TabSetup;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
@@ -705,7 +706,33 @@ impl TerminalPane {
         rows: usize,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
-        Self::spawn_with_tail(cwd, initial_command, true, cols, rows, wake)
+        Self::spawn_with_tail(cwd, initial_command, true, &[], cols, rows, wake)
+    }
+
+    /// Runs the user's setup and then opens a shell. Words in the setup, such as the name of an
+    /// agent, say nothing about what the pane runs, so it is not kept as a hint.
+    pub fn spawn_with_setup(
+        cwd: PathBuf,
+        setup: &TabSetup,
+        cols: usize,
+        rows: usize,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Self, String> {
+        // On a line of its own, so that a comment at its end does not hide the shell that follows.
+        #[cfg(unix)]
+        let command = format!("{}\n", setup.command);
+        #[cfg(not(unix))]
+        let command = setup.command.clone();
+        let mut pane =
+            Self::spawn_with_tail(cwd, Some(&command), true, &setup.env, cols, rows, wake)?;
+        pane.command_hint = "zsh".to_string();
+        {
+            let mut title = pane.title.lock();
+            if *title == command {
+                *title = resolve_default_shell().1;
+            }
+        }
+        Ok(pane)
     }
 
     /// Runs `command` through the login shell like `spawn`, but without the trailing
@@ -718,13 +745,15 @@ impl TerminalPane {
         rows: usize,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Self, String> {
-        Self::spawn_with_tail(cwd, Some(command), false, cols, rows, wake)
+        Self::spawn_with_tail(cwd, Some(command), false, &[], cols, rows, wake)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn_with_tail(
         cwd: PathBuf,
         initial_command: Option<&str>,
         shell_after_command: bool,
+        env: &[(String, String)],
         cols: usize,
         rows: usize,
         wake: Arc<dyn Fn() + Send + Sync>,
@@ -749,7 +778,11 @@ impl TerminalPane {
                 cmd.arg("-i");
                 cmd.arg("-c");
                 if shell_after_command {
-                    cmd.arg(format!("{agent_cmd}; exec {shell} -l"));
+                    cmd.arg(if agent_cmd.ends_with('\n') {
+                        format!("{agent_cmd}exec {shell} -l")
+                    } else {
+                        format!("{agent_cmd}; exec {shell} -l")
+                    });
                 } else {
                     cmd.arg(agent_cmd);
                 }
@@ -780,6 +813,9 @@ impl TerminalPane {
         cmd.cwd(&cwd);
         for var in crate::env_sanitize::stale_proxy_env_removals_current() {
             cmd.env_remove(var);
+        }
+        for (name, value) in env {
+            cmd.env(name, value);
         }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
