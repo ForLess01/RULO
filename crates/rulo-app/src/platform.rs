@@ -567,6 +567,15 @@ pub fn is_openable_url(url: &str) -> bool {
     url.starts_with("https://") && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// Opens the pane of System Settings with Remote Login. `false` where there is none.
+pub fn open_sharing_settings() -> bool {
+    cfg!(target_os = "macos")
+        && std::process::Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.Sharing-Settings.extension")
+            .spawn()
+            .is_ok()
+}
+
 /// Opens an `https://` URL in the system browser. Returns `false` when it was refused or the
 /// opener could not be started.
 pub fn open_url(url: &str) -> bool {

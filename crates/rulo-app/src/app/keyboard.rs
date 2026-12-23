@@ -72,6 +72,14 @@ impl RuloApp {
             return;
         }
 
+        if self.chrome.phone.is_some() {
+            if matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
+                self.chrome.phone = None;
+                self.request_redraw();
+            }
+            return;
+        }
+
         if self.chrome.review.is_some() {
             self.review_key(&event);
             return;

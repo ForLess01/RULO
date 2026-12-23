@@ -17,6 +17,7 @@ mod interaction;
 mod menu;
 mod orbital;
 mod path_preview;
+mod phone_setup;
 mod platform;
 mod preview_media;
 mod renderer;
@@ -117,6 +118,8 @@ enum AppEvent {
         is_dir: bool,
         result: Result<String, String>,
     },
+    /// The "Connect phone" checks finished off the UI thread.
+    PhoneChecked(crate::phone_setup::Checks),
     /// The changes of a session finished loading off the UI thread.
     ReviewLoaded {
         pane_id: String,
@@ -457,6 +460,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 end_line,
                 data,
             } => self.finish_path_preview_loaded(request_id, path, line_number, end_line, data),
+            AppEvent::PhoneChecked(checks) => self.finish_phone_checks(checks),
             AppEvent::PreviewCopyFinished { is_dir, result } => match result {
                 Ok(content) => {
                     if copy_to_clipboard(&content) {

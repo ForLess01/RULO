@@ -76,6 +76,8 @@ pub struct UiChromeState {
     pub attention: Attention,
     /// The changes panel, while it is open.
     pub review: Option<crate::review::ReviewState>,
+    /// The "Connect phone" sheet, while it is open.
+    pub phone: Option<crate::phone_setup::PhoneSetup>,
     /// Newer version of RULO to tell the user about.
     pub update: Option<String>,
 }
@@ -98,6 +100,7 @@ impl UiChromeState {
             sidebar_scroll: 0.0,
             attention: Attention::default(),
             review: None,
+            phone: None,
             update: None,
         }
     }
@@ -258,6 +261,13 @@ pub enum HitTarget {
     SoundToggleBtn,
     /// Turns the Remote Control service of the project root on or off.
     RemoteToggle(std::path::PathBuf),
+    /// Opens the "Connect phone" sheet.
+    PhoneOpen,
+    PhoneClose,
+    /// Body of the sheet: swallows clicks that miss its buttons.
+    PhoneCard,
+    PhoneRecheck,
+    Phone(crate::phone_setup::PhoneAction),
     /// Ends the connection of a `rulo mirror` client.
     MirrorDisconnect(u64),
     /// Gives the panes this window's size while a mirror has shrunk them.
@@ -653,6 +663,7 @@ mod expanded_sidebar;
 mod menu_view;
 mod overlays;
 mod panes;
+mod phone;
 mod remote_control;
 mod review;
 mod settings;
@@ -748,7 +759,8 @@ struct Frame<'a> {
 
 pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
     let pointer = input.mouse_pos;
-    if input.context_menu.is_some() || input.chrome.review.is_some() {
+    if input.context_menu.is_some() || input.chrome.review.is_some() || input.chrome.phone.is_some()
+    {
         // Nothing under an open menu or panel reacts to the pointer.
         input.mouse_pos = (-100.0, -100.0);
     }
@@ -798,6 +810,7 @@ pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
     overlays::draw_overlays(&mut f);
     attention::draw_balloon(&mut f);
     review::draw_review(&mut f, pointer);
+    phone::draw_phone_setup(&mut f, pointer);
     if let Some(menu) = f.inp.context_menu {
         menu_view::draw_context_menu(&mut f, menu);
     }

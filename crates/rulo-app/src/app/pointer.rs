@@ -824,6 +824,11 @@ impl RuloApp {
                 self.client
                     .send(ClientRequest::ToggleRemoteControl { root });
             }
+            HitTarget::PhoneOpen => self.open_phone_setup(),
+            HitTarget::PhoneClose => self.chrome.phone = None,
+            HitTarget::PhoneCard => {}
+            HitTarget::PhoneRecheck => self.check_phone_setup(),
+            HitTarget::Phone(action) => self.phone_action(action),
             HitTarget::MirrorDisconnect(id) => {
                 self.client.send(ClientRequest::DisconnectMirror { id });
             }
@@ -1534,6 +1539,9 @@ impl RuloApp {
 
     pub(crate) fn on_mouse_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
         if self.context_menu.is_some() || self.over_balloon() {
+            return;
+        }
+        if self.chrome.phone.is_some() {
             return;
         }
         if self.chrome.review.is_some() {

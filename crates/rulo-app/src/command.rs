@@ -163,6 +163,13 @@ impl RuloApp {
         if command != Command::FocusControls {
             self.chrome.control_focus = None;
         }
+        // A shortcut leaves the sheet; closing something only closes the sheet.
+        if self.chrome.phone.take().is_some()
+            && matches!(command, Command::ClosePane | Command::CloseTab)
+        {
+            self.request_redraw();
+            return;
+        }
         if self.chrome.review.is_some() && !self.review_allows(&command) {
             self.request_redraw();
             return;

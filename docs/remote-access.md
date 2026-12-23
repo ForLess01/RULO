@@ -71,6 +71,10 @@ Run `rulo mirror --list` (or `-l`) to open directly into the Session Picker.
 
 ## Setup (macOS)
 
+In RULO, the phone icon at the bottom of the sidebar opens **Connect phone…**. It checks the
+steps below, does or opens what it can, and gives you the command to copy. It never reads your
+keys: it only looks at whether `~/.ssh/authorized_keys` has something in it. By hand:
+
 1. **Turn on SSH.** System Settings › General › Sharing › Remote Login. Allow only your
    user.
 2. **Make your Mac reachable.** On the same Wi-Fi, your Mac's local name works. To reach it

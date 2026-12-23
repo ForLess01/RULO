@@ -67,7 +67,12 @@ pub(super) fn cached_root(
 pub fn keeps_global_list_open(target: Option<&HitTarget>) -> bool {
     matches!(
         target,
-        Some(HitTarget::RemoteGlobal | HitTarget::RemoteCard | HitTarget::RemoteToggle(_))
+        Some(
+            HitTarget::RemoteGlobal
+                | HitTarget::RemoteCard
+                | HitTarget::RemoteToggle(_)
+                | HitTarget::MirrorDisconnect(_)
+        )
     )
 }
 
@@ -587,6 +592,9 @@ const GLOBAL_W: f32 = 264.0;
 /// Room for a device's name next to its time and button.
 const GLOBAL_W_MIRRORS: f32 = 330.0;
 
+/// The button under the list, where terminals can mirror this one.
+const CONNECT_H: f32 = if cfg!(unix) { 36.0 } else { 0.0 };
+
 /// Size of the footer list popover (accounts for live `rulo mirror` / Moshi clients + services).
 pub(super) fn global_size(rows: &[GlobalRow], mirrors: &[MirrorRow]) -> (f32, f32) {
     let body = if mirrors.is_empty() && rows.is_empty() {
@@ -604,7 +612,7 @@ pub(super) fn global_size(rows: &[GlobalRow], mirrors: &[MirrorRow]) -> (f32, f3
     } else {
         GLOBAL_W
     };
-    (w, 30.0 + body + POP_PAD * 0.7)
+    (w, 30.0 + body + CONNECT_H + POP_PAD * 0.7)
 }
 
 /// Small button at the right end of a row. Returns its rectangle.
@@ -714,6 +722,27 @@ pub(super) fn draw_global_popover(
         }
     }
 
+    if CONNECT_H > 0.0 {
+        let button = Rect::new(
+            rect.x + POP_PAD,
+            rect.y + rect.h - CONNECT_H,
+            rect.w - POP_PAD * 2.0,
+            26.0,
+        );
+        let hover = clickable(dl, hits, theme, mouse, button, rect, HitTarget::PhoneOpen);
+        let fill = theme.overlay(if hover { 0.14 } else { 0.07 });
+        dl.rounded_rect(button, 7.0, fill, Rgba::TRANSPARENT, 0.0, clip);
+        let label = "Connect phone…";
+        dl.text_centered_in(
+            atlas,
+            button,
+            label,
+            FontFace::UiSmall,
+            theme.text_primary,
+            clip,
+        );
+    }
+
     let mut y = rect.y + 30.0;
     if !active_any {
         dl.text_vcentered(
@@ -729,7 +758,7 @@ pub(super) fn draw_global_popover(
             atlas,
             x0,
             y + 26.0,
-            "Run rulo mirror over SSH or Moshi",
+            "See these sessions on your phone",
             FontFace::UiTiny,
             theme.text_dim,
             clip,
@@ -881,6 +910,9 @@ mod tests {
     fn only_clicks_outside_the_footer_list_close_it() {
         assert!(keeps_global_list_open(Some(&HitTarget::RemoteGlobal)));
         assert!(keeps_global_list_open(Some(&HitTarget::RemoteCard)));
+        assert!(keeps_global_list_open(Some(&HitTarget::MirrorDisconnect(
+            1
+        ))));
         assert!(keeps_global_list_open(Some(&HitTarget::RemoteToggle(
             PathBuf::from("/p")
         ))));

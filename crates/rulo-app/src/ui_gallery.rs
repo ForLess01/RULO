@@ -12,6 +12,7 @@ use crate::glyphs::GlyphAtlas;
 use crate::icons::IconAtlas;
 use crate::input::KeybindTable;
 use crate::orbital::ArcAnimator;
+use crate::phone_setup::{PhoneAction, PhoneSetup};
 use crate::renderer::{DrawList, offscreen::OffscreenRenderer};
 use crate::review::{ReviewContent, ReviewState};
 use crate::ui::{
@@ -649,6 +650,27 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.view.mirrors = mirrors();
     s.remote_list = true;
     out.push(("mirrors-connected", s));
+    let mut s = midnight_split();
+    s.remote_list = true;
+    out.push(("mirrors-none", s));
+    let mut s = midnight_split();
+    let mut checks = crate::phone_setup::tests::ready();
+    checks.link = false;
+    checks.tailscale = None;
+    s.chrome.phone = Some(PhoneSetup {
+        checks: Some(checks),
+        ..Default::default()
+    });
+    out.push(("connect-phone", s));
+    let mut s = scene(false);
+    s.config.theme = "daylight".into();
+    s.view.mirrors = mirrors();
+    s.chrome.phone = Some(PhoneSetup {
+        checks: Some(crate::phone_setup::tests::ready()),
+        copied: true,
+        ..Default::default()
+    });
+    out.push(("connect-phone-light", s));
     let mut s = scene(false);
     s.view.mirror_clients = 1;
     s.view.mirrors = mirrors()[..1].to_vec();
@@ -857,6 +879,28 @@ fn connected_devices_can_be_disconnected_one_by_one() {
             1
         );
     }
+}
+
+#[test]
+fn the_phone_sheet_offers_what_is_missing() {
+    let mut s = midnight_split();
+    s.remote_list = true;
+    assert_eq!(
+        hits_of(&frame(&s).1, |t| *t == HitTarget::PhoneOpen).len(),
+        1
+    );
+
+    let mut checks = crate::phone_setup::tests::ready();
+    checks.link = false;
+    s.chrome.phone = Some(PhoneSetup {
+        checks: Some(checks),
+        ..Default::default()
+    });
+    let out = frame(&s).1;
+    let offers = |action| hits_of(&out, |t| *t == HitTarget::Phone(action)).len();
+    assert_eq!(offers(PhoneAction::CreateLink), 1);
+    assert_eq!(offers(PhoneAction::CopyCommand), 1);
+    assert_eq!(offers(PhoneAction::GetTailscale), 0);
 }
 
 #[test]
