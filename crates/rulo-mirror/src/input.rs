@@ -47,6 +47,7 @@ pub enum Action {
         row: usize,
     },
     ToggleHelp,
+    CopyPane,
 }
 
 /// Input event parsed while an interactive overlay (picker/launcher/help) is open.
@@ -253,6 +254,7 @@ fn prefix_command(key: u8) -> Option<Action> {
             col: 0,
             row: 0,
         },
+        b'y' => Action::CopyPane,
         b'?' => Action::ToggleHelp,
         _ => return None,
     })
@@ -368,7 +370,7 @@ mod tests {
     #[test]
     fn prefix_commands_map_to_actions() {
         let mut p = InputParser::default();
-        let cases: [(&[u8], Action); 18] = [
+        let cases: [(&[u8], Action); 19] = [
             (b"\x02d", Action::Detach),
             (b"\x02n", Action::SelectTab(1)),
             (b"\x02p", Action::SelectTab(-1)),
@@ -393,6 +395,7 @@ mod tests {
                     row: 0,
                 },
             ),
+            (b"\x02y", Action::CopyPane),
             (b"\x02?", Action::ToggleHelp),
         ];
         for (input, action) in cases {

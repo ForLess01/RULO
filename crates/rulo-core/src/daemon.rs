@@ -122,6 +122,8 @@ struct DaemonState {
 
 /// Shortest gap between PTY-driven state broadcasts: one 60 Hz frame. Each broadcast snapshots
 /// and serializes whole panes, and the GUI cannot show more states than it draws frames.
+/// Longest text of a program that is passed on to a mirror's clipboard.
+const MAX_COPIED_BYTES: usize = 256 * 1024;
 const MIN_BROADCAST_GAP: Duration = Duration::from_millis(16);
 
 /// How long to coalesce further output before broadcasting again; `None` once the gap has
@@ -359,6 +361,34 @@ impl DaemonState {
         } else if self.on_detached_notify.is_some() {
             self.pending_detached.push(ev);
         }
+    }
+
+    /// What programs copied, addressed to the mirror in use. A program that copies while the
+    /// user is at another client, or from a pane out of view, reaches no clipboard.
+    fn take_copied(&mut self) -> Vec<PendingBroadcast> {
+        let on_screen = self.workspace.tabs.get(self.workspace.active_tab);
+        let mut copied = None;
+        for s in &self.workspace.sessions {
+            if let Some(text) = s.pane.take_copied()
+                && on_screen.is_some_and(|tab| tab.id == s.tab_id)
+                && text.len() <= MAX_COPIED_BYTES
+            {
+                copied = Some(text);
+            }
+        }
+        let owner = self.pane_sizes.owner();
+        let mirror = self
+            .clients
+            .iter()
+            .find(|c| Some(c.id) == owner && self.remote_clients.contains(&c.id));
+        copied
+            .zip(mirror)
+            .map(|(text, client)| PendingBroadcast {
+                clients: vec![Arc::clone(client)],
+                msg: DaemonMessage::Selection { text },
+            })
+            .into_iter()
+            .collect()
     }
 
     fn take_pending(&mut self) -> Vec<PendingBroadcast> {
@@ -697,12 +727,13 @@ pub fn run_daemon_at(
                         thread::sleep(rest);
                     }
                     wake_signal.clear();
-                    let deliveries = {
+                    let (deliveries, copied) = {
                         let mut st = state.lock();
-                        st.prepare_state_broadcast()
+                        (st.prepare_state_broadcast(), st.take_copied())
                     };
                     last_broadcast = Instant::now();
                     deliver_state_broadcast(&state, deliveries);
+                    flush_pending(&state, copied);
                 }
             })
             .ok();

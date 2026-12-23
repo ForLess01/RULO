@@ -8,6 +8,7 @@
 pub mod inbox;
 pub mod input;
 pub mod layout;
+mod osc;
 pub mod overlay;
 pub mod render;
 #[cfg(test)]
@@ -53,6 +54,7 @@ Keys (press Ctrl+B, then):
   c           new shell tab in the focused session's folder
   x           close focused pane (with confirmation)
   [ / ]       scroll back / forward
+  y           copy the pane's text to this device's clipboard (needs OSC 52)
   ?           open shortcut & quick-action sheet
   d           detach (sessions keep running)
   Ctrl+B      send a literal Ctrl+B
@@ -162,6 +164,7 @@ pub fn requests_for(
         }
         Action::Detach
         | Action::ToggleHelp
+        | Action::CopyPane
         | Action::OpenPicker
         | Action::OpenLauncher
         | Action::ToggleSplits
@@ -226,7 +229,7 @@ mod platform {
         help_body_rows, launcher_body_rows, pane_size, picker_body_rows, question_of,
         two_line_rows,
     };
-    use crate::{Options, SizeRequests, requests_for, tty, viewport};
+    use crate::{Options, SizeRequests, osc, requests_for, tty, viewport};
     use rulo_core::client::DaemonClient;
     use rulo_core::ipc::{
         ClientRequest, TermModifiers, TermMouseAction, TermMouseButton, WorkspaceView,
@@ -239,6 +242,9 @@ mod platform {
     /// Burst coalesce cap (~80 fps during continuous streaming); interactive typing & taps
     /// after any >=12ms pause render immediately with 0ms added delay.
     const BURST_FRAME_INTERVAL: Duration = Duration::from_millis(12);
+
+    /// How long the bar says what just happened.
+    const NOTICE_TIME: Duration = Duration::from_millis(1800);
 
     enum Exit {
         Detached,
@@ -299,6 +305,7 @@ mod platform {
         let mut frame_layout = FrameLayout::default();
         let mut screen = screen_size();
         let mut dirty = true;
+        let mut notice_until: Option<Instant> = None;
         let mut last_frame = Instant::now() - BURST_FRAME_INTERVAL;
         let mut buf = [0u8; 8192];
 
@@ -409,6 +416,15 @@ mod platform {
                             Action::OpenLauncher => {
                                 active_overlay =
                                     Some(ActiveOverlay::Launcher(QuickLauncher::default()));
+                                dirty = true;
+                            }
+                            Action::CopyPane => {
+                                let snap = view.as_ref().and_then(|v| {
+                                    v.focused_pane_id().and_then(|id| v.visible_panes.get(id))
+                                });
+                                let text = snap.map(viewport::text).unwrap_or_default();
+                                renderer.notice = Some(copy_out(out, &text)?);
+                                notice_until = Some(Instant::now() + NOTICE_TIME);
                                 dirty = true;
                             }
                             Action::ToggleHelp => {
@@ -534,6 +550,11 @@ mod platform {
                     }
                     dirty = true;
                 }
+                Some(Event::Copied(text)) => {
+                    renderer.notice = Some(copy_out(out, &text)?);
+                    notice_until = Some(Instant::now() + NOTICE_TIME);
+                    dirty = true;
+                }
                 Some(Event::Shutdown) => return Ok(Exit::NoSessionsLeft),
                 Some(Event::Disconnected) => {
                     return Err("lost the connection to the RULO daemon".into());
@@ -543,6 +564,12 @@ mod platform {
 
             if let Some(err) = client.protocol_error() {
                 return Err(err);
+            }
+
+            if notice_until.is_some_and(|until| Instant::now() >= until) {
+                notice_until = None;
+                renderer.notice = None;
+                dirty = true;
             }
 
             let now_screen = screen_size();
@@ -579,6 +606,26 @@ mod platform {
                 dirty = false;
             }
         }
+    }
+
+    /// Sends `text` to the clipboard of this terminal and says how it went. Whether the
+    /// terminal accepts it cannot be known, so the notice only says it was sent.
+    fn copy_out(out: &mut impl Write, text: &str) -> Result<String, String> {
+        let Some(sequence) = osc::copy(text) else {
+            return Ok(if text.is_empty() {
+                "Nothing to copy".into()
+            } else {
+                "Too long to copy".into()
+            });
+        };
+        out.write_all(sequence.as_bytes())
+            .and_then(|_| out.flush())
+            .map_err(|e| format!("terminal write failed: {e}"))?;
+        let lines = text.lines().count();
+        Ok(match lines {
+            1 => "Copy sent · 1 line".into(),
+            _ => format!("Copy sent · {lines} lines"),
+        })
     }
 
     #[allow(clippy::too_many_arguments)]

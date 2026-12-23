@@ -602,6 +602,54 @@ mod tests {
     }
 
     #[test]
+    fn what_a_program_copies_reaches_only_the_mirror_in_use() {
+        let sock = std::env::temp_dir().join(format!("rulo-copy-test-{}.sock", std::process::id()));
+        let _ = fs::remove_file(&sock);
+        let sock_srv = sock.clone();
+        thread::spawn(move || {
+            let _ = run_daemon_at(&sock_srv, None, false);
+        });
+        let (gui, gui_rx) = connect_with_channel(&sock, false);
+        let (phone, phone_rx) = connect_with_channel(&sock, true);
+        let pane_id = loop {
+            if let DaemonMessage::State(v) = phone_rx.recv_timeout(Duration::from_secs(3)).unwrap()
+            {
+                break v.tabs[0].focused_pane.clone();
+            }
+        };
+        let copy = |client: &DaemonClient, encoded: &str| {
+            client.send(ClientRequest::SubmitText {
+                pane_id: pane_id.clone(),
+                text: format!("printf '\\033]52;c;{encoded}\\a'"),
+            });
+        };
+        let copied = |rx: &mpsc::Receiver<DaemonMessage>, wait: Duration| {
+            let deadline = Instant::now() + wait;
+            loop {
+                match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                    Ok(DaemonMessage::Selection { text }) => return Some(text),
+                    Ok(_) => continue,
+                    Err(_) => return None,
+                }
+            }
+        };
+        copy(&phone, "aG9sYQ==");
+        assert_eq!(
+            copied(&phone_rx, Duration::from_secs(8)).as_deref(),
+            Some("hola")
+        );
+        assert_eq!(copied(&gui_rx, Duration::from_millis(200)), None);
+
+        // The user went back to the desktop: the phone's clipboard stays as it is.
+        copy(&gui, "Y2hhdQ==");
+        assert_eq!(copied(&phone_rx, Duration::from_millis(1500)), None);
+
+        gui.send(ClientRequest::ClosePane { pane_id });
+        thread::sleep(Duration::from_millis(120));
+        let _ = fs::remove_file(&sock);
+    }
+
+    #[test]
     fn latest_active_client_imposes_its_pane_size() {
         let tmp = std::env::temp_dir();
         let sock = tmp.join(format!("rulo-size-test-{}.sock", std::process::id()));

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[derive(Default)]
 struct Inbox {
     pending: Option<WorkspaceView>,
+    copied: Option<String>,
     shutdown: bool,
     disconnected: bool,
 }
@@ -19,6 +20,8 @@ struct Inbox {
 pub enum Event {
     /// The newest state, merged with every frame received since the last `take`.
     State(Box<WorkspaceView>),
+    /// A program in a pane copied this text.
+    Copied(String),
     /// The daemon closed because no session is left.
     Shutdown,
     /// The client gave up reconnecting to the daemon.
@@ -67,6 +70,10 @@ impl InboxWriter {
                     inbox.pending = Some(next);
                     true
                 }
+                DaemonMessage::Selection { text } => {
+                    inbox.copied = Some(text);
+                    true
+                }
                 DaemonMessage::ShutdownEmpty => {
                     inbox.shutdown = true;
                     true
@@ -96,6 +103,9 @@ impl InboxReader {
         let mut inbox = lock(&self.0);
         if inbox.shutdown {
             return Some(Event::Shutdown);
+        }
+        if let Some(text) = inbox.copied.take() {
+            return Some(Event::Copied(text));
         }
         if let Some(view) = inbox.pending.take() {
             return Some(Event::State(Box::new(view)));

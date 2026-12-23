@@ -10,7 +10,7 @@ use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
+use alacritty_terminal::term::{ClipboardType, Config as TermConfig, Term, TermMode};
 use alacritty_terminal::vte::ansi;
 use parking_lot::Mutex;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -287,6 +287,8 @@ impl PtyInput {
 #[derive(Clone)]
 struct TermEventProxy {
     title: Arc<Mutex<String>>,
+    /// Last text a program copied with OSC 52, until someone takes it.
+    copied: Arc<Mutex<Option<String>>>,
     pty_writer: PtyInput,
     wake: Arc<dyn Fn() + Send + Sync>,
     exited: Arc<AtomicBool>,
@@ -309,6 +311,10 @@ impl EventListener for TermEventProxy {
             Event::PtyWrite(text) => {
                 // Runs on the PTY reader thread with the terminal locked: must never block.
                 self.pty_writer.send(text.as_bytes());
+            }
+            Event::ClipboardStore(ClipboardType::Clipboard, text) => {
+                *self.copied.lock() = Some(text);
+                (self.wake)();
             }
             Event::Wakeup => {
                 (self.wake)();
@@ -899,6 +905,7 @@ impl TerminalPane {
 
         let proxy = TermEventProxy {
             title: Arc::clone(&title),
+            copied: Arc::default(),
             pty_writer: writer.clone(),
             wake: Arc::clone(&wake),
             exited: Arc::clone(&exited),
@@ -1480,6 +1487,11 @@ impl TerminalPane {
 
     pub fn display_offset(&self) -> usize {
         self.term.lock().grid().display_offset()
+    }
+
+    /// Text that a program in the pane copied (OSC 52) since the last call.
+    pub fn take_copied(&self) -> Option<String> {
+        self.proxy.copied.lock().take()
     }
 
     pub fn title(&self) -> String {
@@ -2626,6 +2638,7 @@ mod tests {
     fn terminal_query_reply_never_blocks_the_pty_reader_on_a_stalled_pty() {
         let proxy = TermEventProxy {
             title: Arc::new(Mutex::new(String::new())),
+            copied: Arc::default(),
             pty_writer: PtyInput::spawn(Box::new(StalledWriter)),
             wake: Arc::new(|| {}),
             exited: Arc::new(AtomicBool::new(false)),

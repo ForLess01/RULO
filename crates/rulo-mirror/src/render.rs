@@ -9,6 +9,7 @@ mod question;
 pub use question::{QuestionHit, QuestionTap, Questions, question_of};
 
 use crate::layout::ScreenLayout;
+use crate::osc;
 use crate::overlay::{
     ActiveOverlay, HELP_ENTRIES, LauncherItem, OverlayHit, OverlayHitAction, PickerRow,
     QuickLauncher, SessionPicker, WAITING_TITLE,
@@ -28,10 +29,10 @@ use unicode_width::UnicodeWidthChar;
 
 /// Alternate screen, hidden cursor, no autowrap (writing the last cell must never scroll),
 /// and SGR mouse reporting so touch taps and wheel scrolling arrive cleanly.
-pub const ENTER_SEQUENCE: &str = "\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h\x1b[2J";
+pub const ENTER_SEQUENCE: &str =
+    "\x1b[22;0t\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h\x1b[2J";
 /// Undoes everything `ENTER_SEQUENCE` and the mirrored pane modes turned on.
-pub const LEAVE_SEQUENCE: &str =
-    "\x1b[?2004l\x1b[?1l\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[0 q\x1b[0m\x1b[?25h\x1b[?1049l";
+pub const LEAVE_SEQUENCE: &str = "\x1b[?2004l\x1b[?1l\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[0 q\x1b[0m\x1b[?25h\x1b[?1049l\x1b[23;0t";
 
 /// The grid size available for panes: the whole screen minus the bottom status row.
 pub fn pane_size(cols: usize, rows: usize) -> (usize, usize) {
@@ -80,6 +81,9 @@ pub struct FrameLayout {
 pub struct Renderer {
     /// Question the user answered or put away: its card stays closed.
     pub hidden_question: Option<u64>,
+    /// Takes the bar's place for a moment.
+    pub notice: Option<String>,
+    title: String,
     prev_rows: Vec<String>,
     size: (usize, usize),
     app_cursor: bool,
@@ -151,8 +155,22 @@ impl Renderer {
             hidden,
             active_overlay.as_ref(),
         );
-        frame_layout.status_hits = status_hits;
-        lines.push(status_line);
+        match &self.notice {
+            Some(notice) => {
+                let (text, width) = truncate_to_width(&format!(" {notice} "), cols);
+                let rest = " ".repeat(cols - width);
+                lines.push(format!("{ACCENT_BG}{text}{rest}\x1b[0m"));
+            }
+            None => {
+                frame_layout.status_hits = status_hits;
+                lines.push(status_line);
+            }
+        }
+        let title = window_title(view);
+        if title != self.title {
+            body.push_str(&osc::title(&title));
+            self.title = title;
+        }
 
         let mut hid_cursor = false;
         for (i, line) in lines.iter().enumerate() {
@@ -256,6 +274,28 @@ fn pane_tops(view: Option<&WorkspaceView>, layout: &ScreenLayout) -> Vec<usize> 
         .collect()
 }
 
+/// What the outer terminal calls this window or tab: where you are and what needs you.
+fn window_title(view: Option<&WorkspaceView>) -> String {
+    let Some(s) = view.and_then(|v| v.focused_session()) else {
+        return "RULO".into();
+    };
+    if s.agent == AgentKind::Shell {
+        let title = s.display_title();
+        return if title == s.project {
+            title.into()
+        } else {
+            format!("{} · {title}", s.project)
+        };
+    }
+    format!(
+        "{} {} · {} · {}",
+        status_glyph(s.status),
+        s.project,
+        s.agent.display_name(),
+        s.status.label()
+    )
+}
+
 fn render_pane_row(
     view: Option<&WorkspaceView>,
     layout: &ScreenLayout,
@@ -351,10 +391,12 @@ fn append_pane_cells_inner(
 ) -> usize {
     let mut width = 0;
     let mut style: Option<(u32, u32, u8)> = None;
+    let mut link: Option<&str> = None;
     if r < s.rows && start_col < s.cols {
         let row_start = r * s.cols;
         let row_end = (r + 1) * s.cols;
-        for cell in &s.cells[row_start + start_col..row_end] {
+        let links: Vec<_> = s.hyperlinks.iter().filter(|h| h.row == r).collect();
+        for (col, cell) in (start_col..).zip(&s.cells[row_start + start_col..row_end]) {
             if width >= max_width {
                 break;
             }
@@ -368,6 +410,17 @@ fn append_pane_cells_inner(
             } else {
                 (printable(cell.0, cell_width), cell_width)
             };
+            let here = links
+                .iter()
+                .find(|h| (h.col_start..=h.col_end).contains(&col))
+                .map(|h| h.uri.as_str());
+            if here != link {
+                match here.and_then(osc::link_open) {
+                    Some(open) => line.push_str(&open),
+                    None => line.push_str(osc::LINK_CLOSE),
+                }
+                link = here;
+            }
             let attrs = cell.3 & 0b1111;
             if style != Some((cell.1, cell.2, attrs)) {
                 push_sgr_delta(line, style, cell.1, cell.2, attrs);
@@ -379,6 +432,9 @@ fn append_pane_cells_inner(
             }
             width += cell_width;
         }
+    }
+    if link.is_some() {
+        line.push_str(osc::LINK_CLOSE);
     }
     width
 }
@@ -1734,6 +1790,7 @@ mod tests {
     use crate::layout::SplitViewMode;
     use crate::overlay::QuickLauncher;
     use crate::test_support::{snapshot, view_with};
+    use rulo_core::ipc::CompactHyperlinkSpan;
     use rulo_core::workspace::{SplitDirection, SplitNode};
 
     pub(super) fn strip_escapes(s: &str) -> String {
@@ -1741,6 +1798,10 @@ mod tests {
         let mut chars = s.chars().peekable();
         while let Some(c) = chars.next() {
             if c == '\x1b' {
+                if chars.peek() == Some(&']') {
+                    while !matches!(chars.next(), None | Some('\x07' | '\\')) {}
+                    continue;
+                }
                 if chars.peek() == Some(&'[') {
                     chars.next();
                     for c in chars.by_ref() {
@@ -1858,6 +1919,63 @@ mod tests {
             fl.overlay_hits.iter().any(|h| h.action
                 == OverlayHitAction::Launch(LauncherItem::SpawnAgent(AgentKind::Claude)))
         );
+    }
+
+    #[test]
+    fn links_open_and_close_around_their_cells() {
+        let mut snap = snapshot(&["see docs now", "plain"], 12);
+        let mut link = |col_start, col_end, uri: &str| {
+            snap.hyperlinks.push(CompactHyperlinkSpan {
+                row: 0,
+                col_start,
+                col_end,
+                uri: uri.into(),
+                id: None,
+            });
+        };
+        link(4, 7, "https://rulo.dev");
+        link(9, 11, "file:///etc/hosts");
+        let row = pane_row_slice(&snap, 0, 12);
+        let docs = row.split("\x1b]8;;https://rulo.dev\x1b\\").nth(1).unwrap();
+        assert!(docs.starts_with("docs\x1b]8;;\x1b\\"), "{row:?}");
+        assert!(!row.contains("file:"), "{row:?}");
+        // Cut by the edge of the screen, a link still closes.
+        assert!(pane_row_slice(&snap, 0, 6).contains("do\x1b]8;;\x1b\\"));
+        assert!(!pane_row_slice(&snap, 1, 12).contains("\x1b]8"));
+    }
+
+    #[test]
+    fn the_window_title_follows_the_focused_session() {
+        let mut view = view_with(snapshot(&["abc"], 10));
+        let layout = ScreenLayout::compute(Some(&view), 40, 2, SplitViewMode::Auto);
+        let mut r = Renderer::default();
+        let (out, _) = r.render(Some(&view), &layout, 40, 3, false, &mut None);
+        assert!(
+            out.contains("\x1b]2;● RULO · Claude Code · Working\x07"),
+            "{out:?}"
+        );
+        view.sessions[0].status = AgentStatus::Blocked;
+        let (out, _) = r.render(Some(&view), &layout, 40, 3, false, &mut None);
+        assert!(
+            out.contains("\x1b]2;▲ RULO · Claude Code · Waiting\x07"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_notice_takes_the_bar_for_a_moment() {
+        let view = view_with(snapshot(&["abc"], 10));
+        let layout = ScreenLayout::compute(Some(&view), 40, 2, SplitViewMode::Auto);
+        let mut r = Renderer {
+            notice: Some("Copy sent · 3 lines".into()),
+            ..Default::default()
+        };
+        let (out, fl) = r.render(Some(&view), &layout, 40, 3, false, &mut None);
+        assert!(out.contains("Copy sent · 3 lines"));
+        assert!(fl.status_hits.is_empty());
+        r.notice = None;
+        let (out, fl) = r.render(Some(&view), &layout, 40, 3, false, &mut None);
+        assert!(!out.contains("Copy sent") && !fl.status_hits.is_empty());
     }
 
     #[test]

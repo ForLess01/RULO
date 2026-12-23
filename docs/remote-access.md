@@ -30,6 +30,11 @@ socket.
   Because a PTY has one size at a time, **the device you used last sets it**: when you mirror
   or type on the phone, panes resize to the phone; when you type on the Mac again (or detach),
   the Mac gets its layout back. A screen smaller than the pane shows its last lines.
+- **Title, links and copying**: the terminal's title says the project, the agent and its state.
+  Links that programs embed in their text stay links when the connection and the app support
+  them (`http`, `https` and `mailto` only). `Ctrl+B y` copies the pane's text to the clipboard
+  of the device in your hand, and so does what a program in the pane copies while you use the
+  mirror. Copying uses OSC 52, which Moshi accepts; other apps may need it turned on.
 - **Persistent sessions**: detaching (`Ctrl+B` then `d`, or tapping `← Detach`) or losing the
   network never stops anything. All agents keep running in the daemon.
 
@@ -51,6 +56,7 @@ Press `Ctrl+B`, then:
 | `c` | New shell tab in the focused session's folder |
 | `x` | Close focused pane (asks confirmation) |
 | `[` / `]` | Scroll back / forward |
+| `y` | Copy the pane's text to this device |
 | `?` | Open shortcut & quick-action sheet |
 | `d` | Detach (sessions keep running) |
 | `Ctrl+B` | Send a literal `Ctrl+B` |

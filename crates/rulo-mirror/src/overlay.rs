@@ -27,7 +27,7 @@ pub enum OverlayKey {
 }
 
 /// Shared shortcut rows shown in the Help sheet (single source of truth for layout + scrolling).
-pub const HELP_ENTRIES: [(&str, &str); 9] = [
+pub const HELP_ENTRIES: [(&str, &str); 10] = [
     ("Tap ≡   / ^B s", "Sessions: tabs, filter, 1-9 jump"),
     ("Tap +   / ^B +", "New Shell, Agent, or Split pane"),
     ("^B n   / ^B p", "Next / previous tab (^B 1-9 direct)"),
@@ -36,6 +36,7 @@ pub const HELP_ENTRIES: [(&str, &str); 9] = [
     ("^B % / ^B \"", "Split right / Split down"),
     ("^B o   / ^B x", "Next pane / Close pane"),
     ("Wheel  / ^B [ ]", "Scroll back / forward"),
+    ("^B y", "Copy the pane to this device"),
     ("^B d   / ^B ^B", "Detach / send literal Ctrl+B"),
 ];
 
