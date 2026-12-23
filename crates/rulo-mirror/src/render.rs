@@ -9,6 +9,7 @@ use crate::overlay::{
     ActiveOverlay, HELP_ENTRIES, LauncherItem, OverlayHit, OverlayHitAction, PickerRow,
     QuickLauncher, SessionPicker,
 };
+use crate::viewport::top_row;
 use alacritty_terminal::term::TermMode;
 use rulo_agents::{AgentKind, AgentStatus};
 use rulo_core::ipc::{
@@ -101,9 +102,10 @@ impl Renderer {
         let focused_snap =
             focused_layout.and_then(|p| view.and_then(|v| v.visible_panes.get(&p.pane_id)));
 
+        let tops = pane_tops(view, layout);
         let mut lines = Vec::with_capacity(pane_rows + 1);
         for r in 0..pane_rows {
-            lines.push(render_pane_row(view, layout, r, cols));
+            lines.push(render_pane_row(view, layout, &tops, r, cols));
         }
 
         let mut frame_layout = FrameLayout::default();
@@ -167,11 +169,12 @@ impl Renderer {
         } else if let (Some(pane), Some(s)) = (focused_layout, focused_snap)
             && s.cursor_visible
             && s.display_offset == 0
-            && s.cursor_row < pane.rect.h
+            && let Some(row) = s.cursor_row.checked_sub(top_row(s, pane.rect.h))
+            && row < pane.rect.h
             && s.cursor_col < pane.rect.w
         {
             Some((
-                pane.rect.y + s.cursor_row + 1,
+                pane.rect.y + row + 1,
                 pane.rect.x + s.cursor_col + 1,
                 s.cursor_shape,
             ))
@@ -216,9 +219,22 @@ impl Renderer {
     }
 }
 
+/// First visible row of every pane in `layout`, in the same order.
+fn pane_tops(view: Option<&WorkspaceView>, layout: &ScreenLayout) -> Vec<usize> {
+    layout
+        .panes
+        .iter()
+        .map(|p| {
+            view.and_then(|v| v.visible_panes.get(&p.pane_id))
+                .map_or(0, |snap| top_row(snap, p.rect.h))
+        })
+        .collect()
+}
+
 fn render_pane_row(
     view: Option<&WorkspaceView>,
     layout: &ScreenLayout,
+    tops: &[usize],
     r: usize,
     cols: usize,
 ) -> String {
@@ -233,7 +249,7 @@ fn render_pane_row(
     if !layout.is_split_active {
         let pane = &layout.panes[0];
         return match view.and_then(|v| v.visible_panes.get(&pane.pane_id)) {
-            Some(snap) => pane_row_slice(snap, r, cols),
+            Some(snap) => pane_row_slice(snap, tops[0] + r, cols),
             None => plain_row("", cols),
         };
     }
@@ -252,8 +268,13 @@ fn render_pane_row(
             c += 1;
             continue;
         }
-        if let Some(pane) = layout.pane_at(c, r) {
-            let local_r = r - pane.rect.y;
+        if let Some((idx, pane)) = layout
+            .panes
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.rect.contains(c, r))
+        {
+            let local_r = tops[idx] + r - pane.rect.y;
             let span = (pane.rect.x + pane.rect.w - c).min(cols - c);
             if let Some(snap) = view.and_then(|v| v.visible_panes.get(&pane.pane_id)) {
                 append_pane_cells(&mut line, snap, local_r, c - pane.rect.x, span);
@@ -1620,6 +1641,29 @@ mod tests {
     }
 
     #[test]
+    fn a_pane_sized_by_the_desktop_shows_its_last_lines_and_cursor() {
+        let rows: Vec<String> = (1..=40).map(|n| format!("row-{n:02}")).collect();
+        let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let mut snap = snapshot(&refs, 120);
+        snap.cursor_visible = true;
+        snap.cursor_row = 39;
+        snap.cursor_col = 3;
+        let view = view_with(snap);
+        let layout = ScreenLayout::compute(Some(&view), 46, 17, SplitViewMode::Auto);
+        let (out, _) = Renderer::default().render(Some(&view), &layout, 46, 18, false, &mut None);
+        let plain = strip_escapes(&out);
+        assert!(
+            plain.contains("row-40") && plain.contains("row-24"),
+            "{plain}"
+        );
+        assert!(!plain.contains("row-23"), "{plain}");
+        assert!(
+            out.contains("\x1b[17;4H\x1b[?25h"),
+            "cursor not on the last row"
+        );
+    }
+
+    #[test]
     fn renders_split_panes_with_divider_and_split_toggle_hit() {
         let mut view = view_with(snapshot(&["LEFT"], 30));
         view.visible_panes
@@ -1761,7 +1805,15 @@ mod tests {
             ];
             for (name, mut ov) in overlays {
                 let mut lines: Vec<String> = (0..pr)
-                    .map(|r| render_pane_row(Some(&view), &layout, r, cols))
+                    .map(|r| {
+                        render_pane_row(
+                            Some(&view),
+                            &layout,
+                            &pane_tops(Some(&view), &layout),
+                            r,
+                            cols,
+                        )
+                    })
                     .collect();
                 let mut fl = FrameLayout::default();
                 draw_overlay_into_lines(&mut lines, Some(&view), cols, pr, &mut ov, &mut fl);

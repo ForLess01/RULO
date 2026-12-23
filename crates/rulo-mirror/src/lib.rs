@@ -14,9 +14,10 @@ pub mod render;
 mod test_support;
 #[cfg(unix)]
 mod tty;
+pub mod viewport;
 
 use input::Action;
-use layout::ScreenLayout;
+use layout::{PaneLayout, ScreenLayout};
 use rulo_core::ipc::{ClientRequest, TermModifiers, WorkspaceView};
 use rulo_core::workspace::SplitDirection;
 use std::collections::HashMap;
@@ -81,6 +82,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     platform::run(opts)
 }
 
+/// First row of `pane` on screen, to turn screen rows into pane rows.
+fn pane_top(view: Option<&WorkspaceView>, pane: &PaneLayout) -> usize {
+    view.and_then(|v| v.visible_panes.get(&pane.pane_id))
+        .map_or(0, |snap| viewport::top_row(snap, pane.rect.h))
+}
+
 /// Maps a direct (non-overlay) action to daemon requests.
 pub fn requests_for(
     action: &Action,
@@ -100,7 +107,7 @@ pub fn requests_for(
                     pane_id: pane.pane_id.clone(),
                     delta: *delta,
                     col: col.saturating_sub(pane.rect.x),
-                    row: row.saturating_sub(pane.rect.y),
+                    row: row.saturating_sub(pane.rect.y) + pane_top(view, pane),
                     mods: TermModifiers::default(),
                 })
             } else {
@@ -216,7 +223,7 @@ mod platform {
         ENTER_SEQUENCE, FrameLayout, LEAVE_SEQUENCE, Renderer, StatusBarAction, help_body_rows,
         launcher_body_rows, pane_size, picker_body_rows,
     };
-    use crate::{Options, SizeRequests, requests_for, tty};
+    use crate::{Options, SizeRequests, requests_for, tty, viewport};
     use rulo_core::client::DaemonClient;
     use rulo_core::ipc::{
         ClientRequest, TermModifiers, TermMouseAction, TermMouseButton, WorkspaceView,
@@ -463,7 +470,8 @@ mod platform {
                                         && snap.mouse_reporting()
                                     {
                                         let local_col = col.saturating_sub(pane.rect.x);
-                                        let local_row = row.saturating_sub(pane.rect.y);
+                                        let local_row = row.saturating_sub(pane.rect.y)
+                                            + viewport::top_row(snap, pane.rect.h);
                                         client.send(ClientRequest::MouseEvent {
                                             pane_id: pane.pane_id.clone(),
                                             button: TermMouseButton::Left,
