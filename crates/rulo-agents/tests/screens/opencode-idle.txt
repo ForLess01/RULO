@@ -1,0 +1,30 @@
+agent: opencode
+shown: done
+answers: 0
+---
+       ┃  Ask anything… "What is the tech stack of this project?"
+       ┃  Build · GPT-5 OpenAI · high
+       ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+       ~/project    shift+tab agents  ctrl+p commands
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ⊙ 1 MCP failed /mcps                                2.5.1
+
+ GPT-5 · 400k ctx · effort: high

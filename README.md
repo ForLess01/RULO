@@ -64,6 +64,11 @@ one is waiting for you, and which one just finished.
 - **While you were away.** Back in a session after 15 minutes or more, a card tells the objective, what was
   done, what is pending and what needs you, without spending a token. It also shows in `rulo mirror`. Turn it
   off in Settings › Panes or with `briefing = false`.
+- **What works with each agent.** Agents change without notice. The *Agents* page has the installed version of
+  each, the one before it, and what was seen to work with it: its status, its questions, its quota, what it did
+  and reopening its conversation. When an update breaks one of them it says so and what RULO uses instead.
+  *Copy Diagnostics* and *Copy Screen* write a report without your name, your folders or known kinds of
+  secrets. Nothing is sent anywhere.
 - **Checkpoints.** RULO keeps a copy of the repository before and after each turn of an agent, uncommitted work
   included. The *Checkpoints* page of the Supervisor compares any of them with now, brings back one file or
   everything, or makes a branch from it. They live in RULO's own folder, never in your Git history, skip files

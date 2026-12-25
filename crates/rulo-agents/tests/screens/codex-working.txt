@@ -1,0 +1,10 @@
+agent: codex
+before: idle
+shown: working
+answers: 0
+---
+• Exploring the workspace
+
+• Working (12s • esc to interrupt)
+
+› 

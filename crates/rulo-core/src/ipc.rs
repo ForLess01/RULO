@@ -817,6 +817,9 @@ pub struct WorkspaceView {
     /// Processes that go on without the session that started them.
     #[serde(default)]
     pub left_behind: u32,
+    /// Agents that are not installed. Empty until someone looked.
+    #[serde(default)]
+    pub missing_agents: Vec<AgentKind>,
     /// Agents that get in each other's way, the urgent ones first.
     #[serde(default)]
     pub conflicts: Vec<crate::conflicts::Conflict>,
@@ -1684,6 +1687,7 @@ mod tests {
             mirrors: Vec::new(),
             supervision: 0,
             left_behind: 0,
+            missing_agents: Vec::new(),
             conflicts: Vec::new(),
         };
 
@@ -1753,6 +1757,7 @@ mod tests {
             mirrors: Vec::new(),
             supervision: 0,
             left_behind: 0,
+            missing_agents: Vec::new(),
             conflicts: Vec::new(),
         };
 

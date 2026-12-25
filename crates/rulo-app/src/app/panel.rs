@@ -42,6 +42,7 @@ impl RuloApp {
             },
             Page::Processes => Supervise::Processes,
             Page::Usage => Supervise::Usage,
+            Page::Agents => Supervise::Agents,
             Page::Context => Supervise::Context {
                 pane_id: panel.pane_id.clone(),
             },
@@ -111,6 +112,18 @@ impl RuloApp {
                         reminder,
                     });
                 }
+            }
+            Report::Agents {
+                agents,
+                diagnostics,
+            } => {
+                if let Some(panel) = &mut self.chrome.panel {
+                    panel.known.agents = Some((agents, diagnostics));
+                }
+            }
+            Report::Sample { text } => {
+                let toast = "Copied the screen. Read it before you share it";
+                self.dispatch(Command::CopyText { text, toast });
             }
             Report::Usage { agents } => {
                 if let Some(panel) = &mut self.chrome.panel {
@@ -243,6 +256,15 @@ impl RuloApp {
                 }
                 return;
             }
+            Do::CopyDiagnostics => {
+                let text = panel.known.agents.as_ref().map(|(_, text)| text.clone());
+                if let Some(text) = text {
+                    let toast = "Copied the diagnostics";
+                    self.dispatch(Command::CopyText { text, toast });
+                }
+                return;
+            }
+            Do::CopyScreen => Supervise::Sample { pane_id },
             Do::Remind => {
                 let text = panel.known.context.as_ref().map(|t| t.reminder.clone());
                 let session = self.view.session(&pane_id);

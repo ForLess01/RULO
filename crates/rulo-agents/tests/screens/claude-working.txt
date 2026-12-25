@@ -1,0 +1,13 @@
+agent: claude
+before: idle
+shown: working
+answers: 0
+---
+⏺ I'll start with the parser.
+
+✻ Churning… (1m 12s · ↓ 7.6k tokens · esc to interrupt)
+
+────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────
+  ? for shortcuts

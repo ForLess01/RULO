@@ -97,6 +97,7 @@ pub fn view_with(snap: CompactPaneSnapshot) -> WorkspaceView {
         mirrors: Vec::new(),
         supervision: 0,
         left_behind: 0,
+        missing_agents: Vec::new(),
         conflicts: Vec::new(),
     }
 }

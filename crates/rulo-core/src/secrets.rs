@@ -74,6 +74,20 @@ pub fn redact(text: &str) -> (String, usize) {
     (text, hidden)
 }
 
+/// `text` with `names` replaced, and without secrets and mail addresses.
+pub fn anonymous(text: &str, names: &[(String, &str)]) -> String {
+    static MAIL: OnceLock<Option<Regex>> = OnceLock::new();
+    let mail = MAIL.get_or_init(|| Regex::new(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+").ok());
+    let (mut text, _) = redact(text);
+    if let Some(mail) = mail {
+        text = mail.replace_all(&text, "name@example.com").into_owned();
+    }
+    for (name, instead) in names.iter().filter(|(name, _)| !name.is_empty()) {
+        text = text.replace(name.as_str(), instead);
+    }
+    text
+}
+
 /// Whether the file at `path` is one where people keep secrets.
 pub fn is_secret_file(path: &str) -> bool {
     let path = path.to_ascii_lowercase();

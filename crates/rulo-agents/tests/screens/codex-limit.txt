@@ -1,0 +1,11 @@
+agent: codex
+told: state=done
+shown: ratelimited
+answers: 0
+---
+■ You’ve hit your usage limit. Visit
+https://chatgpt.com/settings/usage to purchase
+more credits or try again
+at 3:45 PM.
+
+› 

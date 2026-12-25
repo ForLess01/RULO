@@ -766,7 +766,7 @@ impl Checks {
 }
 
 /// The user's own shell with their settings, so that it finds what a terminal would find.
-fn shell(command: &str) -> Command {
+pub(crate) fn shell(command: &str) -> Command {
     let mut cmd;
     #[cfg(unix)]
     {
@@ -788,6 +788,26 @@ fn shell(command: &str) -> Command {
     // Without colours, and without waiting for somebody to answer.
     cmd.env("CI", "1").env("NO_COLOR", "1").env("TERM", "dumb");
     cmd
+}
+
+/// What a command writes, when it ends in time. It must lead a group of its own.
+pub(crate) fn output_of(mut cmd: Command, within: Duration) -> Option<String> {
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let output = child.stdout.take()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = output.take(KEPT_OUTPUT as u64).read_to_end(&mut text);
+        let _ = sender.send(text);
+    });
+    let text = receiver.recv_timeout(within);
+    end(&mut child);
+    let _ = child.wait();
+    Some(String::from_utf8_lossy(&text.ok()?).into_owned())
 }
 
 /// Ends a command and everything it started.

@@ -1,0 +1,10 @@
+agent: agy
+before: idle
+shown: working
+answers: 0
+---
+● Reading src/main.rs
+
+⠋ Generating response
+esc to cancel
+> 

@@ -2,6 +2,7 @@ pub mod briefing;
 pub mod checkpoints;
 pub mod checks;
 pub mod client;
+pub mod compat;
 pub mod config;
 pub mod conflicts;
 pub mod context;

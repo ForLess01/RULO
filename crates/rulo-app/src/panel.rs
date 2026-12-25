@@ -7,6 +7,7 @@ use rulo_agents::AgentKind;
 use rulo_agents::{AgentStatus, HealthState};
 use rulo_core::checkpoints::{Changed, Checkpoint, Kind};
 use rulo_core::checks::{Level, Verification};
+use rulo_core::compat::{AgentCompat, Standing};
 use rulo_core::conflicts::{Conflict, What};
 use rulo_core::context::Context;
 use rulo_core::journal::{At, Journal, Outcome};
@@ -35,10 +36,11 @@ pub enum Page {
     Conflicts,
     Processes,
     Usage,
+    Agents,
 }
 
 impl Page {
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 8] = [
         Page::Session,
         Page::Context,
         Page::Checks,
@@ -46,6 +48,7 @@ impl Page {
         Page::Conflicts,
         Page::Processes,
         Page::Usage,
+        Page::Agents,
     ];
 
     pub fn label(self) -> &'static str {
@@ -57,6 +60,7 @@ impl Page {
             Self::Conflicts => "Conflicts",
             Self::Processes => "Processes",
             Self::Usage => "Usage",
+            Self::Agents => "Agents",
         }
     }
 
@@ -103,6 +107,9 @@ pub enum Do {
     /// Opens another agent with the context in its prompt.
     HandOff(AgentKind),
     CopyContext,
+    CopyDiagnostics,
+    /// The screen of the session as a sample.
+    CopyScreen,
     /// One check, or all of them.
     RunChecks(Option<String>),
     StopChecks,
@@ -223,6 +230,8 @@ pub struct Known {
     pub journal: Option<(String, Option<Box<Journal>>)>,
     pub processes: Option<Processes>,
     pub usage: Option<Vec<AgentUsage>>,
+    /// What works with each agent, and all of it in words.
+    pub agents: Option<(Vec<AgentCompat>, String)>,
     pub context: Option<Told>,
     /// The point of the context that is shown whole.
     pub shown_point: Option<u64>,
@@ -298,6 +307,7 @@ impl Panel {
             Page::Session => session_rows(&self.pane_id, &self.known, view, now),
             Page::Checks => check_rows(self, now),
             Page::Context => context_rows(self, view, now),
+            Page::Agents => agent_rows(self, view, now),
             Page::Usage => usage_rows(self.known.usage.as_deref(), view, now),
             Page::Checkpoints => checkpoint_rows(&self.pane_id, &self.known, now),
             Page::Conflicts => conflict_rows(view, now),
@@ -639,6 +649,70 @@ fn remaining(view: &WorkspaceView, agent: AgentKind) -> Option<f32> {
     }
 }
 
+fn agent_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
+    let Some((agents, _)) = &panel.known.agents else {
+        let wait = "Asking each agent for its version…";
+        return vec![Row::Text(wait.into(), Tone::Muted)];
+    };
+    let mut rows = Vec::new();
+    let (there, gone): (Vec<_>, Vec<_>) = agents.iter().partition(|a| a.installed);
+    for one in there {
+        let name = one.agent.display_name();
+        rows.push(Row::Heading(match &one.version {
+            Some(version) => format!("{name} {version}"),
+            None => name.to_owned(),
+        }));
+        if let Some((before, at)) = &one.changed {
+            let title = format!("It was {before} until {}", ago(*at, now));
+            rows.push(Row::item(Tone::Secondary, title));
+        }
+        if !one.still_running.is_empty() {
+            let title = format!("A session still runs {}", one.still_running.join(", "));
+            let note = "It takes the new version when you start it again";
+            rows.push(Row::item(Tone::Secondary, title).note(note));
+        }
+        for finding in &one.findings {
+            let mark = match finding.standing {
+                Standing::Works => Tone::Good,
+                Standing::Partly => Tone::Warn,
+                _ => Tone::Muted,
+            };
+            let row = Row::item(mark, finding.ability.label()).note(finding.how.clone());
+            rows.push(row.side(finding.standing.label()));
+        }
+    }
+    if !gone.is_empty() {
+        let names: Vec<_> = gone.iter().map(|a| a.agent.display_name()).collect();
+        let text = format!("Not installed: {}", names.join(", "));
+        rows.push(Row::Text(text, Tone::Muted));
+    }
+    rows.push(Row::Heading("Something does not work?".into()));
+    let copy = Button::new("Copy Diagnostics", Do::CopyDiagnostics);
+    let about = "Versions and what works, for a report about the problem";
+    rows.push(
+        Row::item(Tone::Secondary, "Diagnostics")
+            .note(about)
+            .button(copy),
+    );
+    if let Some(s) = view
+        .session(&panel.pane_id)
+        .filter(|s| s.agent.is_ai_agent())
+    {
+        let copy = Button::new("Copy Screen", Do::CopyScreen);
+        let about = format!("What “{}” shows now, when RULO misreads it", s.title);
+        rows.push(
+            Row::item(Tone::Secondary, "Screen")
+                .note(about)
+                .button(copy),
+        );
+    }
+    let about = "Your name, folders, addresses and the usual shapes of secrets are taken out. \
+                 RULO cannot know everything that is private in a screen, so read it before you \
+                 share it. Nothing is sent anywhere.";
+    rows.push(Row::Text(about.into(), Tone::Muted));
+    rows
+}
+
 fn usage_rows(known: Option<&[AgentUsage]>, view: &WorkspaceView, now: At) -> Vec<Row> {
     let Some(known) = known else {
         return vec![Row::Text("Adding up…".into(), Tone::Muted)];
@@ -755,7 +829,8 @@ fn successors(view: &WorkspaceView, agent: AgentKind) -> Vec<(AgentKind, Option<
         AgentKind::Gemini,
         AgentKind::OpenCode,
     ];
-    let others = all.into_iter().filter(|a| *a != agent);
+    let there = |a: &AgentKind| *a != agent && !view.missing_agents.contains(a);
+    let others = all.into_iter().filter(there);
     let mut others: Vec<_> = others.map(|a| (a, remaining(view, a))).collect();
     others.sort_by(|a, b| b.1.unwrap_or(-1.0).total_cmp(&a.1.unwrap_or(-1.0)));
     others
@@ -1456,6 +1531,70 @@ pub(crate) mod tests {
         assert!(whole(&panel));
         panel.write("Use tabs");
         assert_eq!(panel.submit(), Some(Do::AddPoint("Use tabs".into())));
+    }
+
+    /// What works with three agents, one of them after an update and one that is not there.
+    pub(crate) fn agents() -> Vec<AgentCompat> {
+        use rulo_core::compat::{Ability, Finding};
+        let finding = |ability, standing, how: &str| Finding {
+            ability,
+            standing,
+            how: how.into(),
+        };
+        let one = |agent, version: Option<&str>, findings| AgentCompat {
+            agent,
+            installed: version.is_some(),
+            version: version.map(str::to_owned),
+            changed: None,
+            still_running: Vec::new(),
+            findings,
+        };
+        use Standing::{NotSeen, Partly, Works};
+        let mut claude = one(
+            AgentKind::Claude,
+            Some("2.1.358"),
+            vec![
+                finding(Ability::Status, Works, "It tells RULO its own state"),
+                finding(Ability::Questions, Works, "You can answer them from RULO"),
+                finding(Ability::Quota, NotSeen, "It worked in 2.1.350"),
+            ],
+        );
+        claude.changed = Some(("2.1.350".into(), 1000));
+        claude.still_running = vec!["2.1.350".into()];
+        let codex = one(
+            AgentKind::Codex,
+            Some("0.180.0"),
+            vec![finding(
+                Ability::Status,
+                Partly,
+                "It tells its state, but not always the right one. RULO checks it against the screen",
+            )],
+        );
+        vec![claude, codex, one(AgentKind::Gemini, None, Vec::new())]
+    }
+
+    #[test]
+    fn the_agents_page_tells_versions_and_what_works() {
+        let mut view = crate::ui_gallery::sample_view();
+        let mut panel = Panel::new(Page::Agents, "p1".into());
+        panel.rebuild(&view, 5000);
+        assert_eq!(panel.rows.len(), 1, "it is still asking");
+        panel.known.agents = Some((agents(), "RULO".into()));
+        panel.rebuild(&view, 5000);
+        let shown = format!("{:?}", panel.rows);
+        for text in [
+            "Claude Code 2.1.358",
+            "It was 2.1.350 until 1h ago",
+            "A session still runs 2.1.350",
+            "It worked in 2.1.350",
+            "Not installed: Gemini",
+            "Copy Screen",
+        ] {
+            assert!(shown.contains(text), "{text} in {shown}");
+        }
+        view.missing_agents = vec![AgentKind::Gemini];
+        let others = successors(&view, AgentKind::Claude);
+        assert!(others.iter().all(|(a, _)| *a != AgentKind::Gemini));
     }
 
     #[test]

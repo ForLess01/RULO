@@ -1,0 +1,11 @@
+agent: claude
+told: state=working
+shown: working
+retrying: yes
+answers: 0
+---
+⏺ Bash(cargo test)
+  ⎿  API Error (Connection error.) · Retrying in 8 seconds… (attempt 4/10)
+
+✻ Churning… (1m 12s · esc to interrupt)
+❯ 

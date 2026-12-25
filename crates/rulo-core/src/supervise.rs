@@ -4,6 +4,8 @@
 use crate::briefing::Briefing;
 use crate::checkpoints::{Changed, Checkpoint, Checkpoints, Kind, Limits};
 use crate::checks::{self, Checks, Level, Newest, Verification};
+use crate::compat;
+use crate::compat::{AgentCompat, Compat, Finder, Observed};
 use crate::conflicts::{Conflict, Detector, Party};
 use crate::context::{Context, Contexts, Sources};
 use crate::git::{git_cmd, resolve_git_repo_root};
@@ -76,6 +78,12 @@ pub enum Supervise {
     },
     /// What the quotas and the tokens did over time.
     Usage,
+    /// The installed agents and what works with each.
+    Agents,
+    /// The screen of a session as a sample for a report, without what tells whose it is.
+    Sample {
+        pane_id: String,
+    },
     /// What the agent of a session must not lose.
     Context {
         pane_id: String,
@@ -141,6 +149,14 @@ pub enum Report {
     Processes(Processes),
     Usage {
         agents: Vec<AgentUsage>,
+    },
+    Agents {
+        agents: Vec<AgentCompat>,
+        /// All of it in words, for a report about a problem.
+        diagnostics: String,
+    },
+    Sample {
+        text: String,
     },
     Checkpoints {
         pane_id: String,
@@ -403,6 +419,12 @@ pub struct Facts {
     pub branch: Option<String>,
     /// Its repository has uncommitted changes.
     pub dirty: bool,
+    /// When the agent started.
+    pub since: At,
+    /// Whether what it tells agrees with its screen, and whether RULO can offer the answers of
+    /// its question.
+    pub agrees: Option<bool>,
+    pub answerable: Option<bool>,
 }
 
 /// A session whose context is asked for.
@@ -450,6 +472,49 @@ pub fn context(
         pane_id: about.pane_id,
         context,
     }
+}
+
+/// Looks at what is installed now and tells what works with it.
+pub fn agents(all: &Mutex<Compat>, finder: &Mutex<Finder>) -> Report {
+    look_for_agents(all, finder);
+    let agents = all.lock().report();
+    Report::Agents {
+        diagnostics: compat::diagnostics(env!("CARGO_PKG_VERSION"), &agents, unix_now()),
+        agents,
+    }
+}
+
+pub fn look_for_agents(all: &Mutex<Compat>, finder: &Mutex<Finder>) {
+    let found = finder.lock().look();
+    if let Some(found) = found {
+        all.lock().installed(&found, unix_now());
+    }
+}
+
+/// What the sessions show of their agents right now.
+pub fn observe_agents(
+    all: &Mutex<Compat>,
+    facts: &[Facts],
+    journals: &HashMap<String, Arc<Journal>>,
+) {
+    let sessions: Vec<Observed> = facts
+        .iter()
+        .map(|f| {
+            let journal = journals.get(&f.pane_id);
+            Observed {
+                pane_id: &f.pane_id,
+                agent: f.agent,
+                status: f.status,
+                running: journal.map(|j| &*j.version).filter(|v| !v.is_empty()),
+                since: f.since,
+                agrees: f.agrees,
+                answerable: f.answerable,
+                record: journal.is_some_and(|j| j.last_event > 0),
+                chat: f.chat.is_some(),
+            }
+        })
+        .collect();
+    all.lock().observe(&sessions, unix_now());
 }
 
 /// The files that differ from the last commit, as `+12 -3 src/a.rs`.
@@ -742,6 +807,9 @@ mod tests {
             cwd: "/w/app".into(),
             branch: None,
             dirty: false,
+            since: 0,
+            agrees: None,
+            answerable: None,
         };
         let now = Instant::now();
         let brief = |journals: HashMap<String, Arc<Journal>>| {

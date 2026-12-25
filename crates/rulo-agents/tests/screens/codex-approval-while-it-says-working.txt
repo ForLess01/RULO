@@ -1,0 +1,15 @@
+agent: codex
+told: state=working:app=codex
+shown: blocked
+answers: 2
+---
+• Ran git status
+
+  Would you like to run the following command?
+
+  $ git push origin main
+
+› 1. Yes, proceed (y)
+  2. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel

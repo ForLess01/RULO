@@ -33,6 +33,9 @@ The release workflow publishes the section of each version as its release notes.
 - After an agent compacts its conversation, RULO offers to remind it of your instructions and decisions.
 - Coming back to a session after a while shows what was done, what is pending and what needs you, also in
   `rulo mirror` (`briefing = false` turns it off).
+- The *Agents* page of the Supervisor: installed versions, what was seen to work with each one, what stopped
+  working after an update, and a report to copy without private data.
+- Agents that are not installed are no longer offered to go on with a task.
 - Checkpoints: a copy of the repository before and after each turn of an agent, to compare with now, bring back
   one file or everything, or start a branch from. They are kept apart from your Git history, without files
   that hold secrets or are over 5 MB. `checkpoints = false`, or the toggle in *Settings › Panes*, turns them

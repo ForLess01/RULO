@@ -420,6 +420,11 @@ pub struct SessionMeta {
     progress: Progress,
     /// When the agent last wrote to its transcript.
     pub recorded: Option<u64>,
+    /// Whether what the agent tells about itself agrees with its screen; `None` when it tells
+    /// nothing.
+    pub agrees: Option<bool>,
+    /// The state it tells, in the words of its protocol.
+    pub told: Option<String>,
     pub last_inspected_gen: u64,
     pub last_osc7_gen: u64,
     pub last_proc_check: Instant,
@@ -799,6 +804,8 @@ impl Workspace {
             health: None,
             progress: Progress::default(),
             recorded: None,
+            agrees: None,
+            told: None,
             last_inspected_gen: 0,
             last_osc7_gen: 0,
             last_proc_check: now - Duration::from_secs(10),
@@ -1644,6 +1651,14 @@ impl Workspace {
             let on_screen = infer_agent_status(s.agent, screen, recently_active, s.status);
             let dialog = rulo_agents::shows_dialog(s.agent, screen);
             let mut new_status = resolve_agent_status(reported.as_ref(), on_screen, dialog);
+            // Its protocol has no word for a limit, so that is no disagreement.
+            s.agrees = reported.as_ref().map(|r| {
+                let word = resolve_agent_status(Some(r), AgentStatus::Idle, false);
+                word == new_status || new_status == AgentStatus::RateLimited
+            });
+            s.told = reported
+                .as_ref()
+                .map(|r| format!("{:?}", r.state).to_ascii_lowercase());
             s.observe_limit(new_status);
             let screen = &s.cached_screen_text;
             let wall_now = SystemTime::now();

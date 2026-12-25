@@ -1,0 +1,22 @@
+agent: claude
+told: state=blocked:kind=permission
+shown: blocked
+answers: 3
+---
+⏺ Bash(cargo clean --release)
+  ⎿  Running…
+
+────────────────────────────────────────────────────────────
+ Bash command
+ Remove the release build
+
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ cargo clean --release
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for cargo clean commands
+   3. No, and tell Claude what to do differently (esc)
+
+ esc to cancel

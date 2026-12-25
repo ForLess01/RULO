@@ -1,6 +1,7 @@
 use crate::briefing::{self, Briefing, LONG_ENOUGH};
 use crate::checkpoints::{Checkpoints, Limits, Moment, Turns};
 use crate::checks::Checks;
+use crate::compat::{self, Compat, Finder, LOOK_EVERY, Sample};
 use crate::conflicts::Conflict;
 use crate::context::Contexts;
 use crate::ipc::{
@@ -226,6 +227,10 @@ struct DaemonState {
     /// Whether the turns of the agents get checkpoints by themselves.
     keeps_checkpoints: bool,
     left_behind: u32,
+    /// What was seen to work with each agent.
+    compat: Arc<Mutex<Compat>>,
+    finder: Arc<Mutex<Finder>>,
+    missing_agents: Vec<AgentKind>,
     conflicts: Vec<Conflict>,
     /// Waiting for the supervisor to hear about them.
     dismissed_conflicts: Vec<u64>,
@@ -301,6 +306,7 @@ impl DaemonState {
         }
         self.workspace.sessions.len().hash(&mut h);
         self.left_behind.hash(&mut h);
+        self.missing_agents.hash(&mut h);
         for conflict in &self.conflicts {
             conflict.id.hash(&mut h);
         }
@@ -430,6 +436,7 @@ impl DaemonState {
             mirrors: self.mirror_views(),
             supervision: SUPERVISION,
             left_behind: self.left_behind,
+            missing_agents: self.missing_agents.clone(),
             conflicts: self.conflicts.clone(),
         }
     }
@@ -454,6 +461,27 @@ impl DaemonState {
                 Answer::Later(Box::new(move || Report::Usage {
                     agents: usage.lock().report(unix_now()),
                 }))
+            }
+            Supervise::Agents => {
+                let (all, finder) = (Arc::clone(&self.compat), Arc::clone(&self.finder));
+                Answer::Later(Box::new(move || supervise::agents(&all, &finder)))
+            }
+            Supervise::Sample { pane_id } => {
+                let Some(s) = self.workspace.session(&pane_id) else {
+                    return Answer::Nothing;
+                };
+                let running = self.work.get(&pane_id).map(|w| w.journal.version.clone());
+                let from = Sample {
+                    agent: s.agent,
+                    version: running.filter(|v| !v.is_empty()),
+                    status: s.status,
+                    told: s.told.clone(),
+                    screen: s.pane.extract_screen_text(),
+                    cwd: s.cwd.clone(),
+                };
+                Answer::Now(Report::Sample {
+                    text: compat::sample(&from),
+                })
             }
             Supervise::CloseProcess { pid, started } => {
                 let ledger = Arc::clone(&self.ledger);
@@ -591,6 +619,12 @@ impl DaemonState {
                 cwd: s.cwd.clone(),
                 branch: s.git_branch.clone(),
                 dirty: s.git_added + s.git_deleted > 0,
+                since: s
+                    .agent_since
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs()),
+                agrees: s.agrees,
+                answerable: (s.status == AgentStatus::Blocked).then_some(s.prompt.is_some()),
             })
             .collect()
     }
@@ -1201,6 +1235,11 @@ pub fn run_daemon_at(
         limits: None,
         keeps_checkpoints: false,
         left_behind: 0,
+        compat: Arc::new(Mutex::new(Compat::open(
+            socket_path.parent().unwrap_or(Path::new(".")),
+        ))),
+        finder: Arc::default(),
+        missing_agents: Vec::new(),
         conflicts: Vec::new(),
         dismissed_conflicts: Vec::new(),
     }));
@@ -1417,6 +1456,11 @@ pub fn run_daemon_at(
                 let mut last_table: Option<Instant> = None;
                 let usage = Arc::clone(&state.lock().usage);
                 let contexts = Arc::clone(&state.lock().contexts);
+                let (compat, finder) = {
+                    let st = state.lock();
+                    (Arc::clone(&st.compat), Arc::clone(&st.finder))
+                };
+                let mut last_look: Option<Instant> = None;
                 let mut last_pace: Option<Instant> = None;
                 let mut turns = Turns::default();
                 let moments = keep_checkpoints(Arc::clone(&state));
@@ -1428,6 +1472,13 @@ pub fn run_daemon_at(
                         (st.supervision_facts(), dismissed)
                     };
                     let journals = supervisor.journals(&facts, Instant::now());
+                    supervise::observe_agents(&compat, &facts, &journals);
+                    if outside_services && last_look.is_none_or(|at| at.elapsed() >= LOOK_EVERY) {
+                        last_look = Some(Instant::now());
+                        let (compat, finder) = (Arc::clone(&compat), Arc::clone(&finder));
+                        // They take a while to answer.
+                        thread::spawn(move || supervise::look_for_agents(&compat, &finder));
+                    }
                     let agents = facts.iter().map(|f| {
                         let works = matches!(f.status, AgentStatus::Working | AgentStatus::Blocked);
                         let journal = journals.get(&f.pane_id);
@@ -1459,13 +1510,18 @@ pub fn run_daemon_at(
                     if last_pace.is_none_or(|at| at.elapsed() >= PACE_EVERY) {
                         last_pace = Some(Instant::now());
                         let quotas = state.lock().fresh_quotas();
+                        let told: Vec<_> = quotas.iter().map(|(a, _)| *a).collect();
+                        compat.lock().quotas(&told, now);
+                        let missing = compat.lock().missing();
                         let mut usage = usage.lock();
                         for (agent, q) in &quotas {
                             usage.quota(*agent, q.five_hour.as_ref(), q.weekly.as_ref(), now);
                         }
                         let paces = WITH_QUOTA.map(|a| usage.pace(a, now).map(|p| (a, p)));
                         drop(usage);
-                        state.lock().paces = paces.into_iter().flatten().collect();
+                        let mut st = state.lock();
+                        st.paces = paces.into_iter().flatten().collect();
+                        st.missing_agents = missing;
                     }
                     let roots = {
                         let mut st = state.lock();
@@ -2197,6 +2253,11 @@ mod tests {
             limits: None,
             keeps_checkpoints: false,
             left_behind: 0,
+            compat: Arc::new(Mutex::new(Compat::open(
+                &std::env::temp_dir().join("rulo-test"),
+            ))),
+            finder: Arc::default(),
+            missing_agents: Vec::new(),
             conflicts: Vec::new(),
             dismissed_conflicts: Vec::new(),
             remote_control: RemoteControlManager::with_launcher(

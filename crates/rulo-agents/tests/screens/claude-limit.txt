@@ -1,0 +1,9 @@
+agent: claude
+told: state=idle
+shown: ratelimited
+answers: 0
+---
+⏺ Bash(cargo test)
+  ⎿  You've hit your 5-hour limit · resets 3:30pm (America/Lima)
+
+❯ 

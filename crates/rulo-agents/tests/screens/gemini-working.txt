@@ -1,0 +1,9 @@
+agent: gemini
+before: idle
+shown: working
+answers: 0
+---
+✦ I will look at the parser.
+
+⠏ Thinking (esc to interrupt)
+> 
