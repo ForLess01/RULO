@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// Silence after which an agent counts as thinking rather than active.
 const THINKING_AFTER: Duration = Duration::from_secs(45);
@@ -68,8 +68,8 @@ pub struct Signs<'a> {
     pub command: bool,
     /// Lines added and removed in the repository.
     pub changes: (u32, u32),
-    /// When the agent last wrote to its own record of the conversation.
-    pub recorded: Option<SystemTime>,
+    /// When the agent last wrote to its own record of the conversation, in seconds.
+    pub recorded: Option<u64>,
 }
 
 impl Signs<'_> {
@@ -228,7 +228,6 @@ mod tests {
     fn any_other_sign_of_work_is_progress() {
         let screen = "⏺ Working on it\n✻ Churning… (esc to interrupt)\n";
         let tokens = ["↓ 1.2k", "↓ 1.4k"];
-        let moment = |m| SystemTime::UNIX_EPOCH + Duration::from_secs(m * 60);
         let cases: [&dyn Fn(u64) -> Signs<'static>; 4] = [
             &|m| Signs {
                 tokens: Some(tokens[(m % 2) as usize]),
@@ -243,7 +242,7 @@ mod tests {
                 ..signs(screen)
             },
             &|m| Signs {
-                recorded: Some(moment(m)),
+                recorded: Some(m * 60),
                 ..signs(screen)
             },
         ];

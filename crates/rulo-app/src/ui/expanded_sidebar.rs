@@ -1576,6 +1576,7 @@ mod tests {
             prompt: None,
             continues_after_limit: None,
             health: None,
+            work: None,
         }
     }
 

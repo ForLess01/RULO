@@ -57,6 +57,7 @@ pub fn session(pane: &str, agent: AgentKind, status: AgentStatus) -> SessionView
         prompt: None,
         continues_after_limit: None,
         health: None,
+        work: None,
     }
 }
 
@@ -94,5 +95,6 @@ pub fn view_with(snap: CompactPaneSnapshot) -> WorkspaceView {
         remote_controls: Vec::new(),
         mirror_clients: 0,
         mirrors: Vec::new(),
+        supervision: 0,
     }
 }

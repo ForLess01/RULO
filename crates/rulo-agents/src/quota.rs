@@ -623,7 +623,7 @@ fn format_window_minutes(mins: u64) -> String {
 }
 
 /// Parses RFC3339/ISO-8601 UTC timestamps (`YYYY-MM-DDTHH:MM:SSZ`) into Unix epoch seconds.
-fn parse_iso8601_utc_to_unix(s: &str) -> Option<u64> {
+pub fn parse_iso8601_utc_to_unix(s: &str) -> Option<u64> {
     let s = s.trim().strip_suffix('Z')?;
     let (date, time) = s.split_once('T')?;
     let mut d = date.split('-');

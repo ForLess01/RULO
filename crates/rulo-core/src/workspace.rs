@@ -418,6 +418,8 @@ pub struct SessionMeta {
     /// Signs of work of an agent that says it works.
     pub health: Option<Health>,
     progress: Progress,
+    /// When the agent last wrote to its transcript.
+    pub recorded: Option<u64>,
     pub last_inspected_gen: u64,
     pub last_osc7_gen: u64,
     pub last_proc_check: Instant,
@@ -796,6 +798,7 @@ impl Workspace {
             draft: false,
             health: None,
             progress: Progress::default(),
+            recorded: None,
             last_inspected_gen: 0,
             last_osc7_gen: 0,
             last_proc_check: now - Duration::from_secs(10),
@@ -1682,7 +1685,7 @@ impl Workspace {
                     cpu_percent: s.cpu_percent,
                     command: s.last_os_bg_procs > 0,
                     changes: (s.git_added, s.git_deleted),
-                    recorded: None,
+                    recorded: s.recorded,
                 };
                 Some(s.progress.assess(&signs, self.stall_after, now))
             } else {

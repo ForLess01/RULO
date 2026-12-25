@@ -3,12 +3,14 @@ use crate::ipc::{
     SessionView, TabView, WorkspaceView, default_socket_path, default_state_dir, read_frame,
     write_frame,
 };
+use crate::journal::Journal;
 use crate::process::{compute_cpu_percent, sample_pid_usage};
 use crate::push::PushNote;
 use crate::remote_control::{RemoteControlManager, store_path_beside};
 use crate::resume::AgentHomes;
 use crate::saved_workspace::WorkspaceSaver;
 use crate::size_policy::{ClientId, PaneSize, PaneSizePolicy};
+use crate::supervise::{Facts, PaneWork, Report, SUPERVISION, Supervise, Supervisor};
 use crate::terminal::{PtyInput, TerminalPane};
 use crate::theme::Theme;
 use crate::transport::{IpcListener, IpcStream};
@@ -151,8 +153,12 @@ struct DaemonState {
     /// Hidden `claude remote-control` services, one per enabled project. Not part of the
     /// workspace: they have no tab and no session.
     remote_control: RemoteControlManager,
+    /// What the supervisor knows about the agents, by pane.
+    work: HashMap<String, PaneWork>,
 }
 
+/// How often the transcripts of the agents are read.
+const SUPERVISE_EVERY: Duration = Duration::from_secs(2);
 /// Longest device name a mirror can give itself.
 const MAX_DEVICE_CHARS: usize = 60;
 /// How long after its last use the desktop window still has the user in front of it.
@@ -226,6 +232,7 @@ impl DaemonState {
             (s.status as u8).hash(&mut h);
             s.status_detail.hash(&mut h);
             s.health.map(|x| x.state).hash(&mut h);
+            self.work.get(&s.pane_id).map(|w| &w.brief).hash(&mut h);
             s.turn_tokens.hash(&mut h);
             s.background_tasks.hash(&mut h);
             s.background_detail.hash(&mut h);
@@ -299,6 +306,7 @@ impl DaemonState {
                 prompt: s.prompt.clone(),
                 continues_after_limit: s.continue_state(self.workspace.continue_after_limit),
                 health: s.health,
+                work: self.work.get(&s.pane_id).map(|w| w.brief.clone()),
             })
             .collect();
 
@@ -341,6 +349,48 @@ impl DaemonState {
             remote_controls: self.remote_control.views(),
             mirror_clients: self.remote_clients.len(),
             mirrors: self.mirror_views(),
+            supervision: SUPERVISION,
+        }
+    }
+
+    fn supervise(&mut self, ask: Supervise) -> Option<Report> {
+        match ask {
+            Supervise::Work { pane_id } => Some(Report::Work {
+                journal: self
+                    .work
+                    .get(&pane_id)
+                    .map(|w| Box::new(Journal::clone(&w.journal))),
+                pane_id,
+            }),
+            Supervise::Unknown => None,
+        }
+    }
+
+    fn supervision_facts(&self) -> Vec<Facts> {
+        let agents = self.workspace.sessions.iter();
+        agents
+            .filter(|s| s.agent.is_ai_agent())
+            .map(|s| Facts {
+                pane_id: s.pane_id.clone(),
+                agent: s.agent,
+                status: s.status,
+                chat: s.chat.as_ref().map(|(_, id)| id.clone()),
+                cwd: s.cwd.clone(),
+            })
+            .collect()
+    }
+
+    /// Keeps what the supervisor found and lets the health of each agent count it.
+    fn accept_journals(&mut self, journals: HashMap<String, Arc<Journal>>) {
+        for s in &mut self.workspace.sessions {
+            s.recorded = journals.get(&s.pane_id).map(|j| j.last_event);
+        }
+        self.work.retain(|pane, _| journals.contains_key(pane));
+        for (pane, journal) in journals {
+            let known = self.work.get(&pane);
+            if !known.is_some_and(|w| Arc::ptr_eq(&w.journal, &journal)) {
+                self.work.insert(pane, PaneWork::new(journal));
+            }
         }
     }
 
@@ -780,6 +830,7 @@ pub fn run_daemon_at(
         pending_pushes: Vec::new(),
         gui_used: None,
         remote_control: RemoteControlManager::new(socket_path.parent().map(store_path_beside)),
+        work: HashMap::new(),
     }));
     // Named after the socket, so a daemon on a scratch one never touches the user's tabs.
     let mut saver = WorkspaceSaver::new(socket_path.with_extension("sessions.json"));
@@ -975,6 +1026,22 @@ pub fn run_daemon_at(
             .ok();
     }
 
+    // What the agents did, from their transcripts. Files can be slow, so it has its own thread.
+    {
+        let (state, shutdown) = (Arc::clone(&state), Arc::clone(&shutdown));
+        let _ = thread::Builder::new()
+            .name("rulo-daemon-supervisor".to_string())
+            .spawn(move || {
+                let mut supervisor = Supervisor::new(AgentHomes::current());
+                while !shutdown.load(Ordering::Acquire) {
+                    thread::sleep(SUPERVISE_EVERY);
+                    let facts = state.lock().supervision_facts();
+                    let journals = supervisor.journals(&facts, Instant::now());
+                    state.lock().accept_journals(journals);
+                }
+            });
+    }
+
     // 3. Poll-based accept loop (eliminates busy-sleep wakeups on Unix; bounded poll on Windows)
     while !shutdown.load(Ordering::Acquire) {
         if !listener.wait_readable(1500) {
@@ -1052,6 +1119,7 @@ fn counts_as_activity(req: &ClientRequest) -> bool {
             | ClientRequest::FocusChanged { .. }
             | ClientRequest::SetClientFocus { .. }
             | ClientRequest::ExtractSelection { .. }
+            | ClientRequest::Supervise(_)
             | ClientRequest::ToggleRemoteControl { .. }
             | ClientRequest::DisconnectMirror { .. }
     )
@@ -1458,6 +1526,10 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                 direct_reply = Some(DaemonMessage::Selection { text });
                 need_broadcast = false;
             }
+            ClientRequest::Supervise(ask) => {
+                need_broadcast = false;
+                direct_reply = st.supervise(ask).map(DaemonMessage::Report);
+            }
             ClientRequest::SetClientFocus { frontmost } => {
                 st.gui_frontmost = frontmost;
                 need_broadcast = false;
@@ -1637,6 +1709,7 @@ mod tests {
             pushes: false,
             pending_pushes: Vec::new(),
             gui_used: None,
+            work: HashMap::new(),
             remote_control: RemoteControlManager::with_launcher(
                 None,
                 Arc::new(|_, _| "sleep 30".to_string()),
@@ -2434,5 +2507,46 @@ mod tests {
         daemon.join().unwrap().unwrap();
         assert!(!saved.exists(), "the user closed everything");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_an_agent_did_reaches_the_view_and_its_report() {
+        let mut st = test_state();
+        st.workspace
+            .spawn_tab(std::env::temp_dir(), None, 80, 24)
+            .unwrap();
+        let pane_id = st.workspace.sessions[0].pane_id.clone();
+        assert!(st.build_base_view().sessions[0].work.is_none());
+        let before = st.visual_fingerprint();
+        let mut journal = Journal::default();
+        journal.asks.push(crate::journal::Ask {
+            text: "Fix the login\nplease".into(),
+            at: 5,
+        });
+        journal.last_event = 9;
+        st.accept_journals(HashMap::from([(
+            pane_id.clone(),
+            Arc::new(journal.clone()),
+        )]));
+        assert_ne!(
+            st.visual_fingerprint(),
+            before,
+            "clients must hear about it"
+        );
+        let view = st.build_base_view();
+        assert!(view.supervision > 0);
+        assert_eq!(
+            view.sessions[0].work.as_ref().unwrap().objective,
+            "Fix the login"
+        );
+        assert_eq!(st.workspace.sessions[0].recorded, Some(9));
+        let ask = Supervise::Work { pane_id };
+        let Some(Report::Work { journal: told, .. }) = st.supervise(ask) else {
+            panic!("a report");
+        };
+        assert_eq!(*told.unwrap(), journal);
+        assert!(st.supervise(Supervise::Unknown).is_none());
+        st.accept_journals(HashMap::new());
+        assert!(st.build_base_view().sessions[0].work.is_none());
     }
 }

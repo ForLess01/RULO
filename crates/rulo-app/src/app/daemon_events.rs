@@ -11,6 +11,7 @@ impl RuloApp {
         event_loop: &ActiveEventLoop,
     ) {
         match msg {
+            DaemonMessage::Report(_) => {}
             DaemonMessage::State(mut view) => {
                 if !self.protocol_warned && view.protocol_version != IPC_PROTOCOL_VERSION {
                     self.protocol_warned = true;

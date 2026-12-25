@@ -1,0 +1,229 @@
+//! What RULO knows about the work of its agents beyond their screens. A thread of the daemon
+//! gathers it with files and Git, away from the lock that the terminals need.
+
+use crate::journal::{At, Journal, Outcome, Reader, transcript};
+use crate::resume::AgentHomes;
+use rulo_agents::{AgentKind, AgentStatus};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Goes with every state, so that a client knows what it may ask for.
+pub const SUPERVISION: u32 = 1;
+/// A chat without a transcript is looked for again after this long.
+const LOOK_AGAIN: Duration = Duration::from_secs(15);
+
+/// What a client asks of the supervisor. A kind that this build does not know is ignored
+/// instead of ending the connection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Supervise {
+    /// Everything known about the work of one pane.
+    Work { pane_id: String },
+    #[serde(other)]
+    Unknown,
+}
+
+/// The answer to a [`Supervise`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Report {
+    Work {
+        pane_id: String,
+        journal: Option<Box<Journal>>,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// The work of an agent in a few numbers, for the lists of sessions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WorkBrief {
+    /// First line of what the user asked for in the first place.
+    pub objective: String,
+    pub files: u32,
+    /// Commands whose last run failed.
+    pub failing: u32,
+    /// Tokens of the conversation, and what fits when the agent says it.
+    pub context: u64,
+    #[serde(default)]
+    pub window: Option<u64>,
+    /// When the agent last replaced its conversation with a summary.
+    #[serde(default)]
+    pub compacted: Option<At>,
+}
+
+impl WorkBrief {
+    pub fn of(journal: &Journal) -> Self {
+        let first = journal.objective().and_then(|o| o.lines().next());
+        Self {
+            objective: first.unwrap_or_default().chars().take(160).collect(),
+            files: journal.files.len() as u32,
+            failing: journal.failing().len() as u32,
+            context: journal.tokens.context,
+            window: journal.tokens.window,
+            compacted: journal.compactions.last().copied(),
+        }
+    }
+}
+
+/// What is known about the work of one pane.
+pub struct PaneWork {
+    pub journal: Arc<Journal>,
+    pub brief: WorkBrief,
+}
+
+impl PaneWork {
+    pub fn new(journal: Arc<Journal>) -> Self {
+        Self {
+            brief: WorkBrief::of(&journal),
+            journal,
+        }
+    }
+}
+
+impl Journal {
+    /// Commands that failed and were not run again with success.
+    pub fn failing(&self) -> Vec<&crate::journal::CommandRun> {
+        let mut last: HashMap<(&str, &std::path::Path), &crate::journal::CommandRun> =
+            HashMap::new();
+        for run in &self.commands {
+            if matches!(run.outcome, Outcome::Passed | Outcome::Failed) {
+                last.insert((&run.command, &run.cwd), run);
+            }
+        }
+        let mut failing: Vec<_> = last
+            .into_values()
+            .filter(|run| run.outcome == Outcome::Failed)
+            .collect();
+        failing.sort_by_key(|run| run.at);
+        failing
+    }
+}
+
+/// What the supervisor needs to know about a pane, copied under the lock.
+#[derive(Debug, Clone)]
+pub struct Facts {
+    pub pane_id: String,
+    pub agent: AgentKind,
+    pub status: AgentStatus,
+    pub chat: Option<String>,
+    pub cwd: PathBuf,
+}
+
+struct Followed {
+    chat: String,
+    reader: Option<Reader>,
+    looked: Instant,
+    journal: Arc<Journal>,
+}
+
+pub struct Supervisor {
+    homes: AgentHomes,
+    chats: HashMap<String, Followed>,
+}
+
+impl Supervisor {
+    pub fn new(homes: AgentHomes) -> Self {
+        Self {
+            homes,
+            chats: HashMap::new(),
+        }
+    }
+
+    /// Reads what the agents added to their transcripts. A pane without one is left out.
+    pub fn journals(&mut self, facts: &[Facts], now: Instant) -> HashMap<String, Arc<Journal>> {
+        self.chats
+            .retain(|pane, _| facts.iter().any(|f| f.pane_id == *pane && f.chat.is_some()));
+        for fact in facts {
+            let Some(chat) = &fact.chat else { continue };
+            let known = self.chats.get(&fact.pane_id).is_some_and(|c| {
+                c.chat == *chat && (c.reader.is_some() || now < c.looked + LOOK_AGAIN)
+            });
+            if !known {
+                let path = transcript(&self.homes, fact.agent, &fact.cwd, chat);
+                let reader = path.map(|p| Reader::new(fact.agent, p, fact.cwd.clone()));
+                let followed = Followed {
+                    chat: chat.clone(),
+                    reader,
+                    looked: now,
+                    journal: Arc::default(),
+                };
+                self.chats.insert(fact.pane_id.clone(), followed);
+            }
+            if let Some(followed) = self.chats.get_mut(&fact.pane_id)
+                && let Some(reader) = &mut followed.reader
+                && reader.read()
+            {
+                followed.journal = Arc::new(reader.journal().clone());
+            }
+        }
+        self.chats
+            .iter()
+            .filter(|(_, c)| c.reader.is_some())
+            .map(|(pane, c)| (pane.clone(), Arc::clone(&c.journal)))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kind_from_a_newer_client_is_ignored() {
+        let newer = r#"{"kind":"teleport","pane_id":"p"}"#;
+        assert_eq!(
+            serde_json::from_str::<Supervise>(newer).unwrap(),
+            Supervise::Unknown
+        );
+        let ask = Supervise::Work {
+            pane_id: "p".into(),
+        };
+        let text = serde_json::to_string(&ask).unwrap();
+        assert_eq!(serde_json::from_str::<Supervise>(&text).unwrap(), ask);
+    }
+
+    #[test]
+    fn a_pane_is_followed_from_chat_to_chat() {
+        let home = std::env::temp_dir().join(format!("rulo-supervise-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let project = home.join("projects/-w-app");
+        std::fs::create_dir_all(&project).unwrap();
+        let chat = |id: &str, text: &str| {
+            let line = serde_json::json!({
+                "type": "user", "timestamp": "2026-12-25T10:00:00.000Z",
+                "origin": { "kind": "human" }, "message": { "content": text },
+            });
+            std::fs::write(project.join(format!("{id}.jsonl")), format!("{line}\n")).unwrap();
+        };
+        chat("one", "Fix the login\nand its tests");
+        let mut supervisor = Supervisor::new(AgentHomes {
+            claude: home.clone(),
+            codex: home.join("none"),
+        });
+        let fact = |chat: &str| Facts {
+            pane_id: "p".into(),
+            agent: AgentKind::Claude,
+            status: AgentStatus::Working,
+            chat: Some(chat.into()),
+            cwd: "/w/app".into(),
+        };
+        let now = Instant::now();
+        let brief = |journals: HashMap<String, Arc<Journal>>| {
+            journals.get("p").map(|j| WorkBrief::of(j).objective)
+        };
+        let first = brief(supervisor.journals(&[fact("one")], now));
+        assert_eq!(first.as_deref(), Some("Fix the login"));
+        // The transcript of a new chat appears with its first message.
+        assert_eq!(brief(supervisor.journals(&[fact("two")], now)), None);
+        chat("two", "Add a cache");
+        let later = now + LOOK_AGAIN;
+        let second = brief(supervisor.journals(&[fact("two")], later));
+        assert_eq!(second.as_deref(), Some("Add a cache"));
+        assert!(supervisor.journals(&[], later).is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

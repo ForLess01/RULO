@@ -608,6 +608,9 @@ pub struct SessionView {
     /// Signs of work of an agent that says it works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<rulo_agents::Health>,
+    /// The work of an agent whose transcript can be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<crate::supervise::WorkBrief>,
 }
 
 impl SessionView {
@@ -804,6 +807,9 @@ pub struct WorkspaceView {
     /// The same clients one by one. Empty with a daemon that cannot tell them apart.
     #[serde(default)]
     pub mirrors: Vec<MirrorView>,
+    /// What `ClientRequest::Supervise` may ask for; 0 with a daemon that would hang up on it.
+    #[serde(default)]
+    pub supervision: u32,
 }
 
 /// A terminal attached with `rulo mirror`.
@@ -1402,6 +1408,8 @@ pub enum ClientRequest {
     /// Gives the panes the size of this client, as typing in it does. Like the request above,
     /// only for a daemon that lists its mirrors: an older one would drop the connection.
     UseMySize,
+    /// Only for a daemon whose view has a `supervision` above 0: an older one would hang up.
+    Supervise(crate::supervise::Supervise),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1415,6 +1423,8 @@ pub enum DaemonMessage {
     ShutdownEmpty,
     /// The user ended this mirror from the desktop. Only sent to one that gave a device name.
     Disconnected,
+    /// The answer to a `ClientRequest::Supervise`.
+    Report(crate::supervise::Report),
 }
 
 const MAX_FRAME_LEN: usize = 32 * 1024 * 1024;
@@ -1521,6 +1531,7 @@ mod tests {
             prompt: None,
             continues_after_limit: None,
             health: None,
+            work: None,
         }
     }
 
@@ -1661,6 +1672,7 @@ mod tests {
             remote_controls: Vec::new(),
             mirror_clients: 0,
             mirrors: Vec::new(),
+            supervision: 0,
         };
 
         let projects = view.projects();
@@ -1727,6 +1739,7 @@ mod tests {
             remote_controls: Vec::new(),
             mirror_clients: 0,
             mirrors: Vec::new(),
+            supervision: 0,
         };
 
         let spaces = view.projects();

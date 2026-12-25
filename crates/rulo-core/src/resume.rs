@@ -145,6 +145,11 @@ fn claude_chat(home: &Path, pid: i32) -> Option<String> {
 
 /// Whether Claude Code has something to resume: a chat without messages has no transcript.
 pub fn claude_has_transcript(homes: &AgentHomes, cwd: &Path, chat: &str) -> bool {
+    claude_transcript(homes, cwd, chat).is_some()
+}
+
+/// Where Claude Code writes `chat`.
+pub fn claude_transcript(homes: &AgentHomes, cwd: &Path, chat: &str) -> Option<PathBuf> {
     let folder: String = cwd
         .to_string_lossy()
         .chars()
@@ -152,28 +157,44 @@ pub fn claude_has_transcript(homes: &AgentHomes, cwd: &Path, chat: &str) -> bool
         .collect();
     let projects = homes.claude.join("projects");
     let name = format!("{chat}.jsonl");
-    projects.join(folder).join(&name).is_file()
-        || std::fs::read_dir(projects)
-            .is_ok_and(|dirs| dirs.flatten().any(|dir| dir.path().join(&name).is_file()))
+    Some(projects.join(folder).join(&name))
+        .filter(|path| path.is_file())
+        .or_else(|| {
+            let dirs = std::fs::read_dir(projects).ok()?;
+            let mut paths = dirs.flatten().map(|dir| dir.path().join(&name));
+            paths.find(|path| path.is_file())
+        })
+}
+
+/// Where Codex writes `chat`: its file name ends in the id, in the folder of the day it began.
+pub fn codex_rollout(homes: &AgentHomes, chat: &str) -> Option<PathBuf> {
+    let end = format!("-{chat}.jsonl");
+    newest_days(&homes.codex.join("sessions"), usize::MAX)
+        .iter()
+        .filter_map(|day| std::fs::read_dir(day).ok())
+        .flat_map(|files| files.flatten())
+        .find(|file| file.file_name().to_string_lossy().ends_with(&end))
+        .map(|file| file.path())
 }
 
 /// The newest rollout written in this folder since the agent started.
 fn codex_chat(home: &Path, process: &AgentProcess) -> Option<String> {
-    let mut rollouts: Vec<(SystemTime, PathBuf)> = newest_days(&home.join("sessions"))
-        .iter()
-        .filter_map(|day| std::fs::read_dir(day).ok())
-        .flat_map(|files| files.flatten())
-        .filter(|file| file.file_name().to_string_lossy().starts_with("rollout-"))
-        .filter_map(|file| Some((file.metadata().ok()?.modified().ok()?, file.path())))
-        .filter(|(written, _)| *written >= process.since)
-        .collect();
+    let mut rollouts: Vec<(SystemTime, PathBuf)> =
+        newest_days(&home.join("sessions"), ROLLOUT_DAYS)
+            .iter()
+            .filter_map(|day| std::fs::read_dir(day).ok())
+            .flat_map(|files| files.flatten())
+            .filter(|file| file.file_name().to_string_lossy().starts_with("rollout-"))
+            .filter_map(|file| Some((file.metadata().ok()?.modified().ok()?, file.path())))
+            .filter(|(written, _)| *written >= process.since)
+            .collect();
     rollouts.sort_by(|a, b| b.0.cmp(&a.0));
     rollouts
         .iter()
         .find_map(|(_, path)| rollout_chat(path, process.cwd))
 }
 
-fn newest_days(sessions: &Path) -> Vec<PathBuf> {
+fn newest_days(sessions: &Path, days: usize) -> Vec<PathBuf> {
     let newest_first = |dir: &Path| {
         let mut dirs: Vec<PathBuf> = std::fs::read_dir(dir)
             .map(|entries| entries.flatten().map(|e| e.path()).collect())
@@ -187,7 +208,7 @@ fn newest_days(sessions: &Path) -> Vec<PathBuf> {
         .iter()
         .flat_map(|year| newest_first(year))
         .flat_map(|month| newest_first(&month))
-        .take(ROLLOUT_DAYS)
+        .take(days)
         .collect()
 }
 
