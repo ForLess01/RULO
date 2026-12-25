@@ -1,6 +1,6 @@
 //! Opening the Supervisor, asking the daemon for what it shows, and doing what its buttons say.
 
-use crate::panel::{self, Do, Page, Panel, PanelLayout};
+use crate::panel::{self, Do, Kept, Page, Panel, PanelLayout};
 use crate::*;
 use rulo_core::supervise::{Report, Supervise};
 
@@ -40,6 +40,9 @@ impl RuloApp {
                 pane_id: panel.pane_id.clone(),
             },
             Page::Processes => Supervise::Processes,
+            Page::Checkpoints => Supervise::Checkpoints {
+                pane_id: panel.pane_id.clone(),
+            },
             // The state of the workspace brings it.
             Page::Conflicts => {
                 self.rebuild_panel();
@@ -84,9 +87,32 @@ impl RuloApp {
                     panel.known.processes = Some(found);
                 }
             }
+            Report::Checkpoints {
+                pane_id,
+                list,
+                problem,
+            } => {
+                if let Some(panel) = &mut self.chrome.panel {
+                    panel.known.checkpoints = Some(Kept {
+                        pane_id,
+                        list,
+                        problem,
+                    });
+                }
+            }
+            Report::CheckpointFiles { id, files, .. } => {
+                if let Some(panel) = &mut self.chrome.panel
+                    && let Some((shown, known)) = &mut panel.known.files
+                    && *shown == id
+                {
+                    *known = Some(files);
+                }
+            }
+            Report::CheckpointDiff { pane_id, diff, .. } => self.review_diff(&pane_id, &diff),
             Report::Outcome { text, .. } => {
                 self.show_toast(text);
                 self.load_panel();
+                self.load_checkpoint_files();
             }
             Report::Unknown => {}
         }
@@ -119,22 +145,53 @@ impl RuloApp {
         }
     }
 
+    /// Asks which files changed since the checkpoint that is open.
+    fn load_checkpoint_files(&mut self) {
+        if let Some(panel) = &self.chrome.panel
+            && let Some((id, _)) = panel.known.files
+        {
+            let pane_id = panel.pane_id.clone();
+            let ask = Supervise::CheckpointFiles { pane_id, id };
+            self.client.send(ClientRequest::Supervise(ask));
+        }
+    }
+
     fn act(&mut self, act: Do) {
-        match act {
+        let Some(panel) = &mut self.chrome.panel else {
+            return;
+        };
+        let pane_id = panel.pane_id.clone();
+        let ask = match act {
             Do::Run(command) => {
                 self.chrome.panel = None;
                 self.dispatch(command);
+                return;
             }
-            Do::DismissConflict(id) => {
-                let ask = Supervise::DismissConflict { id };
-                self.client.send(ClientRequest::Supervise(ask));
+            Do::ShowFiles(id) => {
+                let open = panel
+                    .known
+                    .files
+                    .as_ref()
+                    .is_some_and(|(shown, _)| *shown == id);
+                panel.known.files = (!open).then_some((id, None));
+                self.load_checkpoint_files();
+                self.rebuild_panel();
+                return;
             }
+            Do::DismissConflict(id) => Supervise::DismissConflict { id },
             Do::CloseProcess { pid, started } => {
-                let ask = Supervise::CloseProcess { pid, started };
-                self.client.send(ClientRequest::Supervise(ask));
                 self.show_toast("Closing it…");
+                Supervise::CloseProcess { pid, started }
             }
-        }
+            Do::TakeCheckpoint => Supervise::TakeCheckpoint { pane_id },
+            Do::CompareCheckpoint(id) => Supervise::CheckpointDiff { pane_id, id },
+            Do::BranchFrom(id) => Supervise::BranchFromCheckpoint { pane_id, id },
+            Do::Restore { id, path } => {
+                let paths = path.into_iter().collect();
+                Supervise::RestoreCheckpoint { pane_id, id, paths }
+            }
+        };
+        self.client.send(ClientRequest::Supervise(ask));
     }
 
     fn press_panel(&mut self, at: (usize, usize)) {
@@ -158,6 +215,7 @@ impl RuloApp {
                 if let (Some(panel), Some(pane_id)) = (&mut self.chrome.panel, pane_id) {
                     panel.open_page(panel.page);
                     panel.pane_id = pane_id;
+                    panel.known.files = None;
                 }
                 self.load_panel();
             }

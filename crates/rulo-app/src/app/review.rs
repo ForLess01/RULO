@@ -63,8 +63,23 @@ impl RuloApp {
         self.load_review();
     }
 
+    /// Shows what changed since a checkpoint, in place of the Supervisor.
+    pub(crate) fn review_diff(&mut self, pane_id: &str, diff: &str) {
+        let Some(s) = self.view.session(pane_id) else {
+            return;
+        };
+        let title = format!("Since a checkpoint  ·  {}", s.display_title());
+        let (cwd, counts) = (s.cwd.clone(), (s.git_added, s.git_deleted));
+        let mut review = ReviewState::new(pane_id.to_owned(), title, cwd.clone(), s.agent, counts);
+        review.fixed = true;
+        review.show(Ok(rulo_core::review::Review::from_diff(cwd, diff)));
+        self.chrome.panel = None;
+        self.chrome.review = Some(review);
+        self.request_redraw();
+    }
+
     fn load_review(&mut self) {
-        let Some(review) = &mut self.chrome.review else {
+        let Some(review) = self.chrome.review.as_mut().filter(|r| !r.fixed) else {
             return;
         };
         review.request += 1;

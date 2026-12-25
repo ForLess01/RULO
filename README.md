@@ -43,6 +43,10 @@ one is waiting for you, and which one just finished.
 - **Supervisor.** `⇧⌘S`, or *Supervise* in the menu of a session, tells what each agent was asked, the files it
   edited, the commands that still fail and how full its context is. It is read from the transcript that
   Claude Code and Codex keep on your computer; nothing leaves it and no tokens are spent.
+- **Checkpoints.** RULO keeps a copy of the repository before and after each turn of an agent, uncommitted work
+  included. The *Checkpoints* page of the Supervisor compares any of them with now, brings back one file or
+  everything, or makes a branch from it. They live in RULO's own folder, never in your Git history, skip files
+  that hold secrets or are over 5 MB, and go away after 7 days or 500 MB for each repository.
 - **Agents out of each other's way.** RULO tells you when two agents edit the same file, when something else
   changes a file an agent is working on, when the branch changes under one, and when they want the same port.
   The *Conflicts* page of the Supervisor says who is involved and offers *Compare Changes*, *Create Worktree*
@@ -285,6 +289,9 @@ answer-balloon-seconds = 12        # 4 to 60
 check-for-updates = true
 restore-sessions = true
 continue-after-limit = false
+checkpoints = true                 # copies before and after each turn of an agent
+checkpoint-days = 7
+checkpoint-megabytes = 500         # for each repository
 accent-color = "#7aa2f7"
 terminal-bg-tint = 0.05
 app-icon = ocean

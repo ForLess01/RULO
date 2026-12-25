@@ -3,6 +3,7 @@
 
 use crate::command::Command;
 use rulo_agents::{AgentStatus, HealthState};
+use rulo_core::checkpoints::{Changed, Checkpoint, Kind};
 use rulo_core::conflicts::{Conflict, What};
 use rulo_core::journal::{At, Journal, Outcome};
 use rulo_core::process_table::{Pressure, ProcessInfo, ProcessKind};
@@ -15,27 +16,35 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// How long a dangerous button waits for the click that confirms it.
 const ARMED_FOR: Duration = Duration::from_secs(5);
 const FILES_SHOWN: usize = 14;
+const CHANGES_SHOWN: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Session,
+    Checkpoints,
     Conflicts,
     Processes,
 }
 
 impl Page {
-    pub const ALL: [Page; 3] = [Page::Session, Page::Conflicts, Page::Processes];
+    pub const ALL: [Page; 4] = [
+        Page::Session,
+        Page::Checkpoints,
+        Page::Conflicts,
+        Page::Processes,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Session => "Session",
+            Self::Checkpoints => "Checkpoints",
             Self::Conflicts => "Conflicts",
             Self::Processes => "Processes",
         }
     }
 
     pub fn is_about_a_session(self) -> bool {
-        matches!(self, Self::Session)
+        matches!(self, Self::Session | Self::Checkpoints)
     }
 }
 
@@ -61,6 +70,16 @@ pub enum Do {
         started: String,
     },
     DismissConflict(u64),
+    TakeCheckpoint,
+    /// Shows the files that changed since a checkpoint, or hides them.
+    ShowFiles(u64),
+    CompareCheckpoint(u64),
+    /// Everything, or one file.
+    Restore {
+        id: u64,
+        path: Option<String>,
+    },
+    BranchFrom(u64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -160,6 +179,18 @@ pub struct Known {
     /// The pane it belongs to, and what its agent did; `None` when it keeps no transcript.
     pub journal: Option<(String, Option<Box<Journal>>)>,
     pub processes: Option<Processes>,
+    pub checkpoints: Option<Kept>,
+    /// The checkpoint whose files are shown, and them once they are known.
+    pub files: Option<(u64, Option<Vec<Changed>>)>,
+}
+
+/// The checkpoints of the repository of a pane.
+#[derive(Debug, Clone)]
+pub struct Kept {
+    pub pane_id: String,
+    pub list: Vec<Checkpoint>,
+    /// Why there are none.
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -200,6 +231,7 @@ impl Panel {
     pub fn rebuild(&mut self, view: &WorkspaceView, now: At) {
         let rows = match self.page {
             Page::Session => session_rows(&self.pane_id, &self.known, view, now),
+            Page::Checkpoints => checkpoint_rows(&self.pane_id, &self.known, now),
             Page::Conflicts => conflict_rows(view, now),
             Page::Processes => process_rows(self.known.processes.as_ref(), view),
         };
@@ -486,6 +518,97 @@ fn session_rows(pane_id: &str, known: &Known, view: &WorkspaceView, now: At) -> 
         facts.push("some of the oldest parts are left out".into());
     }
     rows.push(Row::Text(facts.join("  ·  "), Tone::Secondary));
+    rows
+}
+
+fn checkpoint_title(c: &Checkpoint) -> String {
+    match c.kind {
+        Kind::Before => format!("Before {} began to work", c.agent),
+        Kind::After if c.label.is_empty() => format!("After {}", c.agent),
+        Kind::After => c.label.clone(),
+        _ if c.label.is_empty() => "Checkpoint".into(),
+        _ => c.label.clone(),
+    }
+}
+
+fn checkpoint_rows(pane_id: &str, known: &Known, now: At) -> Vec<Row> {
+    let Some(kept) = known.checkpoints.as_ref().filter(|k| k.pane_id == pane_id) else {
+        return vec![Row::Text("Looking for checkpoints…".into(), Tone::Muted)];
+    };
+    if let Some(problem) = &kept.problem {
+        return vec![Row::Text(problem.clone(), Tone::Muted)];
+    }
+    let about = "Copies of this repository from before and after each turn of an agent. They are \
+                 kept apart from your Git history, without files that hold secrets or are over 5 MB. \
+                 Going back keeps what there is now as one more checkpoint.";
+    let now_row = Row::item(Tone::Secondary, "Now");
+    let take = Button::new("Save Checkpoint", Do::TakeCheckpoint);
+    let mut rows = vec![Row::Text(about.into(), Tone::Muted), now_row.button(take)];
+    for c in &kept.list {
+        let tone = match c.kind {
+            Kind::After => Tone::Good,
+            Kind::Safety => Tone::Warn,
+            _ => Tone::Secondary,
+        };
+        let mut note = vec![ago(c.at, now)];
+        note.extend((c.kind == Kind::After).then(|| c.agent.clone()));
+        note.extend(c.branch.clone());
+        if c.files > 0 {
+            let files = counted(c.files as usize, "file");
+            note.push(format!("{files} +{} -{}", c.added, c.removed));
+        }
+        if c.left_out > 0 {
+            note.push(format!("{} left out", counted(c.left_out as usize, "file")));
+        }
+        let open = known.files.as_ref().filter(|(id, _)| *id == c.id);
+        let label = if open.is_some() {
+            "Hide Files"
+        } else {
+            "Files"
+        };
+        let all = Do::Restore {
+            id: c.id,
+            path: None,
+        };
+        let row = Row::item(tone, checkpoint_title(c)).note(note.join("  ·  "));
+        rows.push(
+            row.button(Button::new(label, Do::ShowFiles(c.id)))
+                .button(Button::new("Compare", Do::CompareCheckpoint(c.id)))
+                .button(Button::new("New Branch", Do::BranchFrom(c.id)))
+                .button(Button::danger("Restore All", all)),
+        );
+        let Some((_, files)) = open else { continue };
+        match files {
+            None => rows.push(Row::Text("Comparing it with now…".into(), Tone::Muted)),
+            Some(files) if files.is_empty() => {
+                rows.push(Row::Text("Nothing changed since then".into(), Tone::Muted));
+            }
+            Some(files) => {
+                for file in files.iter().take(CHANGES_SHOWN) {
+                    let (tone, label) = match (file.new, file.deleted) {
+                        (true, _) => (Tone::Good, "Remove File"),
+                        (_, true) => (Tone::Bad, "Bring Back"),
+                        _ => (Tone::Secondary, "Restore File"),
+                    };
+                    let act = Do::Restore {
+                        id: c.id,
+                        path: Some(file.path.clone()),
+                    };
+                    let row = Row::item(tone, &file.path).indented(1);
+                    let row = row.side(format!("+{} -{}", file.added, file.removed));
+                    rows.push(row.button(Button::danger(label, act)));
+                }
+                if files.len() > CHANGES_SHOWN {
+                    let more = format!("and {} more", files.len() - CHANGES_SHOWN);
+                    rows.push(Row::Text(more, Tone::Muted));
+                }
+            }
+        }
+    }
+    if kept.list.is_empty() {
+        let none = "There are none yet. The next turn of an agent in this repository makes one.";
+        rows.push(Row::Text(none.into(), Tone::Secondary));
+    }
     rows
 }
 
@@ -807,6 +930,75 @@ pub(crate) mod tests {
                 Row::Item { title, .. } => title.clone(),
             })
             .collect()
+    }
+
+    pub(crate) fn kept() -> Kept {
+        let checkpoint = |id, at, kind, label: &str, (files, added, removed)| Checkpoint {
+            id,
+            at,
+            kind,
+            agent: "Claude Code".into(),
+            label: label.into(),
+            branch: Some("feat/session-store".into()),
+            files,
+            added,
+            removed,
+            left_out: 1,
+            tree: String::new(),
+            commit: String::new(),
+        };
+        let ask = "Also cover the case without a token";
+        let back = format!("Before going back to “{ask}”");
+        let list = vec![
+            checkpoint(4, 4800, Kind::Safety, &back, (2, 12, 3)),
+            checkpoint(3, 4600, Kind::After, ask, (3, 96, 14)),
+            checkpoint(2, 4000, Kind::Before, "", (0, 0, 0)),
+        ];
+        Kept {
+            pane_id: "p1".into(),
+            list,
+            problem: None,
+        }
+    }
+
+    pub(crate) fn changed() -> Vec<Changed> {
+        let changed = |path: &str, added, removed, new, deleted| Changed {
+            path: path.into(),
+            added,
+            removed,
+            new,
+            deleted,
+        };
+        vec![
+            changed("src/auth/session.rs", 41, 9, false, false),
+            changed("src/auth/tokens.rs", 55, 0, true, false),
+            changed("tests/old.rs", 0, 12, false, true),
+        ]
+    }
+
+    #[test]
+    fn a_checkpoint_shows_its_files_and_asks_before_going_back() {
+        let mut known = Known::default();
+        let labels = |known: &Known| -> Vec<(String, bool)> {
+            let rows = checkpoint_rows("p1", known, 5000);
+            let buttons = rows.iter().flat_map(|r| r.buttons());
+            buttons.map(|b| (b.label.clone(), b.danger)).collect()
+        };
+        assert!(labels(&known).is_empty());
+        known.checkpoints = Some(kept());
+        let all = labels(&known);
+        assert_eq!(all.len(), 1 + 3 * 4);
+        assert!(
+            all.iter()
+                .all(|(label, danger)| *danger == label.starts_with("Restore"))
+        );
+        known.files = Some((3, Some(changed())));
+        let all = labels(&known);
+        for label in ["Restore File", "Remove File", "Bring Back"] {
+            assert!(all.contains(&(label.to_owned(), true)), "{label}");
+        }
+        // Those of another repository are not shown.
+        assert!(checkpoint_rows("p2", &known, 5000)[0].buttons().is_empty());
     }
 
     pub(crate) fn conflicts() -> Vec<Conflict> {

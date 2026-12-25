@@ -32,6 +32,8 @@ pub struct ReviewState {
     pub counts: (u32, u32),
     /// The latest read asked for; an older one that ends later is not shown.
     pub request: u64,
+    /// It shows a comparison that was made once, not the changes of the session as they are.
+    pub fixed: bool,
     /// Part of a line or a column scrolled so far.
     wheel: (f32, f32),
 }
@@ -99,6 +101,7 @@ impl ReviewState {
             column: 0,
             counts,
             request: 0,
+            fixed: false,
             wheel: (0.0, 0.0),
         }
     }

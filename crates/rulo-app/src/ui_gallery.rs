@@ -278,6 +278,8 @@ fn supervising(page: Page) -> Scene {
     let mut panel = Panel::new(page, "p1".into());
     panel.known.journal = Some(("p1".into(), Some(Box::new(crate::panel::tests::journal()))));
     panel.known.processes = Some(crate::panel::tests::processes());
+    panel.known.checkpoints = Some(crate::panel::tests::kept());
+    panel.known.files = Some((3, Some(crate::panel::tests::changed())));
     panel.rebuild(&s.view, 5000);
     s.chrome.panel = Some(panel);
     s
@@ -1848,14 +1850,16 @@ fn general_settings_fit_the_smallest_window() {
 }
 
 #[test]
-fn pane_settings_fit_the_smallest_window() {
+fn every_pane_setting_can_be_reached_in_the_smallest_window() {
     let mut s = scene(false);
     s.settings = Some(SettingsTab::Panes);
     s.size = (720.0, 480.0);
+    let auth = rulo_notify::NotificationAuthStatus::default();
+    s.scroll = crate::ui::settings_max_scroll(SettingsTab::Panes, 480.0, auth);
     let out = frame(&s).1;
     let done = hits_of(&out, |t| *t == HitTarget::SettingsClose);
     let footer = done.iter().map(|r| r.y).fold(0.0, f32::max);
-    let last = hits_of(&out, |t| *t == HitTarget::SettingsToggleContinue)[0];
+    let last = hits_of(&out, |t| *t == HitTarget::SettingsToggleCheckpoints)[0];
     // The tip goes between the last row and the footer.
     assert!(last.y + last.h + 16.0 <= footer, "{last:?} {footer}");
 }

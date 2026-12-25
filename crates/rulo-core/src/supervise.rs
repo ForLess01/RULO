@@ -1,6 +1,7 @@
 //! What RULO knows about the work of its agents beyond their screens. A thread of the daemon
 //! gathers it with files and Git, away from the lock that the terminals need.
 
+use crate::checkpoints::{Changed, Checkpoint, Checkpoints, Kind, Limits};
 use crate::conflicts::{Conflict, Detector, Party};
 use crate::git::resolve_git_repo_root;
 use crate::journal::{At, Journal, Outcome, Reader, normalize, transcript};
@@ -27,13 +28,49 @@ const LOOK_AGAIN: Duration = Duration::from_secs(15);
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Supervise {
     /// Everything known about the work of one pane.
-    Work { pane_id: String },
+    Work {
+        pane_id: String,
+    },
     /// The processes of every session and the ones left behind.
     Processes,
     /// Ends a process that RULO's sessions started. Only after the user confirmed it.
-    CloseProcess { pid: i32, started: String },
+    CloseProcess {
+        pid: i32,
+        started: String,
+    },
     /// The user knows about a conflict and goes on.
-    DismissConflict { id: u64 },
+    DismissConflict {
+        id: u64,
+    },
+    /// The checkpoints of the repository a session is in.
+    Checkpoints {
+        pane_id: String,
+    },
+    TakeCheckpoint {
+        pane_id: String,
+    },
+    /// The files that changed since a checkpoint.
+    CheckpointFiles {
+        pane_id: String,
+        id: u64,
+    },
+    /// Everything that changed since a checkpoint, line by line.
+    CheckpointDiff {
+        pane_id: String,
+        id: u64,
+    },
+    /// Goes back to a checkpoint; only with `paths` when there are any. Only after the user
+    /// confirmed it.
+    RestoreCheckpoint {
+        pane_id: String,
+        id: u64,
+        #[serde(default)]
+        paths: Vec<String>,
+    },
+    BranchFromCheckpoint {
+        pane_id: String,
+        id: u64,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -47,6 +84,23 @@ pub enum Report {
         journal: Option<Box<Journal>>,
     },
     Processes(Processes),
+    Checkpoints {
+        pane_id: String,
+        list: Vec<Checkpoint>,
+        /// Why there are none.
+        #[serde(default)]
+        problem: Option<String>,
+    },
+    CheckpointFiles {
+        pane_id: String,
+        id: u64,
+        files: Vec<Changed>,
+    },
+    CheckpointDiff {
+        pane_id: String,
+        id: u64,
+        diff: String,
+    },
     /// How something the user asked for ended, in words for them.
     Outcome {
         ok: bool,
@@ -101,6 +155,74 @@ pub fn processes(ledger: &Mutex<Ledger>, roots: &[Root]) -> Processes {
         }
     }
     found
+}
+
+impl Report {
+    /// What came of something the user asked for.
+    pub fn outcome(result: Result<String, String>) -> Self {
+        Self::Outcome {
+            ok: result.is_ok(),
+            text: result.unwrap_or_else(|err| err),
+        }
+    }
+}
+
+/// Answers what is asked about the checkpoints of the repository `cwd` is in.
+pub fn checkpoint(all: &Checkpoints, cwd: &Path, limits: Limits, ask: Supervise) -> Report {
+    let list = |pane_id| {
+        let (list, problem) = match all.list(cwd) {
+            Ok(list) => (list, None),
+            Err(err) => (Vec::new(), Some(err)),
+        };
+        Report::Checkpoints {
+            pane_id,
+            list,
+            problem,
+        }
+    };
+    let told = match ask {
+        Supervise::Checkpoints { pane_id } => Ok(list(pane_id)),
+        Supervise::TakeCheckpoint { .. } => {
+            let taken = all.take(cwd, Kind::Manual, ("", "Checkpoint"), limits);
+            taken.map(|new| Report::Outcome {
+                ok: true,
+                text: match new {
+                    Some(_) => "Checkpoint saved".into(),
+                    None => "Nothing changed since the last checkpoint".into(),
+                },
+            })
+        }
+        Supervise::CheckpointFiles { pane_id, id } => {
+            let files = all.changes(cwd, id);
+            files.map(|files| Report::CheckpointFiles { pane_id, id, files })
+        }
+        Supervise::CheckpointDiff { pane_id, id } => {
+            let diff = all.diff(cwd, id);
+            diff.map(|diff| Report::CheckpointDiff { pane_id, id, diff })
+        }
+        Supervise::RestoreCheckpoint { id, paths, .. } => {
+            all.restore(cwd, id, &paths, limits).map(|done| {
+                let mut text = match done.files {
+                    0 => "Everything was as in the checkpoint already".to_owned(),
+                    1 => "Restored 1 file".to_owned(),
+                    n => format!("Restored {n} files"),
+                };
+                if let [first, more @ ..] = &done.skipped[..] {
+                    text.push_str(&format!(". Left alone: {first}"));
+                    if !more.is_empty() {
+                        text.push_str(&format!(" and {} more", more.len()));
+                    }
+                }
+                Report::Outcome { ok: true, text }
+            })
+        }
+        Supervise::BranchFromCheckpoint { id, .. } => {
+            let name = all.branch(cwd, id);
+            name.map(|name| Report::outcome(Ok(format!("Created the branch {name}"))))
+        }
+        _ => Ok(Report::Unknown),
+    };
+    told.unwrap_or_else(|err| Report::outcome(Err(err)))
 }
 
 pub fn close_process(ledger: &Mutex<Ledger>, pid: i32, started: &str) -> Report {

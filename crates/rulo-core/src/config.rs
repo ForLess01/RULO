@@ -197,6 +197,11 @@ pub struct AppConfig {
     pub restore_sessions: bool,
     /// Tell agents that a usage limit interrupted to go on when it resets.
     pub continue_after_limit: bool,
+    /// Keep a copy of a repository before and after each turn of an agent.
+    pub checkpoints: bool,
+    pub checkpoint_days: u32,
+    /// What the checkpoints of one repository may take.
+    pub checkpoint_megabytes: u32,
     /// Command that runs in the tab of a new worktree; empty for none.
     pub worktree_setup: String,
     /// Version the user chose not to hear about again; empty for none.
@@ -257,6 +262,9 @@ impl Default for AppConfig {
             check_for_updates: true,
             restore_sessions: true,
             continue_after_limit: false,
+            checkpoints: true,
+            checkpoint_days: 7,
+            checkpoint_megabytes: 500,
             worktree_setup: String::new(),
             skipped_update: String::new(),
             quota_ring_mode: QuotaRingMode::Remaining,
@@ -731,6 +739,21 @@ impl AppConfig {
                         cfg.stall_minutes = v;
                     }
                 }
+                "checkpoints" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.checkpoints = b;
+                    }
+                }
+                "checkpoint-days" => {
+                    if let Ok(v) = val.parse::<u32>() {
+                        cfg.checkpoint_days = v.clamp(1, 365);
+                    }
+                }
+                "checkpoint-megabytes" => {
+                    if let Ok(v) = val.parse::<u32>() {
+                        cfg.checkpoint_megabytes = v.clamp(10, 100_000);
+                    }
+                }
                 // Its quotes belong to the shell.
                 "worktree-setup" => cfg.worktree_setup = v_raw.trim().to_string(),
                 "continue-after-limit" => {
@@ -932,6 +955,12 @@ impl AppConfig {
             "continue-after-limit = {}\n",
             self.continue_after_limit
         ));
+        out.push_str(&format!("checkpoints = {}\n", self.checkpoints));
+        out.push_str(&format!("checkpoint-days = {}\n", self.checkpoint_days));
+        out.push_str(&format!(
+            "checkpoint-megabytes = {}\n",
+            self.checkpoint_megabytes
+        ));
         out.push_str(&format!("worktree-setup = {}\n", self.worktree_setup));
         out.push_str(&format!("check-for-updates = {}\n", self.check_for_updates));
         if !self.skipped_update.is_empty() {
@@ -1046,6 +1075,18 @@ impl AppConfig {
         self.theme = crate::themes::canonical_theme_name(&self.theme)
             .unwrap_or(crate::themes::DEFAULT_THEME)
             .to_string();
+    }
+
+    /// What checkpoints may take, or `None` when RULO keeps none by itself.
+    pub fn checkpoint_limits(&self) -> Option<crate::checkpoints::Limits> {
+        self.checkpoints.then_some(self.limits())
+    }
+
+    pub fn limits(&self) -> crate::checkpoints::Limits {
+        crate::checkpoints::Limits {
+            days: self.checkpoint_days,
+            megabytes: self.checkpoint_megabytes,
+        }
     }
 
     /// How long an agent at work may go without visible progress before RULO says so.
@@ -1364,6 +1405,22 @@ keybind = super+alt+digit_2=select_agent:2
         assert!(on.continue_after_limit);
         let saved = AppConfig::parse_ghostty_config(&on.to_ghostty_config());
         assert!(saved.continue_after_limit);
+    }
+
+    #[test]
+    fn the_limits_of_checkpoints_persist_and_stay_reasonable() {
+        let parse = AppConfig::parse_ghostty_config;
+        let limits = |cfg: &AppConfig| cfg.checkpoint_limits().map(|l| (l.days, l.megabytes));
+        assert_eq!(limits(&AppConfig::default()), Some((7, 500)));
+        let cfg = parse("checkpoint-days = 30\ncheckpoint-megabytes = 0\n");
+        let saved = parse(&cfg.to_ghostty_config());
+        assert_eq!(
+            limits(&saved),
+            Some((30, 10)),
+            "never less than what is useful"
+        );
+        let off = parse("checkpoints = false\n");
+        assert_eq!(limits(&parse(&off.to_ghostty_config())), None);
     }
 
     #[test]

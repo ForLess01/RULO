@@ -21,6 +21,10 @@ The release workflow publishes the section of each version as its release notes.
   that can interrupt it. `stall-minutes` changes the wait, and Settings › Notifications turns it off.
 - A question of Codex counts as waiting for you, although Codex reports that it works and its footer
   offers to interrupt it.
+- Checkpoints: a copy of the repository before and after each turn of an agent, to compare with now, bring back
+  one file or everything, or start a branch from. They are kept apart from your Git history, without files
+  that hold secrets or are over 5 MB. `checkpoints = false`, or the toggle in *Settings › Panes*, turns them
+  off; `checkpoint-days` and `checkpoint-megabytes` set how much is kept.
 - RULO tells you above the footer of the sidebar when two agents edit the same file, when a file changes
   outside its agent, or when the branch changes under one. The *Conflicts* page of the Supervisor also lists
   taken ports, agents in the same folder, uncommitted work of another agent and overlapping worktrees.

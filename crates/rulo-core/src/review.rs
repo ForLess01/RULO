@@ -114,6 +114,20 @@ impl Review {
     }
 }
 
+impl Review {
+    /// Changes that were compared somewhere else, as git writes them.
+    pub fn from_diff(root: PathBuf, diff: &str) -> Self {
+        let mut files = parse_diff(diff);
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Self {
+            branch: None,
+            root,
+            files,
+            truncated: false,
+        }
+    }
+}
+
 fn diff_args(against: &str) -> [&str; 9] {
     [
         "diff",

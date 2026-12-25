@@ -642,6 +642,11 @@ impl RuloApp {
                 self.show_update_menu();
                 return;
             }
+            HitTarget::SettingsToggleCheckpoints => {
+                self.config.checkpoints = !self.config.checkpoints;
+                self.apply_config_and_save();
+                return;
+            }
             HitTarget::SettingsToggleContinue => {
                 self.config.continue_after_limit = !self.config.continue_after_limit;
                 self.apply_config_and_save();

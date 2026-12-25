@@ -927,7 +927,7 @@ pub(super) fn draw_settings_modal(
             );
         }
         SettingsTab::Panes => {
-            y -= SETTINGS_ROWS_LEAD;
+            y -= SETTINGS_ROWS_LEAD + scroll;
 
             draw_stepper_row(
                 dl,
@@ -1113,6 +1113,24 @@ pub(super) fn draw_settings_modal(
                 "Continue When a Limit Resets",
                 config.continue_after_limit,
                 HitTarget::SettingsToggleContinue,
+                mouse_pos,
+            );
+            y += GENERAL_ROW_H;
+
+            draw_toggle_row(
+                dl,
+                hits,
+                theme,
+                atlas,
+                icons,
+                body_clip,
+                left_x,
+                right_edge,
+                y,
+                LineIcon::Copy,
+                "Checkpoints Around Each Turn",
+                config.checkpoints,
+                HitTarget::SettingsToggleCheckpoints,
                 mouse_pos,
             );
             y += GENERAL_ROW_H + 8.0;
@@ -1847,6 +1865,8 @@ const ICON_CELL_GAP: f32 = 6.0;
 const ICON_COLS: usize = 5;
 /// Six rows and the quota chips fit the card at the smallest window.
 const GENERAL_ROW_H: f32 = 36.0;
+/// Rows of the Panes tab.
+const PANE_ROWS: f32 = 9.0;
 /// Tabs that open with a control row instead of a heading start this much higher.
 const SETTINGS_ROWS_LEAD: f32 = 4.0;
 /// Rows that belong to the switch above them start under its label.
@@ -1949,7 +1969,7 @@ fn notifications_content_h(notification_auth: rulo_notify::NotificationAuthStatu
 }
 
 /// How far `tab` scrolls: its content height minus what the card shows at `window_height`.
-/// The Panes and General rows fit the card at the smallest window.
+/// The General rows fit the card at the smallest window.
 pub(crate) fn settings_max_scroll(
     tab: SettingsTab,
     window_height: f32,
@@ -1965,7 +1985,9 @@ pub(crate) fn settings_max_scroll(
                 + EDITABLE_SHORTCUTS.len() as f32 * (SHORTCUT_ROW_H + SHORTCUT_ROW_GAP)
                 + 4.0
         }
-        SettingsTab::General | SettingsTab::Panes => 0.0,
+        // The rows, and the tip under them.
+        SettingsTab::Panes => PANE_ROWS * GENERAL_ROW_H + 24.0 - SETTINGS_ROWS_LEAD,
+        SettingsTab::General => 0.0,
     };
     (content_h - visible_h).max(0.0)
 }

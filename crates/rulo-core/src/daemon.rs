@@ -1,3 +1,4 @@
+use crate::checkpoints::{Checkpoints, Limits, Moment, Turns};
 use crate::conflicts::Conflict;
 use crate::ipc::{
     ClientRequest, CompactPaneSnapshot, DaemonMessage, IPC_PROTOCOL_VERSION, MirrorView, QuotaView,
@@ -18,14 +19,16 @@ use crate::theme::Theme;
 use crate::transport::{IpcListener, IpcStream};
 use crate::workspace::Workspace;
 use parking_lot::{Condvar, Mutex};
-use rulo_agents::{AgentKind, AgentMonitor, AgentNotificationEvent, MonitorEffect, QuotaTracker};
+use rulo_agents::{
+    AgentKind, AgentMonitor, AgentNotificationEvent, AgentStatus, MonitorEffect, QuotaTracker,
+};
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -159,6 +162,11 @@ struct DaemonState {
     work: HashMap<String, PaneWork>,
     /// Its own lock: reading the processes must not hold up the terminals.
     ledger: Arc<Mutex<Ledger>>,
+    checkpoints: Arc<Checkpoints>,
+    /// Not known until the settings are read.
+    limits: Option<Limits>,
+    /// Whether the turns of the agents get checkpoints by themselves.
+    keeps_checkpoints: bool,
     left_behind: u32,
     conflicts: Vec<Conflict>,
     /// Waiting for the supervisor to hear about them.
@@ -169,6 +177,7 @@ struct DaemonState {
 const SUPERVISE_EVERY: Duration = Duration::from_secs(2);
 /// How often the processes of the sessions are noted down, to know later whose they were.
 const PROCESSES_EVERY: Duration = Duration::from_secs(10);
+const SWEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// Longest device name a mirror can give itself.
 const MAX_DEVICE_CHARS: usize = 60;
 /// How long after its last use the desktop window still has the user in front of it.
@@ -396,8 +405,45 @@ impl DaemonState {
                 self.wake_signal.notify();
                 Answer::Nothing
             }
+            Supervise::Checkpoints { ref pane_id }
+            | Supervise::TakeCheckpoint { ref pane_id }
+            | Supervise::CheckpointFiles { ref pane_id, .. }
+            | Supervise::CheckpointDiff { ref pane_id, .. }
+            | Supervise::RestoreCheckpoint { ref pane_id, .. }
+            | Supervise::BranchFromCheckpoint { ref pane_id, .. } => {
+                let Some(s) = self.workspace.session(pane_id) else {
+                    return Answer::Nothing;
+                };
+                let cwd = s.cwd.clone();
+                if matches!(ask, Supervise::RestoreCheckpoint { .. })
+                    && let Some(agent) = self.agent_at_work_in(&cwd)
+                {
+                    let text =
+                        format!("{agent} is working in this repository. Stop it before going back");
+                    return Answer::Now(Report::outcome(Err(text)));
+                }
+                let all = Arc::clone(&self.checkpoints);
+                let Some(limits) = self.limits else {
+                    return Answer::Nothing;
+                };
+                Answer::Later(Box::new(move || {
+                    supervise::checkpoint(&all, &cwd, limits, ask)
+                }))
+            }
             Supervise::Unknown => Answer::Nothing,
         }
+    }
+
+    /// An agent in the middle of its work in the same working copy as `cwd`.
+    fn agent_at_work_in(&self, cwd: &Path) -> Option<&'static str> {
+        let root = |cwd: &Path| crate::git::resolve_git_repo_root(cwd).map(|(root, _)| root);
+        let here = root(cwd)?;
+        let sessions = self.workspace.sessions.iter();
+        sessions
+            .filter(|s| s.agent.is_ai_agent())
+            .filter(|s| matches!(s.status, AgentStatus::Working | AgentStatus::Blocked))
+            .find(|s| root(&s.cwd).as_ref() == Some(&here))
+            .map(|s| s.agent.display_name())
     }
 
     /// The shell of every session.
@@ -816,6 +862,39 @@ fn deliver_state_broadcast(state: &Arc<Mutex<DaemonState>>, deliveries: Vec<Stat
     drop_dead_clients(state, &dead_ids);
 }
 
+/// Takes the checkpoints of the agents' turns on a thread of its own: a large repository takes a
+/// while, and nothing else should wait for it.
+fn keep_checkpoints(state: Arc<Mutex<DaemonState>>) -> mpsc::Sender<Moment> {
+    let (sender, moments) = mpsc::channel::<Moment>();
+    let spawned = thread::Builder::new()
+        .name("rulo-daemon-checkpoints".to_string())
+        .spawn(move || {
+            let mut swept: Option<Instant> = None;
+            for moment in moments {
+                let (all, limits, on) = {
+                    let st = state.lock();
+                    (Arc::clone(&st.checkpoints), st.limits, st.keeps_checkpoints)
+                };
+                let Some(limits) = limits else { continue };
+                if swept.is_none_or(|at| at.elapsed() >= SWEEP_EVERY) {
+                    swept = Some(Instant::now());
+                    all.sweep(limits);
+                }
+                if !on || crate::git::resolve_git_repo_root(&moment.cwd).is_none() {
+                    continue;
+                }
+                let who = (moment.agent.display_name(), &*moment.label);
+                if let Err(err) = all.take(&moment.cwd, moment.kind, who, limits) {
+                    tracing::warn!("no checkpoint: {err}");
+                }
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!("failed to spawn the checkpoints thread: {err}");
+    }
+    sender
+}
+
 /// Runs a daemon on `socket_path`. `outside_services` starts the live provider quota polling,
 /// which launches the external `codexbar` CLI, and allows pushes to the user's phone; tests
 /// pass `false`.
@@ -882,6 +961,11 @@ pub fn run_daemon_at(
         remote_control: RemoteControlManager::new(socket_path.parent().map(store_path_beside)),
         work: HashMap::new(),
         ledger: Arc::default(),
+        checkpoints: Arc::new(Checkpoints::new(
+            socket_path.parent().unwrap_or(Path::new(".")),
+        )),
+        limits: None,
+        keeps_checkpoints: false,
         left_behind: 0,
         conflicts: Vec::new(),
         dismissed_conflicts: Vec::new(),
@@ -941,6 +1025,7 @@ pub fn run_daemon_at(
                 let mut keep_sessions = true;
                 let mut continue_after_limit = false;
                 let mut stall_after = None;
+                let (mut limits, mut keeps_checkpoints) = (None, false);
                 while !shutdown.load(Ordering::Acquire) {
                     thread::sleep(next_sleep);
                     if shutdown.load(Ordering::Acquire) {
@@ -957,6 +1042,8 @@ pub fn run_daemon_at(
                         keep_sessions = config.restore_sessions;
                         continue_after_limit = config.continue_after_limit;
                         stall_after = config.stall_after();
+                        limits = Some(config.limits());
+                        keeps_checkpoints = config.checkpoints;
                         QuotaTracker::read_disk_codex_quota(now)
                     } else {
                         None
@@ -988,6 +1075,8 @@ pub fn run_daemon_at(
                         let has_clients = !st.clients.is_empty();
                         st.workspace.continue_after_limit = continue_after_limit;
                         st.workspace.stall_after = stall_after;
+                        st.limits = limits;
+                        st.keeps_checkpoints = keeps_checkpoints;
                         let snapshots = st.workspace.refresh_agent_states(has_clients);
                         for pane in st.workspace.continue_after_limits() {
                             tracing::info!("the usage limit reset; told {pane} to continue");
@@ -1089,6 +1178,8 @@ pub fn run_daemon_at(
                 let mut supervisor = Supervisor::new(AgentHomes::current());
                 let ledger = Arc::clone(&state.lock().ledger);
                 let mut last_table: Option<Instant> = None;
+                let mut turns = Turns::default();
+                let moments = keep_checkpoints(Arc::clone(&state));
                 while !shutdown.load(Ordering::Acquire) {
                     thread::sleep(SUPERVISE_EVERY);
                     let (facts, dismissed) = {
@@ -1097,6 +1188,16 @@ pub fn run_daemon_at(
                         (st.supervision_facts(), dismissed)
                     };
                     let journals = supervisor.journals(&facts, Instant::now());
+                    let agents = facts.iter().map(|f| {
+                        let works = matches!(f.status, AgentStatus::Working | AgentStatus::Blocked);
+                        let journal = journals.get(&f.pane_id);
+                        let ask = journal.and_then(|j| j.asks.last());
+                        let ask = ask.map(|a| a.text.clone()).unwrap_or_default();
+                        (&*f.pane_id, &*f.cwd, f.agent, works, ask)
+                    });
+                    for moment in turns.moments(agents) {
+                        let _ = moments.send(moment);
+                    }
                     let conflicts = supervisor.conflicts(&facts, &journals, &dismissed, &ledger);
                     let roots = {
                         let mut st = state.lock();
@@ -1803,6 +1904,9 @@ mod tests {
             gui_used: None,
             work: HashMap::new(),
             ledger: Arc::default(),
+            checkpoints: Arc::new(Checkpoints::new(&std::env::temp_dir().join("rulo-test"))),
+            limits: None,
+            keeps_checkpoints: false,
             left_behind: 0,
             conflicts: Vec::new(),
             dismissed_conflicts: Vec::new(),
@@ -2657,5 +2761,76 @@ mod tests {
         assert_eq!(st.dismissed_conflicts, [7], "the supervisor hears about it");
         st.accept_journals(HashMap::new());
         assert!(st.build_base_view().sessions[0].work.is_none());
+    }
+
+    #[test]
+    fn going_back_waits_for_the_agents_of_that_repository() {
+        let dir = std::env::temp_dir().join(format!("rulo-daemon-cp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("work/sub")).unwrap();
+        let work = dir.join("work");
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&work)
+                .args(args)
+                .output();
+            assert!(done.unwrap().status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        let mut st = test_state();
+        st.checkpoints = Arc::new(Checkpoints::new(&dir));
+        st.limits = Some(crate::config::AppConfig::default().limits());
+        for cwd in [work.clone(), work.join("sub")] {
+            st.workspace.spawn_tab(cwd, None, 80, 24).unwrap();
+        }
+        let ids: Vec<_> = st
+            .workspace
+            .sessions
+            .iter()
+            .map(|s| s.pane_id.clone())
+            .collect();
+        let answer = |st: &mut DaemonState, ask| match st.supervise(ask) {
+            Answer::Now(report) => report,
+            Answer::Later(work) => work(),
+            Answer::Nothing => panic!("no answer"),
+        };
+        fs::write(work.join("a"), "one").unwrap();
+        let pane_id = ids[0].clone();
+        let take = Supervise::TakeCheckpoint {
+            pane_id: pane_id.clone(),
+        };
+        assert!(matches!(
+            answer(&mut st, take),
+            Report::Outcome { ok: true, .. }
+        ));
+        let ask = Supervise::Checkpoints {
+            pane_id: pane_id.clone(),
+        };
+        let Report::Checkpoints { list, .. } = answer(&mut st, ask) else {
+            panic!("a list");
+        };
+        assert_eq!(list.len(), 1);
+        fs::write(work.join("a"), "two").unwrap();
+        let back = Supervise::RestoreCheckpoint {
+            pane_id,
+            id: list[0].id,
+            paths: Vec::new(),
+        };
+        // Another session, in another folder of the same repository.
+        st.workspace.sessions[1].agent = rulo_agents::AgentKind::Codex;
+        st.workspace.sessions[1].status = AgentStatus::Working;
+        let Report::Outcome { ok, text } = answer(&mut st, back.clone()) else {
+            panic!("an outcome");
+        };
+        assert!(!ok && text.contains("Codex"), "{text}");
+        assert_eq!(fs::read_to_string(work.join("a")).unwrap(), "two");
+        st.workspace.sessions[1].status = AgentStatus::Done;
+        assert!(matches!(
+            answer(&mut st, back),
+            Report::Outcome { ok: true, .. }
+        ));
+        assert_eq!(fs::read_to_string(work.join("a")).unwrap(), "one");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

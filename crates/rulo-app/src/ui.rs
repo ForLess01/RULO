@@ -340,6 +340,7 @@ pub enum HitTarget {
     SettingsToggleUpdates,
     SettingsToggleRestore,
     SettingsToggleContinue,
+    SettingsToggleCheckpoints,
     SettingsCheckUpdates,
     /// Row or rail button that says a newer version is out.
     UpdateNotice,

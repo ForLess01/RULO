@@ -1,3 +1,4 @@
+pub mod checkpoints;
 pub mod client;
 pub mod config;
 pub mod conflicts;
@@ -14,6 +15,7 @@ pub mod remote_control;
 pub mod resume;
 pub mod review;
 pub mod saved_workspace;
+pub mod secrets;
 pub mod shell_integration;
 pub mod size_policy;
 pub mod supervise;
