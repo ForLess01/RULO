@@ -232,6 +232,7 @@ pub enum HitTarget {
     PanelClose,
     PanelPage(crate::panel::Page),
     PanelSession(usize),
+    PanelField,
     /// Its row and its place in it.
     PanelButton(usize, usize),
     ReviewBackdrop,

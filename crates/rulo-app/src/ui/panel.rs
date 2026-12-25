@@ -12,6 +12,7 @@ fn row_height(atlas: &mut GlyphAtlas, row: &Row, width: f32) -> f32 {
     match row {
         Row::Heading(_) => HEADING_H,
         Row::Text(text, _) => lines_of(atlas, text, width).len() as f32 * LINE_H + 8.0,
+        Row::Field { .. } => 44.0,
         Row::Item { note, .. } if note.is_empty() => 30.0,
         Row::Item { .. } => 44.0,
     }
@@ -255,6 +256,45 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
                         Some(body),
                     );
                     cy += LINE_H;
+                }
+            }
+            Row::Field {
+                value,
+                placeholder,
+                typing,
+            } => {
+                let field = Rect::new(rect.x + PAD, rect.y + 8.0, rect.w - PAD * 2.0, 28.0);
+                let line = if *typing {
+                    theme.control_active_border
+                } else {
+                    theme.border
+                };
+                dl.rounded_rect(field, 6.0, theme.input_bg, line, 1.0, Some(body));
+                let (cy, face) = (field.y + field.h * 0.5, FontFace::UiSmall);
+                let clip = intersect_rect(field, body);
+                if value.is_empty() && !typing {
+                    let hint = format!("{placeholder}  ( / )");
+                    dl.text_vcentered(
+                        atlas,
+                        field.x + 10.0,
+                        cy,
+                        &hint,
+                        face,
+                        theme.text_muted,
+                        clip,
+                    );
+                } else {
+                    // The end stays in sight, because that is where one writes.
+                    let w = atlas.measure_text(face, value);
+                    let x = field.x + 10.0 - (w - field.w + 24.0).max(0.0);
+                    dl.text_vcentered(atlas, x, cy, value, face, theme.text_primary, clip);
+                    if *typing {
+                        let caret = Rect::new(x + w + 1.0, cy - 8.0, 1.5, 16.0);
+                        dl.rect(caret, theme.text_primary, clip);
+                    }
+                }
+                if let Some(shown) = clip {
+                    hit(shown, HitTarget::PanelField);
                 }
             }
             Row::Item {

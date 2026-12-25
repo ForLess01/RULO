@@ -4,31 +4,36 @@
 use crate::command::Command;
 use rulo_agents::{AgentStatus, HealthState};
 use rulo_core::checkpoints::{Changed, Checkpoint, Kind};
+use rulo_core::checks::{Level, Verification};
 use rulo_core::conflicts::{Conflict, What};
 use rulo_core::journal::{At, Journal, Outcome};
 use rulo_core::process_table::{Pressure, ProcessInfo, ProcessKind};
 use rulo_core::supervise::Processes;
 use rulo_core::workspace::Rect;
 use rulo_core::{SessionView, WorkspaceView};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long a dangerous button waits for the click that confirms it.
 const ARMED_FOR: Duration = Duration::from_secs(5);
 const FILES_SHOWN: usize = 14;
 const CHANGES_SHOWN: usize = 200;
+const OUTPUT_SHOWN: usize = 10;
+const MAX_DRAFT: usize = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Session,
+    Checks,
     Checkpoints,
     Conflicts,
     Processes,
 }
 
 impl Page {
-    pub const ALL: [Page; 4] = [
+    pub const ALL: [Page; 5] = [
         Page::Session,
+        Page::Checks,
         Page::Checkpoints,
         Page::Conflicts,
         Page::Processes,
@@ -37,6 +42,7 @@ impl Page {
     pub fn label(self) -> &'static str {
         match self {
             Self::Session => "Session",
+            Self::Checks => "Checks",
             Self::Checkpoints => "Checkpoints",
             Self::Conflicts => "Conflicts",
             Self::Processes => "Processes",
@@ -44,7 +50,7 @@ impl Page {
     }
 
     pub fn is_about_a_session(self) -> bool {
-        matches!(self, Self::Session | Self::Checkpoints)
+        matches!(self, Self::Session | Self::Checks | Self::Checkpoints)
     }
 }
 
@@ -71,6 +77,11 @@ pub enum Do {
     },
     DismissConflict(u64),
     TakeCheckpoint,
+    /// One check, or all of them.
+    RunChecks(Option<String>),
+    StopChecks,
+    /// The checks from now on; `None` for the ones RULO finds.
+    ChooseChecks(Option<Vec<String>>),
     /// Shows the files that changed since a checkpoint, or hides them.
     ShowFiles(u64),
     CompareCheckpoint(u64),
@@ -112,6 +123,12 @@ pub enum Row {
     Heading(String),
     /// Wraps over as many lines as it needs.
     Text(String, Tone),
+    /// Text the user writes. Enter hands it to the page.
+    Field {
+        value: String,
+        placeholder: &'static str,
+        typing: bool,
+    },
     Item {
         /// Colour of the dot at its start; none for no dot.
         mark: Option<Tone>,
@@ -180,6 +197,8 @@ pub struct Known {
     pub journal: Option<(String, Option<Box<Journal>>)>,
     pub processes: Option<Processes>,
     pub checkpoints: Option<Kept>,
+    /// The pane it belongs to, the folder of its project and what is known.
+    pub checks: Option<(String, PathBuf, Verification)>,
     /// The checkpoint whose files are shown, and them once they are known.
     pub files: Option<(u64, Option<Vec<Changed>>)>,
 }
@@ -203,6 +222,9 @@ pub struct Panel {
     /// The button the keyboard is on: its row and its place in it.
     pub focus: Option<(usize, usize)>,
     armed: Option<((usize, usize), Instant)>,
+    /// What is in the field of the page, and whether the keyboard writes there.
+    pub draft: String,
+    pub typing: bool,
     pub known: Known,
 }
 
@@ -215,6 +237,8 @@ impl Panel {
             scroll: 0.0,
             focus: None,
             armed: None,
+            draft: String::new(),
+            typing: false,
             known: Known::default(),
         }
     }
@@ -224,6 +248,8 @@ impl Panel {
         self.scroll = 0.0;
         self.focus = None;
         self.armed = None;
+        self.draft.clear();
+        self.typing = false;
         self.rows.clear();
     }
 
@@ -231,6 +257,7 @@ impl Panel {
     pub fn rebuild(&mut self, view: &WorkspaceView, now: At) {
         let rows = match self.page {
             Page::Session => session_rows(&self.pane_id, &self.known, view, now),
+            Page::Checks => check_rows(self, now),
             Page::Checkpoints => checkpoint_rows(&self.pane_id, &self.known, now),
             Page::Conflicts => conflict_rows(view, now),
             Page::Processes => process_rows(self.known.processes.as_ref(), view),
@@ -283,6 +310,30 @@ impl Panel {
         };
         self.focus = Some(all[next]);
         true
+    }
+
+    pub fn has_field(&self) -> bool {
+        self.rows.iter().any(|r| matches!(r, Row::Field { .. }))
+    }
+
+    /// Adds text to the field, on one line.
+    pub fn write(&mut self, text: &str) {
+        let room = MAX_DRAFT.saturating_sub(self.draft.chars().count());
+        let text = text.chars().map(|c| if c == '\n' { ' ' } else { c });
+        self.draft
+            .extend(text.filter(|c| !c.is_control()).take(room));
+    }
+
+    /// What Enter does in the field of this page.
+    pub fn submit(&mut self) -> Option<Do> {
+        let text = std::mem::take(&mut self.draft).trim().to_owned();
+        self.typing = false;
+        if text.is_empty() {
+            return None;
+        }
+        let (_, _, known) = self.known.checks.as_ref()?;
+        let checks = known.checks.iter().map(|c| c.check.command.clone());
+        Some(Do::ChooseChecks(Some(checks.chain([text]).collect())))
     }
 
     pub fn turn(&mut self, delta: isize) -> Page {
@@ -519,6 +570,131 @@ fn session_rows(pane_id: &str, known: &Known, view: &WorkspaceView, now: At) -> 
     }
     rows.push(Row::Text(facts.join("  ·  "), Tone::Secondary));
     rows
+}
+
+fn check_rows(panel: &Panel, now: At) -> Vec<Row> {
+    let known = panel.known.checks.as_ref();
+    let Some((_, folder, found)) = known.filter(|(pane, _, _)| *pane == panel.pane_id) else {
+        return vec![Row::Text(
+            "Looking for the checks of the project…".into(),
+            Tone::Muted,
+        )];
+    };
+    let (tone, title, why) = match found.level {
+        None => (
+            Tone::Muted,
+            "Nothing to verify",
+            "The agent edited no files lately.",
+        ),
+        Some(Level::Verified) => (
+            Tone::Good,
+            "Verified",
+            "Every check passed over the files as they are now.",
+        ),
+        Some(Level::Failed) => (
+            Tone::Bad,
+            "Checks failed",
+            "Something did not pass, whatever the agent says.",
+        ),
+        Some(Level::Outdated) => (
+            Tone::Warn,
+            "Outdated",
+            "The checks passed, and files changed after them.",
+        ),
+        Some(Level::ReviewNeeded) if found.rewrote.is_some() => (
+            Tone::Warn,
+            "Review needed",
+            "The checks passed, but the agent edited a file that decides what they do.",
+        ),
+        Some(Level::ReviewNeeded) => (
+            Tone::Warn,
+            "Review needed",
+            "This project has no checks that RULO knows.",
+        ),
+        Some(_) => (Tone::Warn, "Unverified", "Not every check has passed yet."),
+    };
+    let mut status = Row::item(tone, title).note(why);
+    if found.files > 0 {
+        status = status.side(format!("{} edited", counted(found.files as usize, "file")));
+    }
+    if found.running.is_some() {
+        status = status.button(Button::new("Stop", Do::StopChecks));
+    } else if !found.checks.is_empty() {
+        status = status.button(Button::new("Run All", Do::RunChecks(None)));
+    }
+    let mut rows = vec![status];
+    if let Some(path) = &found.rewrote {
+        rows.push(Row::item(
+            Tone::Warn,
+            format!("It edited {}", short(path, folder)),
+        ));
+    }
+    rows.push(Row::Heading(format!("Checks of {}", short_home(folder))));
+    let commands: Vec<String> = found
+        .checks
+        .iter()
+        .map(|c| c.check.command.clone())
+        .collect();
+    for (at, checked) in found.checks.iter().enumerate() {
+        let command = &checked.check.command;
+        let running = found.running.as_ref() == Some(command);
+        let (tone, note) = match &checked.proof {
+            _ if running => (Tone::Busy, "Running…".to_owned()),
+            None => (Tone::Muted, "Not run since the agent began".to_owned()),
+            Some(proof) => {
+                let who = if proof.by_agent { "the agent" } else { "you" };
+                let how = if proof.passed { "Passed" } else { "Failed" };
+                let mut note = format!("{how}  ·  {}  ·  run by {who}", ago(proof.at, now));
+                if proof.partial {
+                    note.push_str(&format!("  ·  only a part: {}", proof.command));
+                }
+                if proof.outdated {
+                    note.push_str("  ·  files changed since");
+                }
+                let tone = match proof {
+                    p if !p.passed => Tone::Bad,
+                    p if p.partial || p.outdated => Tone::Warn,
+                    _ => Tone::Good,
+                };
+                (tone, note)
+            }
+        };
+        let title = format!("{}  ·  {command}", checked.check.proves.label());
+        let mut row = Row::item(tone, title).note(note);
+        if found.running.is_none() {
+            row = row.button(Button::new("Run", Do::RunChecks(Some(command.clone()))));
+        }
+        let mut others = commands.clone();
+        others.remove(at);
+        rows.push(row.button(Button::new("Remove", Do::ChooseChecks(Some(others)))));
+        if let Some(proof) = checked.proof.as_ref().filter(|p| !p.passed && !running) {
+            let lines: Vec<&str> = proof.output.lines().collect();
+            let end = lines[lines.len().saturating_sub(OUTPUT_SHOWN)..].join("\n");
+            rows.push(Row::Text(end, Tone::Secondary));
+        }
+    }
+    rows.push(Row::Field {
+        value: panel.draft.clone(),
+        placeholder: "Add a command that checks this project",
+        typing: panel.typing,
+    });
+    if found.chosen {
+        let row = Row::item(Tone::Muted, "These are your own checks");
+        let act = Do::ChooseChecks(None);
+        rows.push(row.button(Button::new("Use the Detected Ones", act)));
+    }
+    let limits = "A check only tells what it looks at. That the task was understood, or that a \
+                  screen looks right, is still for you to see. RULO runs a check only when you \
+                  ask, with your shell, in the folder of the project.";
+    rows.push(Row::Text(limits.into(), Tone::Muted));
+    rows
+}
+
+fn short_home(path: &Path) -> String {
+    match path.strip_prefix(rulo_core::home_dir()) {
+        Ok(inside) => format!("~/{}", inside.display()),
+        Err(_) => path.display().to_string(),
+    }
 }
 
 fn checkpoint_title(c: &Checkpoint) -> String {
@@ -928,6 +1104,7 @@ pub(crate) mod tests {
                 Row::Heading(t) => format!("# {t}"),
                 Row::Text(t, _) => t.clone(),
                 Row::Item { title, .. } => title.clone(),
+                Row::Field { value, .. } => value.clone(),
             })
             .collect()
     }
@@ -999,6 +1176,91 @@ pub(crate) mod tests {
         }
         // Those of another repository are not shown.
         assert!(checkpoint_rows("p2", &known, 5000)[0].buttons().is_empty());
+    }
+
+    pub(crate) fn verification() -> Verification {
+        use rulo_core::checks::{Check, Checked, Proof};
+        let proof = |command: &str, passed, partial, outdated| Proof {
+            command: command.into(),
+            by_agent: partial,
+            at: 4700,
+            passed,
+            partial,
+            outdated,
+            output: if passed {
+                ""
+            } else {
+                "test refresh_without_token ... FAILED\nerror: test failed"
+            }
+            .into(),
+        };
+        let checked = |command: &str, proof| Checked {
+            check: Check::new(command),
+            proof,
+        };
+        Verification {
+            level: Some(Level::Failed),
+            files: 3,
+            checks: vec![
+                checked(
+                    "cargo test",
+                    Some(proof("cargo test -p auth", false, true, false)),
+                ),
+                checked(
+                    "cargo clippy",
+                    Some(proof("cargo clippy", true, false, true)),
+                ),
+                checked("cargo fmt --all --check", None),
+            ],
+            running: None,
+            chosen: false,
+            rewrote: None,
+        }
+    }
+
+    #[test]
+    fn checks_tell_exactly_what_was_verified_and_run_only_when_asked() {
+        let mut panel = Panel::new(Page::Checks, "p1".into());
+        let view = crate::ui_gallery::sample_view();
+        panel.known.checks = Some(("p1".into(), "/w".into(), verification()));
+        panel.rebuild(&view, 5000);
+        let notes: Vec<&str> = panel
+            .rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item { note, .. } => Some(note.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            notes[1].contains("only a part: cargo test -p auth"),
+            "{notes:?}"
+        );
+        assert!(
+            notes[2].contains("run by you") && notes[2].contains("changed since"),
+            "{notes:?}"
+        );
+        assert!(notes[3].starts_with("Not run"));
+        let acts = |panel: &Panel| -> Vec<Do> {
+            let buttons = panel.rows.iter().flat_map(|r| r.buttons());
+            buttons.map(|b| b.act.clone()).collect()
+        };
+        assert_eq!(acts(&panel)[0], Do::RunChecks(None));
+        assert_eq!(acts(&panel)[1], Do::RunChecks(Some("cargo test".into())));
+
+        // A check of the user's own.
+        assert!(panel.has_field());
+        panel.write("make\nverify\u{7}");
+        let Some(Do::ChooseChecks(Some(all))) = panel.submit() else {
+            panic!("a list of checks");
+        };
+        assert_eq!(all[2..], ["cargo fmt --all --check", "make verify"]);
+        assert!(panel.submit().is_none(), "nothing written");
+
+        panel.known.checks.as_mut().unwrap().2.running = Some("cargo test".into());
+        panel.rebuild(&view, 5000);
+        assert_eq!(acts(&panel)[0], Do::StopChecks);
+        assert!(!acts(&panel).iter().any(|a| matches!(a, Do::RunChecks(_))));
     }
 
     pub(crate) fn conflicts() -> Vec<Conflict> {

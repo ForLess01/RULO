@@ -24,7 +24,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-fn resolve_default_shell() -> (String, String) {
+pub(crate) fn resolve_default_shell() -> (String, String) {
     #[cfg(unix)]
     {
         let shell = std::env::var("SHELL")

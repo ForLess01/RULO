@@ -408,6 +408,7 @@ impl RuloApp {
             | HitTarget::PanelClose
             | HitTarget::PanelPage(_)
             | HitTarget::PanelSession(_)
+            | HitTarget::PanelField
             | HitTarget::PanelButton(..) => self.panel_click(&target),
             HitTarget::ReviewBackdrop
             | HitTarget::ReviewCard

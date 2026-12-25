@@ -43,6 +43,11 @@ one is waiting for you, and which one just finished.
 - **Supervisor.** `⇧⌘S`, or *Supervise* in the menu of a session, tells what each agent was asked, the files it
   edited, the commands that still fail and how full its context is. It is read from the transcript that
   Claude Code and Codex keep on your computer; nothing leaves it and no tokens are spent.
+- **Done is not verified.** Next to a finished agent RULO says *Verified*, *Unverified*, *Checks failed*, *Outdated
+  checks* or *Review needed*. It goes by the commands that really passed, whole and over the files as they are
+  now, not by what the agent says: `cargo test | tail` proves nothing. The *Checks* page of the Supervisor
+  lists what was verified and by whom, and runs the tests, linter and formatter of the project, or commands of
+  your own, when you ask. It knows Rust, Node, Python, Go, Flutter, Dart and Swift projects.
 - **Checkpoints.** RULO keeps a copy of the repository before and after each turn of an agent, uncommitted work
   included. The *Checkpoints* page of the Supervisor compares any of them with now, brings back one file or
   everything, or makes a branch from it. They live in RULO's own folder, never in your Git history, skip files

@@ -24,12 +24,14 @@ use crate::warp_blocks::WarpBlockStore;
 use crate::warp_prompt::WarpPromptStore;
 use rulo_agents::quota::QuotaWindow;
 use rulo_agents::{AgentKind, AgentStatus};
+use rulo_core::checks::Level;
 use rulo_core::config::TerminalInputMode;
 use rulo_core::ipc::MirrorView;
 use rulo_core::ipc::{
     CELL_COLOR_DEFAULT_BG, CELL_COLOR_DEFAULT_FG, QuotaView, TabView, pack_ansi_color,
 };
 use rulo_core::review::{ChangeKind, DiffLine, FileChange, LineKind, Review};
+use rulo_core::supervise::WorkBrief;
 use rulo_core::workspace::{SplitDirection, SplitNode};
 use rulo_core::{AppConfig, CompactCell, CompactPaneSnapshot, Rect, SessionView, WorkspaceView};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -279,6 +281,11 @@ fn supervising(page: Page) -> Scene {
     panel.known.journal = Some(("p1".into(), Some(Box::new(crate::panel::tests::journal()))));
     panel.known.processes = Some(crate::panel::tests::processes());
     panel.known.checkpoints = Some(crate::panel::tests::kept());
+    panel.known.checks = Some((
+        "p1".into(),
+        "/Users/dev/gateway-api".into(),
+        crate::panel::tests::verification(),
+    ));
     panel.known.files = Some((3, Some(crate::panel::tests::changed())));
     panel.rebuild(&s.view, 5000);
     s.chrome.panel = Some(panel);
@@ -732,6 +739,17 @@ fn scenes() -> Vec<(&'static str, Scene)> {
         let name = page.label();
         out.push((name, supervising(page)));
     }
+    let mut s = supervising(Page::Checks);
+    s.chrome.panel = None;
+    for (at, level) in [(3, Level::Unverified), (4, Level::Failed)] {
+        s.view.sessions[at].status = AgentStatus::Done;
+        s.view.sessions[at].status_detail = "Done".into();
+        s.view.sessions[at].work = Some(WorkBrief {
+            verified: Some(level),
+            ..WorkBrief::default()
+        });
+    }
+    out.push(("verified-sidebar", s));
     let mut s = supervising(Page::Session);
     s.config.theme = "daylight".into();
     s.size = (720.0, 480.0);
@@ -1812,6 +1830,34 @@ fn a_new_version_shows_above_the_footer_until_it_is_dealt_with() {
             );
         }
     }
+}
+
+#[test]
+fn finished_work_says_how_far_it_was_verified() {
+    let glyphs = |s: &Scene| frame(s).0.glyphs.len();
+    let mut s = scene(false);
+    let done = s
+        .view
+        .sessions
+        .iter()
+        .position(|s| s.status == AgentStatus::Done);
+    let done = done.unwrap();
+    let silent = glyphs(&s);
+    let brief = |verified| {
+        Some(WorkBrief {
+            verified,
+            ..WorkBrief::default()
+        })
+    };
+    s.view.sessions[done].work = brief(None);
+    assert_eq!(glyphs(&s), silent, "it changed nothing");
+    s.view.sessions[done].work = brief(Some(Level::Unverified));
+    assert!(glyphs(&s) > silent);
+    // Work in progress is not judged.
+    s.view.sessions[done].status = AgentStatus::Working;
+    let judged = glyphs(&s);
+    s.view.sessions[done].work = brief(None);
+    assert_eq!(glyphs(&s), judged);
 }
 
 #[test]

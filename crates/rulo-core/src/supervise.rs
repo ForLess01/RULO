@@ -2,6 +2,7 @@
 //! gathers it with files and Git, away from the lock that the terminals need.
 
 use crate::checkpoints::{Changed, Checkpoint, Checkpoints, Kind, Limits};
+use crate::checks::{self, Checks, Level, Newest, Verification};
 use crate::conflicts::{Conflict, Detector, Party};
 use crate::git::resolve_git_repo_root;
 use crate::journal::{At, Journal, Outcome, Reader, normalize, transcript};
@@ -21,6 +22,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const SUPERVISION: u32 = 1;
 /// A chat without a transcript is looked for again after this long.
 const LOOK_AGAIN: Duration = Duration::from_secs(15);
+/// Files may change without any agent noting it down.
+const JUDGE_AGAIN: Duration = Duration::from_secs(10);
 
 /// What a client asks of the supervisor. A kind that this build does not know is ignored
 /// instead of ending the connection.
@@ -67,6 +70,25 @@ pub enum Supervise {
         #[serde(default)]
         paths: Vec<String>,
     },
+    /// The checks of the project of a session, and what is known about each.
+    Checks {
+        pane_id: String,
+    },
+    /// Runs one check, or all of them. Only when the user asks.
+    RunChecks {
+        pane_id: String,
+        #[serde(default)]
+        command: Option<String>,
+    },
+    StopChecks {
+        pane_id: String,
+    },
+    /// Uses these checks instead of the ones RULO found, or those again when there are none.
+    ChooseChecks {
+        pane_id: String,
+        #[serde(default)]
+        commands: Option<Vec<String>>,
+    },
     BranchFromCheckpoint {
         pane_id: String,
         id: u64,
@@ -100,6 +122,11 @@ pub enum Report {
         pane_id: String,
         id: u64,
         diff: String,
+    },
+    Checks {
+        pane_id: String,
+        folder: PathBuf,
+        verification: Verification,
     },
     /// How something the user asked for ended, in words for them.
     Outcome {
@@ -257,6 +284,12 @@ pub struct WorkBrief {
     /// When the agent last replaced its conversation with a summary.
     #[serde(default)]
     pub compacted: Option<At>,
+    /// How far its finished work was verified.
+    #[serde(default)]
+    pub verified: Option<Level>,
+    /// The check that runs right now.
+    #[serde(default)]
+    pub checking: Option<String>,
 }
 
 impl WorkBrief {
@@ -269,6 +302,8 @@ impl WorkBrief {
             context: journal.tokens.context,
             window: journal.tokens.window,
             compacted: journal.compactions.last().copied(),
+            verified: None,
+            checking: None,
         }
     }
 }
@@ -320,6 +355,55 @@ pub struct Facts {
     pub dirty: bool,
 }
 
+/// Answers what is asked about the checks of the project in `folder`.
+pub fn check(all: &Checks, folder: &Path, journal: &Journal, ask: Supervise) -> Report {
+    let known = |pane_id| Report::Checks {
+        pane_id,
+        folder: folder.to_owned(),
+        verification: verification(all, folder, journal, Newest::of(folder)),
+    };
+    match ask {
+        Supervise::Checks { pane_id } => known(pane_id),
+        Supervise::RunChecks { command, .. } => {
+            let commands = all.of(folder).0.into_iter().map(|c| c.command);
+            // Only what the user can see in the list.
+            let wanted = commands.filter(|c| command.as_ref().is_none_or(|only| only == c));
+            Report::outcome(all.run(folder, &wanted.collect::<Vec<_>>()))
+        }
+        Supervise::StopChecks { pane_id } => {
+            all.stop(folder);
+            known(pane_id)
+        }
+        Supervise::ChooseChecks { pane_id, commands } => match all.choose(folder, commands) {
+            Ok(()) => known(pane_id),
+            Err(err) => Report::outcome(Err(err)),
+        },
+        _ => Report::Unknown,
+    }
+}
+
+fn verification(all: &Checks, folder: &Path, journal: &Journal, newest: Newest) -> Verification {
+    let (known, chosen) = all.of(folder);
+    let (runs, running) = all.runs(folder);
+    let mut found = checks::verify(journal, folder, known, chosen, &runs, newest, unix_now());
+    found.running = running;
+    found
+}
+
+fn unix_now() -> At {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| d.as_secs())
+}
+
+/// What was found out about the work of a pane the last time.
+struct Judged {
+    journal: Arc<Journal>,
+    version: u64,
+    at: Instant,
+    level: Option<Level>,
+    running: Option<String>,
+}
+
 struct Followed {
     chat: String,
     reader: Option<Reader>,
@@ -331,6 +415,7 @@ pub struct Supervisor {
     homes: AgentHomes,
     chats: HashMap<String, Followed>,
     detector: Detector,
+    judged: HashMap<String, Judged>,
 }
 
 /// `.git/worktrees/name` belongs to `.git`.
@@ -346,6 +431,7 @@ impl Supervisor {
             homes,
             chats: HashMap::new(),
             detector: Detector::default(),
+            judged: HashMap::new(),
         }
     }
 
@@ -374,9 +460,7 @@ impl Supervisor {
                 journal: journals.get(&f.pane_id).cloned(),
             })
             .collect();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.map_or(0, |d| d.as_secs());
-        self.detector.detect(&parties, now, |port| {
+        self.detector.detect(&parties, unix_now(), |port| {
             let owners: Vec<(i32, String)> = {
                 let ledger = ledger.lock();
                 let panes = ledger.panes.iter();
@@ -391,6 +475,53 @@ impl Supervisor {
                 .find(|(pid, _)| ports.get(pid).is_some_and(|p| p.contains(&port)))
                 .map(|(_, pane)| pane)
         })
+    }
+
+    /// How far the finished work of each agent was verified, and the check that runs.
+    pub fn verified(
+        &mut self,
+        facts: &[Facts],
+        journals: &HashMap<String, Arc<Journal>>,
+        all: &Checks,
+        now: Instant,
+    ) -> HashMap<String, (Option<Level>, Option<String>)> {
+        let version = all.version();
+        self.judged.retain(|pane, _| journals.contains_key(pane));
+        for fact in facts {
+            let Some(journal) = journals.get(&fact.pane_id) else {
+                continue;
+            };
+            // Nobody waits for a verdict on work in progress.
+            if matches!(fact.status, AgentStatus::Working | AgentStatus::Blocked) {
+                self.judged.remove(&fact.pane_id);
+                continue;
+            }
+            let known = self.judged.get(&fact.pane_id).is_some_and(|j| {
+                Arc::ptr_eq(&j.journal, journal) && j.version == version && now < j.at + JUDGE_AGAIN
+            });
+            if known {
+                continue;
+            }
+            let (level, running) = if journal.files.is_empty() {
+                (None, None)
+            } else {
+                let folder = checks::project_folder(&fact.cwd);
+                let found = verification(all, &folder, journal, Newest::of(&folder));
+                (found.level, found.running)
+            };
+            let judged = Judged {
+                journal: Arc::clone(journal),
+                version,
+                at: now,
+                level,
+                running,
+            };
+            self.judged.insert(fact.pane_id.clone(), judged);
+        }
+        let judged = self.judged.iter();
+        judged
+            .map(|(pane, j)| (pane.clone(), (j.level, j.running.clone())))
+            .collect()
     }
 
     /// Reads what the agents added to their transcripts. A pane without one is left out.

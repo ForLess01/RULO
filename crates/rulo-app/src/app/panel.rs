@@ -40,6 +40,9 @@ impl RuloApp {
                 pane_id: panel.pane_id.clone(),
             },
             Page::Processes => Supervise::Processes,
+            Page::Checks => Supervise::Checks {
+                pane_id: panel.pane_id.clone(),
+            },
             Page::Checkpoints => Supervise::Checkpoints {
                 pane_id: panel.pane_id.clone(),
             },
@@ -68,7 +71,7 @@ impl RuloApp {
         let work = |view: &rulo_core::WorkspaceView| {
             view.session(&panel.pane_id).and_then(|s| s.work.clone())
         };
-        if panel.page == Page::Session && work(before) != work(&self.view) {
+        if matches!(panel.page, Page::Session | Page::Checks) && work(before) != work(&self.view) {
             self.load_panel();
         } else {
             self.rebuild_panel();
@@ -98,6 +101,15 @@ impl RuloApp {
                         list,
                         problem,
                     });
+                }
+            }
+            Report::Checks {
+                pane_id,
+                folder,
+                verification,
+            } => {
+                if let Some(panel) = &mut self.chrome.panel {
+                    panel.known.checks = Some((pane_id, folder, verification));
                 }
             }
             Report::CheckpointFiles { id, files, .. } => {
@@ -133,8 +145,13 @@ impl RuloApp {
                 self.chrome.panel = None;
                 false
             }
+            Command::PasteClipboard => {
+                if let Some(ClipboardPayload::Text(text)) = read_clipboard_payload() {
+                    self.panel_write(&text);
+                }
+                false
+            }
             Command::CopySelection
-            | Command::PasteClipboard
             | Command::SelectAll
             | Command::ClearTerminal
             | Command::SendText(_) => false,
@@ -183,6 +200,9 @@ impl RuloApp {
                 self.show_toast("Closing it…");
                 Supervise::CloseProcess { pid, started }
             }
+            Do::RunChecks(command) => Supervise::RunChecks { pane_id, command },
+            Do::StopChecks => Supervise::StopChecks { pane_id },
+            Do::ChooseChecks(commands) => Supervise::ChooseChecks { pane_id, commands },
             Do::TakeCheckpoint => Supervise::TakeCheckpoint { pane_id },
             Do::CompareCheckpoint(id) => Supervise::CheckpointDiff { pane_id, id },
             Do::BranchFrom(id) => Supervise::BranchFromCheckpoint { pane_id, id },
@@ -220,6 +240,13 @@ impl RuloApp {
                 self.load_panel();
             }
             HitTarget::PanelButton(row, at) => self.press_panel((*row, *at)),
+            HitTarget::PanelField => {
+                if let Some(panel) = &mut self.chrome.panel {
+                    panel.typing = true;
+                    panel.focus = None;
+                }
+                self.rebuild_panel();
+            }
             _ => {}
         }
     }
@@ -228,7 +255,29 @@ impl RuloApp {
         let Some(panel) = &mut self.chrome.panel else {
             return;
         };
+        if panel.typing {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => panel.typing = false,
+                Key::Named(NamedKey::Enter) => {
+                    if let Some(act) = panel.submit() {
+                        self.act(act);
+                    }
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    panel.draft.pop();
+                }
+                _ if self.modifiers.super_key() || self.modifiers.control_key() => return,
+                _ => panel.write(event.text.as_deref().unwrap_or("")),
+            }
+            self.rebuild_panel();
+            return;
+        }
         match &event.logical_key {
+            Key::Character(c) if c.as_str() == "/" && panel.has_field() => {
+                panel.typing = true;
+                panel.focus = None;
+                self.rebuild_panel();
+            }
             Key::Named(NamedKey::Escape) => self.chrome.panel = None,
             Key::Named(NamedKey::ArrowRight | NamedKey::Tab) => {
                 panel.turn(1);
@@ -259,6 +308,14 @@ impl RuloApp {
             _ => return,
         }
         self.request_redraw();
+    }
+
+    /// Text from the clipboard or an input method, for the field.
+    pub(crate) fn panel_write(&mut self, text: &str) {
+        if let Some(panel) = self.chrome.panel.as_mut().filter(|p| p.typing) {
+            panel.write(text);
+            self.rebuild_panel();
+        }
     }
 
     pub(crate) fn panel_wheel(&mut self, delta: MouseScrollDelta) {

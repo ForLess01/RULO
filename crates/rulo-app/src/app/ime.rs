@@ -60,6 +60,7 @@ impl RuloApp {
     /// Delivers IME-committed text to whichever input target currently has focus.
     pub(crate) fn deliver_ime_commit(&mut self, text: String) {
         if self.modal_open() {
+            self.panel_write(&text);
             return;
         }
         if self.chrome.search_focused {

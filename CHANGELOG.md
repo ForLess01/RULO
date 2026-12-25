@@ -21,6 +21,9 @@ The release workflow publishes the section of each version as its release notes.
   that can interrupt it. `stall-minutes` changes the wait, and Settings › Notifications turns it off.
 - A question of Codex counts as waiting for you, although Codex reports that it works and its footer
   offers to interrupt it.
+- A finished agent now says how far its work was verified: *Verified*, *Unverified*, *Checks failed*, *Outdated
+  checks* or *Review needed*. The *Checks* page of the Supervisor shows which command proved what, and runs
+  the checks of the project, or your own, when you ask.
 - Checkpoints: a copy of the repository before and after each turn of an agent, to compare with now, bring back
   one file or everything, or start a branch from. They are kept apart from your Git history, without files
   that hold secrets or are over 5 MB. `checkpoints = false`, or the toggle in *Settings › Panes*, turns them

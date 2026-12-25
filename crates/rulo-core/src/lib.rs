@@ -1,4 +1,5 @@
 pub mod checkpoints;
+pub mod checks;
 pub mod client;
 pub mod config;
 pub mod conflicts;

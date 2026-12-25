@@ -1,4 +1,5 @@
 use crate::checkpoints::{Checkpoints, Limits, Moment, Turns};
+use crate::checks::{Checks, Level};
 use crate::conflicts::Conflict;
 use crate::ipc::{
     ClientRequest, CompactPaneSnapshot, DaemonMessage, IPC_PROTOCOL_VERSION, MirrorView, QuotaView,
@@ -163,6 +164,7 @@ struct DaemonState {
     /// Its own lock: reading the processes must not hold up the terminals.
     ledger: Arc<Mutex<Ledger>>,
     checkpoints: Arc<Checkpoints>,
+    checks: Arc<Checks>,
     /// Not known until the settings are read.
     limits: Option<Limits>,
     /// Whether the turns of the agents get checkpoints by themselves.
@@ -430,6 +432,21 @@ impl DaemonState {
                     supervise::checkpoint(&all, &cwd, limits, ask)
                 }))
             }
+            Supervise::Checks { ref pane_id }
+            | Supervise::RunChecks { ref pane_id, .. }
+            | Supervise::StopChecks { ref pane_id }
+            | Supervise::ChooseChecks { ref pane_id, .. } => {
+                let Some(s) = self.workspace.session(pane_id) else {
+                    return Answer::Nothing;
+                };
+                let cwd = s.cwd.clone();
+                let journal = self.work.get(pane_id).map(|w| Arc::clone(&w.journal));
+                let all = Arc::clone(&self.checks);
+                Answer::Later(Box::new(move || {
+                    let folder = crate::checks::project_folder(&cwd);
+                    supervise::check(&all, &folder, &journal.unwrap_or_default(), ask)
+                }))
+            }
             Supervise::Unknown => Answer::Nothing,
         }
     }
@@ -477,7 +494,11 @@ impl DaemonState {
     }
 
     /// Keeps what the supervisor found and lets the health of each agent count it.
-    fn accept_journals(&mut self, journals: HashMap<String, Arc<Journal>>) {
+    fn accept_journals(
+        &mut self,
+        journals: HashMap<String, Arc<Journal>>,
+        mut verified: HashMap<String, (Option<Level>, Option<String>)>,
+    ) {
         for s in &mut self.workspace.sessions {
             s.recorded = journals.get(&s.pane_id).map(|j| j.last_event);
         }
@@ -485,7 +506,11 @@ impl DaemonState {
         for (pane, journal) in journals {
             let known = self.work.get(&pane);
             if !known.is_some_and(|w| Arc::ptr_eq(&w.journal, &journal)) {
-                self.work.insert(pane, PaneWork::new(journal));
+                self.work.insert(pane.clone(), PaneWork::new(journal));
+            }
+            if let Some(work) = self.work.get_mut(&pane) {
+                let (level, checking) = verified.remove(&pane).unwrap_or_default();
+                (work.brief.verified, work.brief.checking) = (level, checking);
             }
         }
     }
@@ -964,6 +989,7 @@ pub fn run_daemon_at(
         checkpoints: Arc::new(Checkpoints::new(
             socket_path.parent().unwrap_or(Path::new(".")),
         )),
+        checks: Arc::new(Checks::new(socket_path.parent().unwrap_or(Path::new(".")))),
         limits: None,
         keeps_checkpoints: false,
         left_behind: 0,
@@ -1177,6 +1203,7 @@ pub fn run_daemon_at(
             .spawn(move || {
                 let mut supervisor = Supervisor::new(AgentHomes::current());
                 let ledger = Arc::clone(&state.lock().ledger);
+                let checks = Arc::clone(&state.lock().checks);
                 let mut last_table: Option<Instant> = None;
                 let mut turns = Turns::default();
                 let moments = keep_checkpoints(Arc::clone(&state));
@@ -1198,10 +1225,11 @@ pub fn run_daemon_at(
                     for moment in turns.moments(agents) {
                         let _ = moments.send(moment);
                     }
+                    let verified = supervisor.verified(&facts, &journals, &checks, Instant::now());
                     let conflicts = supervisor.conflicts(&facts, &journals, &dismissed, &ledger);
                     let roots = {
                         let mut st = state.lock();
-                        st.accept_journals(journals);
+                        st.accept_journals(journals, verified);
                         // One dismissed meanwhile must not come back for a moment.
                         let dismissed = st.dismissed_conflicts.clone();
                         st.conflicts = conflicts;
@@ -1905,6 +1933,7 @@ mod tests {
             work: HashMap::new(),
             ledger: Arc::default(),
             checkpoints: Arc::new(Checkpoints::new(&std::env::temp_dir().join("rulo-test"))),
+            checks: Arc::new(Checks::new(&std::env::temp_dir().join("rulo-test"))),
             limits: None,
             keeps_checkpoints: false,
             left_behind: 0,
@@ -2724,10 +2753,10 @@ mod tests {
             at: 5,
         });
         journal.last_event = 9;
-        st.accept_journals(HashMap::from([(
-            pane_id.clone(),
-            Arc::new(journal.clone()),
-        )]));
+        st.accept_journals(
+            HashMap::from([(pane_id.clone(), Arc::new(journal.clone()))]),
+            HashMap::from([(pane_id.clone(), (Some(Level::Failed), None))]),
+        );
         assert_ne!(
             st.visual_fingerprint(),
             before,
@@ -2739,6 +2768,8 @@ mod tests {
             view.sessions[0].work.as_ref().unwrap().objective,
             "Fix the login"
         );
+        let brief = view.sessions[0].work.as_ref().unwrap();
+        assert_eq!(brief.verified, Some(Level::Failed));
         assert_eq!(st.workspace.sessions[0].recorded, Some(9));
         let ask = Supervise::Work { pane_id };
         let Answer::Now(Report::Work { journal: told, .. }) = st.supervise(ask) else {
@@ -2759,7 +2790,7 @@ mod tests {
         st.supervise(Supervise::DismissConflict { id: 7 });
         assert!(st.build_base_view().conflicts.is_empty());
         assert_eq!(st.dismissed_conflicts, [7], "the supervisor hears about it");
-        st.accept_journals(HashMap::new());
+        st.accept_journals(HashMap::new(), HashMap::new());
         assert!(st.build_base_view().sessions[0].work.is_none());
     }
 

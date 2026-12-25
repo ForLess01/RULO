@@ -1,5 +1,6 @@
 use super::sidebar::{draw_remote_button, draw_sound_button, remote_button_width};
 use super::*;
+use rulo_core::checks::Level;
 
 struct ExpandedState {
     list_rect: Rect,
@@ -1222,6 +1223,16 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     );
                     x += status_w;
 
+                    if let Some((label, color)) = verified_label(theme, s) {
+                        let label = format!("  ·  {label}");
+                        let w = atlas.measure_text(face, &label);
+                        if w <= row_right - x {
+                            let clip = Some(list_rect);
+                            dl.text_vcentered(atlas, x, bot_line_cy, &label, face, color, clip);
+                            x += w;
+                        }
+                    }
+
                     if s.background_tasks > 0 && s.status != AgentStatus::Working {
                         let short = format!("  ·  {} bg", s.background_tasks);
                         let full = format!("  ·  {}", s.background_detail);
@@ -1497,6 +1508,25 @@ fn draw_notice_row(f: &mut Frame<'_>, footer_top: f32) {
 
 /// Column the status glyph is centred in, so every row's status text starts at the same x.
 const STATUS_GLYPH_W: f32 = 12.0;
+
+/// How far finished work was verified; nothing while the agent works or has nothing to show.
+fn verified_label(theme: &Theme, s: &SessionView) -> Option<(&'static str, Rgba)> {
+    let work = s.work.as_ref()?;
+    if !matches!(s.status, AgentStatus::Done | AgentStatus::Idle) {
+        return None;
+    }
+    if work.checking.is_some() {
+        return Some(("Checking…", theme.accent_orange));
+    }
+    let level = work.verified?;
+    let color = match level {
+        Level::Verified => theme.status_done,
+        Level::Failed => theme.status_failed,
+        Level::Unknown => return None,
+        _ => theme.status_waiting,
+    };
+    Some((level.label(), color))
+}
 
 /// Colour of a session's status text and glyph.
 fn status_color(theme: &Theme, status: AgentStatus) -> Rgba {
