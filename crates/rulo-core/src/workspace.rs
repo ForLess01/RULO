@@ -6,6 +6,7 @@ use crate::saved_workspace::{SavedSession, SavedTab, SavedWorkspace};
 use crate::terminal::TerminalPane;
 use crate::worktree::TabSetup;
 use rulo_agents::detector::GENERIC_BLOCKED_DETAIL;
+use rulo_agents::health::{Health, Progress, Signs};
 use rulo_agents::usage_limit::usage_limit;
 use rulo_agents::{
     AgentKind, AgentStatus, PaneAgentSnapshot, detect_agent_kind, detect_background_activity,
@@ -414,6 +415,9 @@ pub struct SessionMeta {
     pub last_user_typing: Option<Instant>,
     /// The prompt may hold text that was not sent.
     pub draft: bool,
+    /// Signs of work of an agent that says it works.
+    pub health: Option<Health>,
+    progress: Progress,
     pub last_inspected_gen: u64,
     pub last_osc7_gen: u64,
     pub last_proc_check: Instant,
@@ -633,6 +637,8 @@ pub struct Workspace {
     git_cache: GitStatsCache,
     /// Whether interrupted agents go on by themselves when their limit resets.
     pub continue_after_limit: bool,
+    /// Silence after which an agent at work is said to show no progress.
+    pub stall_after: Option<Duration>,
     next_id: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -654,6 +660,7 @@ impl Workspace {
             sidebar_scroll: 0.0,
             git_cache: GitStatsCache::new(Some(Arc::clone(&wake))),
             continue_after_limit: false,
+            stall_after: Some(Duration::from_secs(8 * 60)),
             next_id: 1,
             wake,
         }
@@ -787,6 +794,8 @@ impl Workspace {
             last_screen_change: initial_change,
             last_user_typing: None,
             draft: false,
+            health: None,
+            progress: Progress::default(),
             last_inspected_gen: 0,
             last_osc7_gen: 0,
             last_proc_check: now - Duration::from_secs(10),
@@ -1430,7 +1439,8 @@ impl Workspace {
                 Duration::from_secs(2)
             };
             let proc_due = now.saturating_duration_since(s.last_proc_check) >= proc_interval;
-            let res_due = sample_resources
+            // Its CPU also tells whether an agent that works is getting anywhere.
+            let res_due = (sample_resources || s.status == AgentStatus::Working)
                 && now.saturating_duration_since(s.last_res_sample) >= Duration::from_secs(2);
 
             // Fast path: completely idle tab whose PTY hasn't changed and process check isn't due.
@@ -1444,6 +1454,7 @@ impl Workspace {
                     title: s.title.clone(),
                     git_branch: s.git_branch.clone(),
                     background_detail: s.background_detail.clone(),
+                    health: s.health,
                 });
                 continue;
             }
@@ -1628,7 +1639,8 @@ impl Workspace {
                 None
             };
             let on_screen = infer_agent_status(s.agent, screen, recently_active, s.status);
-            let mut new_status = resolve_agent_status(reported.as_ref(), on_screen);
+            let dialog = rulo_agents::shows_dialog(s.agent, screen);
+            let mut new_status = resolve_agent_status(reported.as_ref(), on_screen, dialog);
             s.observe_limit(new_status);
             let screen = &s.cached_screen_text;
             let wall_now = SystemTime::now();
@@ -1663,6 +1675,23 @@ impl Workspace {
             s.turn_tokens = (new_status == AgentStatus::Working)
                 .then(|| extract_turn_tokens(s.agent, screen))
                 .flatten();
+            s.health = if new_status == AgentStatus::Working && s.agent.is_ai_agent() {
+                let signs = Signs {
+                    screen,
+                    tokens: s.turn_tokens.as_deref(),
+                    cpu_percent: s.cpu_percent,
+                    command: s.last_os_bg_procs > 0,
+                    changes: (s.git_added, s.git_deleted),
+                    recorded: None,
+                };
+                Some(s.progress.assess(&signs, self.stall_after, now))
+            } else {
+                s.progress.reset();
+                None
+            };
+            if let Some(notice) = s.health.and_then(|h| h.notice()) {
+                s.status_detail = notice;
+            }
             let bg = detect_background_activity(s.agent, screen, s.last_os_bg_procs);
             s.background_tasks = bg.count;
             s.background_detail = bg.detail;
@@ -1711,6 +1740,7 @@ impl Workspace {
                 title: s.title.clone(),
                 git_branch: s.git_branch.clone(),
                 background_detail: s.background_detail.clone(),
+                health: s.health,
             });
         }
         self.regroup_tabs_by_project();
@@ -1932,6 +1962,7 @@ pub fn strip_title_status_prefix(title: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rulo_agents::HealthState;
 
     fn regroup(
         tabs: &[(&str, Option<&str>)],
@@ -2170,6 +2201,47 @@ mod tests {
             reaches(&|s| s.agent == AgentKind::Shell && s.pane.program_status().is_none()),
             "the report must leave with the agent"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_that_works_without_a_sign_of_it_says_so_until_it_leaves() {
+        let dir = std::env::temp_dir().join(format!("rulo-stall-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let agent = dir.join("claude");
+        let _ = std::fs::remove_file(&agent);
+        std::os::unix::fs::symlink("/bin/sleep", &agent).unwrap();
+        let script = dir.join("shell.sh");
+        let report = "printf '\\033]7501;state=working\\007'";
+        let run = format!("set -m\n{report}\n{} 3\nread line\n", agent.display());
+        std::fs::write(&script, run).unwrap();
+
+        let mut ws = Workspace::new(Arc::new(|| {}));
+        ws.stall_after = Some(Duration::from_millis(300));
+        let command = format!("sh {}", script.display());
+        ws.spawn_tab(dir.clone(), None, 80, 24).unwrap();
+        ws.sessions[0].pane = Arc::new(
+            TerminalPane::spawn_service(dir.clone(), &command, 80, 24, Arc::new(|| {})).unwrap(),
+        );
+        let mut reaches = |wanted: &dyn Fn(&SessionMeta) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                ws.sessions[0].last_proc_check = Instant::now() - Duration::from_secs(10);
+                ws.refresh_agent_states(false);
+                if wanted(&ws.sessions[0]) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            false
+        };
+        assert!(reaches(&|s| s.status == AgentStatus::Working
+            && s.health.is_some_and(|h| h.state == HealthState::Quiet)
+            && s.status_detail == "No visible progress for 0m"));
+        assert!(reaches(
+            &|s| s.agent == AgentKind::Shell && s.health.is_none()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

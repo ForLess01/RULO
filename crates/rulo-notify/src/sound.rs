@@ -52,7 +52,9 @@ pub(crate) fn severity_for(transition: NotificationTransition) -> SoundSeverity 
         NotificationTransition::Blocked
         | NotificationTransition::RateLimited
         | NotificationTransition::Failed => SoundSeverity::Urgent,
-        NotificationTransition::Complete => SoundSeverity::Complete,
+        NotificationTransition::Complete | NotificationTransition::Stalled => {
+            SoundSeverity::Complete
+        }
         NotificationTransition::Test => SoundSeverity::Test,
     }
 }
@@ -267,7 +269,9 @@ pub fn resolve_sound_path_with_override(
             vec!["RULO-Limit".to_string(), "Herdr-Limit".to_string()]
         }
         NotificationTransition::Failed => vec!["RULO-Failed".to_string()],
-        NotificationTransition::Blocked => vec!["RULO-Blocked".to_string()],
+        NotificationTransition::Blocked | NotificationTransition::Stalled => {
+            vec!["RULO-Blocked".to_string()]
+        }
         NotificationTransition::Complete | NotificationTransition::Test => match agent.sound_stem()
         {
             Some(stem) => {

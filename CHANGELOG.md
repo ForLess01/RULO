@@ -17,6 +17,10 @@ The release workflow publishes the section of each version as its release notes.
 - *New Worktree Tab*, in the menu of a project or a tab, opens a second folder of the repository on its own
   branch and runs your `worktree-setup` command in it. *Remove Worktree…* deletes it only when nothing
   uncommitted would be lost.
+- An agent that says it works but shows no progress for 8 minutes says so in the sidebar and in a notice
+  that can interrupt it. `stall-minutes` changes the wait, and Settings › Notifications turns it off.
+- A question of Codex counts as waiting for you, although Codex reports that it works and its footer
+  offers to interrupt it.
 - The time next to an agent is how long it has been in its status, and the turn's tokens have their
   own place.
 

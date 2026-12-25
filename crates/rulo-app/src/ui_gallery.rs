@@ -159,6 +159,7 @@ fn session(
         background_detail: String::new(),
         prompt: None,
         continues_after_limit: None,
+        health: None,
     }
 }
 
@@ -1146,6 +1147,7 @@ fn every_notification_event_has_its_own_switch() {
         HitTarget::SettingsBalloonInc,
         HitTarget::SettingsToggleFailed,
         HitTarget::SettingsToggleRateLimit,
+        HitTarget::SettingsToggleStalled,
     ] {
         let found = hits_of(&out, |t| *t == want);
         assert_eq!(found.len(), 1, "{want:?}");

@@ -596,12 +596,7 @@ pub fn infer_agent_status(
 
     let tail = last_n_lines(screen_text, 18).join("\n");
 
-    // Claude's permission sheet ends in "esc to cancel", also used during
-    // generation. Only a live, selected menu may override that working hint.
-    if agent == AgentKind::Claude && claude_permission_menu(&tail) {
-        return AgentStatus::Blocked;
-    }
-    if dialog_menu(screen_text) {
+    if shows_dialog(agent, screen_text) {
         return AgentStatus::Blocked;
     }
     if detect_terminal_rate_limit(&tail) {
@@ -943,6 +938,21 @@ fn turn_meter_re() -> &'static Regex {
     RE.get_or_init(|| {
         Regex::new(r"\(\s*(?:(?:\d+[dhms]\s*)+(?:[·•,)…]|$)|[↑↓]\s*\d)").expect("valid regex")
     })
+}
+
+/// The line where an agent animates what it is doing: a spinner, a clock and its shortcuts.
+pub(crate) fn is_status_line(line: &str) -> bool {
+    let line = line.trim();
+    let first = line.chars().next().unwrap_or(' ');
+    let animated = is_braille_spinner(first)
+        || is_opencode_spinner_glyph(first)
+        || matches!(first, '✻' | '✶' | '✽' | '✢' | '✳' | '✦');
+    let lower = line.to_ascii_lowercase();
+    (animated && (line.contains('…') || line.contains("...") || line.contains('(')))
+        || ["esc to interrupt", "esc interrupt", "esc to cancel"]
+            .iter()
+            .any(|hint| lower.contains(hint))
+        || turn_meter_re().is_match(line)
 }
 
 fn turn_tokens(line: &str) -> Option<String> {
@@ -1578,7 +1588,9 @@ pub fn extract_smart_preview(
                 join_preview_lines(&entries[tail_start..], 240)
             }
         }
-        NotificationTransition::Complete | NotificationTransition::Test => {
+        NotificationTransition::Complete
+        | NotificationTransition::Stalled
+        | NotificationTransition::Test => {
             let preview = complete_preview(screen_text);
             question = preview
                 .as_deref()
@@ -1921,6 +1933,30 @@ pub(crate) fn claude_permission_menu(tail: &str) -> bool {
     question.trim_end().ends_with('?') && has_selectable_tui_menu(choices)
 }
 
+/// Whether the agent has a dialog open that only the user can close, whatever it reports.
+pub fn shows_dialog(agent: AgentKind, screen: &str) -> bool {
+    let tail = last_n_lines(screen, 18).join("\n");
+    // Claude's permission sheet ends in "esc to cancel", also used during generation. Only a
+    // live, selected menu may override that working hint.
+    (agent == AgentKind::Claude && claude_permission_menu(&tail))
+        || dialog_menu(screen)
+        || (agent == AgentKind::Codex && codex_question(screen))
+}
+
+/// A question of Codex, with or without choices: `Question 1/2 (2 unanswered)` over its footer,
+/// which wraps in a narrow pane and also says "esc to interrupt".
+fn codex_question(screen: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let heading =
+        RE.get_or_init(|| Regex::new(r"(?m)^\W*Question \d+/\d+\b").expect("valid regex"));
+    let last = last_n_lines(screen, 4);
+    let footer = last
+        .iter()
+        .rposition(|l| l.contains("to submit answer") || l.contains("to submit all"));
+    footer.is_some_and(|at| !last[at..].iter().any(|l| is_transcript_line(l)))
+        && heading.is_match(screen)
+}
+
 /// Identity of the live menu on screen, if there is one.
 pub(crate) fn menu_fingerprint(text: &str) -> Option<u64> {
     menu_sheet(text).map(|sheet| sheet.fingerprint())
@@ -2016,7 +2052,7 @@ pub fn build_prompt_plan(
     raw_text: &str,
     preview: Option<&str>,
     _question: Option<&str>,
-    _agent: AgentKind,
+    agent: AgentKind,
 ) -> PromptPlan {
     let source = if !raw_text.is_empty() {
         raw_text
@@ -2047,7 +2083,38 @@ pub fn build_prompt_plan(
             reply_prefix_keys: Vec::new(),
             timeout_secs: 180,
         },
+        NotificationTransition::Stalled => PromptPlan {
+            actions: vec![
+                stalled_action("wait", "Keep Waiting", &[]),
+                stalled_action(INTERRUPT_ACTION, "Interrupt", interrupt_keys(agent)),
+            ],
+            ..PromptPlan::non_interactive()
+        },
         _ => PromptPlan::non_interactive(),
+    }
+}
+
+/// Id of the button that stops an agent. It only makes sense while the agent still works.
+pub const INTERRUPT_ACTION: &str = "interrupt";
+
+/// What stops the turn of an agent. OpenCode asks for it twice; a second Escape would open
+/// something else in the others.
+pub fn interrupt_keys(agent: AgentKind) -> &'static [&'static str] {
+    match agent {
+        AgentKind::OpenCode => &["esc", "esc"],
+        AgentKind::Shell => &["ctrl+c"],
+        _ => &["esc"],
+    }
+}
+
+fn stalled_action(id: &str, label: &str, keys: &[&str]) -> NotificationAction {
+    NotificationAction {
+        id: id.into(),
+        menu: None,
+        label: label.into(),
+        mode: ActionMode::Keys,
+        keys: keys.iter().map(|k| k.to_string()).collect(),
+        text: String::new(),
     }
 }
 
@@ -2107,6 +2174,7 @@ pub fn compose_banner(ctx: &BannerContext) -> (String, String) {
         NotificationTransition::Blocked => format!("{who} is waiting for you"),
         NotificationTransition::Failed => format!("{who} failed"),
         NotificationTransition::RateLimited => format!("{who} hit its rate limit"),
+        NotificationTransition::Stalled => format!("{who} shows no progress"),
         NotificationTransition::Test => "Test notification".to_string(),
     };
 

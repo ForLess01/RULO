@@ -361,6 +361,7 @@ pub enum HitTarget {
     SettingsBalloonInc,
     SettingsToggleFailed,
     SettingsToggleRateLimit,
+    SettingsToggleStalled,
     /// Shows or hides an agent's quota ring in the sidebar.
     SettingsToggleQuota(AgentKind),
     // Shortcuts Settings

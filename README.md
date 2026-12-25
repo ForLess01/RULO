@@ -35,6 +35,11 @@ one is waiting for you, and which one just finished.
   (`All`, `Waiting`, `Working`), live status lines, elapsed time and search (`⌘F`).
 - **Status from the agent itself.** Claude Code, Codex, OpenCode and Antigravity report their status
   (OSC 7501) and RULO takes them at their word. The others are read from the screen.
+- **Notices when nothing moves.** An agent that says it works, but shows no sign of it for 8 minutes, reads
+  *No visible progress* and sends a notice with *Keep Waiting* and *Interrupt*. RULO looks at its text,
+  tokens, files, CPU and running commands, not at the spinner, gives a running command three times as
+  long, and counts how often it had to reconnect. It never calls an agent frozen, because a long build
+  looks the same. `stall-minutes` changes the wait.
 - **Chats that come back.** After an update, a crash or a restart, RULO opens your tabs and splits
   again, with each agent in the chat it had. The flags an agent was started with do not come back, so
   one that skipped permission checks asks again. `restore-sessions = false` turns this off.
@@ -263,6 +268,8 @@ glass-style = regular              # regular | clear
 glass-tone = theme                 # theme | light | dark
 glass-level = 2                    # 1 low, 2 medium, 3 high
 notify-focused-approvals = true
+notify-on-stalled = true
+stall-minutes = 8                  # 0 never says it
 answer-balloons = true
 answer-balloon-seconds = 12        # 4 to 60
 check-for-updates = true

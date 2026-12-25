@@ -1214,6 +1214,8 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         face,
                         if finished {
                             theme.status_done
+                        } else if s.is_quiet() {
+                            theme.status_waiting
                         } else {
                             status_text_color(theme, s.status)
                         },
@@ -1573,6 +1575,7 @@ mod tests {
             background_detail: String::new(),
             prompt: None,
             continues_after_limit: None,
+            health: None,
         }
     }
 

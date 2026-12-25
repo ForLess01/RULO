@@ -56,6 +56,7 @@ pub fn session(pane: &str, agent: AgentKind, status: AgentStatus) -> SessionView
         background_detail: String::new(),
         prompt: None,
         continues_after_limit: None,
+        health: None,
     }
 }
 

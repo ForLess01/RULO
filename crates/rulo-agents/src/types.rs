@@ -127,6 +127,8 @@ pub enum NotificationTransition {
     Complete,
     Failed,
     RateLimited,
+    /// It says it works, with nothing to show for it.
+    Stalled,
     Test,
 }
 
@@ -238,6 +240,8 @@ pub struct PaneAgentSnapshot {
     pub title: String,
     pub git_branch: Option<String>,
     pub background_detail: String,
+    /// Only while it works.
+    pub health: Option<crate::health::Health>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

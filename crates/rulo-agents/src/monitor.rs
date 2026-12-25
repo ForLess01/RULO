@@ -1,9 +1,10 @@
 use crate::detector::{
     BannerContext, agent_is_accepting_input, build_prompt_plan, claude_permission_menu,
     compose_banner, detect_terminal_failure, detect_terminal_rate_limit, dialog_menu,
-    drop_stock_question, extract_smart_preview, has_no_messages, last_n_lines, menu_fingerprint,
-    strip_prompt_footer_chrome,
+    drop_stock_question, extract_live_status_line, extract_smart_preview, has_no_messages,
+    last_n_lines, menu_fingerprint, strip_prompt_footer_chrome,
 };
+use crate::health::HealthState;
 use crate::types::{
     AgentKind, AgentNotificationEvent, AgentStatus, NotificationTransition, PaneAgentSnapshot,
 };
@@ -93,6 +94,8 @@ pub struct AgentMonitor {
     last_notified: HashMap<String, LastNotified>,
     active_notifications: HashSet<String>,
     active_menus: HashMap<String, u64>,
+    /// Panes whose current silence was already announced.
+    stalled: HashSet<String>,
 }
 
 impl AgentMonitor {
@@ -139,6 +142,7 @@ impl AgentMonitor {
             self.pending_completions.remove(pane_id);
             self.pending_alerts.remove(pane_id);
             self.last_notified.remove(pane_id);
+            self.stalled.remove(pane_id);
             if self.active_notifications.remove(pane_id)
                 && !effects
                     .iter()
@@ -180,6 +184,23 @@ impl AgentMonitor {
             if self.active_notifications.remove(pane_id) {
                 effects.push(MonitorEffect::Dismiss(pane_id.clone()));
             }
+        }
+
+        // A silence is announced once, and the notice goes away with it.
+        let quiet = snap.status == AgentStatus::Working
+            && snap.health.is_some_and(|h| h.state == HealthState::Quiet);
+        if quiet && self.stalled.insert(pane_id.clone()) {
+            let mut event = self.build_event(snap, NotificationTransition::Stalled, None);
+            event.sound_only = is_actively_viewed;
+            effects.push(MonitorEffect::Notify(event));
+            if !is_actively_viewed {
+                self.active_notifications.insert(pane_id.clone());
+            }
+        } else if !quiet
+            && self.stalled.remove(pane_id)
+            && self.active_notifications.remove(pane_id)
+        {
+            effects.push(MonitorEffect::Dismiss(pane_id.clone()));
         }
 
         // Clear any pending alert if the pane left Blocked / RateLimited before it settled.
@@ -387,6 +408,7 @@ impl AgentMonitor {
         self.pending_completions.remove(pane_id);
         self.pending_alerts.remove(pane_id);
         self.last_notified.remove(pane_id);
+        self.stalled.remove(pane_id);
         if self.active_notifications.remove(pane_id) {
             Some(MonitorEffect::Dismiss(pane_id.to_string()))
         } else {
@@ -400,7 +422,10 @@ impl AgentMonitor {
         transition: NotificationTransition,
         duration: Option<f64>,
     ) -> AgentNotificationEvent {
-        let (preview, question) = extract_smart_preview(&snap.screen_text, transition, snap.agent);
+        let (preview, question) = match transition {
+            NotificationTransition::Stalled => (Some(stalled_body(snap)), None),
+            _ => extract_smart_preview(&snap.screen_text, transition, snap.agent),
+        };
         let plan = build_prompt_plan(
             transition,
             &snap.screen_text,
@@ -417,6 +442,7 @@ impl AgentMonitor {
                 "The task or command failed with an error.".to_string()
             }
             NotificationTransition::Complete => "The response is ready to review.".to_string(),
+            NotificationTransition::Stalled => stalled_body(snap),
             NotificationTransition::Test => "Native RULO notification test.".to_string(),
         });
         let body = if transition == NotificationTransition::Blocked {
@@ -448,9 +474,32 @@ impl AgentMonitor {
     }
 }
 
+/// Only what was observed: a long build or a hard problem looks the same from outside.
+fn stalled_body(snap: &PaneAgentSnapshot) -> String {
+    let Some(health) = snap.health else {
+        return String::new();
+    };
+    let mut lines = vec![format!(
+        "No visible progress for {} minutes.",
+        health.quiet_mins
+    )];
+    let doing = extract_live_status_line(snap.agent, AgentStatus::Working, &snap.screen_text);
+    lines.push(if health.command {
+        format!("A command is still running. Last seen: {doing}")
+    } else {
+        format!("Last seen: {doing}")
+    });
+    if health.retries > 0 {
+        let times = if health.retries == 1 { "time" } else { "times" };
+        lines.push(format!("It tried to reconnect {} {times}.", health.retries));
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::health::Health;
 
     #[test]
     fn emits_complete_after_settle_delay_and_auto_dismisses_on_focus() {
@@ -466,6 +515,7 @@ mod tests {
             title: "Fix notifications".to_string(),
             git_branch: Some("main".to_string()),
             background_detail: String::new(),
+            health: None,
         };
         assert!(monitor.evaluate_pane(&working, false, t0).is_empty());
 
@@ -517,6 +567,7 @@ mod tests {
             title: "Claude Code".to_string(),
             git_branch: None,
             background_detail: String::new(),
+            health: None,
         };
         monitor.evaluate_pane(&working, true, t0);
 
@@ -552,6 +603,7 @@ mod tests {
             title: "Claude Code".to_string(),
             git_branch: None,
             background_detail: String::new(),
+            health: None,
         }
     }
 
@@ -802,6 +854,50 @@ mod tests {
             }
             _ => panic!("expected Notify"),
         }
+    }
+
+    #[test]
+    fn a_silence_is_announced_once_and_taken_back_when_work_shows() {
+        let (mut monitor, now) = (AgentMonitor::new(), Instant::now());
+        let at = |state, quiet_mins| PaneAgentSnapshot {
+            health: Some(Health {
+                state,
+                quiet_mins,
+                retries: 4,
+                command: false,
+            }),
+            ..snap(AgentStatus::Working, "✻ Running tests… (esc to interrupt)")
+        };
+        let mut see = |snap: PaneAgentSnapshot| monitor.evaluate_pane(&snap, false, now);
+        assert!(see(at(HealthState::Active, 0)).is_empty());
+        assert!(see(at(HealthState::Thinking, 5)).is_empty());
+        let effects = see(at(HealthState::Quiet, 8));
+        let [MonitorEffect::Notify(event)] = effects.as_slice() else {
+            panic!("one notice: {effects:?}");
+        };
+        assert_eq!(event.transition, NotificationTransition::Stalled);
+        assert!(
+            event.title.ends_with("shows no progress"),
+            "{}",
+            event.title
+        );
+        assert_eq!(
+            event.body,
+            "No visible progress for 8 minutes.\nLast seen: Running tests\nIt tried to reconnect 4 times."
+        );
+        let buttons: Vec<_> = event
+            .plan
+            .actions
+            .iter()
+            .map(|a| (&*a.label, a.keys.len()))
+            .collect();
+        assert_eq!(buttons, [("Keep Waiting", 0), ("Interrupt", 1)]);
+        assert!(see(at(HealthState::Quiet, 9)).is_empty(), "only once");
+        assert!(matches!(
+            see(at(HealthState::Active, 0)).as_slice(),
+            [MonitorEffect::Dismiss(_)]
+        ));
+        assert_eq!(see(at(HealthState::Quiet, 8)).len(), 1, "another silence");
     }
 
     #[test]

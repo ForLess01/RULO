@@ -186,6 +186,10 @@ pub struct AppConfig {
     pub answer_balloon_secs: u8,
     pub notify_on_failed: bool,
     pub notify_on_rate_limit: bool,
+    /// Tells when an agent at work shows no progress for `stall_minutes`.
+    pub notify_on_stalled: bool,
+    /// Silence after which an agent at work is said to show no progress; 0 never says it.
+    pub stall_minutes: u16,
 
     /// Asks GitHub for the latest release now and then.
     pub check_for_updates: bool,
@@ -248,6 +252,8 @@ impl Default for AppConfig {
             answer_balloon_secs: 12,
             notify_on_failed: true,
             notify_on_rate_limit: true,
+            notify_on_stalled: true,
+            stall_minutes: 8,
             check_for_updates: true,
             restore_sessions: true,
             continue_after_limit: false,
@@ -712,6 +718,16 @@ impl AppConfig {
                         cfg.notify_on_rate_limit = b;
                     }
                 }
+                "notify-on-stalled" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.notify_on_stalled = b;
+                    }
+                }
+                "stall-minutes" => {
+                    if let Ok(v) = val.parse() {
+                        cfg.stall_minutes = v;
+                    }
+                }
                 // Its quotes belong to the shell.
                 "worktree-setup" => cfg.worktree_setup = v_raw.trim().to_string(),
                 "continue-after-limit" => {
@@ -905,6 +921,8 @@ impl AppConfig {
             "notify-on-rate-limit = {}\n",
             self.notify_on_rate_limit
         ));
+        out.push_str(&format!("notify-on-stalled = {}\n", self.notify_on_stalled));
+        out.push_str(&format!("stall-minutes = {}\n", self.stall_minutes));
         out.push_str("# Looks for a newer RULO on github.com a few times a day.\n");
         out.push_str(&format!("restore-sessions = {}\n", self.restore_sessions));
         out.push_str(&format!(
@@ -1027,6 +1045,12 @@ impl AppConfig {
             .to_string();
     }
 
+    /// How long an agent at work may go without visible progress before RULO says so.
+    pub fn stall_after(&self) -> Option<std::time::Duration> {
+        (self.stall_minutes > 0)
+            .then(|| std::time::Duration::from_secs(u64::from(self.stall_minutes) * 60))
+    }
+
     /// Returns whether a notification transition is enabled by the current config.
     pub fn should_notify(&self, transition: rulo_agents::NotificationTransition) -> bool {
         if !self.notifications_enabled {
@@ -1037,6 +1061,7 @@ impl AppConfig {
             rulo_agents::NotificationTransition::Blocked => self.notify_on_blocked,
             rulo_agents::NotificationTransition::Failed => self.notify_on_failed,
             rulo_agents::NotificationTransition::RateLimited => self.notify_on_rate_limit,
+            rulo_agents::NotificationTransition::Stalled => self.notify_on_stalled,
             rulo_agents::NotificationTransition::Test => true,
         }
     }
@@ -1336,6 +1361,18 @@ keybind = super+alt+digit_2=select_agent:2
         assert!(on.continue_after_limit);
         let saved = AppConfig::parse_ghostty_config(&on.to_ghostty_config());
         assert!(saved.continue_after_limit);
+    }
+
+    #[test]
+    fn the_silence_before_a_notice_can_be_changed_or_turned_off() {
+        let parse = AppConfig::parse_ghostty_config;
+        let minutes = |cfg: &AppConfig| cfg.stall_after().map(|d| d.as_secs() / 60);
+        assert_eq!(minutes(&AppConfig::default()), Some(8));
+        let cfg = parse("stall-minutes = 20\nnotify-on-stalled = false\n");
+        let saved = parse(&cfg.to_ghostty_config());
+        assert_eq!(minutes(&saved), Some(20));
+        assert!(!saved.should_notify(rulo_agents::NotificationTransition::Stalled));
+        assert_eq!(minutes(&parse("stall-minutes = 0\n")), None);
     }
 
     #[test]

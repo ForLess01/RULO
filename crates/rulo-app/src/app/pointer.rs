@@ -684,6 +684,11 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
+            HitTarget::SettingsToggleStalled => {
+                self.config.notify_on_stalled = !self.config.notify_on_stalled;
+                self.apply_config_and_save();
+                return;
+            }
             HitTarget::SettingsToggleRateLimit => {
                 self.config.notify_on_rate_limit = !self.config.notify_on_rate_limit;
                 self.apply_config_and_save();

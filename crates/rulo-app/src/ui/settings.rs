@@ -1273,6 +1273,12 @@ pub(super) fn draw_settings_modal(
                     config.notify_on_rate_limit,
                     HitTarget::SettingsToggleRateLimit,
                 ),
+                (
+                    LineIcon::Timer,
+                    "No progress",
+                    config.notify_on_stalled,
+                    HitTarget::SettingsToggleStalled,
+                ),
             ];
             let grid_x = left_x + SETTINGS_INDENT;
             let col_w = (right_edge - grid_x - SETTINGS_COL_GAP) * 0.5;
@@ -1295,7 +1301,7 @@ pub(super) fn draw_settings_modal(
                     mouse_pos,
                 );
             }
-            y += 2.0 * EVENT_ROW_H;
+            y += EVENT_ROWS * EVENT_ROW_H;
             draw_toggle_row(
                 dl,
                 hits,
@@ -1914,6 +1920,9 @@ fn appearance_content_h() -> f32 {
 }
 
 /// Height of the Notifications content, first row (or permission alert) to the footnotes.
+/// The events a notification can be about, two in each row.
+const EVENT_ROWS: f32 = 3.0;
+
 fn notifications_content_h(notification_auth: rulo_notify::NotificationAuthStatus) -> f32 {
     let agent_rows = 5usize.div_ceil(2) as f32;
     let perm_banner_h = if notification_auth.needs_system_settings() {
@@ -1928,7 +1937,7 @@ fn notifications_content_h(notification_auth: rulo_notify::NotificationAuthStatu
     };
     perm_banner_h - SETTINGS_ROWS_LEAD
         + 34.0 // notifications
-        + 2.0 * EVENT_ROW_H + 34.0 + SETTINGS_GROUP_GAP
+        + EVENT_ROWS * EVENT_ROW_H + 34.0 + SETTINGS_GROUP_GAP
         + 34.0 * 2.0 + SETTINGS_GROUP_GAP // balloons
         + 34.0 * 3.0 + SETTINGS_GROUP_GAP // sounds, volume, repeat
         + 18.0 // agent sounds header

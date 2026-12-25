@@ -605,6 +605,9 @@ pub struct SessionView {
     /// Whether the agent goes on by itself when its usage limit resets, while it waits for that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continues_after_limit: Option<bool>,
+    /// Signs of work of an agent that says it works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<rulo_agents::Health>,
 }
 
 impl SessionView {
@@ -613,6 +616,12 @@ impl SessionView {
     /// status, so drop it.
     pub fn display_title(&self) -> &str {
         crate::workspace::strip_title_status_prefix(&self.title)
+    }
+
+    /// It says it works, but nothing shows it.
+    pub fn is_quiet(&self) -> bool {
+        self.health
+            .is_some_and(|h| h.state == rulo_agents::HealthState::Quiet)
     }
 
     /// Returns true when `status_detail` contains no readable alphanumeric text (for example,
@@ -1511,6 +1520,7 @@ mod tests {
             background_detail: String::new(),
             prompt: None,
             continues_after_limit: None,
+            health: None,
         }
     }
 

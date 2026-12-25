@@ -132,7 +132,9 @@ impl RuloNotifier {
             NotificationTransition::Failed
             | NotificationTransition::RateLimited
             | NotificationTransition::Blocked => Urgency::Critical,
-            NotificationTransition::Complete | NotificationTransition::Test => Urgency::Normal,
+            NotificationTransition::Complete
+            | NotificationTransition::Stalled
+            | NotificationTransition::Test => Urgency::Normal,
         };
         let timeout = match event.transition {
             // Bounded: wait_for_action blocks its thread until the notification closes, and

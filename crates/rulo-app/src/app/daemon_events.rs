@@ -163,6 +163,17 @@ impl RuloApp {
                 {
                     return;
                 }
+                // The notice may be older than the end of the turn, when Escape means something else.
+                if action.id == rulo_agents::detector::INTERRUPT_ACTION
+                    && !self
+                        .view
+                        .session(&pane_id)
+                        .is_some_and(|s| s.status == AgentStatus::Working)
+                {
+                    self.notifier.dismiss_pane(&pane_id);
+                    self.show_toast("The agent already stopped");
+                    return;
+                }
                 match action.mode {
                     ActionMode::Keys => {
                         if let Some(hash) = action.menu {

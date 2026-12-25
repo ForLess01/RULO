@@ -225,6 +225,7 @@ impl DaemonState {
             (s.agent as u8).hash(&mut h);
             (s.status as u8).hash(&mut h);
             s.status_detail.hash(&mut h);
+            s.health.map(|x| x.state).hash(&mut h);
             s.turn_tokens.hash(&mut h);
             s.background_tasks.hash(&mut h);
             s.background_detail.hash(&mut h);
@@ -297,6 +298,7 @@ impl DaemonState {
                 background_detail: s.background_detail.clone(),
                 prompt: s.prompt.clone(),
                 continues_after_limit: s.continue_state(self.workspace.continue_after_limit),
+                health: s.health,
             })
             .collect();
 
@@ -833,6 +835,7 @@ pub fn run_daemon_at(
                 let mut last_disk_poll: Option<Instant> = None;
                 let mut keep_sessions = true;
                 let mut continue_after_limit = false;
+                let mut stall_after = None;
                 while !shutdown.load(Ordering::Acquire) {
                     thread::sleep(next_sleep);
                     if shutdown.load(Ordering::Acquire) {
@@ -848,6 +851,7 @@ pub fn run_daemon_at(
                         let config = crate::AppConfig::load();
                         keep_sessions = config.restore_sessions;
                         continue_after_limit = config.continue_after_limit;
+                        stall_after = config.stall_after();
                         QuotaTracker::read_disk_codex_quota(now)
                     } else {
                         None
@@ -878,6 +882,7 @@ pub fn run_daemon_at(
                         }
                         let has_clients = !st.clients.is_empty();
                         st.workspace.continue_after_limit = continue_after_limit;
+                        st.workspace.stall_after = stall_after;
                         let snapshots = st.workspace.refresh_agent_states(has_clients);
                         for pane in st.workspace.continue_after_limits() {
                             tracing::info!("the usage limit reset; told {pane} to continue");

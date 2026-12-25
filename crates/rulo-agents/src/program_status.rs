@@ -256,16 +256,19 @@ impl StatusRecords {
 
 /// The status to show: what the agent reports, or else what its screen suggests. The protocol has
 /// no word for a usage limit, so that one still comes from the screen. So does a menu that is open
-/// while the agent calls itself idle: missing a question costs more than a needless one.
+/// while the agent calls itself idle or working: missing a question costs more than a needless one.
+/// While it works only a dialog counts (`shows_dialog`), as its output may quote anything.
 pub fn resolve_agent_status(
     reported: Option<&ProgramStatus>,
     from_screen: AgentStatus,
+    dialog: bool,
 ) -> AgentStatus {
     let Some(reported) = reported else {
         return from_screen;
     };
     match reported.state {
         ProgramState::Blocked => AgentStatus::Blocked,
+        ProgramState::Working if dialog => AgentStatus::Blocked,
         ProgramState::Working => AgentStatus::Working,
         _ if from_screen == AgentStatus::RateLimited => AgentStatus::RateLimited,
         ProgramState::Idle if from_screen == AgentStatus::Blocked => AgentStatus::Blocked,
@@ -427,7 +430,7 @@ mod tests {
         use AgentStatus::*;
         let resolve = |body: &str, screen| {
             let records = records(&[body]);
-            resolve_agent_status(records.summary(), screen)
+            resolve_agent_status(records.summary(), screen, false)
         };
         assert_eq!(resolve("state=working", Idle), Working);
         assert_eq!(resolve("state=blocked", Working), Blocked);
@@ -437,7 +440,39 @@ mod tests {
         assert_eq!(resolve("state=error", Done), Failed);
         assert_eq!(resolve("state=done", RateLimited), RateLimited);
         assert_eq!(resolve("state=working", RateLimited), Working);
-        assert_eq!(resolve_agent_status(None, Blocked), Blocked);
+        assert_eq!(resolve_agent_status(None, Blocked, false), Blocked);
+    }
+
+    /// Codex keeps reporting `working` while `request_user_input` is on screen (openai/codex#70197).
+    /// Its footer also says "esc to interrupt", so the screen has to be read past that hint.
+    #[test]
+    fn a_question_on_screen_beats_an_agent_that_says_it_works() {
+        let asking = "• I need one decision before going on.\n\n\
+                      \x20 Question 1/2 (2 unanswered)\n\
+                      \x20 Which database should the service use?\n\n\
+                      \x20 › 1. Postgres  Same as production.\n\
+                      \x20   2. SQLite    No server to run.\n\n\
+                      \x20 tab to add notes | enter to submit answer | esc to interrupt\n";
+        let working = "• Working (12s • esc to interrupt)\n› ";
+        let status = |screen: &str| {
+            let reported = records(&["state=working:app=codex"]);
+            let agent = crate::AgentKind::Codex;
+            let seen = crate::infer_agent_status(agent, screen, true, AgentStatus::Working);
+            resolve_agent_status(reported.summary(), seen, crate::shows_dialog(agent, screen))
+        };
+        assert_eq!(status(asking), AgentStatus::Blocked);
+        assert_eq!(status(working), AgentStatus::Working);
+        // The user already answered, and the question is only part of the conversation.
+        assert_eq!(
+            status(&format!("{asking}\n{working}")),
+            AgentStatus::Working
+        );
+        let prompt = crate::pending_prompt(asking).expect("it can be answered from the balloon");
+        assert_eq!(prompt.options[1].label, "SQLite    No server to run.");
+        // Without options it is answered in the chat, but it is still a question.
+        let open = "  Question 1/1 (1 unanswered)\n  What is the port?\n\n  › \n\n\
+                    \x20 enter to submit answer | esc to interrupt\n";
+        assert_eq!(status(open), AgentStatus::Blocked);
     }
 
     #[test]

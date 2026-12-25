@@ -29,6 +29,7 @@ impl PushNote {
             NotificationTransition::Complete => format!("{agent} finished"),
             NotificationTransition::Failed => format!("{agent} failed"),
             NotificationTransition::RateLimited => format!("{agent} reached its usage limit"),
+            NotificationTransition::Stalled => format!("{agent} shows no progress"),
             NotificationTransition::Test => "RULO can reach this phone".into(),
         }
     }
