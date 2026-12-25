@@ -1,6 +1,7 @@
 //! Opening the Supervisor, asking the daemon for what it shows, and doing what its buttons say.
 
-use crate::panel::{self, Do, Kept, Page, Panel, PanelLayout};
+use crate::command::NEW_TAB;
+use crate::panel::{self, Do, Kept, Page, Panel, PanelLayout, Told};
 use crate::*;
 use rulo_core::supervise::{Report, Supervise};
 
@@ -41,6 +42,9 @@ impl RuloApp {
             },
             Page::Processes => Supervise::Processes,
             Page::Usage => Supervise::Usage,
+            Page::Context => Supervise::Context {
+                pane_id: panel.pane_id.clone(),
+            },
             Page::Checks => Supervise::Checks {
                 pane_id: panel.pane_id.clone(),
             },
@@ -72,7 +76,9 @@ impl RuloApp {
         let work = |view: &rulo_core::WorkspaceView| {
             view.session(&panel.pane_id).and_then(|s| s.work.clone())
         };
-        if matches!(panel.page, Page::Session | Page::Checks) && work(before) != work(&self.view) {
+        if matches!(panel.page, Page::Session | Page::Context | Page::Checks)
+            && work(before) != work(&self.view)
+        {
             self.load_panel();
         } else {
             self.rebuild_panel();
@@ -89,6 +95,21 @@ impl RuloApp {
             Report::Processes(found) => {
                 if let Some(panel) = &mut self.chrome.panel {
                     panel.known.processes = Some(found);
+                }
+            }
+            Report::Context {
+                pane_id,
+                context,
+                handoff,
+                reminder,
+            } => {
+                if let Some(panel) = &mut self.chrome.panel {
+                    panel.known.context = Some(Told {
+                        pane_id,
+                        context,
+                        handoff,
+                        reminder,
+                    });
                 }
             }
             Report::Usage { agents } => {
@@ -206,6 +227,50 @@ impl RuloApp {
                 self.show_toast("Closing it…");
                 Supervise::CloseProcess { pid, started }
             }
+            Do::ShowPoint(id) => {
+                let shown = panel.known.shown_point == Some(id);
+                panel.known.shown_point = (!shown).then_some(id);
+                self.rebuild_panel();
+                return;
+            }
+            Do::KeepPoint { id, keep } => Supervise::KeepPoint { pane_id, id, keep },
+            Do::AddPoint(text) => Supervise::AddPoint { pane_id, text },
+            Do::CopyContext => {
+                let text = panel.known.context.as_ref().map(|t| t.handoff.clone());
+                if let Some(text) = text {
+                    let toast = "Copied the context";
+                    self.dispatch(Command::CopyText { text, toast });
+                }
+                return;
+            }
+            Do::Remind => {
+                let text = panel.known.context.as_ref().map(|t| t.reminder.clone());
+                let session = self.view.session(&pane_id);
+                if session.is_some_and(|s| s.status == AgentStatus::Blocked) {
+                    // It would answer the question instead.
+                    self.show_toast("Answer its question first");
+                } else if let Some(text) = text {
+                    self.chrome.panel = None;
+                    self.dispatch(Command::FocusSession(pane_id.clone()));
+                    self.client.send(ClientRequest::PasteText { pane_id, text });
+                    self.show_toast("Press Enter to send it");
+                }
+                return;
+            }
+            Do::HandOff(to) => {
+                let Some(text) = panel.known.context.as_ref().map(|t| t.handoff.clone()) else {
+                    return;
+                };
+                self.chrome.panel = None;
+                let (cols, rows) = NEW_TAB;
+                Supervise::HandOff {
+                    pane_id,
+                    to,
+                    cols,
+                    rows,
+                    text,
+                }
+            }
             Do::RunChecks(command) => Supervise::RunChecks { pane_id, command },
             Do::StopChecks => Supervise::StopChecks { pane_id },
             Do::ChooseChecks(commands) => Supervise::ChooseChecks { pane_id, commands },
@@ -313,6 +378,17 @@ impl RuloApp {
             Key::Character(c) if c.as_str() == "r" => self.load_panel(),
             _ => return,
         }
+        self.request_redraw();
+    }
+
+    pub(crate) fn dismiss_briefing(&mut self, pane_id: String) {
+        // At once, without waiting for the daemon.
+        let session = self.view.sessions.iter_mut().find(|s| s.pane_id == pane_id);
+        if let Some(work) = session.and_then(|s| s.work.as_mut()) {
+            work.away = None;
+        }
+        let ask = Supervise::DismissBriefing { pane_id };
+        self.client.send(ClientRequest::Supervise(ask));
         self.request_redraw();
     }
 

@@ -1133,6 +1133,24 @@ pub(super) fn draw_settings_modal(
                 HitTarget::SettingsToggleCheckpoints,
                 mouse_pos,
             );
+            y += GENERAL_ROW_H;
+
+            draw_toggle_row(
+                dl,
+                hits,
+                theme,
+                atlas,
+                icons,
+                body_clip,
+                left_x,
+                right_edge,
+                y,
+                LineIcon::Timer,
+                "Tell What Happened While You Were Away",
+                config.briefing,
+                HitTarget::SettingsToggleBriefing,
+                mouse_pos,
+            );
             y += GENERAL_ROW_H + 8.0;
 
             dl.text_vcentered(
@@ -1866,7 +1884,7 @@ const ICON_COLS: usize = 5;
 /// Six rows and the quota chips fit the card at the smallest window.
 const GENERAL_ROW_H: f32 = 36.0;
 /// Rows of the Panes tab.
-const PANE_ROWS: f32 = 9.0;
+const PANE_ROWS: f32 = 10.0;
 /// Tabs that open with a control row instead of a heading start this much higher.
 const SETTINGS_ROWS_LEAD: f32 = 4.0;
 /// Rows that belong to the switch above them start under its label.

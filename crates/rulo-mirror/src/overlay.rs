@@ -83,6 +83,46 @@ pub enum ActiveOverlay {
     ConfirmClose { pane_id: String, label: String },
     Help { scroll: usize },
     Menu(Menu),
+    Briefing(BriefingCard),
+}
+
+/// What happened in a session while the user was away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BriefingCard {
+    pub pane_id: String,
+    pub away_secs: u64,
+    /// The kind of each line and its text.
+    pub lines: Vec<(&'static str, String)>,
+    pub scroll: usize,
+}
+
+impl BriefingCard {
+    /// The card of the session on screen, when there is something to tell.
+    pub fn of(view: &WorkspaceView) -> Option<Self> {
+        let session = view.focused_session()?;
+        let told = session.work.as_ref()?.away.as_ref()?;
+        let mut lines = Vec::new();
+        lines.extend(told.attention.iter().map(|a| ("Needs you", a.clone())));
+        if !told.objective.is_empty() {
+            lines.push(("Objective", told.objective.clone()));
+        }
+        lines.extend(told.done.iter().map(|d| ("Done", d.clone())));
+        lines.extend(told.pending.iter().map(|p| ("Pending", p.clone())));
+        Some(Self {
+            pane_id: session.pane_id.clone(),
+            away_secs: told.away_secs,
+            lines,
+            scroll: 0,
+        })
+    }
+
+    pub fn title(&self) -> String {
+        let minutes = self.away_secs / 60;
+        match minutes / 60 {
+            0 => format!("Away for {minutes}m"),
+            hours => format!("Away for {hours}h {}m", minutes % 60),
+        }
+    }
 }
 
 impl ActiveOverlay {
@@ -96,6 +136,13 @@ impl ActiveOverlay {
 
 /// Dismisses modal state that targets a pane which already closed in the background.
 pub fn sync_with_view(overlay: &mut Option<ActiveOverlay>, view: Option<&WorkspaceView>) {
+    let read = |card: &BriefingCard| {
+        view.is_some_and(|v| BriefingCard::of(v).is_none_or(|c| c.pane_id != card.pane_id))
+    };
+    if matches!(overlay, Some(ActiveOverlay::Briefing(card)) if read(card)) {
+        // Read on another device, or another session is on screen.
+        *overlay = None;
+    }
     if let Some(ActiveOverlay::ConfirmClose { pane_id, .. }) = overlay.as_ref()
         && let Some(v) = view
         && v.session(pane_id).is_none()
@@ -794,6 +841,21 @@ pub fn handle_key(
             }
             _ => OverlayEffect::None,
         },
+        ActiveOverlay::Briefing(card) => match key {
+            OverlayKey::Up | OverlayKey::Char('k') | OverlayKey::PageUp => {
+                card.scroll = card.scroll.saturating_sub(1);
+                OverlayEffect::Redraw
+            }
+            OverlayKey::Down | OverlayKey::Char('j') | OverlayKey::PageDown => {
+                card.scroll = (card.scroll + 1).min(card.lines.len().saturating_sub(1));
+                OverlayEffect::Redraw
+            }
+            // Whoever writes wants the session, so the card never takes more than one key.
+            _ => {
+                *overlay = None;
+                OverlayEffect::CloseOverlay
+            }
+        },
         ActiveOverlay::Menu(menu) => {
             let last = menu.items.len().saturating_sub(1);
             match key {
@@ -1163,6 +1225,39 @@ mod tests {
         assert!(picker.follow_selection);
         picker.clamp_selection(entries.len(), 4, &rows);
         assert!(picker.scroll <= 2);
+    }
+
+    #[test]
+    fn what_was_missed_opens_as_a_card_until_it_is_read() {
+        let mut view = view_with(snapshot(&["hi"], 10));
+        assert!(BriefingCard::of(&view).is_none());
+        view.sessions[0].work = Some(rulo_core::supervise::WorkBrief {
+            away: Some(rulo_core::briefing::Briefing {
+                away_secs: 2 * 3600 + 120,
+                objective: "Faster renderer".into(),
+                done: vec!["Fewer allocations".into()],
+                pending: Vec::new(),
+                attention: Some("Allow the benchmark?".into()),
+            }),
+            ..Default::default()
+        });
+        let card = BriefingCard::of(&view).unwrap();
+        assert_eq!(card.title(), "Away for 2h 2m");
+        let kinds: Vec<_> = card.lines.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, ["Needs you", "Objective", "Done"]);
+
+        let mut overlay = Some(ActiveOverlay::Briefing(card));
+        sync_with_view(&mut overlay, Some(&view));
+        assert!(overlay.is_some());
+        handle_key(&mut overlay, OverlayKey::Down, Some(&view));
+        assert!(overlay.is_some());
+        handle_key(&mut overlay, OverlayKey::Char('x'), Some(&view));
+        assert!(overlay.is_none(), "it does not hold up who writes");
+
+        let mut overlay = BriefingCard::of(&view).map(ActiveOverlay::Briefing);
+        view.sessions[0].work = None;
+        sync_with_view(&mut overlay, Some(&view));
+        assert!(overlay.is_none(), "read on another device");
     }
 
     #[test]

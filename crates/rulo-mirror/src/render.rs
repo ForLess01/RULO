@@ -16,8 +16,8 @@ use crate::home::{Home, is_phone};
 use crate::layout::ScreenLayout;
 use crate::osc;
 use crate::overlay::{
-    ActiveOverlay, HELP_ENTRIES, LauncherItem, OverlayHit, OverlayHitAction, PickerEntry,
-    PickerRow, QuickLauncher, SessionPicker, WAITING_TITLE,
+    ActiveOverlay, BriefingCard, HELP_ENTRIES, LauncherItem, OverlayHit, OverlayHitAction,
+    PickerEntry, PickerRow, QuickLauncher, SessionPicker, WAITING_TITLE,
 };
 use crate::viewport::top_row;
 use alacritty_terminal::term::TermMode;
@@ -1169,6 +1169,9 @@ fn draw_overlay_into_lines(
         ActiveOverlay::Help { scroll } => {
             render_help(lines, cols, pane_rows, scroll, frame_layout);
         }
+        ActiveOverlay::Briefing(card) => {
+            render_briefing(lines, cols, pane_rows, card, frame_layout);
+        }
         // Only the phone's bar opens it.
         ActiveOverlay::Menu(_) => {}
     }
@@ -1740,6 +1743,56 @@ fn render_confirm_close(
     }
 }
 
+fn render_briefing(
+    lines: &mut [String],
+    cols: usize,
+    pane_rows: usize,
+    card: &mut BriefingCard,
+    frame_layout: &mut FrameLayout,
+) {
+    let (cx, cy, cw, ch) = card_rect(cols, pane_rows, 64, card.lines.len() + 4);
+    let inner_w = cw.saturating_sub(2);
+    let right_pad = cols.saturating_sub(cx + cw);
+    let body_rows = ch.saturating_sub(3).max(1);
+    card.scroll = card.scroll.min(card.lines.len().saturating_sub(body_rows));
+    frame_layout.overlay_card = Some((cx, cy, cw, ch));
+
+    let title = format!(" {} ", card.title());
+    lines[cy] = overlay_full_row(cx, &top_border(&title, None, cw), right_pad);
+    for vis in 0..body_rows {
+        let row = cy + 1 + vis;
+        if row >= lines.len() {
+            break;
+        }
+        let mut inner = String::new();
+        let width = match card.lines.get(card.scroll + vis) {
+            None => 0,
+            Some((kind, text)) => {
+                let kind = format!(" {kind:<10}");
+                let runs = [(CARD_ACCENT, kind.as_str()), (CARD_MUTED, text)];
+                push_styled_runs(&mut inner, &runs, inner_w)
+            }
+        };
+        lines[row] = overlay_full_row(cx, &framed_line(&inner, cw, width, CARD_BG), right_pad);
+    }
+    let footer_row = cy + ch - 2;
+    if footer_row < lines.len() {
+        let buttons = [(" Close ", CARD_BTN, OverlayHitAction::Dismiss)];
+        lines[footer_row] = build_footer_buttons_row(
+            cx,
+            cw,
+            right_pad,
+            footer_row,
+            &buttons,
+            &mut frame_layout.overlay_hits,
+        );
+    }
+    let bot_row = cy + ch - 1;
+    if bot_row < lines.len() {
+        lines[bot_row] = overlay_full_row(cx, &bottom_border(cw), right_pad);
+    }
+}
+
 fn render_help(
     lines: &mut [String],
     cols: usize,
@@ -2171,7 +2224,7 @@ mod tests {
         for (cols, rows) in [(80usize, 24usize), (38, 18), (56, 8)] {
             let (pc, pr) = pane_size(cols, rows);
             let layout = ScreenLayout::compute(Some(&view), pc, pr, SplitViewMode::Auto);
-            let overlays: [(&str, ActiveOverlay); 4] = [
+            let overlays: [(&str, ActiveOverlay); 5] = [
                 (
                     "picker",
                     ActiveOverlay::Picker(SessionPicker::open_for(Some(&view))),
@@ -2188,6 +2241,18 @@ mod tests {
                     },
                 ),
                 ("help", ActiveOverlay::Help { scroll: 0 }),
+                (
+                    "briefing",
+                    ActiveOverlay::Briefing(BriefingCard {
+                        pane_id: "p1".into(),
+                        away_secs: 2520,
+                        lines: vec![
+                            ("Needs you", "Allow the benchmark? ".repeat(6)),
+                            ("Done", "Fewer allocations".into()),
+                        ],
+                        scroll: 0,
+                    }),
+                ),
             ];
             for (name, mut ov) in overlays {
                 let mut lines: Vec<String> = (0..pr)

@@ -342,11 +342,17 @@ pub enum HitTarget {
     SettingsToggleRestore,
     SettingsToggleContinue,
     SettingsToggleCheckpoints,
+    SettingsToggleBriefing,
     SettingsCheckUpdates,
     /// Row or rail button that says a newer version is out.
     UpdateNotice,
     /// The notice above the footer that leads to a page of the Supervisor.
-    SupervisorNotice(crate::panel::Page),
+    SupervisorNotice(crate::panel::Page, Option<String>),
+    /// What happened while the user was away.
+    BriefingCard,
+    BriefingClose(String),
+    BriefingChanges(String),
+    BriefingDetails(String),
     // Panes Settings
     SettingsDimDec,
     SettingsDimInc,
@@ -672,6 +678,7 @@ pub use panes::PaneCellCache;
 pub use remote_control::{RemoteUiState, keeps_global_list_open};
 
 mod attention;
+mod briefing;
 mod compact_rail;
 mod expanded_sidebar;
 mod menu_view;
@@ -890,8 +897,31 @@ fn notice(inp: &UiFrameInput<'_>) -> Option<Notice> {
             text,
             hint: "Click to see who is involved",
             color: inp.theme.status_waiting,
-            target: HitTarget::SupervisorNotice(crate::panel::Page::Conflicts),
+            target: HitTarget::SupervisorNotice(crate::panel::Page::Conflicts, None),
         });
+    }
+    let about = |s: &SessionView, text: String, hint| Notice {
+        icon: LineIcon::TriangleAlert,
+        text,
+        hint,
+        color: inp.theme.status_waiting,
+        target: HitTarget::SupervisorNotice(crate::panel::Page::Context, Some(s.pane_id.clone())),
+    };
+    let supervised = inp.view.supervision > 0;
+    let mut sessions = inp
+        .view
+        .sessions
+        .iter()
+        .filter(|s| supervised && !s.archived);
+    if let Some(s) = sessions.clone().find(|s| {
+        s.status == AgentStatus::RateLimited && crate::panel::can_hand_off(inp.view, s.agent)
+    }) {
+        let text = format!("{} is at its limit", s.agent.display_name());
+        return Some(about(s, text, "Click to continue in another agent"));
+    }
+    if let Some(s) = sessions.find(|s| s.work.as_ref().is_some_and(|w| w.at_risk.is_some())) {
+        let text = format!("{} compacted its chat", s.agent.display_name());
+        return Some(about(s, text, "Click to remind it of what you told it"));
     }
     let quotas = inp.view.quotas.iter();
     let mut unusual = quotas.filter_map(|(a, q)| Some((a, q.pace.as_ref()?.sudden?)));
@@ -901,7 +931,7 @@ fn notice(inp: &UiFrameInput<'_>) -> Option<Notice> {
             text: format!("Unusual use of {}", agent.display_name()),
             hint: "Click to see where it goes",
             color: inp.theme.status_waiting,
-            target: HitTarget::SupervisorNotice(crate::panel::Page::Usage),
+            target: HitTarget::SupervisorNotice(crate::panel::Page::Usage, None),
         })
         .filter(|_| points > 0 && minutes > 0);
     }

@@ -203,6 +203,14 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
         }
     }
 
+    // What happened meanwhile in the session the user came back to
+    let focused = view.focused_pane_id().and_then(|id| view.session(id));
+    if let Some(session) = focused.filter(|_| !covered && !settings_open) {
+        hits.extend(super::briefing::draw_briefing(
+            dl, atlas, icons, theme, session, main_rect, mouse_pos,
+        ));
+    }
+
     // Subtle Floating Feedback Toast (e.g. "Copied", "Copied path", "Revealed in Finder")
     if let Some(msg) = toast {
         draw_toast(dl, main_rect, msg, theme, atlas);

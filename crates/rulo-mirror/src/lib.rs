@@ -257,8 +257,9 @@ mod platform {
     use crate::input::{Action, InputParser, OverlayInput};
     use crate::layout::{ScreenLayout, SplitViewMode};
     use crate::overlay::{
-        ActiveOverlay, HELP_ENTRIES, Menu, OverlayEffect, OverlayHitAction, OverlayKey,
-        PHONE_HELP_ENTRIES, QuickLauncher, SessionPicker, handle_click, handle_key, sync_with_view,
+        ActiveOverlay, BriefingCard, HELP_ENTRIES, Menu, OverlayEffect, OverlayHitAction,
+        OverlayKey, PHONE_HELP_ENTRIES, QuickLauncher, SessionPicker, handle_click, handle_key,
+        sync_with_view,
     };
     use crate::render::{
         ENTER_SEQUENCE, FrameLayout, LEAVE_SEQUENCE, Questions, Renderer, StatusBarAction,
@@ -270,6 +271,7 @@ mod platform {
     use rulo_core::ipc::{
         ClientRequest, TermModifiers, TermMouseAction, TermMouseButton, WorkspaceView,
     };
+    use rulo_core::supervise::Supervise;
     use rulo_core::workspace::SplitDirection;
     use std::io::{self, Write};
     use std::sync::Arc;
@@ -342,6 +344,9 @@ mod platform {
         let mut sizes = SizeRequests::default();
         let mut split_mode = SplitViewMode::Auto;
         let mut active_overlay: Option<ActiveOverlay> = None;
+        // The briefing on screen, and the last one that opened by itself.
+        let mut open_briefing: Option<String> = None;
+        let mut told_already: Option<(String, u64)> = None;
         let mut questions = Questions::default();
         let mut open_picker_on_first_view = opts.open_picker;
         let mut first_view = true;
@@ -501,6 +506,11 @@ mod platform {
                                             (HELP_ENTRIES.len(), help_body_rows(pane_rows))
                                         };
                                         scroll_rows(scroll, delta, count, body_rows);
+                                    }
+                                    Some(ActiveOverlay::Briefing(card)) => {
+                                        let count = card.lines.len() + usize::from(phone);
+                                        let body_rows = sheet_rows(pane_rows, count);
+                                        scroll_rows(&mut card.scroll, delta, count, body_rows);
                                     }
                                     Some(ActiveOverlay::Menu(menu)) => {
                                         let count = menu.items.len();
@@ -693,6 +703,14 @@ mod platform {
                     next.apply_delta_cache(&mut cache);
                     view = Some(*next);
                     sync_with_view(&mut active_overlay, view.as_ref());
+                    let told = view.as_ref().and_then(BriefingCard::of);
+                    if let Some(card) = told.filter(|_| !renderer.home.is_open())
+                        && active_overlay.is_none()
+                        && told_already.as_ref() != Some(&(card.pane_id.clone(), card.away_secs))
+                    {
+                        told_already = Some((card.pane_id.clone(), card.away_secs));
+                        active_overlay = Some(ActiveOverlay::Briefing(card));
+                    }
                     if std::mem::take(&mut first_view) && renderer.home.is_open() {
                         renderer.home.open(view.as_ref(), Instant::now());
                         open_picker_on_first_view = false;
@@ -751,6 +769,16 @@ mod platform {
                     client.send(req);
                 }
             }
+
+            let briefing = match &active_overlay {
+                Some(ActiveOverlay::Briefing(card)) => Some(card.pane_id.clone()),
+                _ => None,
+            };
+            if let Some(pane_id) = open_briefing.filter(|_| briefing.is_none()) {
+                let ask = Supervise::DismissBriefing { pane_id };
+                client.send(ClientRequest::Supervise(ask));
+            }
+            open_briefing = briefing;
 
             if dirty && last_frame.elapsed() >= BURST_FRAME_INTERVAL {
                 // At home the answers are not on screen; they count as new when they show.

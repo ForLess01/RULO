@@ -1374,6 +1374,11 @@ impl TerminalPane {
         encode_paste_bytes(text, bracketed)
     }
 
+    /// Whether the program takes a paste as one piece of text, instead of as keys.
+    pub fn takes_paste(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
     /// Encodes DECSET 1004 Focus In / Focus Out escape sequences when enabled by the TUI.
     pub fn prepare_focus_bytes(&self, focused: bool) -> Option<Vec<u8>> {
         let term = self.term.lock();

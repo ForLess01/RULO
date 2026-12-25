@@ -8,6 +8,7 @@ use rulo_agents::{AgentStatus, HealthState};
 use rulo_core::checkpoints::{Changed, Checkpoint, Kind};
 use rulo_core::checks::{Level, Verification};
 use rulo_core::conflicts::{Conflict, What};
+use rulo_core::context::Context;
 use rulo_core::journal::{At, Journal, Outcome};
 use rulo_core::process_table::{Pressure, ProcessInfo, ProcessKind};
 use rulo_core::supervise::Processes;
@@ -23,10 +24,12 @@ const FILES_SHOWN: usize = 14;
 const CHANGES_SHOWN: usize = 200;
 const OUTPUT_SHOWN: usize = 10;
 const MAX_DRAFT: usize = 400;
+const LONG_POINT: usize = 70;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Session,
+    Context,
     Checks,
     Checkpoints,
     Conflicts,
@@ -35,8 +38,9 @@ pub enum Page {
 }
 
 impl Page {
-    pub const ALL: [Page; 6] = [
+    pub const ALL: [Page; 7] = [
         Page::Session,
+        Page::Context,
         Page::Checks,
         Page::Checkpoints,
         Page::Conflicts,
@@ -48,6 +52,7 @@ impl Page {
         match self {
             Self::Session => "Session",
             Self::Checks => "Checks",
+            Self::Context => "Context",
             Self::Checkpoints => "Checkpoints",
             Self::Conflicts => "Conflicts",
             Self::Processes => "Processes",
@@ -56,7 +61,10 @@ impl Page {
     }
 
     pub fn is_about_a_session(self) -> bool {
-        matches!(self, Self::Session | Self::Checks | Self::Checkpoints)
+        matches!(
+            self,
+            Self::Session | Self::Context | Self::Checks | Self::Checkpoints
+        )
     }
 }
 
@@ -83,6 +91,18 @@ pub enum Do {
     },
     DismissConflict(u64),
     TakeCheckpoint,
+    /// Shows or hides the whole text of a point of the context.
+    ShowPoint(u64),
+    KeepPoint {
+        id: u64,
+        keep: bool,
+    },
+    AddPoint(String),
+    /// Writes the context in the prompt of its own agent again.
+    Remind,
+    /// Opens another agent with the context in its prompt.
+    HandOff(AgentKind),
+    CopyContext,
     /// One check, or all of them.
     RunChecks(Option<String>),
     StopChecks,
@@ -203,11 +223,23 @@ pub struct Known {
     pub journal: Option<(String, Option<Box<Journal>>)>,
     pub processes: Option<Processes>,
     pub usage: Option<Vec<AgentUsage>>,
+    pub context: Option<Told>,
+    /// The point of the context that is shown whole.
+    pub shown_point: Option<u64>,
     pub checkpoints: Option<Kept>,
     /// The pane it belongs to, the folder of its project and what is known.
     pub checks: Option<(String, PathBuf, Verification)>,
     /// The checkpoint whose files are shown, and them once they are known.
     pub files: Option<(u64, Option<Vec<Changed>>)>,
+}
+
+/// The context of a pane, and the texts made from it.
+#[derive(Debug, Clone)]
+pub struct Told {
+    pub pane_id: String,
+    pub context: Context,
+    pub handoff: String,
+    pub reminder: String,
 }
 
 /// The checkpoints of the repository of a pane.
@@ -265,6 +297,7 @@ impl Panel {
         let rows = match self.page {
             Page::Session => session_rows(&self.pane_id, &self.known, view, now),
             Page::Checks => check_rows(self, now),
+            Page::Context => context_rows(self, view, now),
             Page::Usage => usage_rows(self.known.usage.as_deref(), view, now),
             Page::Checkpoints => checkpoint_rows(&self.pane_id, &self.known, now),
             Page::Conflicts => conflict_rows(view, now),
@@ -338,6 +371,9 @@ impl Panel {
         self.typing = false;
         if text.is_empty() {
             return None;
+        }
+        if self.page == Page::Context {
+            return Some(Do::AddPoint(text));
         }
         let (_, _, known) = self.known.checks.as_ref()?;
         let checks = known.checks.iter().map(|c| c.check.command.clone());
@@ -707,6 +743,131 @@ fn usage_rows(known: Option<&[AgentUsage]>, view: &WorkspaceView, now: At) -> Ve
         ),
     };
     rows.push(Row::Text(about, Tone::Muted));
+    rows
+}
+
+/// The agents that can take over a task of `agent`, the ones with most quota left first.
+fn successors(view: &WorkspaceView, agent: AgentKind) -> Vec<(AgentKind, Option<f32>)> {
+    let all = [
+        AgentKind::Claude,
+        AgentKind::Codex,
+        AgentKind::Agy,
+        AgentKind::Gemini,
+        AgentKind::OpenCode,
+    ];
+    let others = all.into_iter().filter(|a| *a != agent);
+    let mut others: Vec<_> = others.map(|a| (a, remaining(view, a))).collect();
+    others.sort_by(|a, b| b.1.unwrap_or(-1.0).total_cmp(&a.1.unwrap_or(-1.0)));
+    others
+}
+
+/// Another agent has quota for a task that stopped at a limit.
+pub fn can_hand_off(view: &WorkspaceView, agent: AgentKind) -> bool {
+    let others = successors(view, agent);
+    others
+        .iter()
+        .any(|(_, left)| left.is_some_and(|l| l >= 20.0))
+}
+
+fn context_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
+    let Some(s) = view.session(&panel.pane_id) else {
+        return vec![Row::Text("This session was closed".into(), Tone::Muted)];
+    };
+    if !s.agent.is_ai_agent() {
+        let none = "There is no agent in this session.";
+        return vec![Row::Text(none.into(), Tone::Muted)];
+    }
+    let told = panel.known.context.as_ref();
+    let Some(told) = told.filter(|t| t.pane_id == panel.pane_id) else {
+        let wait = "Gathering what it was told and did…";
+        return vec![Row::Text(wait.into(), Tone::Muted)];
+    };
+    let context = &told.context;
+    let mut rows = Vec::new();
+    if let Some(at) = context.compacted {
+        let title = format!("It compacted its conversation {}", ago(at, now));
+        let note = "What is below can go into its prompt again. You send it with Enter.";
+        let button = Button::new("Remind It", Do::Remind);
+        rows.push(Row::item(Tone::Warn, title).note(note).button(button));
+    }
+    rows.push(Row::Heading("Continue in another agent".into()));
+    for (agent, left) in successors(view, s.agent) {
+        let (mark, note) = match left {
+            None => (Tone::Secondary, "Its quota is not known".to_owned()),
+            Some(left) if left < 1.0 => (Tone::Bad, "At its limit".to_owned()),
+            Some(left) if left < 20.0 => (Tone::Warn, format!("{left:.0}% of its quota left")),
+            Some(left) => (Tone::Good, format!("{left:.0}% of its quota left")),
+        };
+        let row = Row::item(mark, agent.display_name()).note(note);
+        rows.push(row.button(Button::new("Continue", Do::HandOff(agent))));
+    }
+    let mut about = "It opens in the same folder with the points below in its prompt. Nothing \
+                     reaches it before you press Enter there."
+        .to_owned();
+    if context.hidden > 0 {
+        about.push_str(&format!(
+            " {} that looked like a password or a key {} hidden, but only the usual shapes are known.",
+            counted(context.hidden, "text"),
+            if context.hidden == 1 { "is" } else { "are" },
+        ));
+    }
+    rows.push(Row::Text(about, Tone::Muted));
+    let copy = Button::new("Copy as Markdown", Do::CopyContext);
+    let out = context.points.iter().filter(|p| p.left_out).count();
+    let going = counted(context.points.len() - out, "point");
+    let mut all = Row::item(Tone::Secondary, format!("{going} to pass on")).button(copy);
+    if out > 0 {
+        all = all.side(format!("{out} left out"));
+    }
+    rows.push(all);
+
+    let mut section = None;
+    for point in &context.points {
+        if section != Some(point.section) {
+            section = Some(point.section);
+            rows.push(Row::Heading(point.section.label().into()));
+        }
+        let first = first_line(&point.text);
+        let whole = first.trim() == point.text.trim() && first.chars().count() <= LONG_POINT;
+        let shown = panel.known.shown_point == Some(point.id);
+        let mark = if point.left_out {
+            Tone::Muted
+        } else {
+            Tone::Secondary
+        };
+        let mut row = Row::item(mark, first);
+        if point.left_out {
+            row = row.note("Left out");
+        } else if point.own {
+            row = row.note("You added it");
+        }
+        if !whole {
+            let label = if shown { "Hide" } else { "Show" };
+            row = row.button(Button::new(label, Do::ShowPoint(point.id)));
+        }
+        let keep = Do::KeepPoint {
+            id: point.id,
+            keep: point.left_out,
+        };
+        let label = match (point.left_out, point.own) {
+            (true, _) => "Put Back",
+            (_, true) => "Remove",
+            _ => "Leave Out",
+        };
+        rows.push(row.button(Button::new(label, keep)));
+        if shown && !whole {
+            rows.push(Row::Text(point.text.clone(), Tone::Secondary));
+        }
+    }
+    rows.push(Row::Field {
+        value: panel.draft.clone(),
+        placeholder: "Add an instruction it must not lose",
+        typing: panel.typing,
+    });
+    if !context.unknown.is_empty() {
+        rows.push(Row::Heading("What is not known".into()));
+        rows.push(Row::Text(context.unknown.join("\n"), Tone::Muted));
+    }
     rows
 }
 
@@ -1220,6 +1381,81 @@ pub(crate) mod tests {
             since: 1000,
         };
         vec![claude, codex]
+    }
+
+    pub(crate) fn told() -> Told {
+        use rulo_core::context::{Point, Section};
+        let point = |id, section, text: &str| Point {
+            id,
+            section,
+            text: text.into(),
+            left_out: id == 4,
+            own: id == 5,
+        };
+        let points = vec![
+            point(
+                1,
+                Section::Objective,
+                "Refactor the session store so that it survives a restart\nKeep the public API.",
+            ),
+            point(2, Section::Rules, "Do not change the public API"),
+            point(3, Section::Rules, "Never push"),
+            point(4, Section::Rules, "No new dependencies"),
+            point(5, Section::Rules, "Ask before a migration"),
+            point(6, Section::Decisions, "Which store? → SQLite"),
+            point(7, Section::Done, "Move the store behind a trait"),
+            point(8, Section::Next, "Migrate the old sessions"),
+            point(9, Section::Files, "+212 -96 src/session/store.rs"),
+        ];
+        Told {
+            pane_id: "p1".into(),
+            context: Context {
+                points,
+                compacted: Some(4700),
+                unknown: vec![
+                    "The conversation was compacted, so the agent may have lost details".into(),
+                ],
+                hidden: 1,
+            },
+            handoff: "# Continue".into(),
+            reminder: "Your conversation was compacted".into(),
+        }
+    }
+
+    #[test]
+    fn the_context_can_be_read_and_changed_before_it_goes_anywhere() {
+        let mut panel = Panel::new(Page::Context, "p1".into());
+        let view = crate::ui_gallery::sample_view();
+        panel.rebuild(&view, 5000);
+        assert!(
+            matches!(&panel.rows[0], Row::Text(..)),
+            "nothing is known yet"
+        );
+        panel.known.context = Some(told());
+        panel.rebuild(&view, 5000);
+        let acts = |panel: &Panel| -> Vec<Do> {
+            let buttons = panel.rows.iter().flat_map(|r| r.buttons());
+            buttons.map(|b| b.act.clone()).collect()
+        };
+        let all = acts(&panel);
+        assert_eq!(all[0], Do::Remind);
+        assert!(all.contains(&Do::HandOff(AgentKind::Codex)));
+        assert!(
+            !all.contains(&Do::HandOff(AgentKind::Claude)),
+            "its own agent"
+        );
+        assert!(all.contains(&Do::KeepPoint { id: 3, keep: false }));
+        assert!(all.contains(&Do::KeepPoint { id: 4, keep: true }));
+        let whole = |panel: &Panel| {
+            let mut rows = panel.rows.iter();
+            rows.any(|r| matches!(r, Row::Text(t, _) if t.contains("Keep the public API.")))
+        };
+        assert!(!whole(&panel) && all.contains(&Do::ShowPoint(1)));
+        panel.known.shown_point = Some(1);
+        panel.rebuild(&view, 5000);
+        assert!(whole(&panel));
+        panel.write("Use tabs");
+        assert_eq!(panel.submit(), Some(Do::AddPoint("Use tabs".into())));
     }
 
     #[test]

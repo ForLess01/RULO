@@ -53,6 +53,17 @@ one is waiting for you, and which one just finished.
   The *Usage* page has the last day, week and month, the tokens by project, model and session, and which
   other agent has room. Every number says whether the provider told it, a transcript counts it or RULO
   estimates it, and a quota that falls several times faster than usual is pointed out in the sidebar.
+- **Go on in another agent.** When an agent reaches its limit, the *Context* page of the Supervisor has the
+  objective, your instructions, the decisions, the changed files, the checks and what is left, and opens Codex,
+  Gemini, Antigravity, OpenCode or Claude Code with it in the prompt. You read it first, leave out what should
+  not travel, add what is missing, and nothing is sent until you press Enter. Files that hold secrets are not
+  listed, and texts that look like passwords or keys are hidden. *Copy as Markdown* takes it anywhere else.
+- **It compacted, and forgot.** After an agent compacts its conversation RULO tells how many of your
+  instructions and decisions are at risk, and *Remind It* writes them in its prompt again. An instruction stays
+  until you take it out.
+- **While you were away.** Back in a session after 15 minutes or more, a card tells the objective, what was
+  done, what is pending and what needs you, without spending a token. It also shows in `rulo mirror`. Turn it
+  off in Settings › Panes or with `briefing = false`.
 - **Checkpoints.** RULO keeps a copy of the repository before and after each turn of an agent, uncommitted work
   included. The *Checkpoints* page of the Supervisor compares any of them with now, brings back one file or
   everything, or makes a branch from it. They live in RULO's own folder, never in your Git history, skip files

@@ -199,6 +199,8 @@ pub struct AppConfig {
     pub continue_after_limit: bool,
     /// Keep a copy of a repository before and after each turn of an agent.
     pub checkpoints: bool,
+    /// Tell what happened in a session when the user comes back to it.
+    pub briefing: bool,
     pub checkpoint_days: u32,
     /// What the checkpoints of one repository may take.
     pub checkpoint_megabytes: u32,
@@ -263,6 +265,7 @@ impl Default for AppConfig {
             restore_sessions: true,
             continue_after_limit: false,
             checkpoints: true,
+            briefing: true,
             checkpoint_days: 7,
             checkpoint_megabytes: 500,
             worktree_setup: String::new(),
@@ -744,6 +747,11 @@ impl AppConfig {
                         cfg.checkpoints = b;
                     }
                 }
+                "briefing" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.briefing = b;
+                    }
+                }
                 "checkpoint-days" => {
                     if let Ok(v) = val.parse::<u32>() {
                         cfg.checkpoint_days = v.clamp(1, 365);
@@ -956,6 +964,7 @@ impl AppConfig {
             self.continue_after_limit
         ));
         out.push_str(&format!("checkpoints = {}\n", self.checkpoints));
+        out.push_str(&format!("briefing = {}\n", self.briefing));
         out.push_str(&format!("checkpoint-days = {}\n", self.checkpoint_days));
         out.push_str(&format!(
             "checkpoint-megabytes = {}\n",

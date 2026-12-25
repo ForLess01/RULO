@@ -631,6 +631,27 @@ pub(super) fn draw_sheet(
             *scroll = (*scroll).min(items.len() - visible.min(items.len()));
             sheet(lines, cols, "Help", &items, None, *scroll, frame_layout);
         }
+        ActiveOverlay::Briefing(card) => {
+            let lines_of = card.lines.iter().map(|(kind, text)| SheetItem {
+                glyph: "·",
+                rgb: ACCENT_BG_RGB,
+                label: text.clone(),
+                detail: (*kind).into(),
+                action: None,
+            });
+            let mut items: Vec<_> = lines_of.collect();
+            items.push(SheetItem {
+                glyph: "✕",
+                rgb: NEUTRAL,
+                label: "Close".into(),
+                detail: "Go on in the session".into(),
+                action: Some(OverlayHitAction::Dismiss),
+            });
+            let visible = sheet_rows(lines.len(), items.len());
+            card.scroll = card.scroll.min(items.len() - visible.min(items.len()));
+            let title = card.title();
+            sheet(lines, cols, &title, &items, None, card.scroll, frame_layout);
+        }
         // The list is a place of its own on a phone.
         ActiveOverlay::Picker(_) => {}
     }

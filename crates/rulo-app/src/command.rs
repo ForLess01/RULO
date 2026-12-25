@@ -6,6 +6,9 @@ use crate::ui::HitTarget;
 use crate::*;
 use rulo_core::NavDirection;
 
+/// Size of a tab until its place in the window is known.
+pub const NEW_TAB: (usize, usize) = (100, 32);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     // Tabs & Sessions
@@ -512,8 +515,8 @@ impl RuloApp {
         self.client.send(ClientRequest::SpawnTab {
             cwd: None,
             agent,
-            cols: 100,
-            rows: 32,
+            cols: NEW_TAB.0,
+            rows: NEW_TAB.1,
             setup: None,
         });
     }

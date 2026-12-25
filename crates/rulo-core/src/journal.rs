@@ -24,6 +24,9 @@ const MAX_ASKS: usize = 60;
 const MAX_ASK: usize = 4000;
 const MAX_COMMANDS: usize = 150;
 const MAX_FILES: usize = 500;
+const MAX_STEPS: usize = 100;
+const MAX_STEP: usize = 300;
+const MAX_DECISIONS: usize = 40;
 const MAX_ERROR: usize = 600;
 const MAX_MESSAGE: usize = 4000;
 
@@ -33,6 +36,23 @@ pub type At = u64;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ask {
     pub text: String,
+    pub at: At,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    Todo,
+    Doing,
+    Done,
+}
+
+/// A step of the plan the agent keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub text: String,
+    pub progress: Progress,
+    /// When it got there.
     pub at: At,
 }
 
@@ -82,6 +102,11 @@ pub struct Tokens {
 pub struct Journal {
     /// What the user asked, oldest first. The first one is the objective.
     pub asks: Vec<Ask>,
+    /// What the user chose when the agent asked.
+    #[serde(default)]
+    pub decisions: Vec<Ask>,
+    #[serde(default)]
+    pub plan: Vec<Step>,
     pub files: BTreeMap<PathBuf, FileTouch>,
     pub commands: Vec<CommandRun>,
     /// When the agent replaced its conversation with a summary.
@@ -134,6 +159,21 @@ impl Journal {
             self.asks.remove(1);
             self.partial = true;
         }
+    }
+
+    /// The whole plan again, as agents write it. What did not move keeps its time.
+    fn plan(&mut self, steps: impl Iterator<Item = (String, Progress)>, at: At) {
+        let before = std::mem::take(&mut self.plan);
+        let steps = steps.filter(|(text, _)| !text.trim().is_empty());
+        self.plan = steps
+            .take(MAX_STEPS)
+            .map(|(text, progress)| {
+                let text = clip(text.trim(), MAX_STEP);
+                let same = |s: &&Step| s.text == text && s.progress == progress;
+                let at = before.iter().find(same).map_or(at, |s| s.at);
+                Step { text, progress, at }
+            })
+            .collect();
     }
 
     fn touch(&mut self, cwd: &Path, path: &str, created: bool, at: At) {
@@ -195,6 +235,8 @@ pub struct Reader {
     last_usage: String,
     /// The tool of each call that has no result yet.
     tools: BTreeMap<String, String>,
+    /// The place in the plan of each task, by the number the agent gave it.
+    tasks: BTreeMap<String, usize>,
     /// The model Codex works with now.
     model: String,
     tail: u64,
@@ -210,6 +252,9 @@ enum Call {
         command: String,
         at: At,
     },
+    Question,
+    /// A new step of the plan.
+    Task(String),
 }
 
 impl Reader {
@@ -223,6 +268,7 @@ impl Reader {
             calls: BTreeMap::new(),
             last_usage: String::new(),
             tools: BTreeMap::new(),
+            tasks: BTreeMap::new(),
             model: String::new(),
             tail: TAIL,
         }
@@ -381,6 +427,27 @@ impl Reader {
                     .unwrap_or_default()
                     .to_owned(),
             },
+            "AskUserQuestion" => Call::Question,
+            "TaskCreate" => Call::Task(text(input, "subject").unwrap_or_default().to_owned()),
+            "TaskUpdate" => {
+                let task = number(&input["taskId"]).and_then(|id| self.tasks.get(&id));
+                if let Some(step) = task.and_then(|at| self.journal.plan.get_mut(*at))
+                    && let Some(progress) = progress(text(input, "status"))
+                    && step.progress != progress
+                {
+                    (step.progress, step.at) = (progress, at);
+                }
+                return;
+            }
+            "TodoWrite" => {
+                let todos = input["todos"].as_array().into_iter().flatten();
+                let steps = todos.filter_map(|t| {
+                    let text = text(t, "content")?.to_owned();
+                    Some((text, progress(self::text(t, "status"))?))
+                });
+                self.journal.plan(steps, at);
+                return;
+            }
             _ => return,
         };
         self.calls.insert(id.to_owned(), call);
@@ -405,6 +472,29 @@ impl Reader {
                 self.journal.touch(&self.cwd, &path, created, at);
             }
             Call::Edit { .. } => {}
+            Call::Question => {
+                for (question, answer) in result["answers"].as_object().into_iter().flatten() {
+                    let Some(answer) = answer.as_str() else {
+                        continue;
+                    };
+                    let text = clip(&format!("{question} → {answer}"), MAX_ASK / 4);
+                    self.journal.decisions.push(Ask { text, at });
+                    if self.journal.decisions.len() > MAX_DECISIONS {
+                        self.journal.decisions.remove(0);
+                    }
+                }
+            }
+            Call::Task(subject) if !failed && self.journal.plan.len() < MAX_STEPS => {
+                if let Some(id) = number(&result["task"]["id"]) {
+                    self.tasks.insert(id, self.journal.plan.len());
+                }
+                self.journal.plan.push(Step {
+                    text: clip(subject.trim(), MAX_STEP),
+                    progress: Progress::Todo,
+                    at,
+                });
+            }
+            Call::Task(_) => {}
             Call::Command {
                 command,
                 at: started,
@@ -479,6 +569,18 @@ impl Reader {
             (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
                 if let (Some(id), Some(name)) = (text(payload, "call_id"), text(payload, "name")) {
                     self.tools.insert(id.to_owned(), name.to_owned());
+                }
+                if text(payload, "name") == Some("update_plan") {
+                    let arguments = text(payload, "arguments").unwrap_or_default();
+                    let plan: Value = serde_json::from_str(arguments).unwrap_or_default();
+                    let steps = plan["plan"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|s| {
+                            Some((text(s, "step")?.to_owned(), progress(text(s, "status"))?))
+                        });
+                    self.journal.plan(steps, at);
                 }
             }
             (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
@@ -669,6 +771,25 @@ fn either<'a>(value: &'a Value, one: &str, other: &str) -> &'a Value {
 }
 
 /// The text of a message or a tool result: a string or a list of parts.
+/// How the agents name the state of a step. A deleted one has none.
+fn progress(status: Option<&str>) -> Option<Progress> {
+    match status? {
+        "pending" => Some(Progress::Todo),
+        "in_progress" => Some(Progress::Doing),
+        "completed" => Some(Progress::Done),
+        _ => None,
+    }
+}
+
+/// `3` or `"3"`.
+fn number(id: &Value) -> Option<String> {
+    match id {
+        Value::String(id) => Some(id.clone()),
+        Value::Number(id) => Some(id.to_string()),
+        _ => None,
+    }
+}
+
 fn tool_text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
@@ -887,6 +1008,53 @@ mod tests {
                 "message": { "content": content }, "toolUseResult": extra,
             }),
         )
+    }
+
+    #[test]
+    fn plans_and_answers_are_kept() {
+        use serde_json::json;
+        let chat = Chat::new("plans");
+        let options = json!({ "answers": { "Which store?": "SQLite" } });
+        chat.write(&call(1, "q", "AskUserQuestion", json!({ "questions": [] })));
+        chat.write(&result(2, "q", false, "answered", options));
+        for (n, subject) in [(3, "Add the store"), (4, "Write the tests")] {
+            let id = format!("t{n}");
+            chat.write(&call(n, &id, "TaskCreate", json!({ "subject": subject })));
+            let made = json!({ "task": { "id": n.to_string(), "subject": subject } });
+            chat.write(&result(n, &id, false, "created", made));
+        }
+        let update = json!({ "taskId": "3", "status": "completed" });
+        chat.write(&call(5, "u", "TaskUpdate", update));
+        let mut reader = chat.reader(AgentKind::Claude);
+        reader.read();
+        let journal = reader.journal();
+        assert_eq!(journal.decisions[0].text, "Which store? → SQLite");
+        let plan: Vec<_> = journal
+            .plan
+            .iter()
+            .map(|s| (&*s.text, s.progress))
+            .collect();
+        assert_eq!(
+            plan,
+            [
+                ("Add the store", Progress::Done),
+                ("Write the tests", Progress::Todo)
+            ]
+        );
+
+        let todo = |status: &str| json!({ "todos": [{ "content": "Ship", "status": status }] });
+        chat.write(&call(6, "w", "TodoWrite", todo("pending")));
+        chat.write(&call(8, "x", "TodoWrite", todo("pending")));
+        reader.read();
+        let step = reader.journal().plan[0].clone();
+        assert_eq!(
+            (step.text.as_str(), step.progress),
+            ("Ship", Progress::Todo)
+        );
+        chat.write(&call(9, "y", "TodoWrite", todo("completed")));
+        reader.read();
+        assert_eq!(reader.journal().plan.len(), 1);
+        assert_eq!(reader.journal().plan[0].at, step.at + 3, "when it was done");
     }
 
     #[test]

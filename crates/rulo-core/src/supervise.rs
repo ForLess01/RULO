@@ -1,10 +1,12 @@
 //! What RULO knows about the work of its agents beyond their screens. A thread of the daemon
 //! gathers it with files and Git, away from the lock that the terminals need.
 
+use crate::briefing::Briefing;
 use crate::checkpoints::{Changed, Checkpoint, Checkpoints, Kind, Limits};
 use crate::checks::{self, Checks, Level, Newest, Verification};
 use crate::conflicts::{Conflict, Detector, Party};
-use crate::git::resolve_git_repo_root;
+use crate::context::{Context, Contexts, Sources};
+use crate::git::{git_cmd, resolve_git_repo_root};
 use crate::journal::{At, Journal, Outcome, Reader, normalize, transcript};
 use crate::process_table::{
     self, Ledger, LeftBehind, Pressure, ProcessInfo, ProcessKind, Repeated, Root,
@@ -16,6 +18,7 @@ use rulo_agents::{AgentKind, AgentStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -73,6 +76,33 @@ pub enum Supervise {
     },
     /// What the quotas and the tokens did over time.
     Usage,
+    /// What the agent of a session must not lose.
+    Context {
+        pane_id: String,
+    },
+    /// Leaves a point out of the context, or puts it back.
+    KeepPoint {
+        pane_id: String,
+        id: u64,
+        keep: bool,
+    },
+    AddPoint {
+        pane_id: String,
+        text: String,
+    },
+    /// Opens `to` in the folder of a session with `text`, which the user has seen, written in
+    /// its prompt. Nothing is sent until the user does it.
+    HandOff {
+        pane_id: String,
+        to: AgentKind,
+        cols: usize,
+        rows: usize,
+        text: String,
+    },
+    /// The user read what happened meanwhile in a session.
+    DismissBriefing {
+        pane_id: String,
+    },
     /// The checks of the project of a session, and what is known about each.
     Checks {
         pane_id: String,
@@ -128,6 +158,13 @@ pub enum Report {
         pane_id: String,
         id: u64,
         diff: String,
+    },
+    Context {
+        pane_id: String,
+        context: Context,
+        /// The text for another agent, and the one for this one.
+        handoff: String,
+        reminder: String,
     },
     Checks {
         pane_id: String,
@@ -296,6 +333,11 @@ pub struct WorkBrief {
     /// The check that runs right now.
     #[serde(default)]
     pub checking: Option<String>,
+    /// How many instructions and decisions it may have lost in a compaction.
+    #[serde(default)]
+    pub at_risk: Option<u32>,
+    #[serde(default)]
+    pub away: Option<Briefing>,
 }
 
 impl WorkBrief {
@@ -310,6 +352,8 @@ impl WorkBrief {
             compacted: journal.compactions.last().copied(),
             verified: None,
             checking: None,
+            at_risk: None,
+            away: None,
         }
     }
 }
@@ -361,6 +405,80 @@ pub struct Facts {
     pub dirty: bool,
 }
 
+/// A session whose context is asked for.
+pub struct About {
+    pub pane_id: String,
+    /// Whose choices apply: the chat, or the pane of an agent without one.
+    pub chat: String,
+    pub agent: AgentKind,
+    pub cwd: PathBuf,
+    pub branch: Option<String>,
+    pub screen: String,
+}
+
+/// Answers what is asked about the context of a session.
+pub fn context(
+    all: &Mutex<Contexts>,
+    about: About,
+    journal: Option<&Journal>,
+    ask: Supervise,
+) -> Report {
+    let now = unix_now();
+    let changed = match ask {
+        Supervise::KeepPoint { id, keep, .. } => all.lock().keep(&about.chat, id, keep, now),
+        Supervise::AddPoint { text, .. } => all.lock().add(&about.chat, &text, now),
+        _ => Ok(()),
+    };
+    if let Err(err) = changed {
+        return Report::outcome(Err(err));
+    }
+    let root = resolve_git_repo_root(&about.cwd).map(|(root, _)| root);
+    let sources = Sources {
+        journal,
+        cwd: root.as_deref().unwrap_or(&about.cwd),
+        changes: root.as_deref().map(changes).unwrap_or_default(),
+        screen: about.screen,
+    };
+    let mut all = all.lock();
+    if let Some(compaction) = journal.and_then(|j| j.compactions.last()) {
+        all.saw(&about.chat, *compaction, now);
+    }
+    let context = all.of(&about.chat, &sources);
+    Report::Context {
+        handoff: context.handoff(about.agent, &about.cwd, about.branch.as_deref()),
+        reminder: context.reminder(),
+        pane_id: about.pane_id,
+        context,
+    }
+}
+
+/// The files that differ from the last commit, as `+12 -3 src/a.rs`.
+fn changes(root: &Path) -> Vec<String> {
+    let git = |args: &[&str]| {
+        let mut cmd = git_cmd();
+        cmd.arg("--no-optional-locks")
+            .args(["-c", "core.fsmonitor=false", "-c", "core.quotePath=false"])
+            .arg("-C")
+            .arg(root)
+            .args(args);
+        let output = cmd.stdin(Stdio::null()).stderr(Stdio::null()).output();
+        let output = output.map(|o| o.stdout).unwrap_or_default();
+        String::from_utf8_lossy(&output).into_owned()
+    };
+    let known = git(&["diff", "--numstat", "--no-renames", "--no-ext-diff", "HEAD"]);
+    let mut list: Vec<String> = known
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let (added, removed) = (parts.next()?, parts.next()?);
+            Some(format!("+{added} -{removed} {}", parts.next()?))
+        })
+        .collect();
+    let new = git(&["ls-files", "--others", "--exclude-standard"]);
+    list.extend(new.lines().map(|name| format!("new file {name}")));
+    list
+}
+
 /// Answers what is asked about the checks of the project in `folder`.
 pub fn check(all: &Checks, folder: &Path, journal: &Journal, ask: Supervise) -> Report {
     let known = |pane_id| Report::Checks {
@@ -399,6 +517,14 @@ fn verification(all: &Checks, folder: &Path, journal: &Journal, newest: Newest) 
 fn unix_now() -> At {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |d| d.as_secs())
+}
+
+/// What the supervisor found out about the work of a pane.
+#[derive(Debug, Clone, Default)]
+pub struct Verdict {
+    pub level: Option<Level>,
+    pub checking: Option<String>,
+    pub at_risk: Option<u32>,
 }
 
 /// What was found out about the work of a pane the last time.
@@ -490,7 +616,7 @@ impl Supervisor {
         journals: &HashMap<String, Arc<Journal>>,
         all: &Checks,
         now: Instant,
-    ) -> HashMap<String, (Option<Level>, Option<String>)> {
+    ) -> HashMap<String, Verdict> {
         let version = all.version();
         self.judged.retain(|pane, _| journals.contains_key(pane));
         for fact in facts {
@@ -526,7 +652,14 @@ impl Supervisor {
         }
         let judged = self.judged.iter();
         judged
-            .map(|(pane, j)| (pane.clone(), (j.level, j.running.clone())))
+            .map(|(pane, j)| {
+                let verdict = Verdict {
+                    level: j.level,
+                    checking: j.running.clone(),
+                    at_risk: None,
+                };
+                (pane.clone(), verdict)
+            })
             .collect()
     }
 

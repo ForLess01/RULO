@@ -1,8 +1,10 @@
+pub mod briefing;
 pub mod checkpoints;
 pub mod checks;
 pub mod client;
 pub mod config;
 pub mod conflicts;
+pub mod context;
 pub mod daemon;
 mod env_sanitize;
 pub mod git;

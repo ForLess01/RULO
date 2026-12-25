@@ -282,6 +282,7 @@ fn supervising(page: Page) -> Scene {
     panel.known.processes = Some(crate::panel::tests::processes());
     panel.known.checkpoints = Some(crate::panel::tests::kept());
     panel.known.usage = Some(crate::panel::tests::usage());
+    panel.known.context = Some(crate::panel::tests::told());
     panel.known.checks = Some((
         "p1".into(),
         "/Users/dev/gateway-api".into(),
@@ -740,6 +741,7 @@ fn scenes() -> Vec<(&'static str, Scene)> {
         let name = page.label();
         out.push((name, supervising(page)));
     }
+    out.push(("while-away", away()));
     let mut s = supervising(Page::Checks);
     s.chrome.panel = None;
     for (at, level) in [(3, Level::Unverified), (4, Level::Failed)] {
@@ -1010,9 +1012,13 @@ fn render_ui_gallery() {
     let gpu = OffscreenRenderer::new(&icons).expect("Metal device");
     icons.release_cpu_pixels();
 
-    let scenes = scenes();
+    let mut scenes = scenes();
+    // Only these, as `Context,while-away`, when there is no need to look at all of them.
+    if let Ok(only) = std::env::var("RULO_GALLERY_ONLY") {
+        scenes.retain(|(name, _)| only.split(',').any(|o| o == *name));
+    }
     std::thread::scope(|scope| {
-        for chunk in scenes.chunks(scenes.len().div_ceil(4)) {
+        for chunk in scenes.chunks(scenes.len().div_ceil(4).max(1)) {
             let (gpu, icons, dir) = (&gpu, &icons, &dir);
             scope.spawn(move || {
                 for (name, scene) in chunk {
@@ -1833,10 +1839,82 @@ fn a_new_version_shows_above_the_footer_until_it_is_dealt_with() {
     }
 }
 
+/// The sample session, back after a while.
+fn away() -> Scene {
+    let mut s = scene(false);
+    s.view.supervision = 1;
+    s.view.sessions[0].status = AgentStatus::Done;
+    s.view.sessions[0].status_detail = "Done".into();
+    s.view.sessions[0].work = Some(WorkBrief {
+        away: Some(rulo_core::briefing::Briefing {
+            away_secs: 42 * 60,
+            objective: "Refactor the session store so that it survives a restart".into(),
+            done: vec![
+                "Move the store behind a trait".into(),
+                "Edited 7 files, the last one src/session/store.rs".into(),
+                "Passed: cargo test, cargo clippy".into(),
+            ],
+            pending: vec!["Migrate the old sessions".into()],
+            attention: Some("Allow running the migration?".into()),
+        }),
+        ..WorkBrief::default()
+    });
+    s
+}
+
+#[test]
+fn coming_back_shows_a_card_that_fits_and_goes_away() {
+    let mut s = away();
+    let pane = s.view.sessions[0].pane_id.clone();
+    for size in [(1280.0, 800.0), (720.0, 480.0)] {
+        s.size = size;
+        let out = frame(&s).1;
+        let card = hits_of(&out, |t| *t == HitTarget::BriefingCard)[0];
+        assert!(card.x >= 0.0 && card.x + card.w <= size.0, "{card:?}");
+        assert!(card.y >= 0.0 && card.y + card.h <= size.1, "{card:?}");
+        for target in [
+            HitTarget::BriefingClose(pane.clone()),
+            HitTarget::BriefingChanges(pane.clone()),
+            HitTarget::BriefingDetails(pane.clone()),
+        ] {
+            assert_eq!(hits_of(&out, |t| *t == target).len(), 1, "{target:?}");
+        }
+    }
+    s.view.sessions[0].work = None;
+    assert!(hits_of(&frame(&s).1, |t| *t == HitTarget::BriefingCard).is_empty());
+}
+
+#[test]
+fn a_limit_and_a_compaction_offer_the_context() {
+    let context = |s: &Scene, at: usize| {
+        let pane = Some(s.view.sessions[at].pane_id.clone());
+        let wanted = HitTarget::SupervisorNotice(Page::Context, pane);
+        !hits_of(&frame(s).1, |t| *t == wanted).is_empty()
+    };
+    let mut s = scene(false);
+    s.view.supervision = 1;
+    s.view.sessions[1].work = Some(WorkBrief {
+        at_risk: Some(3),
+        ..WorkBrief::default()
+    });
+    assert!(context(&s, 1) && !context(&s, 0));
+    s.view.sessions[0].status = AgentStatus::RateLimited;
+    assert!(
+        context(&s, 0) && !context(&s, 1),
+        "a stopped task goes first"
+    );
+    // Without anywhere to go there is nothing to offer.
+    s.view.quotas.clear();
+    assert!(!context(&s, 0));
+}
+
 #[test]
 fn unusual_use_is_told_after_the_conflicts() {
     let told = |s: &Scene, page: Page| {
-        !hits_of(&frame(s).1, |t| *t == HitTarget::SupervisorNotice(page)).is_empty()
+        !hits_of(&frame(s).1, |t| {
+            *t == HitTarget::SupervisorNotice(page, None)
+        })
+        .is_empty()
     };
     let mut s = scene(false);
     assert!(!told(&s, Page::Usage));
@@ -1885,7 +1963,7 @@ fn a_conflict_goes_before_other_notices_and_leads_to_its_page() {
         s.chrome.sidebar_expanded = expanded;
         s.chrome.update = Some("9.9.9".into());
         s.view.conflicts = crate::panel::tests::conflicts();
-        let to_page = HitTarget::SupervisorNotice(Page::Conflicts);
+        let to_page = HitTarget::SupervisorNotice(Page::Conflicts, None);
         let notices = |s: &Scene, t: &HitTarget| hits_of(&frame(s).1, |x| x == t).len();
         assert_eq!(notices(&s, &to_page), 1, "expanded {expanded}");
         assert_eq!(notices(&s, &HitTarget::UpdateNotice), 0);
@@ -1923,7 +2001,7 @@ fn every_pane_setting_can_be_reached_in_the_smallest_window() {
     let out = frame(&s).1;
     let done = hits_of(&out, |t| *t == HitTarget::SettingsClose);
     let footer = done.iter().map(|r| r.y).fold(0.0, f32::max);
-    let last = hits_of(&out, |t| *t == HitTarget::SettingsToggleCheckpoints)[0];
+    let last = hits_of(&out, |t| *t == HitTarget::SettingsToggleBriefing)[0];
     // The tip goes between the last row and the footer.
     assert!(last.y + last.h + 16.0 <= footer, "{last:?} {footer}");
 }

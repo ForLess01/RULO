@@ -430,7 +430,7 @@ fn status_dot(theme: &Theme, s: &SessionView) -> Rgba {
 
 /// Draws a button that ends at `right` and returns where it is.
 #[allow(clippy::too_many_arguments)]
-fn draw_button(
+pub(super) fn draw_button(
     dl: &mut DrawList,
     atlas: &mut GlyphAtlas,
     theme: &Theme,

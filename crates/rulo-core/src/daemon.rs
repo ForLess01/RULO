@@ -1,6 +1,8 @@
+use crate::briefing::{self, Briefing, LONG_ENOUGH};
 use crate::checkpoints::{Checkpoints, Limits, Moment, Turns};
-use crate::checks::{Checks, Level};
+use crate::checks::Checks;
 use crate::conflicts::Conflict;
+use crate::context::Contexts;
 use crate::ipc::{
     ClientRequest, CompactPaneSnapshot, DaemonMessage, IPC_PROTOCOL_VERSION, MirrorView, QuotaView,
     SessionView, TabView, WorkspaceView, default_socket_path, default_state_dir, read_frame,
@@ -14,7 +16,10 @@ use crate::remote_control::{RemoteControlManager, store_path_beside};
 use crate::resume::AgentHomes;
 use crate::saved_workspace::WorkspaceSaver;
 use crate::size_policy::{ClientId, PaneSize, PaneSizePolicy};
-use crate::supervise::{self, Answer, Facts, PaneWork, Report, SUPERVISION, Supervise, Supervisor};
+use crate::supervise::{
+    self, About, Answer, Facts, PaneWork, Report, SUPERVISION, Supervise, Supervisor, Verdict,
+    WorkBrief,
+};
 use crate::terminal::{PtyInput, TerminalPane};
 use crate::theme::Theme;
 use crate::transport::{IpcListener, IpcStream};
@@ -48,6 +53,9 @@ const WITH_QUOTA: [AgentKind; 5] = [
     AgentKind::OpenCode,
     AgentKind::Gemini,
 ];
+/// An agent draws its prompt before it reads from it.
+const PROMPT_AFTER: Duration = Duration::from_secs(4);
+const PROMPT_WAITS: Duration = Duration::from_secs(15 * 60);
 const PACE_EVERY: Duration = Duration::from_secs(30);
 /// An older quota is the memory of one, not a new reading.
 const QUOTA_IS_NEW: Duration = Duration::from_secs(5 * 60);
@@ -201,6 +209,17 @@ struct DaemonState {
     checkpoints: Arc<Checkpoints>,
     checks: Arc<Checks>,
     usage: Arc<Mutex<Usage>>,
+    contexts: Arc<Mutex<Contexts>>,
+    /// Text for the prompt of an agent that is still starting, and since when it waits.
+    first_prompts: HashMap<String, (String, Instant)>,
+    /// When the user last looked at each pane.
+    looked: HashMap<String, u64>,
+    /// What happened while the user was away, and when they came back.
+    away: HashMap<String, (Briefing, Instant)>,
+    /// Whether to tell it.
+    briefs: bool,
+    /// The last time someone used a mirror.
+    mirror_used: Option<Instant>,
     paces: HashMap<AgentKind, Pace>,
     /// Not known until the settings are read.
     limits: Option<Limits>,
@@ -295,6 +314,7 @@ impl DaemonState {
             s.status_detail.hash(&mut h);
             s.health.map(|x| x.state).hash(&mut h);
             self.work.get(&s.pane_id).map(|w| &w.brief).hash(&mut h);
+            self.away.get(&s.pane_id).map(|(told, _)| told).hash(&mut h);
             s.turn_tokens.hash(&mut h);
             s.background_tasks.hash(&mut h);
             s.background_detail.hash(&mut h);
@@ -366,7 +386,10 @@ impl DaemonState {
                 prompt: s.prompt.clone(),
                 continues_after_limit: s.continue_state(self.workspace.continue_after_limit),
                 health: s.health,
-                work: self.work.get(&s.pane_id).map(|w| w.brief.clone()),
+                work: self.work.get(&s.pane_id).map(|w| WorkBrief {
+                    away: self.away.get(&s.pane_id).map(|(told, _)| told.clone()),
+                    ..w.brief.clone()
+                }),
             })
             .collect();
 
@@ -469,6 +492,48 @@ impl DaemonState {
                     supervise::checkpoint(&all, &cwd, limits, ask)
                 }))
             }
+            Supervise::Context { ref pane_id }
+            | Supervise::KeepPoint { ref pane_id, .. }
+            | Supervise::AddPoint { ref pane_id, .. } => {
+                let Some(s) = self.workspace.session(pane_id) else {
+                    return Answer::Nothing;
+                };
+                let journal = self.work.get(pane_id).map(|w| Arc::clone(&w.journal));
+                let screen = s.pane.extract_screen_text();
+                let lines: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).collect();
+                let about = About {
+                    pane_id: pane_id.clone(),
+                    chat: match &s.chat {
+                        Some((_, id)) => id.clone(),
+                        None => pane_id.clone(),
+                    },
+                    agent: s.agent,
+                    cwd: s.cwd.clone(),
+                    branch: s.git_branch.clone(),
+                    screen: lines[lines.len().saturating_sub(40)..].join("\n"),
+                };
+                let all = Arc::clone(&self.contexts);
+                Answer::Later(Box::new(move || {
+                    supervise::context(&all, about, journal.as_deref(), ask)
+                }))
+            }
+            Supervise::HandOff {
+                pane_id,
+                to,
+                cols,
+                rows,
+                text,
+            } => Answer::Now(Report::outcome(self.hand_off(
+                &pane_id,
+                to,
+                (cols, rows),
+                text,
+            ))),
+            Supervise::DismissBriefing { pane_id } => {
+                self.away.remove(&pane_id);
+                self.wake_signal.notify();
+                Answer::Nothing
+            }
             Supervise::Checks { ref pane_id }
             | Supervise::RunChecks { ref pane_id, .. }
             | Supervise::StopChecks { ref pane_id }
@@ -530,6 +595,90 @@ impl DaemonState {
             .collect()
     }
 
+    /// Opens another agent next to a session and leaves the context for its prompt.
+    fn hand_off(
+        &mut self,
+        pane_id: &str,
+        to: AgentKind,
+        (cols, rows): (usize, usize),
+        text: String,
+    ) -> Result<String, String> {
+        let gone = || "The session was closed".to_owned();
+        let s = self.workspace.session(pane_id).ok_or_else(gone)?;
+        let (cwd, tab) = (s.cwd.clone(), s.tab_id.clone());
+        let tab = self.workspace.tabs.iter().find(|t| t.id == tab);
+        let space = tab.map(|t| t.space_id.clone());
+        let (cols, rows) = (cols.clamp(20, 1000), rows.clamp(5, 1000));
+        let pane = self
+            .workspace
+            .spawn_tab_in_space(space, cwd, Some(to), cols, rows)?;
+        self.first_prompts.insert(pane, (text, Instant::now()));
+        self.wake_signal.notify();
+        Ok(format!(
+            "{} gets the context in its prompt. Press Enter there to start",
+            to.display_name()
+        ))
+    }
+
+    /// The prompts whose agent is ready to take them. It is never sent, only written.
+    fn ready_prompts(&mut self, now: Instant) -> Vec<(PtyInput, Vec<u8>)> {
+        let mut ready = Vec::new();
+        let workspace = &mut self.workspace;
+        self.first_prompts.retain(|pane, (text, since)| {
+            let Some(s) = workspace.session_mut(pane) else {
+                return false;
+            };
+            let waited = now.saturating_duration_since(*since);
+            let settled = matches!(s.status, AgentStatus::Idle | AgentStatus::Done)
+                && s.status_detail != "Starting..."
+                && s.pane.takes_paste();
+            // A question of the agent, such as whether to trust the folder, comes first, and so
+            // does what the user writes meanwhile.
+            if waited < PROMPT_AFTER || !settled || s.draft {
+                return waited < PROMPT_WAITS;
+            }
+            s.draft = true;
+            ready.push((s.pane.input(), s.pane.prepare_paste_bytes(text)));
+            false
+        });
+        ready
+    }
+
+    /// Follows what the user looks at, and tells what they missed when they come back to it.
+    fn notice_return(&mut self, now: u64, instant: Instant) {
+        let open = |pane: &String| self.workspace.session(pane).is_some();
+        self.looked.retain(|pane, _| open(pane));
+        self.away.retain(|pane, (_, shown)| {
+            // Whoever writes in the session knows already.
+            let s = self.workspace.session(pane);
+            s.is_some_and(|s| s.last_user_typing.is_none_or(|typed| typed < *shown))
+        });
+        let recent = |used: Option<Instant>| {
+            used.is_some_and(|at| instant.saturating_duration_since(at) < AT_DESKTOP)
+        };
+        if !self.user_at_desktop(instant) && !recent(self.mirror_used) {
+            return;
+        }
+        let Some(pane) = self.workspace.focused_pane_id().map(str::to_owned) else {
+            return;
+        };
+        let before = self.looked.insert(pane.clone(), now);
+        let Some(from) = before.filter(|at| at + LONG_ENOUGH <= now && self.briefs) else {
+            return;
+        };
+        let (Some(s), Some(work)) = (self.workspace.session(&pane), self.work.get(&pane)) else {
+            return;
+        };
+        let attention = match (s.status, &s.prompt) {
+            (AgentStatus::Blocked, Some(prompt)) => prompt.lines.last().map(|l| l.text.clone()),
+            (status, _) if status.is_waiting() => Some(s.status_detail.clone()),
+            _ => None,
+        };
+        if let Some(told) = briefing::since(&work.journal, &s.cwd, from, now, attention) {
+            self.away.insert(pane, (told, instant));
+        }
+    }
+
     /// The quotas that a provider told lately, and not what is remembered of one.
     fn fresh_quotas(&self) -> Vec<(AgentKind, AgentQuota)> {
         let all = WITH_QUOTA.map(|agent| (agent, self.quotas.get(agent)));
@@ -541,7 +690,7 @@ impl DaemonState {
     fn accept_journals(
         &mut self,
         journals: HashMap<String, Arc<Journal>>,
-        mut verified: HashMap<String, (Option<Level>, Option<String>)>,
+        mut verified: HashMap<String, Verdict>,
     ) {
         for s in &mut self.workspace.sessions {
             s.recorded = journals.get(&s.pane_id).map(|j| j.last_event);
@@ -553,8 +702,10 @@ impl DaemonState {
                 self.work.insert(pane.clone(), PaneWork::new(journal));
             }
             if let Some(work) = self.work.get_mut(&pane) {
-                let (level, checking) = verified.remove(&pane).unwrap_or_default();
-                (work.brief.verified, work.brief.checking) = (level, checking);
+                let found = verified.remove(&pane).unwrap_or_default();
+                work.brief.verified = found.level;
+                work.brief.checking = found.checking;
+                work.brief.at_risk = found.at_risk;
             }
         }
     }
@@ -1038,6 +1189,14 @@ pub fn run_daemon_at(
             socket_path.parent().unwrap_or(Path::new(".")),
             unix_now(),
         ))),
+        contexts: Arc::new(Mutex::new(Contexts::open(
+            socket_path.parent().unwrap_or(Path::new(".")),
+        ))),
+        first_prompts: HashMap::new(),
+        looked: HashMap::new(),
+        away: HashMap::new(),
+        briefs: false,
+        mirror_used: None,
         paces: HashMap::new(),
         limits: None,
         keeps_checkpoints: false,
@@ -1100,7 +1259,7 @@ pub fn run_daemon_at(
                 let mut keep_sessions = true;
                 let mut continue_after_limit = false;
                 let mut stall_after = None;
-                let (mut limits, mut keeps_checkpoints) = (None, false);
+                let (mut limits, mut keeps_checkpoints, mut briefs) = (None, false, false);
                 while !shutdown.load(Ordering::Acquire) {
                     thread::sleep(next_sleep);
                     if shutdown.load(Ordering::Acquire) {
@@ -1119,6 +1278,7 @@ pub fn run_daemon_at(
                         stall_after = config.stall_after();
                         limits = Some(config.limits());
                         keeps_checkpoints = config.checkpoints;
+                        briefs = config.briefing;
                         QuotaTracker::read_disk_codex_quota(now)
                     } else {
                         None
@@ -1152,6 +1312,7 @@ pub fn run_daemon_at(
                         st.workspace.stall_after = stall_after;
                         st.limits = limits;
                         st.keeps_checkpoints = keeps_checkpoints;
+                        st.briefs = briefs;
                         let snapshots = st.workspace.refresh_agent_states(has_clients);
                         for pane in st.workspace.continue_after_limits() {
                             tracing::info!("the usage limit reset; told {pane} to continue");
@@ -1255,6 +1416,7 @@ pub fn run_daemon_at(
                 let checks = Arc::clone(&state.lock().checks);
                 let mut last_table: Option<Instant> = None;
                 let usage = Arc::clone(&state.lock().usage);
+                let contexts = Arc::clone(&state.lock().contexts);
                 let mut last_pace: Option<Instant> = None;
                 let mut turns = Turns::default();
                 let moments = keep_checkpoints(Arc::clone(&state));
@@ -1276,8 +1438,18 @@ pub fn run_daemon_at(
                     for moment in turns.moments(agents) {
                         let _ = moments.send(moment);
                     }
-                    let verified = supervisor.verified(&facts, &journals, &checks, Instant::now());
+                    let mut verified =
+                        supervisor.verified(&facts, &journals, &checks, Instant::now());
+                    for fact in &facts {
+                        let journal = journals.get(&fact.pane_id);
+                        let journal = journal.filter(|j| !j.compactions.is_empty());
+                        if let (Some(journal), Some(chat)) = (journal, &fact.chat) {
+                            let at_risk = contexts.lock().at_risk(chat, journal);
+                            verified.entry(fact.pane_id.clone()).or_default().at_risk = at_risk;
+                        }
+                    }
                     let conflicts = supervisor.conflicts(&facts, &journals, &dismissed, &ledger);
+                    let prompts;
                     let now = unix_now();
                     for fact in &facts {
                         if let Some(chat) = chat_tokens(fact, &journals) {
@@ -1298,12 +1470,17 @@ pub fn run_daemon_at(
                     let roots = {
                         let mut st = state.lock();
                         st.accept_journals(journals, verified);
+                        st.notice_return(unix_now(), Instant::now());
+                        prompts = st.ready_prompts(Instant::now());
                         // One dismissed meanwhile must not come back for a moment.
                         let dismissed = st.dismissed_conflicts.clone();
                         st.conflicts = conflicts;
                         st.conflicts.retain(|c| !dismissed.contains(&c.id));
                         st.roots()
                     };
+                    for (input, text) in prompts {
+                        input.send(&text);
+                    }
                     if last_table.is_none_or(|at| at.elapsed() >= PROCESSES_EVERY) {
                         last_table = Some(Instant::now());
                         let table = read_table();
@@ -1418,6 +1595,8 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
         let active = counts_as_activity(&req);
         if active && !st.remote_clients.contains_key(&client_id) {
             st.gui_used = Some(Instant::now());
+        } else if active {
+            st.mirror_used = Some(Instant::now());
         }
         let sizes_changed = active && st.mark_client_active(client_id);
 
@@ -2006,6 +2185,14 @@ mod tests {
                 &std::env::temp_dir().join("rulo-test"),
                 0,
             ))),
+            contexts: Arc::new(Mutex::new(Contexts::open(
+                &std::env::temp_dir().join("rulo-test"),
+            ))),
+            first_prompts: HashMap::new(),
+            looked: HashMap::new(),
+            away: HashMap::new(),
+            briefs: true,
+            mirror_used: None,
             paces: HashMap::new(),
             limits: None,
             keeps_checkpoints: false,
@@ -2812,6 +2999,103 @@ mod tests {
     }
 
     #[test]
+    fn coming_back_to_a_session_tells_what_was_missed() {
+        let mut st = test_state();
+        let folder = std::env::temp_dir();
+        st.workspace.spawn_tab(folder, None, 80, 24).unwrap();
+        let pane = st.workspace.sessions[0].pane_id.clone();
+        let step = crate::journal::Step {
+            text: "Fewer allocations".into(),
+            progress: crate::journal::Progress::Done,
+            at: 5000,
+        };
+        let journal = Arc::new(Journal {
+            plan: vec![step],
+            ..Journal::default()
+        });
+        st.accept_journals(HashMap::from([(pane.clone(), journal)]), HashMap::new());
+        let now = Instant::now();
+        let told = |st: &DaemonState| st.build_base_view().sessions[0].work.clone().unwrap().away;
+
+        st.notice_return(1000, now);
+        assert!(st.looked.is_empty(), "nobody is there");
+        (st.gui_frontmost, st.gui_used) = (true, Some(now));
+        st.notice_return(1000, now);
+        st.notice_return(1010, now);
+        assert_eq!(told(&st), None, "they never left");
+        let before = st.visual_fingerprint();
+        st.notice_return(9010, now);
+        let away = told(&st).unwrap();
+        assert_eq!(
+            (away.away_secs, &*away.done),
+            (8000, &["Fewer allocations".to_owned()][..])
+        );
+        assert_ne!(st.visual_fingerprint(), before);
+        st.notice_return(9012, now);
+        assert!(told(&st).is_some(), "it stays until it is read");
+        st.supervise(Supervise::DismissBriefing {
+            pane_id: pane.clone(),
+        });
+        assert_eq!(told(&st), None);
+
+        st.looked.insert(pane.clone(), 1000);
+        st.notice_return(9014, now);
+        assert!(told(&st).is_some());
+        st.workspace.session_mut(&pane).unwrap().last_user_typing = Some(Instant::now());
+        st.notice_return(9016, now);
+        assert_eq!(told(&st), None, "writing there says enough");
+
+        st.looked.insert(pane, 1000);
+        st.briefs = false;
+        st.notice_return(9018, now);
+        assert_eq!(told(&st), None, "turned off");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_first_prompt_waits_for_the_agent_and_is_not_sent() {
+        let mut st = test_state();
+        let folder = std::env::temp_dir();
+        st.workspace.spawn_tab(folder, None, 80, 24).unwrap();
+        let pane = st.workspace.sessions[0].pane_id.clone();
+        let start = Instant::now();
+        st.first_prompts
+            .insert(pane.clone(), ("go on\nwith this".into(), start));
+        let later = start + PROMPT_AFTER;
+        assert!(st.ready_prompts(start).is_empty(), "too early");
+
+        let terminal = Arc::clone(&st.workspace.sessions[0].pane);
+        terminal.send_text("printf '\\033[?2004h'; stty -echo; exec cat -v\r");
+        let begun = Instant::now();
+        while !terminal.takes_paste() || !terminal.extract_screen_text().contains("cat -v") {
+            assert!(begun.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(20));
+        }
+        let mut set = |status, detail: &str, draft| {
+            let s = st.workspace.session_mut(&pane).unwrap();
+            (s.status, s.status_detail, s.draft) = (status, detail.into(), draft);
+            st.ready_prompts(later)
+        };
+        assert!(set(AgentStatus::Idle, "Starting...", false).is_empty());
+        assert!(set(AgentStatus::Blocked, "Trust this folder?", false).is_empty());
+        assert!(
+            set(AgentStatus::Idle, "Ready", true).is_empty(),
+            "the user writes"
+        );
+        let ready = set(AgentStatus::Idle, "Ready", false);
+        assert_eq!(
+            ready[0].1, b"\x1b[200~go on\rwith this\x1b[201~",
+            "no Enter after it"
+        );
+        assert!(st.first_prompts.is_empty(), "only once");
+
+        st.first_prompts.insert(pane, ("late".into(), start));
+        st.workspace.sessions[0].status = AgentStatus::Blocked;
+        assert!(st.ready_prompts(start + PROMPT_WAITS).is_empty());
+        assert!(st.first_prompts.is_empty(), "it does not wait forever");
+    }
+
+    #[test]
     fn what_an_agent_did_reaches_the_view_and_its_report() {
         let mut st = test_state();
         st.workspace
@@ -2828,7 +3112,13 @@ mod tests {
         journal.last_event = 9;
         st.accept_journals(
             HashMap::from([(pane_id.clone(), Arc::new(journal.clone()))]),
-            HashMap::from([(pane_id.clone(), (Some(Level::Failed), None))]),
+            HashMap::from([(
+                pane_id.clone(),
+                Verdict {
+                    level: Some(crate::checks::Level::Failed),
+                    ..Verdict::default()
+                },
+            )]),
         );
         assert_ne!(
             st.visual_fingerprint(),
@@ -2842,7 +3132,7 @@ mod tests {
             "Fix the login"
         );
         let brief = view.sessions[0].work.as_ref().unwrap();
-        assert_eq!(brief.verified, Some(Level::Failed));
+        assert_eq!(brief.verified, Some(crate::checks::Level::Failed));
         assert_eq!(st.workspace.sessions[0].recorded, Some(9));
         let ask = Supervise::Work { pane_id };
         let Answer::Now(Report::Work { journal: told, .. }) = st.supervise(ask) else {

@@ -2289,6 +2289,7 @@ dependencies = [
  "libc",
  "parking_lot 0.13.0",
  "portable-pty",
+ "regex",
  "rulo-agents",
  "serde",
  "serde_json",

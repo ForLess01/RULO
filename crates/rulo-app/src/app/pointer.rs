@@ -635,12 +635,29 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
-            HitTarget::SupervisorNotice(page) => {
-                let pane_id = self.view.focused_pane_id().unwrap_or_default().to_owned();
+            HitTarget::BriefingCard => {}
+            HitTarget::BriefingClose(pane_id) => self.dismiss_briefing(pane_id),
+            HitTarget::BriefingChanges(pane_id) => {
+                self.dismiss_briefing(pane_id.clone());
+                self.dispatch(Command::ReviewSession(pane_id));
+            }
+            HitTarget::BriefingDetails(pane_id) => {
+                self.dismiss_briefing(pane_id.clone());
+                let page = crate::panel::Page::Session;
+                self.dispatch(Command::Supervise { page, pane_id });
+            }
+            HitTarget::SupervisorNotice(page, pane_id) => {
+                let focused = self.view.focused_pane_id().unwrap_or_default();
+                let pane_id = pane_id.unwrap_or_else(|| focused.to_owned());
                 self.dispatch(Command::Supervise { page, pane_id });
             }
             HitTarget::UpdateNotice => {
                 self.show_update_menu();
+                return;
+            }
+            HitTarget::SettingsToggleBriefing => {
+                self.config.briefing = !self.config.briefing;
+                self.apply_config_and_save();
                 return;
             }
             HitTarget::SettingsToggleCheckpoints => {
