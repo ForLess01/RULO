@@ -38,7 +38,8 @@ The release workflow publishes the section of each version as its release notes.
   to repeat them are in `docs/performance.md`.
 - Tasks: write down work for later, with its agent, model, priority and what goes first, and start it with one
   click when its agent has quota. They can start by themselves if you allow it; that is off by default
-  (`start-tasks`, `tasks-at-once`).
+  (`start-tasks`, `tasks-at-once`). A task is sent only once its text shows in the agent's prompt, so it never
+  answers a question such as whether to trust the folder.
 - The *Agents* page of the Supervisor: installed versions, what was seen to work with each one, what stopped
   working after an update, and a report to copy without private data.
 - Agents that are not installed are no longer offered to go on with a task.
