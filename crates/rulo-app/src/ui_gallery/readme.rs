@@ -332,7 +332,15 @@ pub(super) fn scenes() -> Vec<(&'static str, Scene)> {
     light.config.theme = "daylight".into();
     light.chrome.sidebar_expanded = false;
 
+    let mut context = supervising(Page::Context);
+    context.size = (1060.0, 780.0);
+    let mut usage = supervising(Page::Usage);
+    usage.size = context.size;
+    usage.config.theme = "daylight".into();
+
     vec![
+        ("readme-supervisor", context),
+        ("readme-usage", usage),
         ("readme-agents", agents),
         ("readme-activity", activity),
         ("readme-settings", settings),

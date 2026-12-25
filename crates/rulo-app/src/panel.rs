@@ -171,6 +171,7 @@ impl Button {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Row {
     Heading(String),
+    AgentHeading(AgentKind, String),
     /// Wraps over as many lines as it needs.
     Text(String, Tone),
     /// Text the user writes. Enter hands it to the page.
@@ -180,8 +181,10 @@ pub enum Row {
         typing: bool,
     },
     Item {
-        /// Colour of the dot at its start; none for no dot.
+        /// Visual status, independent of the displayed text.
         mark: Option<Tone>,
+        /// Percentage remaining. Missing data must not draw an empty meter.
+        quota: Option<f32>,
         title: String,
         /// Second line, smaller. Empty for none.
         note: String,
@@ -196,12 +199,20 @@ impl Row {
     pub fn item(mark: Tone, title: impl Into<String>) -> Self {
         Self::Item {
             mark: Some(mark),
+            quota: None,
             title: title.into(),
             note: String::new(),
             side: String::new(),
             indent: 0,
             buttons: Vec::new(),
         }
+    }
+
+    fn quota(mut self, left: Option<f32>) -> Self {
+        if let Self::Item { quota, .. } = &mut self {
+            *quota = left;
+        }
+        self
     }
 
     pub fn note(mut self, text: impl Into<String>) -> Self {
@@ -294,6 +305,7 @@ pub struct Panel {
     pub pane_id: String,
     pub rows: Vec<Row>,
     pub scroll: f32,
+    pub nav_scroll: f32,
     /// The button the keyboard is on: its row and its place in it.
     pub focus: Option<(usize, usize)>,
     armed: Option<((usize, usize), Instant)>,
@@ -310,6 +322,7 @@ impl Panel {
             pane_id,
             rows: Vec::new(),
             scroll: 0.0,
+            nav_scroll: 0.0,
             focus: None,
             armed: None,
             draft: String::new(),
@@ -321,6 +334,7 @@ impl Panel {
     pub fn open_page(&mut self, page: Page) {
         self.page = page;
         self.scroll = 0.0;
+        self.nav_scroll = 0.0;
         self.focus = None;
         self.armed = None;
         self.draft.clear();
@@ -524,8 +538,8 @@ fn short(path: &Path, cwd: &Path) -> String {
 }
 
 /// What the agent is doing, in the words the evidence allows.
-fn state_row(s: &SessionView) -> Row {
-    let (tone, title) = match (s.status, s.health.map(|h| h.state)) {
+pub(crate) fn session_status(s: &SessionView) -> (Tone, &'static str) {
+    match (s.status, s.health.map(|h| h.state)) {
         (AgentStatus::Working, Some(HealthState::Quiet)) => (Tone::Warn, "Possibly stalled"),
         (AgentStatus::Working, Some(HealthState::Retrying)) => (Tone::Warn, "Reconnecting"),
         (AgentStatus::Working, Some(HealthState::Thinking)) => (Tone::Busy, "Thinking"),
@@ -535,7 +549,11 @@ fn state_row(s: &SessionView) -> Row {
         (AgentStatus::RateLimited, _) => (Tone::Warn, "Stopped at its limit"),
         (AgentStatus::Done, _) => (Tone::Good, "Done"),
         (AgentStatus::Idle, _) => (Tone::Muted, "Idle"),
-    };
+    }
+}
+
+fn state_row(s: &SessionView) -> Row {
+    let (tone, title) = session_status(s);
     let mut note = s.display_status_detail().to_owned();
     if let Some(h) = s.health.filter(|h| h.state != HealthState::Active) {
         if h.command {
@@ -894,10 +912,13 @@ fn agent_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
     let (there, gone): (Vec<_>, Vec<_>) = agents.iter().partition(|a| a.installed);
     for one in there {
         let name = one.agent.display_name();
-        rows.push(Row::Heading(match &one.version {
-            Some(version) => format!("{name} {version}"),
-            None => name.to_owned(),
-        }));
+        rows.push(Row::AgentHeading(
+            one.agent,
+            match &one.version {
+                Some(version) => format!("{name} {version}"),
+                None => name.to_owned(),
+            },
+        ));
         if let Some((before, at)) = &one.changed {
             let title = format!("It was {before} until {}", ago(*at, now));
             rows.push(Row::item(Tone::Secondary, title));
@@ -956,7 +977,7 @@ fn usage_rows(known: Option<&[AgentUsage]>, view: &WorkspaceView, now: At) -> Ve
     let mut rows = Vec::new();
     for usage in known {
         let agent = usage.agent;
-        rows.push(Row::Heading(agent.display_name().into()));
+        rows.push(Row::AgentHeading(agent, agent.display_name().into()));
         let quota = view.quota(agent);
         for (name, window) in [("5-hour", &quota.five_hour), ("Weekly", &quota.weekly)] {
             let Some(window) = window else { continue };
@@ -972,7 +993,7 @@ fn usage_rows(known: Option<&[AgentUsage]>, view: &WorkspaceView, now: At) -> Ve
             } else if let Some(text) = &window.resets_in {
                 row = row.side(format!("resets in {text}"));
             }
-            rows.push(row.note("Told by the provider"));
+            rows.push(row.note("Told by the provider").quota(Some(left)));
         }
         if let Some(pace) = &usage.pace {
             let mut title = format!("About {:.0} points an hour", pace.per_hour);
@@ -1096,38 +1117,53 @@ fn context_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
     let context = &told.context;
     let mut rows = Vec::new();
     if let Some(at) = context.compacted {
-        let title = format!("It compacted its conversation {}", ago(at, now));
-        let note = "What is below can go into its prompt again. You send it with Enter.";
-        let button = Button::new("Remind It", Do::Remind);
+        let title = format!("Context compacted {}", ago(at, now));
+        let note = "Add a reminder to the prompt. Press Enter to send.";
+        let button = Button::new("Remind agent", Do::Remind);
         rows.push(Row::item(Tone::Warn, title).note(note).button(button));
     }
-    rows.push(Row::Heading("Continue in another agent".into()));
-    for (agent, left) in successors(view, s.agent) {
-        let (mark, note) = match left {
-            None => (Tone::Secondary, "Its quota is not known".to_owned()),
-            Some(left) if left < 1.0 => (Tone::Bad, "At its limit".to_owned()),
-            Some(left) if left < 20.0 => (Tone::Warn, format!("{left:.0}% of its quota left")),
-            Some(left) => (Tone::Good, format!("{left:.0}% of its quota left")),
+    let choices = successors(view, s.agent);
+    if choices.is_empty() {
+        rows.push(Row::Text(
+            "No other agents installed. Copy the context below to share it.".into(),
+            Tone::Secondary,
+        ));
+    } else {
+        rows.push(Row::Heading("Continue with another agent".into()));
+    }
+    for &(agent, left) in &choices {
+        let (mark, label) = match left {
+            None => (Tone::Secondary, "Unknown".to_owned()),
+            Some(0.0) => (Tone::Bad, "At limit".to_owned()),
+            Some(left) if left < 1.0 => (Tone::Warn, "<1% left".to_owned()),
+            Some(left) if left < 20.0 => (Tone::Warn, format!("{left:.0}% left")),
+            Some(left) => (Tone::Good, format!("{left:.0}% left")),
         };
-        let row = Row::item(mark, agent.display_name()).note(note);
+        let row = Row::item(mark, agent.display_name())
+            .side(label)
+            .quota(left);
         rows.push(row.button(Button::new("Continue", Do::HandOff(agent))));
     }
-    let mut about = "It opens in the same folder with the points below in its prompt. Nothing \
-                     reaches it before you press Enter there."
-        .to_owned();
-    if context.hidden > 0 {
-        about.push_str(&format!(
-            " {} that looked like a password or a key {} hidden, but only the usual shapes are known.",
-            counted(context.hidden, "text"),
-            if context.hidden == 1 { "is" } else { "are" },
+    if !choices.is_empty() {
+        rows.push(Row::Text(
+            "Opens in the same folder. Review the prompt and press Enter to send.".into(),
+            Tone::Muted,
         ));
     }
-    rows.push(Row::Text(about, Tone::Muted));
+    if context.hidden > 0 {
+        rows.push(Row::Text(
+            format!(
+                "{} hidden. Check for anything the filter missed.",
+                counted(context.hidden, "possible secret"),
+            ),
+            Tone::Warn,
+        ));
+    }
     let copy = Button::new("Copy as Markdown", Do::CopyContext);
     let out = context.points.iter().filter(|p| p.left_out).count();
     let going = counted(context.points.len() - out, "point");
     let later = Button::new("Add to Tasks", Do::QueueContext);
-    let all = Row::item(Tone::Secondary, format!("{going} to pass on"));
+    let all = Row::item(Tone::Primary, format!("{going} selected"));
     let mut all = all.button(later).button(copy);
     if out > 0 {
         all = all.side(format!("{out} left out"));
@@ -1736,6 +1772,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn handoff_keeps_unknown_quota_distinct_from_an_exhausted_limit() {
+        let mut view = crate::ui_gallery::sample_view();
+        view.quotas
+            .entry(AgentKind::Codex)
+            .or_default()
+            .rate_limited = true;
+        let mut panel = Panel::new(Page::Context, "p1".into());
+        panel.known.context = Some(told());
+        panel.rebuild(&view, 5000);
+        let choices: Vec<_> = panel
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let Row::Item { buttons, side, .. } = row else {
+                    return None;
+                };
+                let Do::HandOff(agent) = buttons.first()?.act else {
+                    return None;
+                };
+                Some((agent, side.as_str()))
+            })
+            .collect();
+        assert_eq!(
+            choices,
+            [
+                (AgentKind::Agy, "80% left"),
+                (AgentKind::Codex, "At limit"),
+                (AgentKind::Gemini, "Unknown"),
+                (AgentKind::OpenCode, "Unknown"),
+            ]
+        );
+    }
+
+    #[test]
     fn the_context_can_be_read_and_changed_before_it_goes_anywhere() {
         let mut panel = Panel::new(Page::Context, "p1".into());
         let view = crate::ui_gallery::sample_view();
@@ -2028,7 +2098,7 @@ pub(crate) mod tests {
     fn titles(rows: &[Row]) -> Vec<String> {
         rows.iter()
             .map(|r| match r {
-                Row::Heading(t) => format!("# {t}"),
+                Row::Heading(t) | Row::AgentHeading(_, t) => format!("# {t}"),
                 Row::Text(t, _) => t.clone(),
                 Row::Item { title, .. } => title.clone(),
                 Row::Field { value, .. } => value.clone(),

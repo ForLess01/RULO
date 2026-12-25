@@ -903,6 +903,24 @@ fn the_changes_panel_covers_the_workspace_and_offers_every_file() {
 }
 
 #[test]
+fn supervisor_navigation_can_reach_the_last_session_in_a_short_window() {
+    let mut s = supervising(Page::Context);
+    s.size = (720.0, 480.0);
+    s.view.sessions[1].archived = true;
+    let last = s.view.sessions.len() - 1;
+    let target = |t: &HitTarget| *t == HitTarget::PanelSession(last);
+    let before = frame(&s).1;
+    assert!(hits_of(&before, target).is_empty());
+    let panel = s.chrome.panel.as_mut().unwrap();
+    panel.nav_scroll = f32::MAX;
+    let after = frame(&s).1;
+    assert_eq!(hits_of(&after, target).len(), 1);
+    assert!(hits_of(&after, |t| *t == HitTarget::PanelSession(1)).is_empty());
+    let controls = |t: &HitTarget| matches!(t, HitTarget::PanelButton(..));
+    assert_eq!(hits_of(&after, controls), hits_of(&before, controls));
+}
+
+#[test]
 fn the_supervisor_shows_every_page_and_its_buttons_can_be_reached() {
     for size in [(1280.0, 800.0), (720.0, 480.0)] {
         for page in Page::ALL {

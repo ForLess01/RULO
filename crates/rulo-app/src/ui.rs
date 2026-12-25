@@ -694,7 +694,7 @@ mod surface;
 mod titlebar;
 mod warp_dock;
 
-pub(crate) use panel::panel_extent;
+pub(crate) use panel::{nav_extent, panel_extent};
 pub(crate) use panes::{draw_silk_wave, effective_pane_padding};
 pub(crate) use review::review_line_height;
 pub(crate) use settings::settings_max_scroll;

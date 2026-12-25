@@ -381,7 +381,9 @@ impl RuloApp {
             HitTarget::PanelSession(at) => {
                 let pane_id = self.view.sessions.get(*at).map(|s| s.pane_id.clone());
                 if let (Some(panel), Some(pane_id)) = (&mut self.chrome.panel, pane_id) {
+                    let nav_scroll = panel.nav_scroll;
                     panel.open_page(panel.page);
+                    panel.nav_scroll = nav_scroll;
                     panel.pane_id = pane_id;
                     panel.known.files = None;
                 }
@@ -483,6 +485,18 @@ impl RuloApp {
             MouseScrollDelta::LineDelta(_, y) => -y * PIXELS_PER_NOTCH,
             MouseScrollDelta::PixelDelta(pos) => -(pos.y / scale) as f32,
         };
+        if let (Some(window), Some(panel)) = (&self.window, &mut self.chrome.panel) {
+            let size = window.inner_size().to_logical::<f32>(scale);
+            let nav = PanelLayout::new(size.width, size.height).nav;
+            if nav.contains(self.mouse_pos.0, self.mouse_pos.1) {
+                let max = crate::ui::nav_extent(panel, &self.view, nav);
+                if max > 0.0 {
+                    panel.nav_scroll = (panel.nav_scroll.min(max) + by).clamp(0.0, max);
+                    self.request_redraw();
+                    return;
+                }
+            }
+        }
         self.scroll_panel(by, false);
     }
 

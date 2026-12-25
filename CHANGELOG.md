@@ -4,6 +4,8 @@ The release workflow publishes the section of each version as its release notes.
 
 ## Unreleased
 
+- Supervisor groups session tools, workspace pages and open sessions in a scrollable sidebar. Agent icons,
+  status labels and quota bars make it easier to compare agents before handing off a task.
 - Tabs, splits and folders come back after an update, a crash or a restart of the Mac, and Claude Code,
   Codex, OpenCode and Antigravity open the chat they had. Settings › Panes turns it off.
 - Claude Code, Codex, OpenCode and Antigravity tell RULO whether they work, wait for you or finished (OSC 7501),

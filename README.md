@@ -59,7 +59,7 @@ one is waiting for you, and which one just finished.
   not travel, add what is missing, and nothing is sent until you press Enter. Files that hold secrets are not
   listed, and texts that look like passwords or keys are hidden. *Copy as Markdown* takes it anywhere else.
 - **It compacted, and forgot.** After an agent compacts its conversation RULO tells how many of your
-  instructions and decisions are at risk, and *Remind It* writes them in its prompt again. An instruction stays
+  instructions and decisions are at risk, and *Remind agent* puts them back in the prompt. An instruction stays
   until you take it out.
 - **While you were away.** Back in a session after 15 minutes or more, a card tells the objective, what was
   done, what is pending and what needs you, without spending a token. It also shows in `rulo mirror`. Turn it
@@ -149,6 +149,16 @@ one is waiting for you, and which one just finished.
 </div>
 
 ## Screenshots
+
+Open **Supervisor** with `⇧⌘S`. In **Context**, compare the remaining quota of each agent and choose which
+points to share. *Unknown* means the agent has not reported a quota. You can scroll the list of open
+sessions without losing your place on the page.
+
+<img src="docs/screenshots/supervisor.png" alt="Supervisor showing a compacted conversation, four handoff options with quota indicators and the instructions selected for sharing" width="900">
+
+**Usage** shows each quota window, when it resets and which estimates come from recent activity:
+
+<img src="docs/screenshots/usage.png" alt="Supervisor in the daylight theme comparing five-hour and weekly quotas for Claude Code and Codex, with a warning about unusually fast usage" width="900">
 
 Activity gathers what needs you and what has finished:
 
