@@ -1,6 +1,6 @@
 use crate::context_menu::ContextMenu;
 use crate::glyphs::{FontFace, GlyphAtlas};
-use crate::icons::{IconAtlas, IconId};
+use crate::icons::{IconAtlas, IconId, LineIcon};
 use crate::orbital::{self, ArcAnimator, OrbitalModel, Side};
 use crate::path_preview::{
     CellSpan, DetectedPath, DirEntryKind, FilePreviewData, PREVIEW_DIR_VISIBLE_ROWS,
@@ -343,6 +343,8 @@ pub enum HitTarget {
     SettingsCheckUpdates,
     /// Row or rail button that says a newer version is out.
     UpdateNotice,
+    /// The notice above the footer that leads to a page of the Supervisor.
+    SupervisorNotice(crate::panel::Page),
     // Panes Settings
     SettingsDimDec,
     SettingsDimInc,
@@ -861,6 +863,42 @@ pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
         preview_popover_rect: f.preview_popover_rect,
         warp_palette_rect: f.warp_palette_rect,
     }
+}
+
+/// The one thing the sidebar tells above its footer.
+struct Notice {
+    icon: LineIcon,
+    text: String,
+    hint: &'static str,
+    color: Rgba,
+    target: HitTarget,
+}
+
+/// The most pressing notice; the others wait for their turn.
+fn notice(inp: &UiFrameInput<'_>) -> Option<Notice> {
+    let urgent = inp.view.conflicts.iter().filter(|c| c.what.is_urgent());
+    if let Some(first) = urgent.clone().next() {
+        let more = urgent.count() - 1;
+        let mut text = crate::panel::conflict_title(first);
+        if more > 0 {
+            text = format!("{text} and {more} more");
+        }
+        return Some(Notice {
+            icon: LineIcon::TriangleAlert,
+            text,
+            hint: "Click to see who is involved",
+            color: inp.theme.status_waiting,
+            target: HitTarget::SupervisorNotice(crate::panel::Page::Conflicts),
+        });
+    }
+    let version = inp.chrome.update.as_ref()?;
+    Some(Notice {
+        icon: LineIcon::Download,
+        text: format!("RULO {version} is available"),
+        hint: "Click for options",
+        color: inp.theme.accent_orange,
+        target: HitTarget::UpdateNotice,
+    })
 }
 
 /// `1 tab`, `2 tabs`, `3 processes`.

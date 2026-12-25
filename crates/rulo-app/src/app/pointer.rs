@@ -634,6 +634,10 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
+            HitTarget::SupervisorNotice(page) => {
+                let pane_id = self.view.focused_pane_id().unwrap_or_default().to_owned();
+                self.dispatch(Command::Supervise { page, pane_id });
+            }
             HitTarget::UpdateNotice => {
                 self.show_update_menu();
                 return;

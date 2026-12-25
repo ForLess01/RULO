@@ -59,6 +59,9 @@ pub struct CommandRun {
     pub command: String,
     pub cwd: PathBuf,
     pub at: At,
+    /// 0 while it runs.
+    #[serde(default)]
+    pub ended: At,
     pub outcome: Outcome,
     /// The end of the output of one that failed.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -156,6 +159,7 @@ impl Journal {
             command: clip(command.trim(), 2000),
             cwd: cwd.to_path_buf(),
             at,
+            ended: 0,
             outcome: Outcome::Running,
             error: String::new(),
         });
@@ -404,12 +408,18 @@ impl Reader {
                     _ if hidden => Outcome::Failed,
                     _ => Outcome::Passed,
                 };
-                self.finish(&command, started, outcome, &said);
+                self.finish(&command, (started, at), outcome, &said);
             }
         }
     }
 
-    fn finish(&mut self, command: &str, started: At, outcome: Outcome, output: &str) {
+    fn finish(
+        &mut self,
+        command: &str,
+        (started, ended): (At, At),
+        outcome: Outcome,
+        output: &str,
+    ) {
         let command = clip(command.trim(), 2000);
         let run = self
             .journal
@@ -419,6 +429,7 @@ impl Reader {
             .find(|c| c.at == started && c.command == command && c.outcome == Outcome::Running);
         if let Some(run) = run {
             run.outcome = outcome;
+            run.ended = ended;
             if outcome == Outcome::Failed {
                 run.error = end_of(output, MAX_ERROR);
             }
@@ -556,7 +567,7 @@ impl Reader {
         let output = either(item, "aggregated_output", "aggregatedOutput");
         self.finish(
             &command,
-            started,
+            (started, at),
             outcome,
             output.as_str().unwrap_or_default(),
         );

@@ -40,6 +40,11 @@ impl RuloApp {
                 pane_id: panel.pane_id.clone(),
             },
             Page::Processes => Supervise::Processes,
+            // The state of the workspace brings it.
+            Page::Conflicts => {
+                self.rebuild_panel();
+                return;
+            }
         };
         self.client.send(ClientRequest::Supervise(ask));
         self.rebuild_panel();
@@ -119,6 +124,10 @@ impl RuloApp {
             Do::Run(command) => {
                 self.chrome.panel = None;
                 self.dispatch(command);
+            }
+            Do::DismissConflict(id) => {
+                let ask = Supervise::DismissConflict { id };
+                self.client.send(ClientRequest::Supervise(ask));
             }
             Do::CloseProcess { pid, started } => {
                 let ask = Supervise::CloseProcess { pid, started };

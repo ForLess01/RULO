@@ -43,6 +43,10 @@ one is waiting for you, and which one just finished.
 - **Supervisor.** `⇧⌘S`, or *Supervise* in the menu of a session, tells what each agent was asked, the files it
   edited, the commands that still fail and how full its context is. It is read from the transcript that
   Claude Code and Codex keep on your computer; nothing leaves it and no tokens are spent.
+- **Agents out of each other's way.** RULO tells you when two agents edit the same file, when something else
+  changes a file an agent is working on, when the branch changes under one, and when they want the same port.
+  The *Conflicts* page of the Supervisor says who is involved and offers *Compare Changes*, *Create Worktree*
+  and *Continue*. An edit is only attributed to an agent whose transcript records it.
 - **Processes under control.** The *Processes* page of the Supervisor shows what every session runs, with memory,
   CPU and ports, the MCP servers that run more than once, and the ones left behind when a session closed.
   *Close* asks for a second click and never touches shared services such as tmux, Docker or a database.

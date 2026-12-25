@@ -1,7 +1,9 @@
 //! What RULO knows about the work of its agents beyond their screens. A thread of the daemon
 //! gathers it with files and Git, away from the lock that the terminals need.
 
-use crate::journal::{At, Journal, Outcome, Reader, transcript};
+use crate::conflicts::{Conflict, Detector, Party};
+use crate::git::resolve_git_repo_root;
+use crate::journal::{At, Journal, Outcome, Reader, normalize, transcript};
 use crate::process_table::{
     self, Ledger, LeftBehind, Pressure, ProcessInfo, ProcessKind, Repeated, Root,
 };
@@ -10,9 +12,9 @@ use parking_lot::Mutex;
 use rulo_agents::{AgentKind, AgentStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Goes with every state, so that a client knows what it may ask for.
 pub const SUPERVISION: u32 = 1;
@@ -30,6 +32,8 @@ pub enum Supervise {
     Processes,
     /// Ends a process that RULO's sessions started. Only after the user confirmed it.
     CloseProcess { pid: i32, started: String },
+    /// The user knows about a conflict and goes on.
+    DismissConflict { id: u64 },
     #[serde(other)]
     Unknown,
 }
@@ -189,6 +193,9 @@ pub struct Facts {
     pub status: AgentStatus,
     pub chat: Option<String>,
     pub cwd: PathBuf,
+    pub branch: Option<String>,
+    /// Its repository has uncommitted changes.
+    pub dirty: bool,
 }
 
 struct Followed {
@@ -201,6 +208,14 @@ struct Followed {
 pub struct Supervisor {
     homes: AgentHomes,
     chats: HashMap<String, Followed>,
+    detector: Detector,
+}
+
+/// `.git/worktrees/name` belongs to `.git`.
+fn common_dir(git_dir: &Path) -> &Path {
+    let parent = git_dir.parent();
+    let of_worktree = parent.filter(|p| p.file_name().is_some_and(|n| n == "worktrees"));
+    of_worktree.and_then(Path::parent).unwrap_or(git_dir)
 }
 
 impl Supervisor {
@@ -208,7 +223,52 @@ impl Supervisor {
         Self {
             homes,
             chats: HashMap::new(),
+            detector: Detector::default(),
         }
+    }
+
+    /// Agents that get in each other's way, given what each one did.
+    pub fn conflicts(
+        &mut self,
+        facts: &[Facts],
+        journals: &HashMap<String, Arc<Journal>>,
+        dismissed: &[u64],
+        ledger: &Mutex<Ledger>,
+    ) -> Vec<Conflict> {
+        for id in dismissed {
+            self.detector.dismiss(*id);
+        }
+        let parties: Vec<Party> = facts
+            .iter()
+            .map(|f| (f, resolve_git_repo_root(&f.cwd)))
+            .map(|(f, git)| Party {
+                pane_id: f.pane_id.clone(),
+                agent: f.agent,
+                status: f.status,
+                root: git.as_ref().map(|(root, _)| normalize(root)),
+                repo: git.as_ref().map(|(_, dir)| normalize(common_dir(dir))),
+                branch: f.branch.clone(),
+                dirty: f.dirty,
+                journal: journals.get(&f.pane_id).cloned(),
+            })
+            .collect();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.map_or(0, |d| d.as_secs());
+        self.detector.detect(&parties, now, |port| {
+            let owners: Vec<(i32, String)> = {
+                let ledger = ledger.lock();
+                let panes = ledger.panes.iter();
+                panes
+                    .flat_map(|(pane, found)| found.iter().map(|p| (p.pid, pane.clone())))
+                    .collect()
+            };
+            let pids: Vec<i32> = owners.iter().map(|(pid, _)| *pid).collect();
+            let ports = process_table::listening_ports(&pids);
+            let mut owners = owners.into_iter();
+            owners
+                .find(|(pid, _)| ports.get(pid).is_some_and(|p| p.contains(&port)))
+                .map(|(_, pane)| pane)
+        })
     }
 
     /// Reads what the agents added to their transcripts. A pane without one is left out.
@@ -288,6 +348,8 @@ mod tests {
             status: AgentStatus::Working,
             chat: Some(chat.into()),
             cwd: "/w/app".into(),
+            branch: None,
+            dirty: false,
         };
         let now = Instant::now();
         let brief = |journals: HashMap<String, Arc<Journal>>| {

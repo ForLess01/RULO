@@ -1,3 +1,4 @@
+use crate::conflicts::Conflict;
 use crate::ipc::{
     ClientRequest, CompactPaneSnapshot, DaemonMessage, IPC_PROTOCOL_VERSION, MirrorView, QuotaView,
     SessionView, TabView, WorkspaceView, default_socket_path, default_state_dir, read_frame,
@@ -159,6 +160,9 @@ struct DaemonState {
     /// Its own lock: reading the processes must not hold up the terminals.
     ledger: Arc<Mutex<Ledger>>,
     left_behind: u32,
+    conflicts: Vec<Conflict>,
+    /// Waiting for the supervisor to hear about them.
+    dismissed_conflicts: Vec<u64>,
 }
 
 /// How often the transcripts of the agents are read.
@@ -230,6 +234,9 @@ impl DaemonState {
         }
         self.workspace.sessions.len().hash(&mut h);
         self.left_behind.hash(&mut h);
+        for conflict in &self.conflicts {
+            conflict.id.hash(&mut h);
+        }
         for s in &self.workspace.sessions {
             s.pane_id.hash(&mut h);
             s.tab_id.hash(&mut h);
@@ -358,6 +365,7 @@ impl DaemonState {
             mirrors: self.mirror_views(),
             supervision: SUPERVISION,
             left_behind: self.left_behind,
+            conflicts: self.conflicts.clone(),
         }
     }
 
@@ -381,6 +389,12 @@ impl DaemonState {
                 Answer::Later(Box::new(move || {
                     supervise::close_process(&ledger, pid, &started)
                 }))
+            }
+            Supervise::DismissConflict { id } => {
+                self.conflicts.retain(|c| c.id != id);
+                self.dismissed_conflicts.push(id);
+                self.wake_signal.notify();
+                Answer::Nothing
             }
             Supervise::Unknown => Answer::Nothing,
         }
@@ -410,6 +424,8 @@ impl DaemonState {
                 status: s.status,
                 chat: s.chat.as_ref().map(|(_, id)| id.clone()),
                 cwd: s.cwd.clone(),
+                branch: s.git_branch.clone(),
+                dirty: s.git_added + s.git_deleted > 0,
             })
             .collect()
     }
@@ -867,6 +883,8 @@ pub fn run_daemon_at(
         work: HashMap::new(),
         ledger: Arc::default(),
         left_behind: 0,
+        conflicts: Vec::new(),
+        dismissed_conflicts: Vec::new(),
     }));
     // Named after the socket, so a daemon on a scratch one never touches the user's tabs.
     let mut saver = WorkspaceSaver::new(socket_path.with_extension("sessions.json"));
@@ -1073,11 +1091,20 @@ pub fn run_daemon_at(
                 let mut last_table: Option<Instant> = None;
                 while !shutdown.load(Ordering::Acquire) {
                     thread::sleep(SUPERVISE_EVERY);
-                    let facts = state.lock().supervision_facts();
+                    let (facts, dismissed) = {
+                        let mut st = state.lock();
+                        let dismissed = std::mem::take(&mut st.dismissed_conflicts);
+                        (st.supervision_facts(), dismissed)
+                    };
                     let journals = supervisor.journals(&facts, Instant::now());
+                    let conflicts = supervisor.conflicts(&facts, &journals, &dismissed, &ledger);
                     let roots = {
                         let mut st = state.lock();
                         st.accept_journals(journals);
+                        // One dismissed meanwhile must not come back for a moment.
+                        let dismissed = st.dismissed_conflicts.clone();
+                        st.conflicts = conflicts;
+                        st.conflicts.retain(|c| !dismissed.contains(&c.id));
                         st.roots()
                     };
                     if last_table.is_none_or(|at| at.elapsed() >= PROCESSES_EVERY) {
@@ -1777,6 +1804,8 @@ mod tests {
             work: HashMap::new(),
             ledger: Arc::default(),
             left_behind: 0,
+            conflicts: Vec::new(),
+            dismissed_conflicts: Vec::new(),
             remote_control: RemoteControlManager::with_launcher(
                 None,
                 Arc::new(|_, _| "sleep 30".to_string()),
@@ -2613,6 +2642,19 @@ mod tests {
         };
         assert_eq!(*told.unwrap(), journal);
         assert!(matches!(st.supervise(Supervise::Unknown), Answer::Nothing));
+
+        let before = st.visual_fingerprint();
+        st.conflicts = vec![Conflict {
+            id: 7,
+            what: crate::conflicts::What::SamePort { port: 3000 },
+            panes: Vec::new(),
+            at: 1,
+        }];
+        assert_ne!(st.visual_fingerprint(), before);
+        assert_eq!(st.build_base_view().conflicts.len(), 1);
+        st.supervise(Supervise::DismissConflict { id: 7 });
+        assert!(st.build_base_view().conflicts.is_empty());
+        assert_eq!(st.dismissed_conflicts, [7], "the supervisor hears about it");
         st.accept_journals(HashMap::new());
         assert!(st.build_base_view().sessions[0].work.is_none());
     }

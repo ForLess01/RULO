@@ -1,5 +1,6 @@
 pub mod client;
 pub mod config;
+pub mod conflicts;
 pub mod daemon;
 mod env_sanitize;
 pub mod git;

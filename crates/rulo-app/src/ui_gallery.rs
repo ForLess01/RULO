@@ -274,6 +274,7 @@ pub(crate) fn sample_view() -> WorkspaceView {
 fn supervising(page: Page) -> Scene {
     let mut s = scene(false);
     s.view.supervision = 1;
+    s.view.conflicts = crate::panel::tests::conflicts();
     let mut panel = Panel::new(page, "p1".into());
     panel.known.journal = Some(("p1".into(), Some(Box::new(crate::panel::tests::journal()))));
     panel.known.processes = Some(crate::panel::tests::processes());
@@ -1808,6 +1809,24 @@ fn a_new_version_shows_above_the_footer_until_it_is_dealt_with() {
                 "expanded {expanded}: over a quota ring"
             );
         }
+    }
+}
+
+#[test]
+fn a_conflict_goes_before_other_notices_and_leads_to_its_page() {
+    for expanded in [true, false] {
+        let mut s = scene(false);
+        s.chrome.sidebar_expanded = expanded;
+        s.chrome.update = Some("9.9.9".into());
+        s.view.conflicts = crate::panel::tests::conflicts();
+        let to_page = HitTarget::SupervisorNotice(Page::Conflicts);
+        let notices = |s: &Scene, t: &HitTarget| hits_of(&frame(s).1, |x| x == t).len();
+        assert_eq!(notices(&s, &to_page), 1, "expanded {expanded}");
+        assert_eq!(notices(&s, &HitTarget::UpdateNotice), 0);
+        // Nothing to hurry about.
+        s.view.conflicts.remove(0);
+        assert_eq!(notices(&s, &to_page), 0);
+        assert_eq!(notices(&s, &HitTarget::UpdateNotice), 1);
     }
 }
 

@@ -1,6 +1,5 @@
 use super::sidebar::{draw_remote_button, draw_sound_button, remote_button_width};
 use super::*;
-use crate::icons::LineIcon;
 
 struct ExpandedState {
     list_rect: Rect,
@@ -35,7 +34,7 @@ pub(super) fn draw_expanded_sidebar(f: &mut Frame<'_>) {
     draw_sidebar_search(f, &mut st);
     draw_sidebar_filters(f, &mut st);
     draw_sidebar_sessions(f, &mut st);
-    draw_update_row(f, st.footer_top);
+    draw_notice_row(f, st.footer_top);
     draw_sidebar_footer(f, &mut st);
 }
 
@@ -349,7 +348,7 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     };
     let footer_top = (height - archived_h - toolbar_h).max(y + 40.0);
 
-    let notice_h = if f.inp.chrome.update.is_some() {
+    let notice_h = if notice(&f.inp).is_some() {
         UPDATE_ROW_H
     } else {
         0.0
@@ -1448,9 +1447,9 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
 
 const UPDATE_ROW_H: f32 = 40.0;
 
-/// Row above the footer while a newer version is out. It stays until the user updates or skips.
-fn draw_update_row(f: &mut Frame<'_>, footer_top: f32) {
-    let Some(version) = &f.inp.chrome.update else {
+/// Row above the footer with the most pressing notice. It stays until the user deals with it.
+fn draw_notice_row(f: &mut Frame<'_>, footer_top: f32) {
+    let Some(notice) = notice(&f.inp) else {
         return;
     };
     let theme = f.inp.theme;
@@ -1465,10 +1464,8 @@ fn draw_update_row(f: &mut Frame<'_>, footer_top: f32) {
     dl.rounded_rect(
         row,
         8.0,
-        theme
-            .accent_orange
-            .with_alpha(if hover { 0.20 } else { 0.12 }),
-        theme.accent_orange.with_alpha(0.35),
+        notice.color.with_alpha(if hover { 0.20 } else { 0.12 }),
+        notice.color.with_alpha(0.35),
         1.0,
         None,
     );
@@ -1478,8 +1475,8 @@ fn draw_update_row(f: &mut Frame<'_>, footer_top: f32) {
         row.x + 16.0,
         cy,
         14.0,
-        IconId::Line(LineIcon::Download),
-        theme.accent_orange,
+        IconId::Line(notice.icon),
+        notice.color,
         Some(row),
     );
     dl.text_vcentered_truncated(
@@ -1487,14 +1484,14 @@ fn draw_update_row(f: &mut Frame<'_>, footer_top: f32) {
         row.x + 30.0,
         cy,
         row.w - 40.0,
-        &format!("RULO {version} is available"),
+        &notice.text,
         FontFace::UiSmall,
         theme.text_primary,
         Some(row),
     );
     f.hits.push(HitRegion {
         rect: row,
-        target: HitTarget::UpdateNotice,
+        target: notice.target,
     });
 }
 

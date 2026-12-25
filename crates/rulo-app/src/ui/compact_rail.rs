@@ -1,6 +1,5 @@
 use super::sidebar::{draw_remote_button, draw_sound_button, remote_active_count};
 use super::*;
-use crate::icons::LineIcon;
 
 const RAIL_W: f32 = SIDEBAR_COMPACT_W - 1.0;
 const RAIL_CX: f32 = RAIL_W * 0.5;
@@ -22,7 +21,7 @@ pub(super) fn draw_compact_rail(f: &mut Frame<'_>) {
     let buttons = 1.0
         + f32::from(show_archived)
         + f32::from(show_remote)
-        + f32::from(f.inp.chrome.update.is_some());
+        + f32::from(notice(&f.inp).is_some());
     let rings = f.inp.config.sidebar_quotas.len() as f32;
     let footer_h = 8.0 + rings * RING_STRIDE + buttons * BUTTON_STRIDE + 6.0;
 
@@ -356,18 +355,15 @@ fn draw_rail_session(
     });
 }
 
-fn draw_rail_update(f: &mut Frame<'_>, rect: Rect) {
-    let Some(version) = &f.inp.chrome.update else {
+fn draw_rail_notice(f: &mut Frame<'_>, rect: Rect) {
+    let Some(notice) = notice(&f.inp) else {
         return;
     };
-    let theme = f.inp.theme;
     let hover = !f.inp.settings_open && rect.contains(f.mx, f.my);
     f.inp.dl.rounded_rect(
         rect,
         8.0,
-        theme
-            .accent_orange
-            .with_alpha(if hover { 0.24 } else { 0.14 }),
+        notice.color.with_alpha(if hover { 0.24 } else { 0.14 }),
         Rgba::TRANSPARENT,
         0.0,
         None,
@@ -377,17 +373,16 @@ fn draw_rail_update(f: &mut Frame<'_>, rect: Rect) {
         rect.x + rect.w * 0.5,
         rect.y + rect.h * 0.5,
         15.0,
-        IconId::Line(LineIcon::Download),
-        theme.accent_orange,
+        IconId::Line(notice.icon),
+        notice.color,
         None,
     );
     if hover {
-        let title = format!("RULO {version} is available");
-        rail_tooltip(f, rect, title, "Click for options".to_string());
+        rail_tooltip(f, rect, notice.text, notice.hint.to_string());
     }
     f.hits.push(HitRegion {
         rect,
-        target: HitTarget::UpdateNotice,
+        target: notice.target,
     });
 }
 
@@ -456,8 +451,8 @@ fn draw_rail_footer(f: &mut Frame<'_>, top: f32, archived: Option<usize>, remote
         y += BUTTON_STRIDE;
         rect
     };
-    if f.inp.chrome.update.is_some() {
-        draw_rail_update(f, next_button());
+    if notice(&f.inp).is_some() {
+        draw_rail_notice(f, next_button());
     }
     if remote {
         draw_remote_button(f, next_button());

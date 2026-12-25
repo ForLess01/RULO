@@ -813,6 +813,9 @@ pub struct WorkspaceView {
     /// Processes that go on without the session that started them.
     #[serde(default)]
     pub left_behind: u32,
+    /// Agents that get in each other's way, the urgent ones first.
+    #[serde(default)]
+    pub conflicts: Vec<crate::conflicts::Conflict>,
 }
 
 /// A terminal attached with `rulo mirror`.
@@ -1677,6 +1680,7 @@ mod tests {
             mirrors: Vec::new(),
             supervision: 0,
             left_behind: 0,
+            conflicts: Vec::new(),
         };
 
         let projects = view.projects();
@@ -1745,6 +1749,7 @@ mod tests {
             mirrors: Vec::new(),
             supervision: 0,
             left_behind: 0,
+            conflicts: Vec::new(),
         };
 
         let spaces = view.projects();

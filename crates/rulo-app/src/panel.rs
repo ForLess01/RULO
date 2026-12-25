@@ -3,6 +3,7 @@
 
 use crate::command::Command;
 use rulo_agents::{AgentStatus, HealthState};
+use rulo_core::conflicts::{Conflict, What};
 use rulo_core::journal::{At, Journal, Outcome};
 use rulo_core::process_table::{Pressure, ProcessInfo, ProcessKind};
 use rulo_core::supervise::Processes;
@@ -18,15 +19,17 @@ const FILES_SHOWN: usize = 14;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Session,
+    Conflicts,
     Processes,
 }
 
 impl Page {
-    pub const ALL: [Page; 2] = [Page::Session, Page::Processes];
+    pub const ALL: [Page; 3] = [Page::Session, Page::Conflicts, Page::Processes];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Session => "Session",
+            Self::Conflicts => "Conflicts",
             Self::Processes => "Processes",
         }
     }
@@ -57,6 +60,7 @@ pub enum Do {
         pid: i32,
         started: String,
     },
+    DismissConflict(u64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -196,6 +200,7 @@ impl Panel {
     pub fn rebuild(&mut self, view: &WorkspaceView, now: At) {
         let rows = match self.page {
             Page::Session => session_rows(&self.pane_id, &self.known, view, now),
+            Page::Conflicts => conflict_rows(view, now),
             Page::Processes => process_rows(self.known.processes.as_ref(), view),
         };
         if rows != self.rows {
@@ -484,6 +489,105 @@ fn session_rows(pane_id: &str, known: &Known, view: &WorkspaceView, now: At) -> 
     rows
 }
 
+/// What happened, short enough for the sidebar.
+pub fn conflict_title(conflict: &Conflict) -> String {
+    let name = |path: &Path| {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        name.to_string_lossy().into_owned()
+    };
+    match &conflict.what {
+        What::SameFile { path } => {
+            format!("{} agents edited {}", conflict.panes.len(), name(path))
+        }
+        What::EditedOutside { path } => format!("{} changed outside its agent", name(path)),
+        What::BranchChanged { to, .. } => format!("The branch changed to {to}"),
+        What::SamePort { port } => format!("Port {port} is taken by another session"),
+        What::SameFolder { root } => {
+            format!("{} agents work in {}", conflict.panes.len(), name(root))
+        }
+        What::PendingChanges { files, .. } => {
+            let files = counted(*files as usize, "file");
+            format!("Another agent left {files} without committing")
+        }
+        What::WorktreesOverlap { path, files } => match files {
+            0 | 1 => format!("Two worktrees edit {}", name(path)),
+            n => format!("Two worktrees edit {} and {} more", name(path), n - 1),
+        },
+        What::Unknown => "Something this version cannot describe".into(),
+    }
+}
+
+fn conflict_rows(view: &WorkspaceView, now: At) -> Vec<Row> {
+    if view.conflicts.is_empty() {
+        let nothing = "No agent is in the way of another. RULO tells you when two of them edit \
+                       the same file, when the branch changes under one, or when they want the \
+                       same port.";
+        return vec![Row::Text(nothing.into(), Tone::Muted)];
+    }
+    let mut rows = Vec::new();
+    for conflict in &view.conflicts {
+        let panes = conflict.panes.iter();
+        let who: Vec<_> = panes.filter_map(|p| view.session(p)).collect();
+        rows.push(Row::Heading(conflict_title(conflict)));
+        let why = match &conflict.what {
+            What::SameFile { path } => {
+                format!(
+                    "{}: one agent may undo what the other wrote.",
+                    path.display()
+                )
+            }
+            What::EditedOutside { path } => format!(
+                "{} was changed after the agent's last edit, by something no transcript names: an \
+                 editor, a script or another program.",
+                path.display()
+            ),
+            What::BranchChanged { from, .. } => {
+                format!("The agent began its work on {from} and did not change the branch itself.")
+            }
+            What::SamePort { .. } => "Its command failed because the port was in use.".into(),
+            What::SameFolder { root } => format!(
+                "They share {}. That is fine while they touch different files.",
+                root.display()
+            ),
+            What::PendingChanges { .. } => {
+                "Commit or review them first, so the work of both does not end in one change."
+                    .into()
+            }
+            What::WorktreesOverlap { .. } => {
+                "Nothing is lost now, but the changes will meet when the branches are merged."
+                    .into()
+            }
+            What::Unknown => "Update RULO to know more.".into(),
+        };
+        rows.push(Row::Text(why, Tone::Secondary));
+        for s in &who {
+            let title = format!("{}  ·  {}", s.agent.display_name(), s.display_title());
+            let working = s.status == AgentStatus::Working;
+            let tone = if working { Tone::Busy } else { Tone::Muted };
+            let compare = Do::Run(Command::ReviewSession(s.pane_id.clone()));
+            let go = Do::Run(Command::FocusSession(s.pane_id.clone()));
+            let row = Row::item(tone, title).note(s.display_status_detail());
+            // Their files have nothing to do with a port.
+            let row = match conflict.what {
+                What::SamePort { .. } => row,
+                _ => row.button(Button::new("Compare Changes", compare)),
+            };
+            rows.push(row.button(Button::new("Go", go)));
+        }
+        let mut row = Row::item(Tone::Secondary, "What now?").side(ago(conflict.at, now));
+        let same_place = !matches!(
+            conflict.what,
+            What::SamePort { .. } | What::WorktreesOverlap { .. }
+        );
+        if let Some(s) = who.last().filter(|_| same_place) {
+            let tree = Do::Run(Command::NewWorktree(s.pane_id.clone()));
+            row = row.button(Button::new("Create Worktree", tree));
+        }
+        rows.push(row.button(Button::new("Continue", Do::DismissConflict(conflict.id))));
+    }
+    rows
+}
+
 fn process_row(p: &ProcessInfo) -> Row {
     let mark = match p.kind {
         _ if p.growing => Tone::Warn,
@@ -601,6 +705,7 @@ pub(crate) mod tests {
             command: command.into(),
             cwd: "/Users/dev/gateway-api".into(),
             at,
+            ended: at + 9,
             outcome,
             error: error.into(),
         };
@@ -702,6 +807,44 @@ pub(crate) mod tests {
                 Row::Item { title, .. } => title.clone(),
             })
             .collect()
+    }
+
+    pub(crate) fn conflicts() -> Vec<Conflict> {
+        let conflict = |id, what, panes: &[&str]| Conflict {
+            id,
+            what,
+            panes: panes.iter().map(|p| p.to_string()).collect(),
+            at: 4900,
+        };
+        let path = "/Users/dev/gateway-api/src/auth/session.rs".into();
+        vec![
+            conflict(1, What::SameFile { path }, &["p1", "p2"]),
+            conflict(2, What::SamePort { port: 3000 }, &["p1", "p4"]),
+        ]
+    }
+
+    #[test]
+    fn a_conflict_offers_to_compare_to_separate_and_to_go_on() {
+        let mut view = crate::ui_gallery::sample_view();
+        assert_eq!(
+            conflict_rows(&view, 5000).len(),
+            1,
+            "it says that all is well"
+        );
+        view.conflicts = conflicts();
+        let rows = conflict_rows(&view, 5000);
+        assert_eq!(titles(&rows)[0], "# 2 agents edited session.rs");
+        let buttons = rows.iter().flat_map(|r| r.buttons());
+        let labels: Vec<_> = buttons.map(|b| &*b.label).collect();
+        let both = ["Compare Changes", "Go"];
+        assert_eq!(labels[..4], [both, both].concat());
+        assert_eq!(
+            labels[4..],
+            ["Create Worktree", "Continue", "Go", "Go", "Continue"]
+        );
+        // A session of a conflict may have closed already.
+        view.sessions.clear();
+        assert!(!conflict_rows(&view, 5000).is_empty());
     }
 
     #[test]
