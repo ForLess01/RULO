@@ -2,6 +2,8 @@
 //! A page is a list of rows made from data, so it can be tested without drawing anything.
 
 use crate::command::Command;
+use crate::orbital::format_remaining;
+use rulo_agents::AgentKind;
 use rulo_agents::{AgentStatus, HealthState};
 use rulo_core::checkpoints::{Changed, Checkpoint, Kind};
 use rulo_core::checks::{Level, Verification};
@@ -9,6 +11,7 @@ use rulo_core::conflicts::{Conflict, What};
 use rulo_core::journal::{At, Journal, Outcome};
 use rulo_core::process_table::{Pressure, ProcessInfo, ProcessKind};
 use rulo_core::supervise::Processes;
+use rulo_core::usage::{AgentUsage, Risk};
 use rulo_core::workspace::Rect;
 use rulo_core::{SessionView, WorkspaceView};
 use std::path::{Path, PathBuf};
@@ -28,15 +31,17 @@ pub enum Page {
     Checkpoints,
     Conflicts,
     Processes,
+    Usage,
 }
 
 impl Page {
-    pub const ALL: [Page; 5] = [
+    pub const ALL: [Page; 6] = [
         Page::Session,
         Page::Checks,
         Page::Checkpoints,
         Page::Conflicts,
         Page::Processes,
+        Page::Usage,
     ];
 
     pub fn label(self) -> &'static str {
@@ -46,6 +51,7 @@ impl Page {
             Self::Checkpoints => "Checkpoints",
             Self::Conflicts => "Conflicts",
             Self::Processes => "Processes",
+            Self::Usage => "Usage",
         }
     }
 
@@ -196,6 +202,7 @@ pub struct Known {
     /// The pane it belongs to, and what its agent did; `None` when it keeps no transcript.
     pub journal: Option<(String, Option<Box<Journal>>)>,
     pub processes: Option<Processes>,
+    pub usage: Option<Vec<AgentUsage>>,
     pub checkpoints: Option<Kept>,
     /// The pane it belongs to, the folder of its project and what is known.
     pub checks: Option<(String, PathBuf, Verification)>,
@@ -258,6 +265,7 @@ impl Panel {
         let rows = match self.page {
             Page::Session => session_rows(&self.pane_id, &self.known, view, now),
             Page::Checks => check_rows(self, now),
+            Page::Usage => usage_rows(self.known.usage.as_deref(), view, now),
             Page::Checkpoints => checkpoint_rows(&self.pane_id, &self.known, now),
             Page::Conflicts => conflict_rows(view, now),
             Page::Processes => process_rows(self.known.processes.as_ref(), view),
@@ -569,6 +577,136 @@ fn session_rows(pane_id: &str, known: &Known, view: &WorkspaceView, now: At) -> 
         facts.push("some of the oldest parts are left out".into());
     }
     rows.push(Row::Text(facts.join("  ·  "), Tone::Secondary));
+    let mut outputs: Vec<_> = journal.outputs.iter().filter(|(_, n)| **n > 0).collect();
+    outputs.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
+    if !outputs.is_empty() {
+        let largest = outputs.iter().take(4);
+        let largest: Vec<_> = largest
+            .map(|(t, n)| format!("{t} {}", bytes(**n)))
+            .collect();
+        let text = format!("Tools that wrote most into it: {}", largest.join(", "));
+        rows.push(Row::Text(text, Tone::Secondary));
+    }
+    rows
+}
+
+/// What an agent has left in its shortest window.
+fn remaining(view: &WorkspaceView, agent: AgentKind) -> Option<f32> {
+    let quota = view.quota(agent);
+    let known = quota.five_hour.is_some() || quota.weekly.is_some();
+    let windows = [&quota.five_hour, &quota.weekly].into_iter().flatten();
+    let left = windows.map(|w| (100.0 - w.used_percent).max(0.0));
+    let left = left.fold(100.0, f32::min);
+    match quota.rate_limited {
+        true => Some(0.0),
+        false => known.then_some(left),
+    }
+}
+
+fn usage_rows(known: Option<&[AgentUsage]>, view: &WorkspaceView, now: At) -> Vec<Row> {
+    let Some(known) = known else {
+        return vec![Row::Text("Adding up…".into(), Tone::Muted)];
+    };
+    let mut rows = Vec::new();
+    for usage in known {
+        let agent = usage.agent;
+        rows.push(Row::Heading(agent.display_name().into()));
+        let quota = view.quota(agent);
+        for (name, window) in [("5-hour", &quota.five_hour), ("Weekly", &quota.weekly)] {
+            let Some(window) = window else { continue };
+            let left = (100.0 - window.used_percent).clamp(0.0, 100.0);
+            let mark = match left {
+                l if l < 10.0 => Tone::Bad,
+                l if l < 30.0 => Tone::Warn,
+                _ => Tone::Good,
+            };
+            let mut row = Row::item(mark, format!("{name} quota  ·  {left:.0}% left"));
+            if let Some(at) = window.resets_at.filter(|at| *at > now) {
+                row = row.side(format!("resets in {}", format_remaining(at - now)));
+            } else if let Some(text) = &window.resets_in {
+                row = row.side(format!("resets in {text}"));
+            }
+            rows.push(row.note("Told by the provider"));
+        }
+        if let Some(pace) = &usage.pace {
+            let mut title = format!("About {:.0} points an hour", pace.per_hour);
+            if let Some(left) = pace.left {
+                title.push_str(&format!(", lasts {}", format_remaining(left)));
+            }
+            let mark = match pace.risk {
+                Some(Risk::High) => Tone::Bad,
+                Some(Risk::Medium) => Tone::Warn,
+                _ => Tone::Secondary,
+            };
+            let mut row = Row::item(mark, title).note("Estimated from the last hour");
+            if let Some(risk) = pace.risk {
+                row = row.side(format!("{} risk of running out", risk.label()));
+            }
+            rows.push(row);
+            if let Some((points, minutes)) = pace.sudden {
+                let title = format!("Unusual: {points} points went in {minutes} minutes");
+                let note = "Several times what usually goes in that long";
+                rows.push(Row::item(Tone::Warn, title).note(note));
+            }
+            if pace.risk == Some(Risk::High) {
+                let others = known.iter().map(|u| u.agent).filter(|a| *a != agent);
+                let others = others.filter_map(|a| Some((a, remaining(view, a)?)));
+                let best = others.max_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((other, left)) = best.filter(|(_, left)| *left >= 30.0) {
+                    let title = format!("{} has {left:.0}% left", other.display_name());
+                    rows.push(Row::item(Tone::Good, title).note("You could continue there"));
+                }
+            }
+        }
+        for (pane, count) in usage.sessions.iter().take(5) {
+            let title = view.session(pane).map(|s| s.display_title().to_owned());
+            let title = title.unwrap_or_else(|| "A closed session".into());
+            let row = Row::item(Tone::Secondary, title).note("Counted in its transcript");
+            rows.push(row.side(format!("{} tokens in the last hour", tokens(*count))));
+        }
+        let mut spans = Vec::new();
+        for span in &usage.spans {
+            let mut told = Vec::new();
+            if let Some(points) = span.week_points.filter(|p| *p > 0.0) {
+                told.push(format!("{points:.0} points of the weekly quota"));
+            }
+            if span.tokens > 0 {
+                told.push(format!("{} tokens", tokens(span.tokens)));
+            }
+            if !told.is_empty() {
+                let name = match span.hours {
+                    24 => "Last day",
+                    168 => "Last week",
+                    _ => "Last month",
+                };
+                spans.push(format!("{name}: {}", told.join(", ")));
+            }
+        }
+        for (name, list) in [("By project", &usage.projects), ("By model", &usage.models)] {
+            let list = list.iter().filter(|(n, _)| !n.is_empty()).take(5);
+            let list: Vec<_> = list.map(|(n, c)| format!("{n} {}", tokens(*c))).collect();
+            if !list.is_empty() {
+                spans.push(format!("{name}, last week: {}", list.join(", ")));
+            }
+        }
+        if !spans.is_empty() {
+            rows.push(Row::Text(spans.join("\n"), Tone::Secondary));
+        }
+    }
+    let since = known.iter().map(|u| u.since).min();
+    let about = match since {
+        None => "Nothing is known yet. The quotas come from the providers, and the tokens from \
+                 the transcripts of Claude Code and Codex."
+            .to_owned(),
+        Some(since) => format!(
+            "The percentages are the provider's own, the tokens are counted in the transcripts of \
+             Claude Code and Codex on this computer without those read from a cache, and the \
+             rates are estimates. How tokens turn into quota is not public, so they are not \
+             converted. Records since {}.",
+            ago(since, now)
+        ),
+    };
+    rows.push(Row::Text(about, Tone::Muted));
     rows
 }
 
@@ -1046,6 +1184,69 @@ pub(crate) mod tests {
             turn_started: 4000,
             ..Journal::default()
         }
+    }
+
+    pub(crate) fn usage() -> Vec<AgentUsage> {
+        use rulo_core::usage::{Pace, Span};
+        let span = |hours, points, tokens| Span {
+            hours,
+            week_points: Some(points),
+            tokens,
+        };
+        let claude = AgentUsage {
+            agent: AgentKind::Claude,
+            pace: Some(Pace {
+                per_hour: 12.0,
+                left: Some(10_200),
+                risk: Some(Risk::High),
+                sudden: Some((18, 12)),
+            }),
+            spans: vec![span(24, 14.0, 820_000), span(168, 61.0, 4_100_000)],
+            projects: vec![
+                ("gateway-api".into(), 3_000_000),
+                ("storefront".into(), 1_100_000),
+            ],
+            models: vec![("claude-opus-5-6".into(), 4_100_000)],
+            sessions: vec![("p1".into(), 240_000)],
+            since: 1000,
+        };
+        let codex = AgentUsage {
+            agent: AgentKind::Codex,
+            pace: None,
+            spans: vec![span(24, 0.0, 0)],
+            projects: Vec::new(),
+            models: Vec::new(),
+            sessions: Vec::new(),
+            since: 1000,
+        };
+        vec![claude, codex]
+    }
+
+    #[test]
+    fn usage_says_where_each_number_comes_from() {
+        let mut view = crate::ui_gallery::sample_view();
+        let codex = view.quotas.get_mut(&AgentKind::Codex).unwrap();
+        for window in [&mut codex.five_hour, &mut codex.weekly] {
+            window.as_mut().unwrap().used_percent = 20.0;
+        }
+        let mut panel = Panel::new(Page::Usage, "p1".into());
+        panel.known.usage = Some(usage());
+        panel.rebuild(&view, 5000);
+        let shown = format!("{:?}", panel.rows);
+        for text in [
+            "Told by the provider",
+            "Estimated from the last hour",
+            "Counted in its transcript",
+            "lasts 2h 50m",
+            "18 points went in 12 minutes",
+            "Codex has 80% left",
+            "gateway-api 3",
+        ] {
+            assert!(shown.contains(text), "{text}: {shown}");
+        }
+        panel.known.usage = Some(Vec::new());
+        panel.rebuild(&view, 5000);
+        assert!(format!("{:?}", panel.rows).contains("Nothing is known yet"));
     }
 
     pub(crate) fn processes() -> Processes {

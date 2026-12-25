@@ -653,6 +653,30 @@ pub fn popover_rows(
     rows
 }
 
+/// What the estimate and the sessions add to the popover, before its last row.
+pub fn add_pace(rows: &mut Vec<PopoverRow>, q: &QuotaView, active: usize) {
+    let mut line = |label: &str, value: String| {
+        let at = rows.len().saturating_sub(1);
+        let label = label.to_owned();
+        rows.insert(at, PopoverRow::Line { label, value });
+    };
+    if let Some(pace) = &q.pace {
+        line("Recent use", format!("{:.0} points/h", pace.per_hour));
+        if let Some(left) = pace.left {
+            line("Lasts, estimated", format_remaining(left));
+        }
+        if let Some(risk) = pace.risk {
+            line("Risk of running out", risk.label().to_owned());
+        }
+        if let Some((points, minutes)) = pace.sudden {
+            line("Unusual use", format!("{points} points in {minutes}m"));
+        }
+    }
+    if active > 0 {
+        line("Working now", active.to_string());
+    }
+}
+
 const POP_W: f32 = 236.0;
 const POP_PAD: f32 = 11.0;
 
@@ -1109,6 +1133,22 @@ mod tests {
 
     #[test]
     fn popover_shows_only_present_fields() {
+        let paced = QuotaView {
+            pace: Some(rulo_core::usage::Pace {
+                per_hour: 12.0,
+                left: Some(10_200),
+                risk: Some(rulo_core::usage::Risk::High),
+                sudden: None,
+            }),
+            ..Default::default()
+        };
+        let mut rows = popover_rows("Claude Code", &paced, 1000, &no_local);
+        let before = rows.len();
+        add_pace(&mut rows, &paced, 3);
+        assert_eq!(rows.len(), before + 4);
+        assert!(matches!(&rows[before], PopoverRow::Line { value, .. } if value == "2h 50m"));
+        assert!(matches!(rows.last(), Some(PopoverRow::Footer { .. })));
+
         let empty = popover_rows("Claude Code", &QuotaView::default(), 1000, &no_local);
         assert_eq!(empty.len(), 2, "header + footer only: {empty:?}");
         assert!(

@@ -24,6 +24,7 @@ pub mod terminal;
 pub mod theme;
 pub mod themes;
 pub mod transport;
+pub mod usage;
 pub mod workspace;
 pub mod worktree;
 

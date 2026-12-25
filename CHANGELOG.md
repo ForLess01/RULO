@@ -24,6 +24,9 @@ The release workflow publishes the section of each version as its release notes.
 - A finished agent now says how far its work was verified: *Verified*, *Unverified*, *Checks failed*, *Outdated
   checks* or *Review needed*. The *Checks* page of the Supervisor shows which command proved what, and runs
   the checks of the project, or your own, when you ask.
+- The quota rings now also tell the recent use, how long the quota lasts at that rate and the risk of running
+  out before it resets. The new *Usage* page of the Supervisor keeps the history by day, week and month and
+  shows the tokens by project, model and session. A quota that falls unusually fast is pointed out.
 - Checkpoints: a copy of the repository before and after each turn of an agent, to compare with now, bring back
   one file or everything, or start a branch from. They are kept apart from your Git history, without files
   that hold secrets or are over 5 MB. `checkpoints = false`, or the toggle in *Settings › Panes*, turns them

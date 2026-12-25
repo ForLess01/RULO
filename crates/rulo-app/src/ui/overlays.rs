@@ -72,12 +72,15 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let rows = orbital::popover_rows(
+        let mut rows = orbital::popover_rows(
             agent.display_name(),
             &quota,
             now_epoch,
             &orbital::local_reset_text,
         );
+        let sessions = view.sessions.iter().filter(|s| s.agent == agent);
+        let active = sessions.filter(|s| s.status == AgentStatus::Working);
+        orbital::add_pace(&mut rows, &quota, active.count());
         let pw = orbital::popover_width();
         let ph = orbital::popover_height(&rows);
         let (px, py) = if to_right {

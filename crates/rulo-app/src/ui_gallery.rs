@@ -281,6 +281,7 @@ fn supervising(page: Page) -> Scene {
     panel.known.journal = Some(("p1".into(), Some(Box::new(crate::panel::tests::journal()))));
     panel.known.processes = Some(crate::panel::tests::processes());
     panel.known.checkpoints = Some(crate::panel::tests::kept());
+    panel.known.usage = Some(crate::panel::tests::usage());
     panel.known.checks = Some((
         "p1".into(),
         "/Users/dev/gateway-api".into(),
@@ -1830,6 +1831,23 @@ fn a_new_version_shows_above_the_footer_until_it_is_dealt_with() {
             );
         }
     }
+}
+
+#[test]
+fn unusual_use_is_told_after_the_conflicts() {
+    let told = |s: &Scene, page: Page| {
+        !hits_of(&frame(s).1, |t| *t == HitTarget::SupervisorNotice(page)).is_empty()
+    };
+    let mut s = scene(false);
+    assert!(!told(&s, Page::Usage));
+    let quota = s.view.quotas.get_mut(&AgentKind::Claude).unwrap();
+    quota.pace = Some(rulo_core::usage::Pace {
+        sudden: Some((18, 12)),
+        ..Default::default()
+    });
+    assert!(told(&s, Page::Usage));
+    s.view.conflicts = crate::panel::tests::conflicts();
+    assert!(told(&s, Page::Conflicts) && !told(&s, Page::Usage));
 }
 
 #[test]

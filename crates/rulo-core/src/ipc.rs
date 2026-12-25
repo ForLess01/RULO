@@ -694,6 +694,9 @@ pub struct QuotaView {
     /// Seconds between the last source update and this snapshot (`None` = never updated).
     #[serde(default)]
     pub age_secs: Option<u64>,
+    /// How fast it goes, estimated from what was seen of it.
+    #[serde(default)]
+    pub pace: Option<crate::usage::Pace>,
 }
 
 impl QuotaView {
@@ -710,6 +713,7 @@ impl QuotaView {
             credits: q.credits,
             plan: q.plan.clone(),
             age_secs: q.updated_at.map(|t| t.elapsed().as_secs()),
+            pace: None,
         }
     }
 

@@ -48,6 +48,11 @@ one is waiting for you, and which one just finished.
   now, not by what the agent says: `cargo test | tail` proves nothing. The *Checks* page of the Supervisor
   lists what was verified and by whom, and runs the tests, linter and formatter of the project, or commands of
   your own, when you ask. It knows Rust, Node, Python, Go, Flutter, Dart and Swift projects.
+- **How long the quota lasts.** The rings stay as they are; pointing at one also tells the recent use in
+  points an hour, how long the rest lasts, the risk of running out before it resets and how many agents work.
+  The *Usage* page has the last day, week and month, the tokens by project, model and session, and which
+  other agent has room. Every number says whether the provider told it, a transcript counts it or RULO
+  estimates it, and a quota that falls several times faster than usual is pointed out in the sidebar.
 - **Checkpoints.** RULO keeps a copy of the repository before and after each turn of an agent, uncommitted work
   included. The *Checkpoints* page of the Supervisor compares any of them with now, brings back one file or
   everything, or makes a branch from it. They live in RULO's own folder, never in your Git history, skip files

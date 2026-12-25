@@ -893,6 +893,18 @@ fn notice(inp: &UiFrameInput<'_>) -> Option<Notice> {
             target: HitTarget::SupervisorNotice(crate::panel::Page::Conflicts),
         });
     }
+    let quotas = inp.view.quotas.iter();
+    let mut unusual = quotas.filter_map(|(a, q)| Some((a, q.pace.as_ref()?.sudden?)));
+    if let Some((agent, (points, minutes))) = unusual.next() {
+        return Some(Notice {
+            icon: LineIcon::TriangleAlert,
+            text: format!("Unusual use of {}", agent.display_name()),
+            hint: "Click to see where it goes",
+            color: inp.theme.status_waiting,
+            target: HitTarget::SupervisorNotice(crate::panel::Page::Usage),
+        })
+        .filter(|_| points > 0 && minutes > 0);
+    }
     let version = inp.chrome.update.as_ref()?;
     Some(Notice {
         icon: LineIcon::Download,

@@ -40,6 +40,7 @@ impl RuloApp {
                 pane_id: panel.pane_id.clone(),
             },
             Page::Processes => Supervise::Processes,
+            Page::Usage => Supervise::Usage,
             Page::Checks => Supervise::Checks {
                 pane_id: panel.pane_id.clone(),
             },
@@ -88,6 +89,11 @@ impl RuloApp {
             Report::Processes(found) => {
                 if let Some(panel) = &mut self.chrome.panel {
                     panel.known.processes = Some(found);
+                }
+            }
+            Report::Usage { agents } => {
+                if let Some(panel) = &mut self.chrome.panel {
+                    panel.known.usage = Some(agents);
                 }
             }
             Report::Checkpoints {

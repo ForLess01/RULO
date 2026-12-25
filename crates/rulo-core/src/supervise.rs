@@ -10,6 +10,7 @@ use crate::process_table::{
     self, Ledger, LeftBehind, Pressure, ProcessInfo, ProcessKind, Repeated, Root,
 };
 use crate::resume::AgentHomes;
+use crate::usage::AgentUsage;
 use parking_lot::Mutex;
 use rulo_agents::{AgentKind, AgentStatus};
 use serde::{Deserialize, Serialize};
@@ -70,6 +71,8 @@ pub enum Supervise {
         #[serde(default)]
         paths: Vec<String>,
     },
+    /// What the quotas and the tokens did over time.
+    Usage,
     /// The checks of the project of a session, and what is known about each.
     Checks {
         pane_id: String,
@@ -106,6 +109,9 @@ pub enum Report {
         journal: Option<Box<Journal>>,
     },
     Processes(Processes),
+    Usage {
+        agents: Vec<AgentUsage>,
+    },
     Checkpoints {
         pane_id: String,
         list: Vec<Checkpoint>,

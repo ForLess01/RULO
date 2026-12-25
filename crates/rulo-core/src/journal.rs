@@ -88,6 +88,12 @@ pub struct Journal {
     pub compactions: Vec<At>,
     pub last_message: String,
     pub tokens: Tokens,
+    /// Tokens used by each model.
+    #[serde(default)]
+    pub models: BTreeMap<String, u64>,
+    /// Bytes each tool put into the conversation.
+    #[serde(default)]
+    pub outputs: BTreeMap<String, u64>,
     pub last_event: At,
     pub turn_started: At,
     pub turn_ended: At,
@@ -187,6 +193,10 @@ pub struct Reader {
     calls: BTreeMap<String, Call>,
     /// Claude Code repeats the usage of a message on each of its lines.
     last_usage: String,
+    /// The tool of each call that has no result yet.
+    tools: BTreeMap<String, String>,
+    /// The model Codex works with now.
+    model: String,
     tail: u64,
 }
 
@@ -212,6 +222,8 @@ impl Reader {
             journal: Journal::default(),
             calls: BTreeMap::new(),
             last_usage: String::new(),
+            tools: BTreeMap::new(),
+            model: String::new(),
             tail: TAIL,
         }
     }
@@ -344,7 +356,10 @@ impl Reader {
         self.journal.tokens.context = input + count("cache_read_input_tokens");
         if self.last_usage != id {
             self.last_usage = id.to_owned();
-            self.journal.tokens.used += input + count("output_tokens");
+            let used = input + count("output_tokens");
+            self.journal.tokens.used += used;
+            let model = text(message, "model").unwrap_or_default().to_owned();
+            *self.journal.models.entry(model).or_default() += used;
         }
     }
 
@@ -352,6 +367,7 @@ impl Reader {
         let (Some(id), Some(name)) = (text(item, "id"), text(item, "name")) else {
             return;
         };
+        self.tools.insert(id.to_owned(), name.to_owned());
         let input = &item["input"];
         let call = match name {
             "Bash" | "PowerShell" => {
@@ -370,7 +386,15 @@ impl Reader {
         self.calls.insert(id.to_owned(), call);
     }
 
+    /// Counts what a tool answered.
+    fn answered(&mut self, call: Option<&str>, output: &Value) {
+        if let Some(tool) = call.and_then(|id| self.tools.remove(id)) {
+            *self.journal.outputs.entry(tool).or_default() += tool_text(output).len() as u64;
+        }
+    }
+
     fn claude_result(&mut self, item: &Value, result: &Value, at: At) {
+        self.answered(text(item, "tool_use_id"), &item["content"]);
         let Some(call) = text(item, "tool_use_id").and_then(|id| self.calls.remove(id)) else {
             return;
         };
@@ -445,8 +469,21 @@ impl Reader {
                 }
                 self.codex_cwd(payload);
             }
-            (Some("turn_context"), _) => self.codex_cwd(payload),
+            (Some("turn_context"), _) => {
+                self.codex_cwd(payload);
+                if let Some(model) = text(payload, "model") {
+                    self.model = model.to_owned();
+                }
+            }
             (Some("compacted"), _) => self.compacted(at),
+            (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
+                if let (Some(id), Some(name)) = (text(payload, "call_id"), text(payload, "name")) {
+                    self.tools.insert(id.to_owned(), name.to_owned());
+                }
+            }
+            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+                self.answered(text(payload, "call_id"), &payload["output"]);
+            }
             (Some("event_msg"), Some(event)) => self.codex_event(event, payload, at),
             _ => {}
         }
@@ -490,12 +527,18 @@ impl Reader {
                 let total = &info["total_token_usage"];
                 let count = |of: &Value, key: &str| of[key].as_u64().unwrap_or(0);
                 if !total.is_null() {
+                    let before = self.journal.tokens.used;
                     self.journal.tokens = Tokens {
                         used: count(total, "total_tokens")
                             .saturating_sub(count(total, "cached_input_tokens")),
                         context: count(&info["last_token_usage"], "total_tokens"),
                         window: info["model_context_window"].as_u64(),
                     };
+                    let used = self.journal.tokens.used.saturating_sub(before);
+                    if used > 0 {
+                        let model = self.model.clone();
+                        *self.journal.models.entry(model).or_default() += used;
+                    }
                 }
             }
             "exec_command_begin" => {
@@ -886,6 +929,8 @@ mod tests {
         );
         assert_eq!(journal.commands[0].outcome, Outcome::Running);
         assert_eq!((journal.tokens.used, journal.tokens.context), (45, 100));
+        assert_eq!(journal.models.values().sum::<u64>(), 45);
+        assert_eq!((journal.outputs["Edit"], journal.outputs["Write"]), (2, 24));
         assert_eq!(journal.version, "2.1.358");
 
         // Half a line is left for the next time.
@@ -965,6 +1010,7 @@ mod tests {
         };
         let meta = json!({ "id": "x", "cwd": chat.0, "cli_version": "0.180.0" });
         chat.write(&line(0, "session_meta", meta));
+        chat.write(&line(0, "turn_context", json!({ "model": "gpt" })));
         let ask = json!([{ "type": "text", "text": "Add a cache" }]);
         chat.write(&item(1, json!({ "type": "UserMessage", "content": ask })));
         chat.write(&line(
@@ -1000,6 +1046,17 @@ mod tests {
             "total_token_usage": { "total_tokens": 900, "cached_input_tokens": 600 },
             "last_token_usage": { "total_tokens": 450 }, "model_context_window": 258400 } }),
         ));
+        chat.write(&line(
+            6,
+            "response_item",
+            json!({ "type": "custom_tool_call", "call_id": "o", "name": "exec" }),
+        ));
+        chat.write(&line(
+            6,
+            "response_item",
+            json!({ "type": "custom_tool_call_output", "call_id": "o",
+            "output": [{ "type": "input_text", "text": "12345" }] }),
+        ));
         chat.write(&line(7, "compacted", json!({ "message": "" })));
         chat.write(&item(8, json!({ "type": "ContextCompaction", "id": "c" })));
         chat.write(&line(
@@ -1013,6 +1070,8 @@ mod tests {
         let journal = reader.journal();
         assert_eq!(journal.asks.len(), 1);
         assert_eq!(journal.objective(), Some("Add a cache"));
+        assert_eq!(journal.models, BTreeMap::from([("gpt".to_owned(), 300)]));
+        assert_eq!(journal.outputs, BTreeMap::from([("exec".to_owned(), 5)]));
         let file = &journal.files[&chat.0.join("src/cache.rs")];
         assert!(file.created);
         assert_eq!(journal.files.len(), 1);

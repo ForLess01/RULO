@@ -18,8 +18,10 @@ use crate::supervise::{self, Answer, Facts, PaneWork, Report, SUPERVISION, Super
 use crate::terminal::{PtyInput, TerminalPane};
 use crate::theme::Theme;
 use crate::transport::{IpcListener, IpcStream};
+use crate::usage::{ChatTokens, Pace, Usage};
 use crate::workspace::Workspace;
 use parking_lot::{Condvar, Mutex};
+use rulo_agents::quota::AgentQuota;
 use rulo_agents::{
     AgentKind, AgentMonitor, AgentNotificationEvent, AgentStatus, MonitorEffect, QuotaTracker,
 };
@@ -36,6 +38,39 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 struct WakeSignal {
     flag: Mutex<bool>,
     cv: Condvar,
+}
+
+/// The agents whose quota some source reports.
+const WITH_QUOTA: [AgentKind; 5] = [
+    AgentKind::Claude,
+    AgentKind::Codex,
+    AgentKind::Agy,
+    AgentKind::OpenCode,
+    AgentKind::Gemini,
+];
+const PACE_EVERY: Duration = Duration::from_secs(30);
+/// An older quota is the memory of one, not a new reading.
+const QUOTA_IS_NEW: Duration = Duration::from_secs(5 * 60);
+
+fn unix_now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| d.as_secs())
+}
+
+/// What the chat of a pane used, as its journal counts it.
+fn chat_tokens<'a>(
+    fact: &'a Facts,
+    journals: &'a HashMap<String, Arc<Journal>>,
+) -> Option<ChatTokens<'a>> {
+    let journal = journals.get(&fact.pane_id)?;
+    Some(ChatTokens {
+        pane_id: &fact.pane_id,
+        chat: fact.chat.as_deref()?,
+        agent: fact.agent,
+        project: fact.cwd.file_name()?.to_str()?,
+        began: journal.asks.first().map_or(0, |a| a.at),
+        models: &journal.models,
+    })
 }
 
 impl WakeSignal {
@@ -165,6 +200,8 @@ struct DaemonState {
     ledger: Arc<Mutex<Ledger>>,
     checkpoints: Arc<Checkpoints>,
     checks: Arc<Checks>,
+    usage: Arc<Mutex<Usage>>,
+    paces: HashMap<AgentKind, Pace>,
     /// Not known until the settings are read.
     limits: Option<Limits>,
     /// Whether the turns of the agents get checkpoints by themselves.
@@ -289,13 +326,11 @@ impl DaemonState {
                 }
             }
         }
-        for agent in [
-            AgentKind::Claude,
-            AgentKind::Codex,
-            AgentKind::Agy,
-            AgentKind::OpenCode,
-            AgentKind::Gemini,
-        ] {
+        for agent in WITH_QUOTA {
+            let pace = self.paces.get(&agent);
+            // The numbers move all the time; what is read from them does not.
+            let told = pace.map(|p| (p.per_hour as u32, p.left.map(|s| s / 600), p.risk, p.sudden));
+            told.hash(&mut h);
             let q = self.quotas.get(agent);
             q.used_percent.map(|v| (v * 10.0) as i32).hash(&mut h);
             q.resets_in.hash(&mut h);
@@ -351,14 +386,10 @@ impl DaemonState {
         let pane_gens = self.visible_pane_gens();
 
         let mut quotas = HashMap::new();
-        for agent in [
-            AgentKind::Claude,
-            AgentKind::Codex,
-            AgentKind::Agy,
-            AgentKind::OpenCode,
-            AgentKind::Gemini,
-        ] {
-            quotas.insert(agent, QuotaView::from_quota(&self.quotas.get(agent)));
+        for agent in WITH_QUOTA {
+            let mut quota = QuotaView::from_quota(&self.quotas.get(agent));
+            quota.pace = self.paces.get(&agent).cloned();
+            quotas.insert(agent, quota);
         }
 
         WorkspaceView {
@@ -393,6 +424,12 @@ impl DaemonState {
                 let (ledger, roots) = (Arc::clone(&self.ledger), self.roots());
                 Answer::Later(Box::new(move || {
                     Report::Processes(supervise::processes(&ledger, &roots))
+                }))
+            }
+            Supervise::Usage => {
+                let usage = Arc::clone(&self.usage);
+                Answer::Later(Box::new(move || Report::Usage {
+                    agents: usage.lock().report(unix_now()),
                 }))
             }
             Supervise::CloseProcess { pid, started } => {
@@ -491,6 +528,13 @@ impl DaemonState {
                 dirty: s.git_added + s.git_deleted > 0,
             })
             .collect()
+    }
+
+    /// The quotas that a provider told lately, and not what is remembered of one.
+    fn fresh_quotas(&self) -> Vec<(AgentKind, AgentQuota)> {
+        let all = WITH_QUOTA.map(|agent| (agent, self.quotas.get(agent)));
+        let fresh = |q: &AgentQuota| q.updated_at.is_some_and(|at| at.elapsed() < QUOTA_IS_NEW);
+        all.into_iter().filter(|(_, q)| fresh(q)).collect()
     }
 
     /// Keeps what the supervisor found and lets the health of each agent count it.
@@ -990,6 +1034,11 @@ pub fn run_daemon_at(
             socket_path.parent().unwrap_or(Path::new(".")),
         )),
         checks: Arc::new(Checks::new(socket_path.parent().unwrap_or(Path::new(".")))),
+        usage: Arc::new(Mutex::new(Usage::open(
+            socket_path.parent().unwrap_or(Path::new(".")),
+            unix_now(),
+        ))),
+        paces: HashMap::new(),
         limits: None,
         keeps_checkpoints: false,
         left_behind: 0,
@@ -1205,6 +1254,8 @@ pub fn run_daemon_at(
                 let ledger = Arc::clone(&state.lock().ledger);
                 let checks = Arc::clone(&state.lock().checks);
                 let mut last_table: Option<Instant> = None;
+                let usage = Arc::clone(&state.lock().usage);
+                let mut last_pace: Option<Instant> = None;
                 let mut turns = Turns::default();
                 let moments = keep_checkpoints(Arc::clone(&state));
                 while !shutdown.load(Ordering::Acquire) {
@@ -1227,6 +1278,23 @@ pub fn run_daemon_at(
                     }
                     let verified = supervisor.verified(&facts, &journals, &checks, Instant::now());
                     let conflicts = supervisor.conflicts(&facts, &journals, &dismissed, &ledger);
+                    let now = unix_now();
+                    for fact in &facts {
+                        if let Some(chat) = chat_tokens(fact, &journals) {
+                            usage.lock().tokens(&chat, now);
+                        }
+                    }
+                    if last_pace.is_none_or(|at| at.elapsed() >= PACE_EVERY) {
+                        last_pace = Some(Instant::now());
+                        let quotas = state.lock().fresh_quotas();
+                        let mut usage = usage.lock();
+                        for (agent, q) in &quotas {
+                            usage.quota(*agent, q.five_hour.as_ref(), q.weekly.as_ref(), now);
+                        }
+                        let paces = WITH_QUOTA.map(|a| usage.pace(a, now).map(|p| (a, p)));
+                        drop(usage);
+                        state.lock().paces = paces.into_iter().flatten().collect();
+                    }
                     let roots = {
                         let mut st = state.lock();
                         st.accept_journals(journals, verified);
@@ -1934,6 +2002,11 @@ mod tests {
             ledger: Arc::default(),
             checkpoints: Arc::new(Checkpoints::new(&std::env::temp_dir().join("rulo-test"))),
             checks: Arc::new(Checks::new(&std::env::temp_dir().join("rulo-test"))),
+            usage: Arc::new(Mutex::new(Usage::open(
+                &std::env::temp_dir().join("rulo-test"),
+                0,
+            ))),
+            paces: HashMap::new(),
             limits: None,
             keeps_checkpoints: false,
             left_behind: 0,
