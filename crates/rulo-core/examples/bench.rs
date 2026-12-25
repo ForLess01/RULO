@@ -208,6 +208,7 @@ mod bench {
                 remote,
                 resume: false,
                 semantic_colors: true,
+                knows_stalled: true,
                 device: None,
             };
             write_frame(&mut writer, &attach).expect("an answer");

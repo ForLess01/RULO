@@ -1252,6 +1252,9 @@ pub enum ClientRequest {
         /// and resolves them locally against its own active theme (or SGR codes in `rulo mirror`).
         #[serde(default)]
         semantic_colors: bool,
+        /// Client can read a notification with the transition `Stalled`.
+        #[serde(default)]
+        knows_stalled: bool,
         /// Name a mirror gives itself, for the list of connected devices.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<String>,

@@ -74,6 +74,19 @@ fn numbered_option_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^\s*(?:([❯›>•→])\s*)?(\d+)[\.\)]\s+(.+)$").expect("valid regex"))
 }
 
+/// An option in a box of Gemini, whose cursor is the dot that starts a message elsewhere.
+fn boxed_option_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^\s*[│┃]\s*(?:(●)\s*)?(\d+)[\.\)]\s+(.+?)\s*[│┃]?\s*$").expect("valid regex")
+    })
+}
+
+fn has_boxed_cursor(line: &str) -> bool {
+    let caps = boxed_option_re().captures(line);
+    caps.is_some_and(|c| c.get(1).is_some())
+}
+
 fn binary_yn_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\[\s*([yY])\s*/\s*([nN])\s*\]").expect("valid regex"))
@@ -610,7 +623,9 @@ pub fn infer_agent_status(
     let approval_surface = strip_prompt_footer_chrome(&tail).join("\n");
     if !working_hint
         && (approval_hint_re().is_match(&approval_surface)
-            || has_selectable_tui_menu(&approval_surface))
+            || has_selectable_tui_menu(&approval_surface)
+            // Without its box, Gemini's cursor would be the dot of a message.
+            || (tail.lines().any(has_boxed_cursor) && has_selectable_tui_menu(&tail)))
     {
         return AgentStatus::Blocked;
     }
@@ -1687,8 +1702,12 @@ fn collect_numbered_menu(text: &str) -> Vec<MenuOption> {
     let mut best: Vec<MenuOption> = Vec::new();
     let mut items: Vec<MenuOption> = Vec::new();
 
+    let boxed = all[first..].iter().any(|l| has_boxed_cursor(l));
+
     for (line, raw) in all.iter().enumerate().skip(first) {
-        let Some(caps) = numbered_option_re().captures(raw) else {
+        let caps = numbered_option_re().captures(raw);
+        let caps = caps.or_else(|| boxed_option_re().captures(raw).filter(|_| boxed));
+        let Some(caps) = caps else {
             continue;
         };
         let marked = caps.get(1).is_some();
@@ -2264,6 +2283,32 @@ Here is the plan:
 ";
         let status = infer_agent_status(AgentKind::Claude, screen, false, AgentStatus::Working);
         assert_eq!(status, AgentStatus::Done);
+    }
+
+    #[test]
+    fn geminis_question_about_a_folder_is_a_question() {
+        let screen = "\
+╭────────────────────────────────────────────────────────────────────────────╮
+│                                                                            │
+│ Do you trust the files in this folder?                                     │
+│                                                                            │
+│ Trusting a folder allows Gemini CLI to load its local configurations,      │
+│ including custom commands, hooks, MCP servers, agent skills, and settings. │
+│                                                                            │
+│ ● 1. Trust folder (p)                                                      │
+│   2. Trust parent folder (x)                                               │
+│   3. Don't trust                                                           │
+│                                                                            │
+╰────────────────────────────────────────────────────────────────────────────╯
+";
+        for active in [true, false] {
+            let seen = infer_agent_status(AgentKind::Gemini, screen, active, AgentStatus::Idle);
+            assert_eq!(seen, AgentStatus::Blocked, "{seen:?}");
+        }
+        // The same dot starts what Claude says.
+        let said = "● 1. Read the file\n  2. Change it\n\n────────────\n❯ \n────────────\n";
+        let seen = infer_agent_status(AgentKind::Claude, said, false, AgentStatus::Idle);
+        assert_eq!(seen, AgentStatus::Idle, "{seen:?}");
     }
 
     #[test]

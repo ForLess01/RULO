@@ -177,7 +177,7 @@ impl Checkpoints {
         limits: Limits,
     ) -> Result<Option<Checkpoint>, String> {
         let _one = self.busy.lock();
-        self.open(cwd)?.take(kind, (agent, label), limits)
+        self.open(cwd)?.take(kind, (agent, label), limits, None)
     }
 
     /// The checkpoints of the repository `cwd` is in, the latest first.
@@ -262,7 +262,7 @@ impl Checkpoints {
         let store = self.open(cwd)?;
         let then = store.find(id)?;
         let label = format!("Before going back to \u{201c}{}\u{201d}", then.label);
-        store.take(Kind::Safety, ("", &label), limits)?;
+        store.take(Kind::Safety, ("", &label), limits, Some(id))?;
         let now = store.shoot()?;
         store.go_back(&now.tree, &then.tree, paths)
     }
@@ -317,9 +317,14 @@ impl Checkpoints {
                 root: PathBuf::new(),
                 dir,
             };
-            let last = store.list().last().map_or(0, |c| c.at);
-            // Only what looks like a store of ours is removed.
-            if store.dir.join("list.json").is_file() && last + days(limits) < now() {
+            // Only what looks like a store of ours is removed. When its list cannot be read, the
+            // file still tells when it was written.
+            let written = std::fs::metadata(store.dir.join("list.json")).and_then(|m| m.modified());
+            let Ok(written) = written else { continue };
+            let written = written.duration_since(std::time::UNIX_EPOCH);
+            let written = written.map_or(0, |d| d.as_secs());
+            let last = store.list().last().map_or(written, |c| c.at);
+            if last + days(limits) < now() {
                 let _ = std::fs::remove_dir_all(&store.dir);
             }
         }
@@ -350,6 +355,7 @@ impl Checkpoints {
 struct Step {
     /// `A` to bring a file back, `D` to remove one, anything else to change it.
     status: char,
+    mode_before: String,
     mode: String,
     object: String,
     path: String,
@@ -454,6 +460,7 @@ impl Store {
 
         let (mut keep, mut as_staged, mut left_out) = (Vec::new(), Vec::new(), 0u32);
         let mut wanted: HashSet<&str> = HashSet::new();
+        let mut place = Place::new(&self.root);
         for entry in staged.split('\0') {
             let Some((facts, path)) = entry.split_once('\t') else {
                 continue;
@@ -461,7 +468,7 @@ impl Store {
             if path.contains('\u{fffd}') || !wanted.insert(path) {
                 continue;
             }
-            match look(&self.root, path) {
+            match place.look(path) {
                 Look::Keep(_) => keep.push(path),
                 Look::Gone => {
                     wanted.remove(path);
@@ -483,7 +490,7 @@ impl Store {
             if path.contains('\u{fffd}') || path.ends_with('/') {
                 continue;
             }
-            match look(&self.root, path) {
+            match place.look(path) {
                 Look::Keep(size) => {
                     new_files += 1;
                     new_bytes += size;
@@ -534,6 +541,7 @@ impl Store {
         kind: Kind,
         (agent, label): (&str, &str),
         limits: Limits,
+        needed: Option<u64>,
     ) -> Result<Option<Checkpoint>, String> {
         let mut list = self.list();
         let shot = self.shoot()?;
@@ -583,28 +591,41 @@ impl Store {
             commit,
         };
         list.push(checkpoint.clone());
-        self.tidy(&mut list, limits);
+        self.tidy(&mut list, limits, needed);
         self.save(&list)?;
         Ok(Some(checkpoint))
     }
 
-    /// Drops what is over the limits. The last checkpoint always stays.
-    fn tidy(&self, list: &mut Vec<Checkpoint>, limits: Limits) {
-        let too_old = |c: &Checkpoint| c.at + days(limits) < now();
-        let old = list.iter().take_while(|c| too_old(c)).count();
-        let mut drop = old.max(list.len().saturating_sub(MOST)).min(list.len() - 1);
+    /// Drops what is over the limits. The last checkpoint always stays, and so does the one that
+    /// is `needed` right now.
+    fn tidy(&self, list: &mut Vec<Checkpoint>, limits: Limits, needed: Option<u64>) {
+        let last = list.last().map(|c| c.id);
+        let stays = |c: &Checkpoint| Some(c.id) == last || Some(c.id) == needed;
+        let too_old = |c: &&Checkpoint| c.at + days(limits) < now();
+        let old = list.iter().take_while(too_old).filter(|c| !stays(c));
+        let mut drop = old.count().max(list.len().saturating_sub(MOST));
         let max = u64::from(limits.megabytes) * 1024 * 1024;
         // Git packs what it has only when there is a reason to.
         let mut full = size_of(&self.dir) > max;
         while drop > 0 || full {
-            for gone in list.drain(..drop) {
-                let name = format!("refs/checkpoints/{}", gone.id);
+            let mut left = drop;
+            let mut gone = Vec::new();
+            list.retain(|c| {
+                let goes = left > 0 && !stays(c);
+                if goes {
+                    left -= 1;
+                    gone.push(c.id);
+                }
+                !goes
+            });
+            for id in gone {
+                let name = format!("refs/checkpoints/{id}");
                 let _ = self.git(&["update-ref", "-d", &name], None);
             }
             let _ = self.git(&["gc", "--quiet", "--prune=now"], None);
             full = size_of(&self.dir) > max;
-            drop = if full {
-                list.len().div_ceil(4).min(list.len() - 1)
+            drop = if full && !list.iter().all(stays) {
+                list.len().div_ceil(4)
             } else {
                 0
             };
@@ -631,9 +652,10 @@ impl Store {
         let mut steps = Vec::new();
         while let (Some(facts), Some(path)) = (fields.next(), fields.next()) {
             let facts: Vec<&str> = facts.split(' ').collect();
-            if let [_, mode, _, object, status] = facts[..] {
+            if let [before, mode, _, object, status] = facts[..] {
                 steps.push(Step {
                     status: status.chars().next().unwrap_or('M'),
+                    mode_before: before.trim_start_matches(':').to_owned(),
                     mode: mode.to_owned(),
                     object: object.to_owned(),
                     path: path.to_owned(),
@@ -659,13 +681,22 @@ impl Store {
         let mut steps = self.compare(from, to)?;
         steps.retain(|s| only.is_empty() || only.contains(&*s.path));
         let mut skipped = Vec::new();
+        let mut place = Place::new(&self.root);
+        // What goes away first, all of it in the safety checkpoint.
+        let mut leaves = Leaves::default();
+        for step in steps.iter().filter(|s| s.status == 'D') {
+            if step.mode_before != "160000" && matches!(place.look(&step.path), Look::Keep(_)) {
+                leaves.add(&self.root, &step.path);
+            }
+        }
         steps.retain(|step| {
-            let safe = step.mode != "160000"
-                && match (step.status, look(&self.root, &step.path)) {
-                    // Something is there that the safety checkpoint does not have.
-                    ('A', seen) => matches!(seen, Look::Gone) && !is_secret_file(&step.path),
-                    (_, seen) => matches!(seen, Look::Keep(_)),
-                };
+            let safe = match step.status {
+                'D' => leaves.paths.contains(&step.path),
+                _ if step.mode == "160000" => false,
+                // Something may be there that the safety checkpoint does not have.
+                'A' => !is_secret_file(&step.path) && leaves.make_room(&self.root, &step.path),
+                _ => matches!(place.look(&step.path), Look::Keep(_)),
+            };
             if !safe {
                 skipped.push(step.path.clone());
             }
@@ -714,14 +745,110 @@ enum Look {
     Gone,
 }
 
-fn look(root: &Path, path: &str) -> Look {
-    match std::fs::symlink_metadata(root.join(path)) {
-        Err(_) => Look::Gone,
-        Ok(_) if is_secret_file(path) => Look::LeaveOut,
-        Ok(meta) if meta.is_symlink() => Look::Keep(0),
-        Ok(meta) if meta.is_file() && meta.len() <= MAX_FILE => Look::Keep(meta.len()),
-        Ok(_) => Look::LeaveOut,
+/// The folder of the user, seen file by file.
+struct Place<'a> {
+    root: &'a Path,
+    /// Folders inside it, and whether they are folders all the way down and not links to others.
+    folders: HashMap<PathBuf, bool>,
+}
+
+impl<'a> Place<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            folders: HashMap::new(),
+        }
     }
+
+    fn look(&mut self, path: &str) -> Look {
+        if !self.is_inside(Path::new(path).parent()) {
+            return Look::Gone;
+        }
+        match std::fs::symlink_metadata(self.root.join(path)) {
+            Err(_) => Look::Gone,
+            Ok(_) if is_secret_file(path) => Look::LeaveOut,
+            Ok(meta) if meta.is_symlink() => Look::Keep(0),
+            Ok(meta) if meta.is_file() && meta.len() <= MAX_FILE => Look::Keep(meta.len()),
+            Ok(_) => Look::LeaveOut,
+        }
+    }
+
+    fn is_inside(&mut self, folder: Option<&Path>) -> bool {
+        let Some(folder) = folder.filter(|f| !f.as_os_str().is_empty()) else {
+            return true;
+        };
+        if let Some(known) = self.folders.get(folder) {
+            return *known;
+        }
+        let here = std::fs::symlink_metadata(self.root.join(folder)).is_ok_and(|m| m.is_dir());
+        let inside = here && self.is_inside(folder.parent());
+        self.folders.insert(folder.to_owned(), inside);
+        inside
+    }
+}
+
+/// The files that a restore removes before it writes any.
+#[derive(Default)]
+struct Leaves {
+    paths: HashSet<String>,
+    /// The same files whatever their names: on most disks of a Mac, `a.txt` is `A.txt`.
+    files: HashSet<(u64, u64)>,
+}
+
+impl Leaves {
+    fn add(&mut self, root: &Path, path: &str) {
+        self.files.extend(file_id(&root.join(path)));
+        self.paths.insert(path.to_owned());
+    }
+
+    /// Whether nothing else is lost when `path` is written.
+    fn make_room(&self, root: &Path, path: &str) -> bool {
+        let mut here = root.to_owned();
+        for part in Path::new(path) {
+            here.push(part);
+            match std::fs::symlink_metadata(&here) {
+                Err(_) => return true,
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => return file_id(&here).is_some_and(|id| self.files.contains(&id)),
+            }
+        }
+        self.empty(root, &here)
+    }
+
+    /// Whether a folder goes away with the files that do.
+    fn empty(&self, root: &Path, folder: &Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            return false;
+        };
+        let mut any = false;
+        let all = entries.into_iter().all(|entry| {
+            any = true;
+            entry.is_ok_and(|entry| {
+                let path = entry.path();
+                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    return self.empty(root, &path);
+                }
+                let name = path.strip_prefix(root).ok().and_then(Path::to_str);
+                name.is_some_and(|name| self.paths.contains(name))
+            })
+        });
+        all && any
+    }
+}
+
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+/// Without a number for each file, the name in lower case stands for it: there the disk does not
+/// tell them apart either.
+#[cfg(not(unix))]
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    let name = path.to_str()?.to_lowercase().replace('\\', "/");
+    Some((0, fnv(name.as_bytes())))
 }
 
 /// Files, added and removed lines of a `--numstat -z`.
@@ -907,6 +1034,122 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn a_name_that_only_changed_its_case_comes_back() {
+        let repo = Repo::new("case");
+        repo.write("src/button.tsx", "button\n");
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-qm", "b"]);
+        let id = repo.take("x").unwrap().id;
+        repo.git(&["mv", "src/button.tsx", "src/Button.tsx"]);
+        let restored = repo.restore(id, &[]);
+        assert!(restored.skipped.is_empty(), "{restored:?}");
+        assert_eq!(repo.read("src/button.tsx").as_deref(), Some("button\n"));
+        let names = std::fs::read_dir(repo.root().join("src")).unwrap();
+        let names: Vec<_> = names.flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names, ["button.tsx"]);
+    }
+
+    #[test]
+    fn what_has_no_copy_is_not_replaced_by_a_folder() {
+        let repo = Repo::new("stands");
+        for folder in ["heavy", "ignored-now", "plain"] {
+            repo.write(&format!("{folder}/a.txt"), "a\n");
+        }
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-qm", "b"]);
+        let id = repo.take("x").unwrap().id;
+        repo.git(&["rm", "-rq", "--cached", "ignored-now"]);
+        for folder in ["heavy", "ignored-now", "plain"] {
+            std::fs::remove_dir_all(repo.root().join(folder)).unwrap();
+        }
+        repo.write("heavy", &"9".repeat(MAX_FILE as usize + 1));
+        repo.write(".gitignore", "ignored/\nignored-now\n");
+        repo.write("ignored-now", "precious");
+        repo.write("plain", "it is in the safety checkpoint");
+        let mut restored = repo.restore(id, &[]);
+        restored.skipped.sort();
+        assert_eq!(restored.skipped, ["heavy/a.txt", "ignored-now/a.txt"]);
+        assert!(repo.root().join("heavy").is_file());
+        assert_eq!(repo.read("ignored-now").as_deref(), Some("precious"));
+        assert_eq!(repo.read("plain/a.txt").as_deref(), Some("a\n"));
+    }
+
+    #[test]
+    fn a_file_comes_back_where_a_new_folder_is() {
+        let repo = Repo::new("folder");
+        repo.write("a.txt", "two\n");
+        let id = repo.take("x").unwrap().id;
+        std::fs::remove_file(repo.root().join("a.txt")).unwrap();
+        repo.write("a.txt/new.txt", "new\n");
+        let restored = repo.restore(id, &[]);
+        assert!(restored.skipped.is_empty(), "{restored:?}");
+        assert_eq!(repo.read("a.txt").as_deref(), Some("two\n"));
+
+        std::fs::remove_file(repo.root().join("a.txt")).unwrap();
+        repo.write("a.txt/new.txt", "new\n");
+        repo.write("a.txt/notes.env", "KEY=1");
+        assert_eq!(repo.restore(id, &[]).skipped, ["a.txt"]);
+        assert_eq!(repo.read("a.txt/notes.env").as_deref(), Some("KEY=1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_became_a_link_is_kept_and_comes_back() {
+        let repo = Repo::new("link");
+        let outside = repo.dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("b.txt"), "outside\n").unwrap();
+        let id = repo.take("x").unwrap().id;
+        std::fs::remove_dir_all(repo.root().join("sub")).unwrap();
+        std::os::unix::fs::symlink(&outside, repo.root().join("sub")).unwrap();
+        assert!(repo.take("linked").is_some());
+        assert!(repo.restore(id, &[]).skipped.is_empty());
+        assert!(!repo.root().join("sub").is_symlink());
+        assert_eq!(repo.read("sub/b.txt").as_deref(), Some("b\n"));
+        let there = std::fs::read_to_string(outside.join("b.txt"));
+        assert_eq!(there.unwrap(), "outside\n");
+    }
+
+    #[test]
+    fn going_back_never_drops_the_checkpoint_it_goes_to() {
+        let repo = Repo::new("target");
+        for n in 0..3 {
+            repo.write("a.txt", &format!("{n}\n"));
+            repo.take("x").unwrap();
+        }
+        let store = repo.checkpoints.store(&repo.root()).unwrap();
+        let mut list = store.list();
+        list[0].at -= 8 * DAY;
+        store.save(&list).unwrap();
+        repo.write("a.txt", "now\n");
+        repo.restore(1, &[]);
+        assert_eq!(repo.read("a.txt").as_deref(), Some("0\n"));
+
+        // Nothing fits, so everything goes but the one it goes to and the one just made.
+        let full = Limits {
+            days: 30,
+            megabytes: 0,
+        };
+        repo.write("a.txt", "later\n");
+        let restored = repo.checkpoints.restore(&repo.root(), 2, &[], full);
+        assert_eq!(restored.unwrap().files, 1);
+        assert_eq!(repo.read("a.txt").as_deref(), Some("1\n"));
+        let ids: Vec<u64> = store.list().iter().map(|c| c.id).collect();
+        assert_eq!(ids, [2, 5]);
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_does_not_make_the_store_old() {
+        let repo = Repo::new("damaged");
+        repo.write("a.txt", "two\n");
+        repo.take("x").unwrap();
+        let store = repo.checkpoints.store(&repo.root()).unwrap();
+        std::fs::write(store.dir.join("list.json"), "{\"version\":2}").unwrap();
+        repo.checkpoints.sweep(LIMITS);
+        assert!(store.dir.exists());
     }
 
     #[test]

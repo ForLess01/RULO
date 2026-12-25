@@ -30,7 +30,8 @@ use crate::workspace::Workspace;
 use parking_lot::{Condvar, Mutex};
 use rulo_agents::quota::AgentQuota;
 use rulo_agents::{
-    AgentKind, AgentMonitor, AgentNotificationEvent, AgentStatus, MonitorEffect, QuotaTracker,
+    AgentKind, AgentMonitor, AgentNotificationEvent, AgentStatus, MonitorEffect,
+    NotificationTransition, QuotaTracker,
 };
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -59,8 +60,8 @@ const WITH_QUOTA: [AgentKind; 5] = [
 ];
 /// An agent draws its prompt before it reads from it.
 const PROMPT_AFTER: Duration = Duration::from_secs(4);
-/// Between a paste and the Enter that sends it, so that the agent takes them apart.
-const SEND_AFTER: Duration = Duration::from_millis(150);
+/// How long a pasted task may take to show in the agent's prompt before RULO gives up on it.
+const PROMPT_SHOWS: Duration = Duration::from_secs(30);
 const PROMPT_WAITS: Duration = Duration::from_secs(15 * 60);
 const PACE_EVERY: Duration = Duration::from_secs(30);
 /// An older quota is the memory of one, not a new reading.
@@ -163,6 +164,8 @@ struct ClientWriter {
     /// Client accepts semantic color tags (`alpha == 0`) in `CompactPaneSnapshot` and resolves
     /// them against its own active theme (or SGR default/ANSI codes in `rulo mirror`).
     semantic_colors: AtomicBool,
+    /// It can read `NotificationTransition::Stalled`.
+    knows_stalled: AtomicBool,
     /// Nobody can see its window, so it is sent no screens.
     hidden: AtomicBool,
 }
@@ -224,12 +227,23 @@ struct FirstPrompt {
     since: Instant,
     /// The user already asked for it to be sent.
     send: bool,
+    /// When it was pasted. Only one that is to be sent waits after that.
+    pasted: Option<Instant>,
 }
 
-struct ReadyPrompt {
-    input: PtyInput,
-    text: Vec<u8>,
-    send: bool,
+/// Whether `text` is in the prompt that a screen shows, or what an agent puts there for a long one.
+/// A question that opened meanwhile shows neither, and an Enter would answer it.
+fn shows_text(screen: &str, text: &str) -> bool {
+    let plain = |s: &str| -> String {
+        let border = |c: &char| !c.is_whitespace() && !matches!(c, '│' | '┃' | '|');
+        s.chars().filter(border).collect()
+    };
+    let (text, screen) = (plain(text), plain(screen));
+    let start: String = text.chars().take(20).collect();
+    let end = text.chars().count().saturating_sub(20);
+    // A long one scrolls in a small prompt.
+    let end: String = text.chars().skip(end).collect();
+    screen.contains(&start) || screen.contains(&end) || screen.to_lowercase().contains("[pasted")
 }
 
 struct DaemonState {
@@ -755,6 +769,7 @@ impl DaemonState {
             text,
             since: Instant::now(),
             send: false,
+            pasted: None,
         };
         self.first_prompts.insert(pane, prompt);
         self.wake_signal.notify();
@@ -880,6 +895,7 @@ impl DaemonState {
             text: task.text,
             since: Instant::now(),
             send: true,
+            pasted: None,
         };
         self.first_prompts.insert(opened?, prompt);
         self.wake_signal.notify();
@@ -888,7 +904,7 @@ impl DaemonState {
     }
 
     /// The prompts whose agent is ready to take them.
-    fn ready_prompts(&mut self, now: Instant) -> Vec<ReadyPrompt> {
+    fn ready_prompts(&mut self, now: Instant) -> Vec<(PtyInput, Vec<u8>)> {
         let mut ready = Vec::new();
         let (workspace, tasks) = (&mut self.workspace, &mut self.tasks);
         self.first_prompts.retain(|pane, prompt| {
@@ -906,6 +922,22 @@ impl DaemonState {
                 let command = s.pane.live_process_info().command_line;
                 rulo_agents::detect_agent_kind(&command, "", "") == prompt.agent
             };
+            if let Some(pasted) = prompt.pasted {
+                // The user sent it, cleared it or goes on writing: from here on it is theirs.
+                if !s.draft || s.last_user_typing.is_some_and(|typed| typed > pasted) {
+                    return false;
+                }
+                if settled && shows_text(&s.pane.extract_screen_text(), &prompt.text) && listens() {
+                    s.draft = false;
+                    ready.push((s.pane.input(), b"\r".to_vec()));
+                    return false;
+                }
+                let waits = now.saturating_duration_since(pasted) < PROMPT_SHOWS;
+                if !waits {
+                    tasks.unheard(pane, unix_now());
+                }
+                return waits;
+            }
             if waited < PROMPT_AFTER || !settled || s.draft || !listens() {
                 let waits = waited < PROMPT_WAITS;
                 if !waits && prompt.send {
@@ -913,13 +945,10 @@ impl DaemonState {
                 }
                 return waits;
             }
-            s.draft = !prompt.send;
-            ready.push(ReadyPrompt {
-                input: s.pane.input(),
-                text: s.pane.prepare_paste_bytes(&prompt.text),
-                send: prompt.send,
-            });
-            false
+            s.draft = true;
+            ready.push((s.pane.input(), s.pane.prepare_paste_bytes(&prompt.text)));
+            prompt.pasted = Some(now);
+            prompt.send
         });
         ready
     }
@@ -1024,13 +1053,16 @@ impl DaemonState {
     /// Queues `msg` for every connected client. Never touches a socket: the caller drains
     /// `take_pending` and calls `flush_pending` after releasing the `DaemonState` lock.
     fn queue_broadcast(&mut self, msg: DaemonMessage) {
-        if self.clients.is_empty() {
+        let mut clients = self.clients.clone();
+        // An older client cannot read this one, and would connect again each time.
+        if matches!(&msg, DaemonMessage::Notify(e) if e.transition == NotificationTransition::Stalled)
+        {
+            clients.retain(|c| c.knows_stalled.load(Ordering::Acquire));
+        }
+        if clients.is_empty() {
             return;
         }
-        self.pending.push(PendingBroadcast {
-            clients: self.clients.clone(),
-            msg,
-        });
+        self.pending.push(PendingBroadcast { clients, msg });
     }
 
     /// Whether a desktop GUI (not only `rulo mirror` terminals) is attached.
@@ -1800,12 +1832,8 @@ pub fn run_daemon_at(
                         st.conflicts.retain(|c| !dismissed.contains(&c.id));
                         st.roots()
                     };
-                    for prompt in prompts {
-                        prompt.input.send(&prompt.text);
-                        if prompt.send {
-                            prompt.input.pause(SEND_AFTER);
-                            prompt.input.send(b"\r");
-                        }
+                    for (input, bytes) in prompts {
+                        input.send(&bytes);
                     }
                     if last_table.is_none_or(|at| at.elapsed() >= PROCESSES_EVERY) {
                         last_table = Some(Instant::now());
@@ -1840,6 +1868,7 @@ pub fn run_daemon_at(
                         stream: Mutex::new(write_clone),
                         last_sent_gens: Mutex::new(HashMap::new()),
                         sent_seq: AtomicU64::new(0),
+                        knows_stalled: AtomicBool::new(false),
                         hidden: AtomicBool::new(false),
                         semantic_colors: AtomicBool::new(false),
                     }));
@@ -1934,6 +1963,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                 remote,
                 resume,
                 semantic_colors,
+                knows_stalled,
                 device,
             } => {
                 if protocol_mismatch(protocol_version) {
@@ -1972,6 +2002,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                         client
                             .semantic_colors
                             .store(semantic_colors, Ordering::Release);
+                        client.knows_stalled.store(knows_stalled, Ordering::Release);
                     }
                     let full_view = st.build_full_view(semantic_colors);
                     if let Some(client) = st.clients.iter().find(|c| c.id == client_id) {
@@ -2377,8 +2408,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
         if let Some((client, work)) = deferred_report {
             // Its own thread, so that what the user types meanwhile is not held up.
             thread::spawn(move || {
-                let report = DaemonMessage::Report(work());
-                let _ = write_frame(&mut *client.stream.lock(), &report);
+                let _ = write_or_disconnect(&client, &DaemonMessage::Report(work()));
             });
         }
         if let Some(wake) = wake_after_reply {
@@ -2494,6 +2524,7 @@ mod tests {
             stream: Mutex::new(IpcStream::from(daemon_side)),
             last_sent_gens: Mutex::new(HashMap::new()),
             sent_seq: AtomicU64::new(0),
+            knows_stalled: AtomicBool::new(false),
             hidden: AtomicBool::new(false),
             semantic_colors: AtomicBool::new(true),
         };
@@ -2591,10 +2622,29 @@ mod tests {
             stream: Mutex::new(IpcStream::from(daemon_side)),
             last_sent_gens: Mutex::new(HashMap::new()),
             sent_seq: AtomicU64::new(0),
+            knows_stalled: AtomicBool::new(false),
             hidden: AtomicBool::new(false),
             semantic_colors: AtomicBool::new(true),
         });
         (client, gui_side)
+    }
+
+    #[test]
+    fn an_older_client_is_not_sent_the_notice_it_cannot_read() {
+        let mut st = test_state();
+        let (new, _new_end) = client_pair(1);
+        let (old, _old_end) = client_pair(2);
+        new.knows_stalled.store(true, Ordering::Release);
+        st.clients.extend([new, old]);
+        let event = |transition| {
+            let mut event = sample_notification();
+            event.transition = transition;
+            DaemonMessage::Notify(event)
+        };
+        st.queue_broadcast(event(NotificationTransition::Stalled));
+        st.queue_broadcast(event(NotificationTransition::Complete));
+        let sent: Vec<_> = st.take_pending().iter().map(|p| p.clients.len()).collect();
+        assert_eq!(sent, [1, 2]);
     }
 
     #[test]
@@ -2792,6 +2842,7 @@ mod tests {
             &ClientRequest::Attach {
                 initial_cwd: std::env::temp_dir(),
                 protocol_version: IPC_PROTOCOL_VERSION + 7,
+                knows_stalled: true,
                 remote: false,
                 resume: false,
                 semantic_colors: true,
@@ -2854,6 +2905,7 @@ mod tests {
             remote: false,
             resume: false,
             semantic_colors: true,
+            knows_stalled: true,
             device: None,
         };
         write_frame(&mut stream, &attach).unwrap();
@@ -3330,6 +3382,7 @@ mod tests {
                 remote: true,
                 resume: false,
                 semantic_colors: true,
+                knows_stalled: true,
                 device: None,
             },
         )
@@ -3397,6 +3450,7 @@ mod tests {
             remote: false,
             resume: false,
             semantic_colors: true,
+            knows_stalled: true,
             device: None,
         };
         write_frame(&mut stream, &attach).unwrap();
@@ -3498,6 +3552,7 @@ mod tests {
             text: text.into(),
             since,
             send,
+            pasted: None,
         }
     }
 
@@ -3539,10 +3594,9 @@ mod tests {
         );
         let ready = set(AgentStatus::Idle, "Ready", false);
         assert_eq!(
-            ready[0].text, b"\x1b[200~go on\rwith this\x1b[201~",
+            ready[0].1, b"\x1b[200~go on\rwith this\x1b[201~",
             "no Enter after it"
         );
-        assert!(!ready[0].send);
         assert!(st.first_prompts.is_empty(), "only once");
 
         let late = prompt("late", start, false);
@@ -3550,6 +3604,50 @@ mod tests {
         st.workspace.sessions[0].status = AgentStatus::Blocked;
         assert!(st.ready_prompts(start + PROMPT_WAITS).is_empty());
         assert!(st.first_prompts.is_empty(), "it does not wait forever");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_task_is_sent_only_once_the_agent_shows_it() {
+        let (mut st, pane, dir) = with_an_agent("send");
+        let terminal = Arc::clone(&st.workspace.sessions[0].pane);
+        terminal.send_text("printf '\\033[?2004h'; stty -echo -icanon; ./claude -v\r");
+        wait("the agent", || {
+            let command = terminal.live_process_info().command_line;
+            rulo_agents::detect_agent_kind(&command, "", "") == AgentKind::Claude
+                && terminal.takes_paste()
+        });
+        let start = Instant::now();
+        let later = start + PROMPT_AFTER;
+        let tick = |st: &mut DaemonState, now| {
+            st.workspace.sessions[0].status = AgentStatus::Idle;
+            st.ready_prompts(now)
+        };
+        let first = prompt("Faster renderer", start, true);
+        st.first_prompts.insert(pane.clone(), first);
+        assert_eq!(tick(&mut st, later).len(), 1, "it is pasted");
+        // It was not written to the terminal, as when a question opened just then.
+        assert!(tick(&mut st, later).is_empty(), "no Enter for a question");
+        terminal.send_text("Faster renderer");
+        wait("the text", || {
+            terminal.extract_screen_text().contains("Faster renderer")
+        });
+        let sent = tick(&mut st, later);
+        assert_eq!(sent[0].1, b"\r");
+        assert!(st.first_prompts.is_empty() && !st.workspace.sessions[0].draft);
+
+        let first = prompt("Faster renderer", start, true);
+        st.first_prompts.insert(pane.clone(), first);
+        assert_eq!(tick(&mut st, later).len(), 1);
+        st.workspace.sessions[0].note_typed(b"x");
+        st.workspace.sessions[0].last_user_typing = Some(later + Duration::from_secs(1));
+        assert!(tick(&mut st, later).is_empty(), "the user goes on with it");
+        assert!(st.first_prompts.is_empty());
+
+        assert!(shows_text("│ > Fix the │\n│ login     │", "Fix the login"));
+        assert!(shows_text("› [Pasted Content 1234 chars]", "x"));
+        assert!(!shows_text("Do you trust this folder?", "Fix the login"));
         let _ = fs::remove_dir_all(&dir);
     }
 

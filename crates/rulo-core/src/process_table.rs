@@ -143,7 +143,13 @@ pub fn classify(command: &str) -> ProcessKind {
     if is(&["zsh", "bash", "sh", "fish", "nu", "login"]) {
         return ProcessKind::Shell;
     }
-    if is(&["claude", "codex", "opencode", "gemini", "agy"]) && !lower.contains(" mcp") {
+    // `codex mcp-server` is a server; `claude fix the mcp page` is an agent with a task.
+    let serves = lower
+        .split_whitespace()
+        .skip_while(|w| !w.ends_with(&name))
+        .nth(1)
+        .is_some_and(|w| w.starts_with("mcp"));
+    if is(&["claude", "codex", "opencode", "gemini", "agy"]) && !serves {
         return ProcessKind::Agent;
     }
     if name.contains("mcp")
@@ -230,10 +236,11 @@ pub fn classify(command: &str) -> ProcessKind {
 /// Services that other programs or sessions use too, or that are meant to outlive a session.
 pub fn is_shared_service(command: &str) -> bool {
     let name = program_name(command).to_ascii_lowercase();
+    // Some name themselves for `ps`, such as `postgres: checkpointer`.
+    let name = name.trim_end_matches(':');
     let lower = command.to_ascii_lowercase();
     [
         "tmux",
-        "tmux:",
         "screen",
         "zellij",
         "ssh-agent",
@@ -262,7 +269,7 @@ pub fn is_shared_service(command: &str) -> bool {
         "pm2",
         "caffeinate",
     ]
-    .contains(&name.as_str())
+    .contains(&name)
         || [
             "fsmonitor--daemon",
             "app-server",
@@ -480,11 +487,21 @@ impl Ledger {
     /// The process `pid` if RULO may close it: it came from one of its sessions, it is still the
     /// same one, and nothing else uses it.
     pub fn closable(&self, pid: i32, started: &str) -> Result<&ProcessInfo, &'static str> {
+        let above_an_agent = self.panes.values().any(|all| {
+            let at = all.iter().position(|p| p.pid == pid);
+            at.is_some_and(|at| {
+                let below = all[at + 1..].iter();
+                { below }
+                    .take_while(|p| p.depth > all[at].depth)
+                    .any(|p| p.kind == ProcessKind::Agent)
+            })
+        });
         let all = self.panes.values().flatten();
         let all = all.chain(self.left_behind.iter().map(|l| &l.process));
         let found = { all }.find(|p| p.pid == pid && p.started == started);
         match found {
             None => Err("It already ended"),
+            Some(p) if p.may_close() && above_an_agent => Err("An agent runs inside it"),
             Some(p) if p.may_close() => Ok(p),
             Some(p) if p.shared => Err("Other programs may be using it"),
             Some(_) => Err("Close its session instead"),
@@ -492,8 +509,8 @@ impl Ledger {
     }
 }
 
-/// Ends a process and what it started, politely first. Every signal goes only to a process that
-/// is still the one it was. Blocks for up to three seconds.
+/// Ends a process and what it started, politely first, except for agents and services that others
+/// may use, and what those started. Every signal goes only to a process that is still the one it was. Blocks for up to three seconds.
 #[cfg(unix)]
 pub fn close(pid: i32, started: &str) -> Result<usize, String> {
     let family = |table: &[Row]| -> Vec<Identity> {
@@ -505,7 +522,11 @@ pub fn close(pid: i32, started: &str) -> Result<usize, String> {
                 continue;
             }
             found.push((row.pid, row.started.clone()));
-            queue.extend(table.iter().filter(|r| r.parent == row.pid));
+            queue.extend(table.iter().filter(|r| {
+                r.parent == row.pid
+                    && !is_shared_service(&r.command)
+                    && classify(&r.command) != ProcessKind::Agent
+            }));
         }
         found
     };
@@ -703,6 +724,7 @@ mod tests {
             "tmux: server",
             "ssh-agent -l",
             "redis-server *:6379",
+            "postgres: checkpointer ",
             "codex app-server daemon",
         ] {
             assert!(is_shared_service(shared), "{shared}");
@@ -806,6 +828,75 @@ mod tests {
         let ports = parse_ports("p12\nf3\nn127.0.0.1:3000\nn[::1]:3000\nn*:8080\np13\nn*:5173\n");
         assert_eq!(ports[&12], [3000, 8080]);
         assert_eq!(ports[&13], [5173]);
+    }
+
+    #[test]
+    fn an_agent_is_told_from_a_server_with_its_name() {
+        for agent in [
+            "claude fix the mcp server",
+            "claude --mcp-config x.json",
+            "node /opt/homebrew/bin/codex",
+        ] {
+            assert_eq!(classify(agent), ProcessKind::Agent, "{agent}");
+        }
+        for server in [
+            "claude mcp serve",
+            "node /opt/homebrew/bin/codex mcp-server",
+        ] {
+            assert_eq!(classify(server), ProcessKind::Mcp, "{server}");
+        }
+        let mut ledger = Ledger::default();
+        let table = [
+            row(10, 1, 5, "-zsh"),
+            row(11, 10, 9, "npm exec @anthropic-ai/claude-code"),
+            row(12, 11, 200, "claude"),
+            row(13, 12, 80, "node /w/node_modules/.bin/vite"),
+        ];
+        ledger.observe(&table, &[root("p", 10)], Instant::now());
+        assert_eq!(ledger.closable(11, DAY), Err("An agent runs inside it"));
+        assert!(ledger.closable(13, DAY).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_spares_the_services_that_others_may_use() {
+        let dir = std::env::temp_dir().join(format!("rulo-spare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["redis-server", "vite"] {
+            std::os::unix::fs::symlink("/bin/sleep", dir.join(name)).unwrap();
+        }
+        let script = "./redis-server 61 & ./vite 61 & wait";
+        let mut parent = Command::new("sh")
+            .args(["-c", script])
+            .current_dir(&dir)
+            .spawn()
+            .unwrap();
+        let find = |name: &str| {
+            let table = read_table().into_iter();
+            let mut ours = table.filter(|r| r.parent == parent.id() as i32);
+            ours.find(|r| r.command.contains(name))
+        };
+        let begun = Instant::now();
+        while find("redis-server").is_none() || find("vite").is_none() {
+            assert!(begun.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let (redis, vite) = (find("redis-server").unwrap(), find("vite").unwrap());
+        let table = read_table();
+        let own = table.iter().find(|r| r.pid == parent.id() as i32).unwrap();
+        assert_eq!(close(own.pid, &own.started), Ok(2));
+        parent.wait().unwrap();
+        let alive = |row: &Row| {
+            let table = read_table();
+            table
+                .iter()
+                .any(|r| r.pid == row.pid && r.started == row.started)
+        };
+        assert!(!alive(&vite));
+        assert!(alive(&redis), "a shared service was ended");
+        close(redis.pid, &redis.started).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

@@ -64,6 +64,7 @@ fn attach(
             remote: identity.remote,
             resume,
             semantic_colors: true,
+            knows_stalled: true,
             device: identity.device.clone(),
         },
     )

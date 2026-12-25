@@ -2203,6 +2203,8 @@ pub fn encode_paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
     if bracketed {
         let sanitized = normalized.replace("\x1b[200~", "").replace("\x1b[201~", "");
+        // One end inside another would be whole again now, and what follows it would be typed.
+        let sanitized = sanitized.replace(['\x1b', '\u{9b}'], "");
         let mut out = Vec::with_capacity(sanitized.len() + 12);
         out.extend_from_slice(b"\x1b[200~");
         out.extend_from_slice(sanitized.as_bytes());
@@ -2592,6 +2594,8 @@ mod tests {
         let bracketed = encode_paste_bytes(raw, true);
         assert_eq!(bracketed, b"\x1b[200~line1\rline2injected\rline3\x1b[201~");
 
+        let nested = encode_paste_bytes("a\x1b[2\x1b[201~01~\rb\u{9b}201~c", true);
+        assert_eq!(nested, "\x1b[200~a[201~\rb201~c\x1b[201~".as_bytes());
         let plain = encode_paste_bytes("/tmp/rulo-clipboard/clip.png", false);
         assert_eq!(plain, b"/tmp/rulo-clipboard/clip.png");
     }
