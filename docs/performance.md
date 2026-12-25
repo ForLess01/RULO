@@ -34,8 +34,9 @@ averages between 9 and 22, so expect the same or better on a quiet computer. CPU
 
 100 000 lines are read in 220 ms and take 15 MB: a pane keeps the last 4 000.
 
-With five agents at work for 6 minutes, memory stayed between 10 and 12 MB after the first one. An
-eight-hour day was not tried.
+With five agents at work for 12 minutes, memory went between 10 and 17 MB after the first one, with one
+reading of 30 MB, and ended at 12 MB. It sent about 315 KB/s, more than in the table because the screen
+was full by then. An eight-hour day was not tried.
 
 ## Goals
 
@@ -43,7 +44,7 @@ eight-hour day was not tried.
 | --- | --- |
 | CPU of RULO at rest below 1 % | Met by the daemon |
 | Input p95 below 16 ms under load | Met by the daemon; the frame that draws it comes on top |
-| No sustained growth of memory | Met for 6 minutes |
+| No sustained growth of memory | Met for 12 minutes |
 | No redraw without visible activity | The daemon sends nothing at rest. The window was not measured |
 | RULO apart from the agents | The daemon is a process of its own here, and in the *Processes* page |
 
