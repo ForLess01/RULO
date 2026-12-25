@@ -23,6 +23,7 @@ pub mod secrets;
 pub mod shell_integration;
 pub mod size_policy;
 pub mod supervise;
+pub mod tasks;
 pub mod terminal;
 pub mod theme;
 pub mod themes;

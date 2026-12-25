@@ -33,6 +33,9 @@ The release workflow publishes the section of each version as its release notes.
 - After an agent compacts its conversation, RULO offers to remind it of your instructions and decisions.
 - Coming back to a session after a while shows what was done, what is pending and what needs you, also in
   `rulo mirror` (`briefing = false` turns it off).
+- Tasks: write down work for later, with its agent, model, priority and what goes first, and start it with one
+  click when its agent has quota. They can start by themselves if you allow it; that is off by default
+  (`start-tasks`, `tasks-at-once`).
 - The *Agents* page of the Supervisor: installed versions, what was seen to work with each one, what stopped
   working after an update, and a report to copy without private data.
 - Agents that are not installed are no longer offered to go on with a task.

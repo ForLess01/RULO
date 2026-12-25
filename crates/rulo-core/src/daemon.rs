@@ -11,7 +11,7 @@ use crate::ipc::{
 };
 use crate::journal::Journal;
 use crate::process::{compute_cpu_percent, sample_pid_usage};
-use crate::process_table::{Ledger, Root, read_table};
+use crate::process_table::{Ledger, Pressure, Root, read_table};
 use crate::push::PushNote;
 use crate::remote_control::{RemoteControlManager, store_path_beside};
 use crate::resume::AgentHomes;
@@ -21,6 +21,7 @@ use crate::supervise::{
     self, About, Answer, Facts, PaneWork, Report, SUPERVISION, Supervise, Supervisor, Verdict,
     WorkBrief,
 };
+use crate::tasks::{self, PaneNow, TaskView, Tasks, World};
 use crate::terminal::{PtyInput, TerminalPane};
 use crate::theme::Theme;
 use crate::transport::{IpcListener, IpcStream};
@@ -56,6 +57,8 @@ const WITH_QUOTA: [AgentKind; 5] = [
 ];
 /// An agent draws its prompt before it reads from it.
 const PROMPT_AFTER: Duration = Duration::from_secs(4);
+/// Between a paste and the Enter that sends it, so that the agent takes them apart.
+const SEND_AFTER: Duration = Duration::from_millis(150);
 const PROMPT_WAITS: Duration = Duration::from_secs(15 * 60);
 const PACE_EVERY: Duration = Duration::from_secs(30);
 /// An older quota is the memory of one, not a new reading.
@@ -169,6 +172,21 @@ struct PendingBroadcast {
 
 type DetachedNotifyCallback = Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync>;
 
+/// Text for an agent that is still starting.
+struct FirstPrompt {
+    agent: AgentKind,
+    text: String,
+    since: Instant,
+    /// The user already asked for it to be sent.
+    send: bool,
+}
+
+struct ReadyPrompt {
+    input: PtyInput,
+    text: Vec<u8>,
+    send: bool,
+}
+
 struct DaemonState {
     workspace: Workspace,
     monitor: AgentMonitor,
@@ -212,7 +230,14 @@ struct DaemonState {
     usage: Arc<Mutex<Usage>>,
     contexts: Arc<Mutex<Contexts>>,
     /// Text for the prompt of an agent that is still starting, and since when it waits.
-    first_prompts: HashMap<String, (String, Instant)>,
+    first_prompts: HashMap<String, FirstPrompt>,
+    tasks: Tasks,
+    /// Whether tasks start by themselves, and how many at once.
+    starts_tasks: bool,
+    tasks_at_once: usize,
+    pressure: fn() -> Pressure,
+    /// What the clients know of the tasks.
+    tasks_seen: u64,
     /// When the user last looked at each pane.
     looked: HashMap<String, u64>,
     /// What happened while the user was away, and when they came back.
@@ -307,6 +332,7 @@ impl DaemonState {
         self.workspace.sessions.len().hash(&mut h);
         self.left_behind.hash(&mut h);
         self.missing_agents.hash(&mut h);
+        self.tasks_seen.hash(&mut h);
         for conflict in &self.conflicts {
             conflict.id.hash(&mut h);
         }
@@ -437,6 +463,7 @@ impl DaemonState {
             supervision: SUPERVISION,
             left_behind: self.left_behind,
             missing_agents: self.missing_agents.clone(),
+            tasks_seen: self.tasks_seen,
             conflicts: self.conflicts.clone(),
         }
     }
@@ -465,6 +492,33 @@ impl DaemonState {
             Supervise::Agents => {
                 let (all, finder) = (Arc::clone(&self.compat), Arc::clone(&self.finder));
                 Answer::Later(Box::new(move || supervise::agents(&all, &finder)))
+            }
+            Supervise::Tasks => Answer::Now(self.tasks_report()),
+            Supervise::AddTask {
+                pane_id,
+                title,
+                text,
+                agent,
+            } => {
+                let Some(s) = self.workspace.session(&pane_id) else {
+                    return Answer::Now(Report::outcome(Err("The session was closed".into())));
+                };
+                let folder = crate::tasks::root_of(&s.cwd);
+                let added = self.tasks.add(&title, &text, folder, agent, unix_now());
+                Answer::Now(match added {
+                    Ok(_) => self.tasks_report(),
+                    Err(err) => Report::outcome(Err(err)),
+                })
+            }
+            Supervise::EditTask { id, change } => {
+                Answer::Now(match self.tasks.edit(id, change, unix_now()) {
+                    Ok(()) => self.tasks_report(),
+                    Err(err) => Report::outcome(Err(err)),
+                })
+            }
+            Supervise::StartTask { id, cols, rows } => {
+                let started = self.start_task(id, &self.world(), (cols, rows), true);
+                Answer::Now(Report::outcome(started))
             }
             Supervise::Sample { pane_id } => {
                 let Some(s) = self.workspace.session(&pane_id) else {
@@ -646,7 +700,13 @@ impl DaemonState {
         let pane = self
             .workspace
             .spawn_tab_in_space(space, cwd, Some(to), cols, rows)?;
-        self.first_prompts.insert(pane, (text, Instant::now()));
+        let prompt = FirstPrompt {
+            agent: to,
+            text,
+            since: Instant::now(),
+            send: false,
+        };
+        self.first_prompts.insert(pane, prompt);
         self.wake_signal.notify();
         Ok(format!(
             "{} gets the context in its prompt. Press Enter there to start",
@@ -654,25 +714,161 @@ impl DaemonState {
         ))
     }
 
-    /// The prompts whose agent is ready to take them. It is never sent, only written.
-    fn ready_prompts(&mut self, now: Instant) -> Vec<(PtyInput, Vec<u8>)> {
+    /// What decides whether a task may start.
+    fn world(&self) -> World {
+        let now = unix_now();
+        let agents = self.workspace.sessions.iter().filter(|s| {
+            s.agent.is_ai_agent() && matches!(s.status, AgentStatus::Working | AgentStatus::Blocked)
+        });
+        let ours: Vec<_> = self.tasks.running().filter_map(|t| t.pane()).collect();
+        World {
+            quota: WITH_QUOTA
+                .into_iter()
+                .filter_map(|a| Some((a, tasks::quota_left(&self.quotas.get(a), now)?)))
+                .collect(),
+            missing: self.missing_agents.clone(),
+            busy: agents
+                .filter(|s| !ours.contains(&s.pane_id.as_str()))
+                .map(|s| (tasks::root_of(&s.cwd), s.agent.display_name().to_owned()))
+                .collect(),
+            pressure: (self.pressure)(),
+            at_once: self.tasks_at_once,
+        }
+    }
+
+    fn tasks_report(&mut self) -> Report {
+        let world = self.world();
+        let tasks = self.tasks.views(&world);
+        self.note_tasks(&tasks);
+        let used = self.usage.lock().report(unix_now());
+        Report::Tasks {
+            tasks,
+            alone: self.starts_tasks,
+            models: used
+                .into_iter()
+                .filter(|u| tasks::takes_model(u.agent))
+                .flat_map(|u| u.models.into_iter().map(move |(name, _)| (u.agent, name)))
+                .collect(),
+        }
+    }
+
+    fn note_tasks(&mut self, tasks: &[TaskView]) {
+        let mut h = DefaultHasher::new();
+        tasks.hash(&mut h);
+        self.tasks_seen = h.finish();
+    }
+
+    /// Follows the running tasks and, when the user allowed it, starts the next one.
+    fn run_tasks(&mut self) {
+        if self.tasks.is_empty() {
+            self.tasks_seen = 0;
+            return;
+        }
+        let now = unix_now();
+        let mut panes = HashMap::new();
+        for task in self.tasks.running() {
+            let Some(s) = task.pane().and_then(|id| self.workspace.session(id)) else {
+                continue;
+            };
+            let work = self.work.get(&s.pane_id);
+            let screen = &s.cached_screen_text;
+            let lines: Vec<&str> = screen.lines().filter(|l| !l.trim().is_empty()).collect();
+            let end = &lines[lines.len().saturating_sub(12)..];
+            let shown = PaneNow {
+                agent: Some(s.agent),
+                status: Some(s.status),
+                untold: self.first_prompts.contains_key(&s.pane_id),
+                interrupted: end.iter().any(|l| l.contains("nterrupted")),
+                level: work.and_then(|w| w.brief.verified),
+            };
+            panes.insert(s.pane_id.clone(), shown);
+        }
+        self.tasks.follow(&panes, now);
+        let mut world = self.world();
+        if self.starts_tasks
+            && self.tasks.any_waiting()
+            && let Some(id) = self.tasks.next(&world)
+        {
+            let started = self.start_task(id, &world, (120, 36), false);
+            tracing::info!("task {id}: {started:?}");
+            world = self.world();
+        }
+        let tasks = self.tasks.views(&world);
+        self.note_tasks(&tasks);
+    }
+
+    fn start_task(
+        &mut self,
+        id: u64,
+        world: &World,
+        (cols, rows): (usize, usize),
+        asked: bool,
+    ) -> Result<String, String> {
+        let task = self.tasks.get(id).ok_or("This task is gone")?.clone();
+        let agent = match self.tasks.agent_for(&task, world) {
+            Ok(agent) => agent,
+            // The user knows better than an estimate whether it still answers.
+            Err(why) => {
+                let wanted = task.agent.filter(|a| asked && !world.missing.contains(a));
+                wanted.ok_or(why)?
+            }
+        };
+        if !task.folder.is_dir() {
+            return Err("Its folder is gone".into());
+        }
+        let model = task.model.as_deref().filter(|_| task.agent == Some(agent));
+        let command = tasks::command(agent, model).ok_or("This agent cannot be opened")?;
+        // Noted before anything opens, so that no failure makes it start twice.
+        self.tasks.begin(id, agent, unix_now())?;
+        let size = (cols.clamp(20, 1000), rows.clamp(5, 1000));
+        let opened = self
+            .workspace
+            .spawn_agent_behind(task.folder, agent, &command, size);
+        self.tasks.opened(id, opened.clone());
+        let prompt = FirstPrompt {
+            agent,
+            text: task.text,
+            since: Instant::now(),
+            send: true,
+        };
+        self.first_prompts.insert(opened?, prompt);
+        self.wake_signal.notify();
+        let name = agent.display_name();
+        Ok(format!("{name} starts with “{}”", task.title))
+    }
+
+    /// The prompts whose agent is ready to take them.
+    fn ready_prompts(&mut self, now: Instant) -> Vec<ReadyPrompt> {
         let mut ready = Vec::new();
-        let workspace = &mut self.workspace;
-        self.first_prompts.retain(|pane, (text, since)| {
+        let (workspace, tasks) = (&mut self.workspace, &mut self.tasks);
+        self.first_prompts.retain(|pane, prompt| {
             let Some(s) = workspace.session_mut(pane) else {
                 return false;
             };
-            let waited = now.saturating_duration_since(*since);
+            let waited = now.saturating_duration_since(prompt.since);
             let settled = matches!(s.status, AgentStatus::Idle | AgentStatus::Done)
                 && s.status_detail != "Starting..."
                 && s.pane.takes_paste();
             // A question of the agent, such as whether to trust the folder, comes first, and so
             // does what the user writes meanwhile.
-            if waited < PROMPT_AFTER || !settled || s.draft {
-                return waited < PROMPT_WAITS;
+            // A shell would run it as a command, so the agent must be what listens right now.
+            let listens = || {
+                let command = s.pane.live_process_info().command_line;
+                rulo_agents::detect_agent_kind(&command, "", "") == prompt.agent
+            };
+            if waited < PROMPT_AFTER || !settled || s.draft || !listens() {
+                let waits = waited < PROMPT_WAITS;
+                if !waits && prompt.send {
+                    tasks.unheard(pane, unix_now());
+                }
+                return waits;
             }
-            s.draft = true;
-            ready.push((s.pane.input(), s.pane.prepare_paste_bytes(text)));
+            s.draft = !prompt.send;
+            ready.push(ReadyPrompt {
+                input: s.pane.input(),
+                text: s.pane.prepare_paste_bytes(&prompt.text),
+                send: prompt.send,
+            });
             false
         });
         ready
@@ -1227,6 +1423,11 @@ pub fn run_daemon_at(
             socket_path.parent().unwrap_or(Path::new(".")),
         ))),
         first_prompts: HashMap::new(),
+        tasks: Tasks::open(socket_path.parent().unwrap_or(Path::new("."))),
+        starts_tasks: false,
+        tasks_at_once: 1,
+        pressure: crate::process_table::memory_pressure,
+        tasks_seen: 0,
         looked: HashMap::new(),
         away: HashMap::new(),
         briefs: false,
@@ -1299,6 +1500,7 @@ pub fn run_daemon_at(
                 let mut continue_after_limit = false;
                 let mut stall_after = None;
                 let (mut limits, mut keeps_checkpoints, mut briefs) = (None, false, false);
+                let (mut starts_tasks, mut tasks_at_once) = (false, 1);
                 while !shutdown.load(Ordering::Acquire) {
                     thread::sleep(next_sleep);
                     if shutdown.load(Ordering::Acquire) {
@@ -1318,6 +1520,8 @@ pub fn run_daemon_at(
                         limits = Some(config.limits());
                         keeps_checkpoints = config.checkpoints;
                         briefs = config.briefing;
+                        starts_tasks = config.start_tasks;
+                        tasks_at_once = usize::from(config.tasks_at_once);
                         QuotaTracker::read_disk_codex_quota(now)
                     } else {
                         None
@@ -1352,6 +1556,8 @@ pub fn run_daemon_at(
                         st.limits = limits;
                         st.keeps_checkpoints = keeps_checkpoints;
                         st.briefs = briefs;
+                        st.starts_tasks = starts_tasks;
+                        st.tasks_at_once = tasks_at_once;
                         let snapshots = st.workspace.refresh_agent_states(has_clients);
                         for pane in st.workspace.continue_after_limits() {
                             tracing::info!("the usage limit reset; told {pane} to continue");
@@ -1528,14 +1734,19 @@ pub fn run_daemon_at(
                         st.accept_journals(journals, verified);
                         st.notice_return(unix_now(), Instant::now());
                         prompts = st.ready_prompts(Instant::now());
+                        st.run_tasks();
                         // One dismissed meanwhile must not come back for a moment.
                         let dismissed = st.dismissed_conflicts.clone();
                         st.conflicts = conflicts;
                         st.conflicts.retain(|c| !dismissed.contains(&c.id));
                         st.roots()
                     };
-                    for (input, text) in prompts {
-                        input.send(&text);
+                    for prompt in prompts {
+                        prompt.input.send(&prompt.text);
+                        if prompt.send {
+                            prompt.input.pause(SEND_AFTER);
+                            prompt.input.send(b"\r");
+                        }
                     }
                     if last_table.is_none_or(|at| at.elapsed() >= PROCESSES_EVERY) {
                         last_table = Some(Instant::now());
@@ -2245,6 +2456,11 @@ mod tests {
                 &std::env::temp_dir().join("rulo-test"),
             ))),
             first_prompts: HashMap::new(),
+            tasks: Tasks::open(&std::env::temp_dir().join("rulo-test")),
+            starts_tasks: false,
+            tasks_at_once: 1,
+            pressure: || Pressure::Normal,
+            tasks_seen: 0,
             looked: HashMap::new(),
             away: HashMap::new(),
             briefs: true,
@@ -3112,31 +3328,68 @@ mod tests {
         assert_eq!(told(&st), None, "turned off");
     }
 
+    /// A state whose pane runs a shell, and a program called `claude` that shows what it reads.
+    #[cfg(unix)]
+    fn with_an_agent(name: &str) -> (DaemonState, String, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("rulo-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        std::os::unix::fs::symlink("/bin/cat", dir.join("claude")).unwrap();
+        let mut st = test_state();
+        st.tasks = Tasks::open(&dir);
+        st.workspace.spawn_tab(dir.clone(), None, 80, 24).unwrap();
+        let pane = st.workspace.sessions[0].pane_id.clone();
+        (st, pane, dir)
+    }
+
+    #[cfg(unix)]
+    fn wait(what: &str, ready: impl Fn() -> bool) {
+        let begun = Instant::now();
+        while !ready() {
+            assert!(begun.elapsed() < Duration::from_secs(10), "{what}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn prompt(text: &str, since: Instant, send: bool) -> FirstPrompt {
+        FirstPrompt {
+            agent: AgentKind::Claude,
+            text: text.into(),
+            since,
+            send,
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_first_prompt_waits_for_the_agent_and_is_not_sent() {
-        let mut st = test_state();
-        let folder = std::env::temp_dir();
-        st.workspace.spawn_tab(folder, None, 80, 24).unwrap();
-        let pane = st.workspace.sessions[0].pane_id.clone();
+        let (mut st, pane, dir) = with_an_agent("prompt");
         let start = Instant::now();
-        st.first_prompts
-            .insert(pane.clone(), ("go on\nwith this".into(), start));
+        let first = prompt("go on\nwith this", start, false);
+        st.first_prompts.insert(pane.clone(), first);
         let later = start + PROMPT_AFTER;
         assert!(st.ready_prompts(start).is_empty(), "too early");
 
         let terminal = Arc::clone(&st.workspace.sessions[0].pane);
-        terminal.send_text("printf '\\033[?2004h'; stty -echo; exec cat -v\r");
-        let begun = Instant::now();
-        while !terminal.takes_paste() || !terminal.extract_screen_text().contains("cat -v") {
-            assert!(begun.elapsed() < Duration::from_secs(10));
-            thread::sleep(Duration::from_millis(20));
-        }
         let mut set = |status, detail: &str, draft| {
             let s = st.workspace.session_mut(&pane).unwrap();
             (s.status, s.status_detail, s.draft) = (status, detail.into(), draft);
             st.ready_prompts(later)
         };
+        terminal.send_text("printf '\\033[?2004hhere'; stty -echo\r");
+        wait("a shell that takes a paste", || {
+            terminal.takes_paste() && terminal.extract_screen_text().contains("\nhere")
+        });
+        assert!(
+            set(AgentStatus::Idle, "Ready", false).is_empty(),
+            "a shell would run the text"
+        );
+        terminal.send_text("printf '\\033[?2004h'; ./claude -v\r");
+        wait("the agent", || {
+            let command = terminal.live_process_info().command_line;
+            rulo_agents::detect_agent_kind(&command, "", "") == AgentKind::Claude
+                && terminal.takes_paste()
+        });
         assert!(set(AgentStatus::Idle, "Starting...", false).is_empty());
         assert!(set(AgentStatus::Blocked, "Trust this folder?", false).is_empty());
         assert!(
@@ -3145,15 +3398,57 @@ mod tests {
         );
         let ready = set(AgentStatus::Idle, "Ready", false);
         assert_eq!(
-            ready[0].1, b"\x1b[200~go on\rwith this\x1b[201~",
+            ready[0].text, b"\x1b[200~go on\rwith this\x1b[201~",
             "no Enter after it"
         );
+        assert!(!ready[0].send);
         assert!(st.first_prompts.is_empty(), "only once");
 
-        st.first_prompts.insert(pane, ("late".into(), start));
+        let late = prompt("late", start, false);
+        st.first_prompts.insert(pane, late);
         st.workspace.sessions[0].status = AgentStatus::Blocked;
         assert!(st.ready_prompts(start + PROMPT_WAITS).is_empty());
         assert!(st.first_prompts.is_empty(), "it does not wait forever");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_task_starts_only_when_that_is_allowed_and_ends_if_nobody_hears_it() {
+        let (mut st, pane, dir) = with_an_agent("task");
+        let asked = st.supervise(Supervise::AddTask {
+            pane_id: pane.clone(),
+            title: String::new(),
+            text: "Faster renderer".into(),
+            agent: Some(AgentKind::Claude),
+        });
+        let Answer::Now(Report::Tasks { tasks, alone, .. }) = asked else {
+            panic!("the tasks");
+        };
+        assert!(!alone);
+        let id = tasks[0].task.id;
+        assert_eq!(tasks[0].hold, None, "nothing is in its way");
+        let seen = st.tasks_seen;
+        st.run_tasks();
+        assert_eq!(st.workspace.sessions.len(), 1, "nobody allowed it");
+
+        st.missing_agents = vec![AgentKind::Claude];
+        let refused = st.start_task(id, &st.world(), (80, 24), true);
+        assert!(refused.unwrap_err().contains("not installed"));
+        st.run_tasks();
+        assert_ne!(st.tasks_seen, seen, "what it waits for changed");
+
+        let start = Instant::now();
+        st.tasks.begin(id, AgentKind::Claude, 1).unwrap();
+        st.tasks.opened(id, Ok(pane.clone()));
+        let first = prompt("Faster renderer", start, true);
+        st.first_prompts.insert(pane, first);
+        st.run_tasks();
+        assert_eq!(st.tasks.running().count(), 1);
+        st.workspace.sessions[0].status = AgentStatus::Idle;
+        assert!(st.ready_prompts(start + PROMPT_WAITS).is_empty());
+        assert_eq!(st.tasks.running().count(), 0, "no agent ever listened");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

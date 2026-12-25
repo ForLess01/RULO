@@ -735,6 +735,24 @@ impl Workspace {
         Ok(self.add_tab(space_id, cwd, agent_override, pane))
     }
 
+    /// Opens an agent with a command of its own, and leaves the user where they are.
+    pub fn spawn_agent_behind(
+        &mut self,
+        cwd: PathBuf,
+        agent: AgentKind,
+        command: &str,
+        (cols, rows): (usize, usize),
+    ) -> Result<String, String> {
+        let wake = Arc::clone(&self.wake);
+        let pane = TerminalPane::spawn(cwd.clone(), Some(command), cols, rows, wake)?;
+        let before = self.active_tab().map(|t| t.id.clone());
+        let id = self.add_tab(None, cwd, Some(agent), Arc::new(pane));
+        if let Some(at) = before.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
+            self.active_tab = at;
+        }
+        Ok(id)
+    }
+
     /// Adds a tab with one pane and selects it. Returns the id of the pane.
     fn add_tab(
         &mut self,

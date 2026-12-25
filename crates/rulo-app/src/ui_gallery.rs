@@ -282,6 +282,8 @@ fn supervising(page: Page) -> Scene {
     panel.known.processes = Some(crate::panel::tests::processes());
     panel.known.checkpoints = Some(crate::panel::tests::kept());
     panel.known.usage = Some(crate::panel::tests::usage());
+    panel.known.tasks = Some(crate::panel::tests::queue());
+    panel.known.shown_task = Some(1);
     panel.known.agents = Some((crate::panel::tests::agents(), String::new()));
     panel.known.context = Some(crate::panel::tests::told());
     panel.known.checks = Some((

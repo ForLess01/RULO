@@ -1,7 +1,7 @@
 //! Opening the Supervisor, asking the daemon for what it shows, and doing what its buttons say.
 
 use crate::command::NEW_TAB;
-use crate::panel::{self, Do, Kept, Page, Panel, PanelLayout, Told};
+use crate::panel::{self, Do, Kept, Page, Panel, PanelLayout, Queue, Told};
 use crate::*;
 use rulo_core::supervise::{Report, Supervise};
 
@@ -43,6 +43,7 @@ impl RuloApp {
             Page::Processes => Supervise::Processes,
             Page::Usage => Supervise::Usage,
             Page::Agents => Supervise::Agents,
+            Page::Tasks => Supervise::Tasks,
             Page::Context => Supervise::Context {
                 pane_id: panel.pane_id.clone(),
             },
@@ -79,6 +80,7 @@ impl RuloApp {
         };
         if matches!(panel.page, Page::Session | Page::Context | Page::Checks)
             && work(before) != work(&self.view)
+            || panel.page == Page::Tasks && before.tasks_seen != self.view.tasks_seen
         {
             self.load_panel();
         } else {
@@ -119,6 +121,17 @@ impl RuloApp {
             } => {
                 if let Some(panel) = &mut self.chrome.panel {
                     panel.known.agents = Some((agents, diagnostics));
+                }
+            }
+            Report::Tasks { tasks, models, .. } => {
+                // The daemon reads the settings a moment after they change here.
+                let alone = self.config.start_tasks;
+                if let Some(panel) = &mut self.chrome.panel {
+                    panel.known.tasks = Some(Queue {
+                        tasks,
+                        alone,
+                        models,
+                    });
                 }
             }
             Report::Sample { text } => {
@@ -254,6 +267,48 @@ impl RuloApp {
                     let toast = "Copied the context";
                     self.dispatch(Command::CopyText { text, toast });
                 }
+                return;
+            }
+            Do::QueueContext => {
+                let Some(told) = &panel.known.context else {
+                    return;
+                };
+                let objective = told.context.points.iter().find(|p| !p.left_out);
+                let title = objective.map(|p| format!("Go on: {}", p.text));
+                let text = told.handoff.clone();
+                let agent = self.view.session(&pane_id).map(|s| s.agent);
+                panel.open_page(Page::Tasks);
+                Supervise::AddTask {
+                    pane_id,
+                    title: title.unwrap_or_default(),
+                    text,
+                    agent,
+                }
+            }
+            Do::AddTask(text) => Supervise::AddTask {
+                pane_id,
+                title: String::new(),
+                text,
+                agent: None,
+            },
+            Do::ShowTask(id) => {
+                let shown = panel.known.shown_task == Some(id);
+                panel.known.shown_task = (!shown).then_some(id);
+                self.rebuild_panel();
+                return;
+            }
+            Do::EditTask { id, change } => Supervise::EditTask { id, change },
+            Do::StartTask(id) => {
+                let (cols, rows) = NEW_TAB;
+                Supervise::StartTask { id, cols, rows }
+            }
+            Do::StartAlone(on) => {
+                if let Some(queue) = &mut panel.known.tasks {
+                    queue.alone = on;
+                }
+                self.config.start_tasks = on;
+                self.apply_config_and_save();
+                self.rebuild_panel();
                 return;
             }
             Do::CopyDiagnostics => {

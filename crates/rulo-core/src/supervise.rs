@@ -14,6 +14,7 @@ use crate::process_table::{
     self, Ledger, LeftBehind, Pressure, ProcessInfo, ProcessKind, Repeated, Root,
 };
 use crate::resume::AgentHomes;
+use crate::tasks::{Change, TaskView};
 use crate::usage::AgentUsage;
 use parking_lot::Mutex;
 use rulo_agents::{AgentKind, AgentStatus};
@@ -107,6 +108,27 @@ pub enum Supervise {
         rows: usize,
         text: String,
     },
+    /// The tasks that wait for their turn.
+    Tasks,
+    /// Adds one for the folder of a session.
+    AddTask {
+        pane_id: String,
+        #[serde(default)]
+        title: String,
+        text: String,
+        #[serde(default)]
+        agent: Option<AgentKind>,
+    },
+    EditTask {
+        id: u64,
+        change: Change,
+    },
+    /// Opens the agent of a task and sends it. Only when the user asks.
+    StartTask {
+        id: u64,
+        cols: usize,
+        rows: usize,
+    },
     /// The user read what happened meanwhile in a session.
     DismissBriefing {
         pane_id: String,
@@ -157,6 +179,14 @@ pub enum Report {
     },
     Sample {
         text: String,
+    },
+    Tasks {
+        tasks: Vec<TaskView>,
+        /// Whether they start by themselves.
+        alone: bool,
+        /// The models each agent used lately.
+        #[serde(default)]
+        models: Vec<(AgentKind, String)>,
     },
     Checkpoints {
         pane_id: String,

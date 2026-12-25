@@ -64,6 +64,11 @@ one is waiting for you, and which one just finished.
 - **While you were away.** Back in a session after 15 minutes or more, a card tells the objective, what was
   done, what is pending and what needs you, without spending a token. It also shows in `rulo mirror`. Turn it
   off in Settings › Panes or with `briefing = false`.
+- **Tasks that wait their turn.** Write down what is pending in the *Tasks* page, or add a session's context to
+  it when its agent reached the limit. Each task has an agent (or any with quota), a model, a priority and the
+  tasks that go first, and says what it waits for. *Start* opens the agent in its own tab, without taking you
+  there, and sends the task. RULO starts none by itself unless you press *Let Them Start* (`start-tasks`), and
+  then at most two at once (`tasks-at-once`), one per folder, with quota left and enough free memory.
 - **What works with each agent.** Agents change without notice. The *Agents* page has the installed version of
   each, the one before it, and what was seen to work with it: its status, its questions, its quota, what it did
   and reopening its conversation. When an update breaks one of them it says so and what RULO uses instead.

@@ -201,6 +201,11 @@ pub struct AppConfig {
     pub checkpoints: bool,
     /// Tell what happened in a session when the user comes back to it.
     pub briefing: bool,
+    /// Open the agents of waiting tasks without being asked. It spends quota and lets them change
+    /// files, so only the user turns it on.
+    pub start_tasks: bool,
+    /// How many tasks may run at once.
+    pub tasks_at_once: u8,
     pub checkpoint_days: u32,
     /// What the checkpoints of one repository may take.
     pub checkpoint_megabytes: u32,
@@ -266,6 +271,8 @@ impl Default for AppConfig {
             continue_after_limit: false,
             checkpoints: true,
             briefing: true,
+            start_tasks: false,
+            tasks_at_once: 2,
             checkpoint_days: 7,
             checkpoint_megabytes: 500,
             worktree_setup: String::new(),
@@ -752,6 +759,16 @@ impl AppConfig {
                         cfg.briefing = b;
                     }
                 }
+                "start-tasks" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.start_tasks = b;
+                    }
+                }
+                "tasks-at-once" => {
+                    if let Ok(v) = val.parse::<u8>() {
+                        cfg.tasks_at_once = v.clamp(1, 10);
+                    }
+                }
                 "checkpoint-days" => {
                     if let Ok(v) = val.parse::<u32>() {
                         cfg.checkpoint_days = v.clamp(1, 365);
@@ -965,6 +982,11 @@ impl AppConfig {
         ));
         out.push_str(&format!("checkpoints = {}\n", self.checkpoints));
         out.push_str(&format!("briefing = {}\n", self.briefing));
+        out.push_str(
+            "# Opens the agents of waiting tasks without asking. It spends their quota.\n",
+        );
+        out.push_str(&format!("start-tasks = {}\n", self.start_tasks));
+        out.push_str(&format!("tasks-at-once = {}\n", self.tasks_at_once));
         out.push_str(&format!("checkpoint-days = {}\n", self.checkpoint_days));
         out.push_str(&format!(
             "checkpoint-megabytes = {}\n",
@@ -1414,6 +1436,16 @@ keybind = super+alt+digit_2=select_agent:2
         assert!(on.continue_after_limit);
         let saved = AppConfig::parse_ghostty_config(&on.to_ghostty_config());
         assert!(saved.continue_after_limit);
+    }
+
+    #[test]
+    fn tasks_never_start_by_themselves_until_that_is_turned_on() {
+        let parse = AppConfig::parse_ghostty_config;
+        let default = AppConfig::default();
+        assert!(!default.start_tasks && default.tasks_at_once == 2 && default.briefing);
+        let cfg = parse("start-tasks = true\ntasks-at-once = 0\nbriefing = false\n");
+        let saved = parse(&cfg.to_ghostty_config());
+        assert!(saved.start_tasks && saved.tasks_at_once == 1 && !saved.briefing);
     }
 
     #[test]

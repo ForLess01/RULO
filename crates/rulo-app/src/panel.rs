@@ -13,6 +13,7 @@ use rulo_core::context::Context;
 use rulo_core::journal::{At, Journal, Outcome};
 use rulo_core::process_table::{Pressure, ProcessInfo, ProcessKind};
 use rulo_core::supervise::Processes;
+use rulo_core::tasks::{Change, Priority, Stage, Task, TaskView};
 use rulo_core::usage::{AgentUsage, Risk};
 use rulo_core::workspace::Rect;
 use rulo_core::{SessionView, WorkspaceView};
@@ -24,7 +25,8 @@ const ARMED_FOR: Duration = Duration::from_secs(5);
 const FILES_SHOWN: usize = 14;
 const CHANGES_SHOWN: usize = 200;
 const OUTPUT_SHOWN: usize = 10;
-const MAX_DRAFT: usize = 400;
+const MAX_DRAFT: usize = 2000;
+const OTHERS_SHOWN: usize = 8;
 const LONG_POINT: usize = 70;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -36,11 +38,12 @@ pub enum Page {
     Conflicts,
     Processes,
     Usage,
+    Tasks,
     Agents,
 }
 
 impl Page {
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 9] = [
         Page::Session,
         Page::Context,
         Page::Checks,
@@ -48,6 +51,7 @@ impl Page {
         Page::Conflicts,
         Page::Processes,
         Page::Usage,
+        Page::Tasks,
         Page::Agents,
     ];
 
@@ -61,6 +65,7 @@ impl Page {
             Self::Processes => "Processes",
             Self::Usage => "Usage",
             Self::Agents => "Agents",
+            Self::Tasks => "Tasks",
         }
     }
 
@@ -107,6 +112,18 @@ pub enum Do {
     /// Opens another agent with the context in its prompt.
     HandOff(AgentKind),
     CopyContext,
+    /// The context as a task for later.
+    QueueContext,
+    AddTask(String),
+    /// Shows or hides what can be changed in a task.
+    ShowTask(u64),
+    EditTask {
+        id: u64,
+        change: Change,
+    },
+    StartTask(u64),
+    /// Whether tasks start by themselves.
+    StartAlone(bool),
     CopyDiagnostics,
     /// The screen of the session as a sample.
     CopyScreen,
@@ -230,6 +247,8 @@ pub struct Known {
     pub journal: Option<(String, Option<Box<Journal>>)>,
     pub processes: Option<Processes>,
     pub usage: Option<Vec<AgentUsage>>,
+    pub tasks: Option<Queue>,
+    pub shown_task: Option<u64>,
     /// What works with each agent, and all of it in words.
     pub agents: Option<(Vec<AgentCompat>, String)>,
     pub context: Option<Told>,
@@ -240,6 +259,14 @@ pub struct Known {
     pub checks: Option<(String, PathBuf, Verification)>,
     /// The checkpoint whose files are shown, and them once they are known.
     pub files: Option<(u64, Option<Vec<Changed>>)>,
+}
+
+/// The tasks, whether they start by themselves, and the models each agent used lately.
+#[derive(Debug, Clone)]
+pub struct Queue {
+    pub tasks: Vec<TaskView>,
+    pub alone: bool,
+    pub models: Vec<(AgentKind, String)>,
 }
 
 /// The context of a pane, and the texts made from it.
@@ -308,6 +335,7 @@ impl Panel {
             Page::Checks => check_rows(self, now),
             Page::Context => context_rows(self, view, now),
             Page::Agents => agent_rows(self, view, now),
+            Page::Tasks => task_rows(self, view, now),
             Page::Usage => usage_rows(self.known.usage.as_deref(), view, now),
             Page::Checkpoints => checkpoint_rows(&self.pane_id, &self.known, now),
             Page::Conflicts => conflict_rows(view, now),
@@ -384,6 +412,9 @@ impl Panel {
         }
         if self.page == Page::Context {
             return Some(Do::AddPoint(text));
+        }
+        if self.page == Page::Tasks {
+            return Some(Do::AddTask(text));
         }
         let (_, _, known) = self.known.checks.as_ref()?;
         let checks = known.checks.iter().map(|c| c.check.command.clone());
@@ -649,6 +680,211 @@ fn remaining(view: &WorkspaceView, agent: AgentKind) -> Option<f32> {
     }
 }
 
+fn task_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
+    let Some(queue) = &panel.known.tasks else {
+        return vec![Row::Text("Looking at the tasks…".into(), Tone::Muted)];
+    };
+    let mut rows = Vec::new();
+    let (mark, title, note, button) = if queue.alone {
+        let stop = Button::new("Stop That", Do::StartAlone(false));
+        let note = "When their agent has quota and nothing is in their way";
+        (Tone::Good, "Tasks start by themselves", note, stop)
+    } else {
+        let start = Button::danger("Let Them Start", Do::StartAlone(true));
+        let note = "It spends quota and lets agents change files without you";
+        (Tone::Muted, "Tasks wait until you start them", note, start)
+    };
+    rows.push(Row::item(mark, title).note(note).button(button));
+    rows.push(Row::Field {
+        value: panel.draft.clone(),
+        placeholder: "Write a task and press Enter",
+        typing: panel.typing,
+    });
+    if let Some(s) = view.session(&panel.pane_id) {
+        let about = format!(
+            "New tasks are for {}, the project of this session.",
+            s.project
+        );
+        rows.push(Row::Text(about, Tone::Muted));
+    }
+    let mut group = "";
+    for one in &queue.tasks {
+        let task = &one.task;
+        let name = match task.stage {
+            Stage::Running { .. } => "Running",
+            Stage::Done { .. } => "Done",
+            _ => "Waiting",
+        };
+        if name != group {
+            group = name;
+            rows.push(Row::Heading(name.into()));
+        }
+        rows.push(task_row(
+            one,
+            panel.known.shown_task == Some(task.id),
+            view,
+            now,
+        ));
+        if panel.known.shown_task == Some(task.id) {
+            rows.extend(task_choices(task, queue, view));
+        }
+    }
+    if queue.tasks.is_empty() {
+        let none = "There are none. A task waits here for an agent with quota, for another task \
+                    or for its folder to be free, without a session of its own.";
+        rows.push(Row::Text(none.into(), Tone::Secondary));
+    }
+    rows
+}
+
+fn task_row(one: &TaskView, open: bool, view: &WorkspaceView, now: At) -> Row {
+    let task = &one.task;
+    let id = task.id;
+    let mut about = Vec::new();
+    let agent = task.taken_by.filter(|_| !task.is_waiting()).or(task.agent);
+    about.push(agent.map_or("Any agent", |a| a.display_name()).to_owned());
+    about.extend(
+        task.folder
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned()),
+    );
+    let session = task.pane().and_then(|pane| view.session(pane));
+    let mark = match (&task.stage, session) {
+        (Stage::Running { .. }, Some(s)) if s.status.is_waiting() => {
+            about.push(s.status_detail.clone());
+            Tone::Warn
+        }
+        (Stage::Running { .. }, _) => {
+            about.push(format!("Started {}", ago(task.changed, now)));
+            Tone::Busy
+        }
+        (Stage::Done { checks_failed }, _) => {
+            about.push(format!("Ended {}", ago(task.changed, now)));
+            if *checks_failed {
+                about.push("Checks failed".into());
+            }
+            if *checks_failed {
+                Tone::Warn
+            } else {
+                Tone::Good
+            }
+        }
+        (Stage::Stopped { why }, _) => {
+            about.push(why.clone());
+            Tone::Bad
+        }
+        _ => {
+            let hold = one.hold.clone();
+            let ready = hold.is_none() && !task.held;
+            let held = task.held.then(|| "Only when you start it".to_owned());
+            about.push(held.or(hold).unwrap_or_else(|| "Ready".into()));
+            if ready { Tone::Good } else { Tone::Secondary }
+        }
+    };
+    let mut row = Row::item(mark, task.title.clone()).note(about.join("  ·  "));
+    row = match task.priority {
+        Priority::High => row.side("High"),
+        Priority::Low => row.side("Low"),
+        Priority::Normal => row,
+    };
+    let edit = |change| Do::EditTask { id, change };
+    match &task.stage {
+        Stage::Running { pane_id, .. } => {
+            let go = Do::Run(Command::FocusSession(pane_id.clone()));
+            row = row.button(Button::new("Go There", go));
+        }
+        Stage::Done { .. } => {
+            row = row.button(Button::new("Remove", edit(Change::Remove)));
+        }
+        Stage::Stopped { .. } => {
+            let again = edit(Change::Done { done: false });
+            row = row.button(Button::new("Wait Again", again));
+            row = row.button(Button::new("It Is Done", edit(Change::Done { done: true })));
+        }
+        _ => {
+            let label = if one.hold.is_some() {
+                "Start Anyway"
+            } else {
+                "Start"
+            };
+            row = row.button(Button::new(label, Do::StartTask(id)));
+        }
+    }
+    if matches!(task.stage, Stage::Waiting | Stage::Stopped { .. }) {
+        let label = if open { "Close" } else { "Change" };
+        row = row.button(Button::new(label, Do::ShowTask(id)));
+    }
+    row
+}
+
+/// The one after `now` in `all`, and then the first again.
+fn following<T: PartialEq + Clone>(all: &[T], now: &T) -> T {
+    let at = all.iter().position(|one| one == now);
+    all[at.map_or(0, |at| (at + 1) % all.len())].clone()
+}
+
+/// What the user can change in a task: a button shows a choice, and a click takes the next one.
+fn task_choices(task: &Task, queue: &Queue, view: &WorkspaceView) -> Vec<Row> {
+    let id = task.id;
+    let choice = |title: &str, now: String, change| {
+        let row = Row::item(Tone::Muted, title).indented(1);
+        row.button(Button::new(now, Do::EditTask { id, change }))
+    };
+    let mut rows = vec![Row::Text(task.text.clone(), Tone::Secondary)];
+
+    let there = rulo_core::compat::AGENTS.into_iter();
+    let there = there.filter(|a| !view.missing_agents.contains(a));
+    let agents: Vec<_> = std::iter::once(None).chain(there.map(Some)).collect();
+    let name = task.agent.map_or("Any agent", |a| a.display_name());
+    let agent = following(&agents, &task.agent);
+    rows.push(choice("Agent", name.into(), Change::Agent { agent }));
+
+    let used = queue.models.iter().filter(|(a, _)| Some(*a) == task.agent);
+    let mut models: Vec<_> = used.map(|(_, name)| Some(name.clone())).collect();
+    if !models.is_empty() {
+        models.insert(0, None);
+        let name = task
+            .model
+            .clone()
+            .unwrap_or_else(|| "The one it has set".into());
+        let model = following(&models, &task.model);
+        rows.push(choice("Model", name, Change::Model { model }));
+    }
+
+    let all = [Priority::Normal, Priority::High, Priority::Low];
+    let priority = following(&all, &task.priority);
+    let name = format!("{:?}", task.priority);
+    rows.push(choice("Priority", name, Change::Priority { priority }));
+
+    let held = !task.held;
+    let name = if task.held { "No" } else { "Yes" };
+    rows.push(choice(
+        "May start by itself",
+        name.into(),
+        Change::Held { held },
+    ));
+
+    let others = queue.tasks.iter().map(|t| &t.task);
+    let others = others.filter(|t| t.id != id);
+    let others =
+        others.filter(|t| task.after.contains(&t.id) || !matches!(t.stage, Stage::Done { .. }));
+    for other in others.take(OTHERS_SHOWN) {
+        let wait = !task.after.contains(&other.id);
+        let name = if wait { "No" } else { "Yes" };
+        let title = format!("Waits for “{}”", other.title);
+        let change = Change::After { id: other.id, wait };
+        rows.push(choice(&title, name.into(), change));
+    }
+    let change = Change::Remove;
+    let remove = Button::danger("Remove", Do::EditTask { id, change });
+    rows.push(
+        Row::item(Tone::Muted, "This task")
+            .indented(1)
+            .button(remove),
+    );
+    rows
+}
+
 fn agent_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
     let Some((agents, _)) = &panel.known.agents else {
         let wait = "Asking each agent for its version…";
@@ -890,7 +1126,9 @@ fn context_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
     let copy = Button::new("Copy as Markdown", Do::CopyContext);
     let out = context.points.iter().filter(|p| p.left_out).count();
     let going = counted(context.points.len() - out, "point");
-    let mut all = Row::item(Tone::Secondary, format!("{going} to pass on")).button(copy);
+    let later = Button::new("Add to Tasks", Do::QueueContext);
+    let all = Row::item(Tone::Secondary, format!("{going} to pass on"));
+    let mut all = all.button(later).button(copy);
     if out > 0 {
         all = all.side(format!("{out} left out"));
     }
@@ -1531,6 +1769,119 @@ pub(crate) mod tests {
         assert!(whole(&panel));
         panel.write("Use tabs");
         assert_eq!(panel.submit(), Some(Do::AddPoint("Use tabs".into())));
+    }
+
+    pub(crate) fn queue() -> Queue {
+        let task = |id, title: &str, agent, stage, hold: Option<&str>| TaskView {
+            task: Task {
+                id,
+                title: title.into(),
+                text: format!("{title}, and keep the public API"),
+                folder: "/w/gateway-api".into(),
+                agent,
+                model: None,
+                priority: Priority::Normal,
+                after: Vec::new(),
+                held: false,
+                stage,
+                taken_by: agent,
+                changed: 4000,
+            },
+            hold: hold.map(str::to_owned),
+        };
+        let running = Stage::Running {
+            pane_id: "p2".into(),
+            told: Some(4000),
+            worked: true,
+            quiet: None,
+        };
+        let done = Stage::Done {
+            checks_failed: false,
+        };
+        let stopped = Stage::Stopped {
+            why: "Its session was closed".into(),
+        };
+        let (claude, codex) = (Some(AgentKind::Claude), Some(AgentKind::Codex));
+        let limit = "Waiting for quota of Claude Code, resets in 2h 5m";
+        let mut tasks = vec![
+            task(2, "Review the tests", codex, running, None),
+            task(
+                1,
+                "Make the renderer faster",
+                claude,
+                Stage::Waiting,
+                Some(limit),
+            ),
+            task(3, "Update the documentation", None, Stage::Waiting, None),
+            task(
+                4,
+                "Review the implementation",
+                claude,
+                Stage::Waiting,
+                Some("Waiting for “Make the renderer faster”"),
+            ),
+            task(5, "Measure the memory", codex, stopped, None),
+            task(6, "Fix the login", codex, done, None),
+        ];
+        tasks[1].task.priority = Priority::High;
+        tasks[3].task.after = vec![1];
+        Queue {
+            tasks,
+            alone: false,
+            models: vec![(AgentKind::Claude, "claude-opus-5-6".into())],
+        }
+    }
+
+    #[test]
+    fn the_tasks_page_tells_what_each_waits_for_and_changes_it() {
+        let view = crate::ui_gallery::sample_view();
+        let mut panel = Panel::new(Page::Tasks, "p1".into());
+        panel.known.tasks = Some(queue());
+        panel.rebuild(&view, 5000);
+        let shown = format!("{:?}", panel.rows);
+        for text in [
+            "Tasks wait until you start them",
+            "Waiting for quota of Claude Code, resets in 2h 5m",
+            "Any agent  ·  gateway-api  ·  Ready",
+            "Its session was closed",
+            "Start Anyway",
+        ] {
+            assert!(shown.contains(text), "{text} in {shown}");
+        }
+        let press = |panel: &mut Panel, label: &str| {
+            let at = panel.rows.iter().enumerate().find_map(|(row, r)| {
+                let at = r.buttons().iter().position(|b| b.label == label)?;
+                Some((row, at))
+            });
+            panel.press(at.unwrap_or_else(|| panic!("no button {label}")))
+        };
+        assert_eq!(press(&mut panel, "Let Them Start"), None, "it asks again");
+        assert_eq!(
+            press(&mut panel, "Let Them Start"),
+            Some(Do::StartAlone(true))
+        );
+
+        panel.known.shown_task = Some(1);
+        panel.rebuild(&view, 5000);
+        let edit = |change| Some(Do::EditTask { id: 1, change });
+        let agent = Some(AgentKind::Codex);
+        assert_eq!(
+            press(&mut panel, "Claude Code"),
+            edit(Change::Agent { agent })
+        );
+        let model = Some("claude-opus-5-6".to_owned());
+        assert_eq!(
+            press(&mut panel, "The one it has set"),
+            edit(Change::Model { model })
+        );
+        let priority = Priority::Low;
+        assert_eq!(
+            press(&mut panel, "High"),
+            edit(Change::Priority { priority })
+        );
+
+        panel.draft = "  A new one ".into();
+        assert_eq!(panel.submit(), Some(Do::AddTask("A new one".into())));
     }
 
     /// What works with three agents, one of them after an update and one that is not there.

@@ -820,6 +820,9 @@ pub struct WorkspaceView {
     /// Agents that are not installed. Empty until someone looked.
     #[serde(default)]
     pub missing_agents: Vec<AgentKind>,
+    /// Changes when the tasks do, or what they wait for.
+    #[serde(default)]
+    pub tasks_seen: u64,
     /// Agents that get in each other's way, the urgent ones first.
     #[serde(default)]
     pub conflicts: Vec<crate::conflicts::Conflict>,
@@ -1688,6 +1691,7 @@ mod tests {
             supervision: 0,
             left_behind: 0,
             missing_agents: Vec::new(),
+            tasks_seen: 0,
             conflicts: Vec::new(),
         };
 
@@ -1758,6 +1762,7 @@ mod tests {
             supervision: 0,
             left_behind: 0,
             missing_agents: Vec::new(),
+            tasks_seen: 0,
             conflicts: Vec::new(),
         };
 

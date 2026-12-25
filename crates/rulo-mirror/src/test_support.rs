@@ -98,6 +98,7 @@ pub fn view_with(snap: CompactPaneSnapshot) -> WorkspaceView {
         supervision: 0,
         left_behind: 0,
         missing_agents: Vec::new(),
+        tasks_seen: 0,
         conflicts: Vec::new(),
     }
 }
