@@ -31,7 +31,7 @@ use parking_lot::{Condvar, Mutex};
 use rulo_agents::quota::AgentQuota;
 use rulo_agents::{
     AgentKind, AgentMonitor, AgentNotificationEvent, AgentStatus, MonitorEffect,
-    NotificationTransition, QuotaTracker,
+    NotificationTransition, QuotaTracker, infer_agent_status,
 };
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -219,6 +219,20 @@ struct PendingBroadcast {
 }
 
 type DetachedNotifyCallback = Arc<dyn Fn(&AgentNotificationEvent) + Send + Sync>;
+
+/// Whether an agent seems to ask something only because of `text`, which RULO put in its prompt: a
+/// numbered list there looks like a menu.
+fn only_our_text_asks(agent: AgentKind, screen: &str, text: &str) -> bool {
+    let read = |screen: &str| infer_agent_status(agent, screen, false, AgentStatus::Idle);
+    let plain = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
+    let text = plain(text);
+    let border = |c: char| matches!(c, '│' | '┃' | '|' | '❯' | '›' | '>') || c.is_whitespace();
+    let others = screen
+        .lines()
+        .filter(|line| !text.contains(&plain(line.trim_matches(border))));
+    let others: Vec<&str> = others.collect();
+    read(screen) == AgentStatus::Blocked && read(&others.join("\n")) != AgentStatus::Blocked
+}
 
 /// Text for an agent that is still starting.
 struct FirstPrompt {
@@ -927,7 +941,11 @@ impl DaemonState {
                 if !s.draft || s.last_user_typing.is_some_and(|typed| typed > pasted) {
                     return false;
                 }
-                if settled && shows_text(&s.pane.extract_screen_text(), &prompt.text) && listens() {
+                let screen = s.pane.extract_screen_text();
+                let settled = settled
+                    || s.status == AgentStatus::Blocked
+                        && only_our_text_asks(prompt.agent, &screen, &prompt.text);
+                if settled && shows_text(&screen, &prompt.text) && listens() {
                     s.draft = false;
                     ready.push((s.pane.input(), b"\r".to_vec()));
                     return false;
@@ -3612,7 +3630,7 @@ mod tests {
     fn a_task_is_sent_only_once_the_agent_shows_it() {
         let (mut st, pane, dir) = with_an_agent("send");
         let terminal = Arc::clone(&st.workspace.sessions[0].pane);
-        terminal.send_text("printf '\\033[?2004h'; stty -echo -icanon; ./claude -v\r");
+        terminal.send_text("printf '\\033[?2004h'; stty -echo -icanon; ./claude\r");
         wait("the agent", || {
             let command = terminal.live_process_info().command_line;
             rulo_agents::detect_agent_kind(&command, "", "") == AgentKind::Claude
@@ -3644,6 +3662,34 @@ mod tests {
         st.workspace.sessions[0].last_user_typing = Some(later + Duration::from_secs(1));
         assert!(tick(&mut st, later).is_empty(), "the user goes on with it");
         assert!(st.first_prompts.is_empty());
+
+        // A list in the prompt looks like a menu, and is still the user's own text.
+        let list = "1. Add the missing tests\n2. Fix the docs\n3. Update it";
+        let claude = AgentKind::Claude;
+        let screen = |above: &str| {
+            format!("{above}❯ 1. Add the missing tests\n  2. Fix the docs\n  3. Update it\n")
+        };
+        assert!(only_our_text_asks(claude, &screen(""), list));
+        let question = "Do you trust this folder?\n\n❯ 1. Yes\n  2. No\n";
+        assert!(!only_our_text_asks(claude, question, list));
+        assert!(!only_our_text_asks(claude, &(screen("") + question), list));
+        assert!(
+            !only_our_text_asks(claude, "Allow this?\n", list),
+            "it asks in its own report"
+        );
+        terminal.send_text(
+            "\x1b[2J\x1b[H❯ 1. Add the missing tests\r\n  2. Fix the docs\r\n  3. Update it",
+        );
+        wait("the list", || {
+            terminal.extract_screen_text().contains("3. Update it")
+        });
+        st.workspace.sessions[0].draft = false;
+        st.workspace.sessions[0].last_user_typing = None;
+        let first = prompt(list, start, true);
+        st.first_prompts.insert(pane.clone(), first);
+        assert_eq!(tick(&mut st, later).len(), 1);
+        st.workspace.sessions[0].status = AgentStatus::Blocked;
+        assert_eq!(st.ready_prompts(later)[0].1, b"\r");
 
         assert!(shows_text("│ > Fix the │\n│ login     │", "Fix the login"));
         assert!(shows_text("› [Pasted Content 1234 chars]", "x"));

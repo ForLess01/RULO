@@ -239,6 +239,13 @@ pub fn is_shared_service(command: &str) -> bool {
     // Some name themselves for `ps`, such as `postgres: checkpointer`.
     let name = name.trim_end_matches(':');
     let lower = command.to_ascii_lowercase();
+    let words = || lower.split_whitespace();
+    // A program, and not the folder of a project called like one.
+    let runs =
+        |name: &str| words().any(|w| w.trim_end_matches(':').rsplit('/').next() == Some(name));
+    // Nor do the paths among its arguments say what it is.
+    let said: Vec<&str> = words().filter(|w| !w.contains('/')).collect();
+    let said = said.join(" ");
     [
         "tmux",
         "screen",
@@ -270,6 +277,7 @@ pub fn is_shared_service(command: &str) -> bool {
         "caffeinate",
     ]
     .contains(&name)
+        && runs(name)
         || [
             "fsmonitor--daemon",
             "app-server",
@@ -279,7 +287,7 @@ pub fn is_shared_service(command: &str) -> bool {
             "god daemon",
         ]
         .iter()
-        .any(|word| lower.contains(word))
+        .any(|word| said.contains(word))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -729,7 +737,26 @@ mod tests {
         ] {
             assert!(is_shared_service(shared), "{shared}");
         }
-        assert!(!is_shared_service("node /w/node_modules/.bin/vite"));
+        // The folder of a project says nothing about what runs in it.
+        for own in [
+            "node /w/node_modules/.bin/vite",
+            "/w/app-server/node_modules/.bin/vite --root /w/app-server",
+            "node /w/docker/dist/index.js",
+            "node /w/redis-server/server.js",
+            "python3 /w/remote-control/main.py",
+        ] {
+            assert!(!is_shared_service(own), "{own}");
+        }
+        for shared in [
+            "node /opt/homebrew/bin/codex app-server",
+            "git fsmonitor--daemon run --detach",
+            "PM2 v5.3.0: God Daemon (/Users/x/.pm2)",
+            "/usr/bin/java -cp /g/lib/gradle.jar org.gradle.launcher.daemon.bootstrap.GradleDaemon 8.5",
+            "/Applications/RULO.app/Contents/MacOS/rulo --daemon",
+            "node /opt/homebrew/bin/pm2 logs",
+        ] {
+            assert!(is_shared_service(shared), "{shared}");
+        }
     }
 
     #[test]
