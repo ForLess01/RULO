@@ -40,6 +40,12 @@ one is waiting for you, and which one just finished.
   tokens, files, CPU and running commands, not at the spinner, gives a running command three times as
   long, and counts how often it had to reconnect. It never calls an agent frozen, because a long build
   looks the same. `stall-minutes` changes the wait.
+- **Supervisor.** `⇧⌘S`, or *Supervise* in the menu of a session, tells what each agent was asked, the files it
+  edited, the commands that still fail and how full its context is. It is read from the transcript that
+  Claude Code and Codex keep on your computer; nothing leaves it and no tokens are spent.
+- **Processes under control.** The *Processes* page of the Supervisor shows what every session runs, with memory,
+  CPU and ports, the MCP servers that run more than once, and the ones left behind when a session closed.
+  *Close* asks for a second click and never touches shared services such as tmux, Docker or a database.
 - **Chats that come back.** After an update, a crash or a restart, RULO opens your tabs and splits
   again, with each agent in the chat it had. The flags an agent was started with do not come back, so
   one that skipped permission checks asks again. `restore-sessions = false` turns this off.

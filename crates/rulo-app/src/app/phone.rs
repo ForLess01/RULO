@@ -7,6 +7,7 @@ impl RuloApp {
     pub(crate) fn open_phone_setup(&mut self) {
         self.settings_open = false;
         self.chrome.review = None;
+        self.chrome.panel = None;
         self.chrome.search_focused = false;
         self.remote_ui.global_open = false;
         self.chrome.phone = Some(PhoneSetup::default());

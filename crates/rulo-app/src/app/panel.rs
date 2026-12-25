@@ -1,0 +1,224 @@
+//! Opening the Supervisor, asking the daemon for what it shows, and doing what its buttons say.
+
+use crate::panel::{self, Do, Page, Panel, PanelLayout};
+use crate::*;
+use rulo_core::supervise::{Report, Supervise};
+
+const PIXELS_PER_NOTCH: f32 = 48.0;
+
+impl RuloApp {
+    /// Shows the Supervisor about the focused session. The same command closes it.
+    pub(crate) fn toggle_panel(&mut self) {
+        if self.chrome.panel.take().is_some() {
+            return;
+        }
+        let pane_id = self.view.focused_pane_id().unwrap_or_default().to_owned();
+        self.open_panel(Page::Session, pane_id);
+    }
+
+    pub(crate) fn open_panel(&mut self, page: Page, pane_id: String) {
+        if self.view.supervision == 0 {
+            // It would hang up on a request it does not know.
+            self.show_toast("Restart the RULO daemon to use the Supervisor");
+            return;
+        }
+        self.settings_open = false;
+        self.chrome.search_focused = false;
+        self.chrome.review = None;
+        self.chrome.phone = None;
+        self.chrome.panel = Some(Panel::new(page, pane_id));
+        self.load_panel();
+    }
+
+    /// Asks for what the page shows and draws what is already known.
+    pub(crate) fn load_panel(&mut self) {
+        let Some(panel) = &self.chrome.panel else {
+            return;
+        };
+        let ask = match panel.page {
+            Page::Session => Supervise::Work {
+                pane_id: panel.pane_id.clone(),
+            },
+            Page::Processes => Supervise::Processes,
+        };
+        self.client.send(ClientRequest::Supervise(ask));
+        self.rebuild_panel();
+    }
+
+    pub(crate) fn rebuild_panel(&mut self) {
+        if let Some(panel) = &mut self.chrome.panel {
+            panel.rebuild(&self.view, panel::now());
+            self.request_redraw();
+        }
+    }
+
+    /// Follows the workspace while the panel is open.
+    pub(crate) fn sync_panel(&mut self, before: &rulo_core::WorkspaceView) {
+        let Some(panel) = &self.chrome.panel else {
+            return;
+        };
+        let work = |view: &rulo_core::WorkspaceView| {
+            view.session(&panel.pane_id).and_then(|s| s.work.clone())
+        };
+        if panel.page == Page::Session && work(before) != work(&self.view) {
+            self.load_panel();
+        } else {
+            self.rebuild_panel();
+        }
+    }
+
+    pub(crate) fn accept_report(&mut self, report: Report) {
+        match report {
+            Report::Work { pane_id, journal } => {
+                if let Some(panel) = &mut self.chrome.panel {
+                    panel.known.journal = Some((pane_id, journal));
+                }
+            }
+            Report::Processes(found) => {
+                if let Some(panel) = &mut self.chrome.panel {
+                    panel.known.processes = Some(found);
+                }
+            }
+            Report::Outcome { text, .. } => {
+                self.show_toast(text);
+                self.load_panel();
+            }
+            Report::Unknown => {}
+        }
+        self.rebuild_panel();
+    }
+
+    /// Whether a shortcut still works with the panel open; anything else closes it first.
+    pub(crate) fn panel_allows(&mut self, command: &Command) -> bool {
+        match command {
+            Command::ToggleSupervisor
+            | Command::Supervise { .. }
+            | Command::FontSizeIncrease
+            | Command::FontSizeDecrease
+            | Command::FontSizeReset
+            | Command::ToggleFullscreen
+            | Command::ReloadConfig => true,
+            Command::ClosePane | Command::CloseTab => {
+                self.chrome.panel = None;
+                false
+            }
+            Command::CopySelection
+            | Command::PasteClipboard
+            | Command::SelectAll
+            | Command::ClearTerminal
+            | Command::SendText(_) => false,
+            _ => {
+                self.chrome.panel = None;
+                true
+            }
+        }
+    }
+
+    fn act(&mut self, act: Do) {
+        match act {
+            Do::Run(command) => {
+                self.chrome.panel = None;
+                self.dispatch(command);
+            }
+            Do::CloseProcess { pid, started } => {
+                let ask = Supervise::CloseProcess { pid, started };
+                self.client.send(ClientRequest::Supervise(ask));
+                self.show_toast("Closing it…");
+            }
+        }
+    }
+
+    fn press_panel(&mut self, at: (usize, usize)) {
+        if let Some(act) = self.chrome.panel.as_mut().and_then(|p| p.press(at)) {
+            self.act(act);
+        }
+        self.request_redraw();
+    }
+
+    pub(crate) fn panel_click(&mut self, target: &HitTarget) {
+        match target {
+            HitTarget::PanelClose => self.chrome.panel = None,
+            HitTarget::PanelPage(page) => {
+                if let Some(panel) = &mut self.chrome.panel {
+                    panel.open_page(*page);
+                }
+                self.load_panel();
+            }
+            HitTarget::PanelSession(at) => {
+                let pane_id = self.view.sessions.get(*at).map(|s| s.pane_id.clone());
+                if let (Some(panel), Some(pane_id)) = (&mut self.chrome.panel, pane_id) {
+                    panel.open_page(panel.page);
+                    panel.pane_id = pane_id;
+                }
+                self.load_panel();
+            }
+            HitTarget::PanelButton(row, at) => self.press_panel((*row, *at)),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn panel_key(&mut self, event: &winit::event::KeyEvent) {
+        let Some(panel) = &mut self.chrome.panel else {
+            return;
+        };
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => self.chrome.panel = None,
+            Key::Named(NamedKey::ArrowRight | NamedKey::Tab) => {
+                panel.turn(1);
+                self.load_panel();
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                panel.turn(-1);
+                self.load_panel();
+            }
+            Key::Named(key @ (NamedKey::ArrowDown | NamedKey::ArrowUp)) => {
+                let delta = if *key == NamedKey::ArrowDown { 1 } else { -1 };
+                if panel.step(delta) {
+                    self.scroll_panel(0.0, true);
+                } else {
+                    self.scroll_panel(PIXELS_PER_NOTCH * delta as f32, false);
+                }
+            }
+            Key::Named(NamedKey::Enter) if !event.repeat => {
+                if let Some(at) = panel.focus {
+                    self.press_panel(at);
+                }
+            }
+            Key::Named(NamedKey::PageDown | NamedKey::Space) => self.scroll_panel(300.0, false),
+            Key::Named(NamedKey::PageUp) => self.scroll_panel(-300.0, false),
+            Key::Named(NamedKey::Home) => self.scroll_panel(f32::MIN, false),
+            Key::Named(NamedKey::End) => self.scroll_panel(f32::MAX, false),
+            Key::Character(c) if c.as_str() == "r" => self.load_panel(),
+            _ => return,
+        }
+        self.request_redraw();
+    }
+
+    pub(crate) fn panel_wheel(&mut self, delta: MouseScrollDelta) {
+        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        let by = match delta {
+            MouseScrollDelta::LineDelta(_, y) => -y * PIXELS_PER_NOTCH,
+            MouseScrollDelta::PixelDelta(pos) => -(pos.y / scale) as f32,
+        };
+        self.scroll_panel(by, false);
+    }
+
+    /// Scrolls by `by`, or as little as shows the button under the keyboard.
+    fn scroll_panel(&mut self, by: f32, to_focus: bool) {
+        let (Some(window), Some(renderer)) = (&self.window, &mut self.renderer) else {
+            return;
+        };
+        let Some(panel) = &mut self.chrome.panel else {
+            return;
+        };
+        let size = window.inner_size().to_logical::<f32>(window.scale_factor());
+        let body = PanelLayout::new(size.width, size.height).body;
+        let (max, focus) = crate::ui::panel_extent(&mut renderer.atlas, panel, body);
+        let mut scroll = panel.scroll.min(max) + by;
+        if let Some((top, h)) = focus.filter(|_| to_focus) {
+            scroll = scroll.min(top - 8.0).max(top + h + 8.0 - body.h);
+        }
+        panel.scroll = scroll.clamp(0.0, max);
+        self.request_redraw();
+    }
+}

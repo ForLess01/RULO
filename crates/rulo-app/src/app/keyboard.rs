@@ -80,6 +80,11 @@ impl RuloApp {
             return;
         }
 
+        if self.chrome.panel.is_some() {
+            self.panel_key(&event);
+            return;
+        }
+
         if self.chrome.review.is_some() {
             self.review_key(&event);
             return;

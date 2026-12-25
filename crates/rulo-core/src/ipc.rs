@@ -810,6 +810,9 @@ pub struct WorkspaceView {
     /// What `ClientRequest::Supervise` may ask for; 0 with a daemon that would hang up on it.
     #[serde(default)]
     pub supervision: u32,
+    /// Processes that go on without the session that started them.
+    #[serde(default)]
+    pub left_behind: u32,
 }
 
 /// A terminal attached with `rulo mirror`.
@@ -1673,6 +1676,7 @@ mod tests {
             mirror_clients: 0,
             mirrors: Vec::new(),
             supervision: 0,
+            left_behind: 0,
         };
 
         let projects = view.projects();
@@ -1740,6 +1744,7 @@ mod tests {
             mirror_clients: 0,
             mirrors: Vec::new(),
             supervision: 0,
+            left_behind: 0,
         };
 
         let spaces = view.projects();

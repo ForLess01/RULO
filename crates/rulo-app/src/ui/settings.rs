@@ -1857,7 +1857,7 @@ const EVENT_ROW_H: f32 = 30.0;
 const AGENT_SOUND_ROW_H: f32 = 30.0;
 
 /// Shortcuts the user can rebind: icon, label, action.
-const EDITABLE_SHORTCUTS: [(LineIcon, &str, &str); 22] = [
+const EDITABLE_SHORTCUTS: [(LineIcon, &str, &str); 23] = [
     (LineIcon::SquarePlus, "New Tab", "new_tab"),
     (LineIcon::SquareX, "Close Active Pane", "close_pane"),
     (LineIcon::XCircle, "Close Tab", "close_tab"),
@@ -1884,6 +1884,7 @@ const EDITABLE_SHORTCUTS: [(LineIcon, &str, &str); 22] = [
         "focus_controls",
     ),
     (LineIcon::CheckCircle, "Review Changes", "review_changes"),
+    (LineIcon::Gauge, "Supervisor", "supervisor"),
     (LineIcon::Columns, "Equalize Split Sizes", "equalize_splits"),
     (LineIcon::ArrowRight, "Cycle Split Next", "cycle_pane_next"),
     (

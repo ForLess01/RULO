@@ -2,7 +2,11 @@
 //! gathers it with files and Git, away from the lock that the terminals need.
 
 use crate::journal::{At, Journal, Outcome, Reader, transcript};
+use crate::process_table::{
+    self, Ledger, LeftBehind, Pressure, ProcessInfo, ProcessKind, Repeated, Root,
+};
 use crate::resume::AgentHomes;
+use parking_lot::Mutex;
 use rulo_agents::{AgentKind, AgentStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -22,6 +26,10 @@ const LOOK_AGAIN: Duration = Duration::from_secs(15);
 pub enum Supervise {
     /// Everything known about the work of one pane.
     Work { pane_id: String },
+    /// The processes of every session and the ones left behind.
+    Processes,
+    /// Ends a process that RULO's sessions started. Only after the user confirmed it.
+    CloseProcess { pid: i32, started: String },
     #[serde(other)]
     Unknown,
 }
@@ -34,8 +42,78 @@ pub enum Report {
         pane_id: String,
         journal: Option<Box<Journal>>,
     },
+    Processes(Processes),
+    /// How something the user asked for ended, in words for them.
+    Outcome {
+        ok: bool,
+        text: String,
+    },
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Processes {
+    pub panes: HashMap<String, Vec<ProcessInfo>>,
+    pub left_behind: Vec<LeftBehind>,
+    pub repeated: Vec<Repeated>,
+    pub pressure: Pressure,
+}
+
+/// What it takes to answer a [`Supervise`].
+pub enum Answer {
+    Now(Report),
+    /// It takes a while, so it is worked out away from every lock.
+    Later(Box<dyn FnOnce() -> Report + Send>),
+    Nothing,
+}
+
+/// Looks at the processes right now and says which session each one belongs to.
+pub fn processes(ledger: &Mutex<Ledger>, roots: &[Root]) -> Processes {
+    let table = process_table::read_table();
+    let mut found = {
+        let mut ledger = ledger.lock();
+        ledger.observe(&table, roots, Instant::now());
+        Processes {
+            panes: ledger.panes.clone(),
+            left_behind: ledger.left_behind.clone(),
+            repeated: ledger.repeated_servers(),
+            pressure: process_table::memory_pressure(),
+        }
+    };
+    let listeners = found.panes.values_mut().flatten();
+    let mut listeners: Vec<_> = listeners
+        .chain(found.left_behind.iter_mut().map(|l| &mut l.process))
+        .collect();
+    let pids: Vec<i32> = listeners.iter().map(|p| p.pid).collect();
+    let mut ports = process_table::listening_ports(&pids);
+    for process in &mut listeners {
+        process.ports = ports.remove(&process.pid).unwrap_or_default();
+        // Whatever it is called, something that listens for connections serves.
+        if !process.ports.is_empty()
+            && matches!(process.kind, ProcessKind::Other | ProcessKind::Build)
+        {
+            process.kind = ProcessKind::Server;
+        }
+    }
+    found
+}
+
+pub fn close_process(ledger: &Mutex<Ledger>, pid: i32, started: &str) -> Report {
+    let name = ledger.lock().closable(pid, started).map(|p| p.name.clone());
+    let closed = name
+        .map_err(str::to_owned)
+        .and_then(|name| process_table::close(pid, started).map(|_| name));
+    match closed {
+        Ok(name) => Report::Outcome {
+            ok: true,
+            text: format!("Closed {name}"),
+        },
+        Err(err) => Report::Outcome {
+            ok: false,
+            text: format!("Not closed: {err}"),
+        },
+    }
 }
 
 /// The work of an agent in a few numbers, for the lists of sessions.

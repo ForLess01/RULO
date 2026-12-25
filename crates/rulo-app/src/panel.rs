@@ -1,0 +1,801 @@
+//! The Supervisor: one sheet whose pages tell what the agents did and what they left running.
+//! A page is a list of rows made from data, so it can be tested without drawing anything.
+
+use crate::command::Command;
+use rulo_agents::{AgentStatus, HealthState};
+use rulo_core::journal::{At, Journal, Outcome};
+use rulo_core::process_table::{Pressure, ProcessInfo, ProcessKind};
+use rulo_core::supervise::Processes;
+use rulo_core::workspace::Rect;
+use rulo_core::{SessionView, WorkspaceView};
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// How long a dangerous button waits for the click that confirms it.
+const ARMED_FOR: Duration = Duration::from_secs(5);
+const FILES_SHOWN: usize = 14;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Page {
+    Session,
+    Processes,
+}
+
+impl Page {
+    pub const ALL: [Page; 2] = [Page::Session, Page::Processes];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Session => "Session",
+            Self::Processes => "Processes",
+        }
+    }
+
+    pub fn is_about_a_session(self) -> bool {
+        matches!(self, Self::Session)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Primary,
+    Secondary,
+    Muted,
+    /// At work.
+    Busy,
+    Good,
+    Warn,
+    Bad,
+}
+
+/// What a button of the panel does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Do {
+    /// Leaves the panel and does something in the workspace.
+    Run(Command),
+    CloseProcess {
+        pid: i32,
+        started: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Button {
+    pub label: String,
+    pub act: Do,
+    /// Asks for a second click.
+    pub danger: bool,
+}
+
+impl Button {
+    pub fn new(label: impl Into<String>, act: Do) -> Self {
+        Self {
+            label: label.into(),
+            act,
+            danger: false,
+        }
+    }
+
+    pub fn danger(label: impl Into<String>, act: Do) -> Self {
+        Self {
+            danger: true,
+            ..Self::new(label, act)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Row {
+    Heading(String),
+    /// Wraps over as many lines as it needs.
+    Text(String, Tone),
+    Item {
+        /// Colour of the dot at its start; none for no dot.
+        mark: Option<Tone>,
+        title: String,
+        /// Second line, smaller. Empty for none.
+        note: String,
+        /// At the right, before the buttons.
+        side: String,
+        indent: u16,
+        buttons: Vec<Button>,
+    },
+}
+
+impl Row {
+    pub fn item(mark: Tone, title: impl Into<String>) -> Self {
+        Self::Item {
+            mark: Some(mark),
+            title: title.into(),
+            note: String::new(),
+            side: String::new(),
+            indent: 0,
+            buttons: Vec::new(),
+        }
+    }
+
+    pub fn note(mut self, text: impl Into<String>) -> Self {
+        if let Self::Item { note, .. } = &mut self {
+            *note = text.into();
+        }
+        self
+    }
+
+    pub fn side(mut self, text: impl Into<String>) -> Self {
+        if let Self::Item { side, .. } = &mut self {
+            *side = text.into();
+        }
+        self
+    }
+
+    pub fn indented(mut self, by: u16) -> Self {
+        if let Self::Item { indent, .. } = &mut self {
+            *indent = by;
+        }
+        self
+    }
+
+    pub fn button(mut self, button: Button) -> Self {
+        if let Self::Item { buttons, .. } = &mut self {
+            buttons.push(button);
+        }
+        self
+    }
+
+    pub fn buttons(&self) -> &[Button] {
+        match self {
+            Self::Item { buttons, .. } => buttons,
+            _ => &[],
+        }
+    }
+}
+
+/// Everything the pages were told by the daemon.
+#[derive(Debug, Clone, Default)]
+pub struct Known {
+    /// The pane it belongs to, and what its agent did; `None` when it keeps no transcript.
+    pub journal: Option<(String, Option<Box<Journal>>)>,
+    pub processes: Option<Processes>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Panel {
+    pub page: Page,
+    /// The session the pages are about.
+    pub pane_id: String,
+    pub rows: Vec<Row>,
+    pub scroll: f32,
+    /// The button the keyboard is on: its row and its place in it.
+    pub focus: Option<(usize, usize)>,
+    armed: Option<((usize, usize), Instant)>,
+    pub known: Known,
+}
+
+impl Panel {
+    pub fn new(page: Page, pane_id: String) -> Self {
+        Self {
+            page,
+            pane_id,
+            rows: Vec::new(),
+            scroll: 0.0,
+            focus: None,
+            armed: None,
+            known: Known::default(),
+        }
+    }
+
+    pub fn open_page(&mut self, page: Page) {
+        self.page = page;
+        self.scroll = 0.0;
+        self.focus = None;
+        self.armed = None;
+        self.rows.clear();
+    }
+
+    /// Makes the rows again from what is known now.
+    pub fn rebuild(&mut self, view: &WorkspaceView, now: At) {
+        let rows = match self.page {
+            Page::Session => session_rows(&self.pane_id, &self.known, view, now),
+            Page::Processes => process_rows(self.known.processes.as_ref(), view),
+        };
+        if rows != self.rows {
+            // A button that moved must not take the click meant for another.
+            self.armed = None;
+            self.rows = rows;
+        }
+        if self.focus.is_some_and(|at| self.button(at).is_none()) {
+            self.focus = None;
+        }
+    }
+
+    pub fn button(&self, (row, at): (usize, usize)) -> Option<&Button> {
+        self.rows.get(row)?.buttons().get(at)
+    }
+
+    pub fn is_armed(&self, at: (usize, usize)) -> bool {
+        self.armed
+            .is_some_and(|(armed, since)| armed == at && since.elapsed() < ARMED_FOR)
+    }
+
+    /// What a click on a button does. A dangerous one only gets ready the first time.
+    pub fn press(&mut self, at: (usize, usize)) -> Option<Do> {
+        let button = self.button(at)?.clone();
+        if button.danger && !self.is_armed(at) {
+            self.armed = Some((at, Instant::now()));
+            return None;
+        }
+        self.armed = None;
+        Some(button.act)
+    }
+
+    /// Moves the keyboard to another button. Returns whether there is any.
+    pub fn step(&mut self, delta: isize) -> bool {
+        let all: Vec<(usize, usize)> = self
+            .rows
+            .iter()
+            .enumerate()
+            .flat_map(|(row, r)| (0..r.buttons().len()).map(move |at| (row, at)))
+            .collect();
+        let Some(last) = all.len().checked_sub(1) else {
+            return false;
+        };
+        let next = match self.focus.and_then(|f| all.iter().position(|b| *b == f)) {
+            Some(at) => at.saturating_add_signed(delta).min(last),
+            None if delta < 0 => last,
+            None => 0,
+        };
+        self.focus = Some(all[next]);
+        true
+    }
+
+    pub fn turn(&mut self, delta: isize) -> Page {
+        let at = Page::ALL.iter().position(|p| *p == self.page).unwrap_or(0) as isize;
+        let next = (at + delta).rem_euclid(Page::ALL.len() as isize) as usize;
+        self.open_page(Page::ALL[next]);
+        self.page
+    }
+}
+
+/// Where everything goes in a window of a given size.
+#[derive(Debug, Clone, Copy)]
+pub struct PanelLayout {
+    pub card: Rect,
+    pub header: Rect,
+    pub nav: Rect,
+    pub body: Rect,
+    pub footer: Rect,
+}
+
+impl PanelLayout {
+    pub fn new(width: f32, height: f32) -> Self {
+        let w = (width - 32.0).min(980.0).round();
+        let h = (height - 32.0).min(720.0).round();
+        let card = Rect::new(
+            ((width - w) * 0.5).round(),
+            ((height - h) * 0.5).round(),
+            w,
+            h,
+        );
+        let (header_h, footer_h) = (48.0, 34.0);
+        let nav_w = (w * 0.24).clamp(140.0, 210.0).round();
+        let (top, body_h) = (card.y + header_h, h - header_h - footer_h);
+        Self {
+            card,
+            header: Rect::new(card.x, card.y, w, header_h),
+            nav: Rect::new(card.x, top, nav_w, body_h),
+            body: Rect::new(card.x + nav_w + 1.0, top, w - nav_w - 1.0, body_h),
+            footer: Rect::new(card.x, card.y + h - footer_h, w, footer_h),
+        }
+    }
+}
+
+pub fn now() -> At {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |d| d.as_secs())
+}
+
+/// `just now`, `4m ago`, `3h ago`, `2d ago`.
+pub fn ago(at: At, now: At) -> String {
+    match now.saturating_sub(at) {
+        0..60 => "just now".into(),
+        s @ 60..3600 => format!("{}m ago", s / 60),
+        s @ 3600..86_400 => format!("{}h ago", s / 3600),
+        s => format!("{}d ago", s / 86_400),
+    }
+}
+
+pub fn bytes(n: u64) -> String {
+    let mib = n as f64 / (1024.0 * 1024.0);
+    match mib {
+        m if m >= 1024.0 => format!("{:.1} GB", m / 1024.0),
+        m if m >= 10.0 => format!("{m:.0} MB"),
+        m => format!("{m:.1} MB"),
+    }
+}
+
+pub fn tokens(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..1_000_000 => format!("{:.0}k", n as f64 / 1000.0),
+        _ => format!("{:.1}M", n as f64 / 1_000_000.0),
+    }
+}
+
+pub fn counted(n: usize, one: &str) -> String {
+    let plural = match one {
+        _ if n == 1 => "",
+        _ if one.ends_with("ss") => "es",
+        _ => "s",
+    };
+    format!("{n} {one}{plural}")
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+}
+
+/// `path` as seen from the folder of the session.
+fn short(path: &Path, cwd: &Path) -> String {
+    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let home = rulo_core::home_dir();
+    if let Ok(inside) = path.strip_prefix(&cwd) {
+        return inside.display().to_string();
+    }
+    match path.strip_prefix(home) {
+        Ok(inside) => format!("~/{}", inside.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// What the agent is doing, in the words the evidence allows.
+fn state_row(s: &SessionView) -> Row {
+    let (tone, title) = match (s.status, s.health.map(|h| h.state)) {
+        (AgentStatus::Working, Some(HealthState::Quiet)) => (Tone::Warn, "Possibly stalled"),
+        (AgentStatus::Working, Some(HealthState::Retrying)) => (Tone::Warn, "Reconnecting"),
+        (AgentStatus::Working, Some(HealthState::Thinking)) => (Tone::Busy, "Thinking"),
+        (AgentStatus::Working, _) => (Tone::Busy, "Working"),
+        (AgentStatus::Blocked, _) => (Tone::Warn, "Waiting for you"),
+        (AgentStatus::Failed, _) => (Tone::Bad, "Failed"),
+        (AgentStatus::RateLimited, _) => (Tone::Warn, "Stopped at its limit"),
+        (AgentStatus::Done, _) => (Tone::Good, "Done"),
+        (AgentStatus::Idle, _) => (Tone::Muted, "Idle"),
+    };
+    let mut note = s.display_status_detail().to_owned();
+    if let Some(h) = s.health.filter(|h| h.state != HealthState::Active) {
+        if h.command {
+            note.push_str("  ·  a command is running");
+        }
+        if h.retries > 0 {
+            note.push_str(&format!(
+                "  ·  {}",
+                counted(h.retries as usize, "reconnection")
+            ));
+        }
+    }
+    let row = Row::item(tone, title).note(note);
+    let go = Do::Run(Command::FocusSession(s.pane_id.clone()));
+    row.button(Button::new("Go to Session", go))
+}
+
+fn session_rows(pane_id: &str, known: &Known, view: &WorkspaceView, now: At) -> Vec<Row> {
+    let Some(s) = view.session(pane_id) else {
+        return vec![Row::Text("This session was closed".into(), Tone::Muted)];
+    };
+    let mut rows = vec![Row::Heading("Now".into()), state_row(s)];
+    if s.git_added + s.git_deleted > 0 {
+        let title = format!("+{} -{} uncommitted lines", s.git_added, s.git_deleted);
+        let review = Do::Run(Command::ReviewSession(s.pane_id.clone()));
+        rows.push(Row::item(Tone::Secondary, title).button(Button::new("Review Changes", review)));
+    }
+    let journal = match &known.journal {
+        Some((of, journal)) if of == pane_id => journal.as_deref(),
+        _ if s.agent.is_ai_agent() => {
+            rows.push(Row::Text("Reading what it did…".into(), Tone::Muted));
+            return rows;
+        }
+        _ => None,
+    };
+    let Some(journal) = journal else {
+        let why = if s.agent.is_ai_agent() {
+            format!(
+                "{} keeps no transcript that RULO can read, so only its screen and Git tell what it does.",
+                s.agent.display_name()
+            )
+        } else {
+            "There is no agent in this session.".into()
+        };
+        rows.push(Row::Text(why, Tone::Muted));
+        return rows;
+    };
+    if let Some(objective) = journal.objective() {
+        rows.push(Row::Heading("Objective".into()));
+        let text: String = objective.chars().take(700).collect();
+        rows.push(Row::Text(text, Tone::Primary));
+        if let Some(last) = journal.asks.last().filter(|_| journal.asks.len() > 1) {
+            let title = format!("Last asked: {}", first_line(&last.text));
+            rows.push(Row::item(Tone::Secondary, title).side(ago(last.at, now)));
+        }
+    }
+    let failing = journal.failing();
+    if !failing.is_empty() {
+        rows.push(Row::Heading("Commands that still fail".into()));
+        for run in failing.iter().rev().take(6) {
+            let why = run.error.lines().rev().find(|l| !l.trim().is_empty());
+            let row = Row::item(Tone::Bad, first_line(&run.command));
+            rows.push(
+                row.note(why.unwrap_or_default().trim())
+                    .side(ago(run.at, now)),
+            );
+        }
+    }
+    if !journal.files.is_empty() {
+        rows.push(Row::Heading(format!(
+            "Files it edited ({})",
+            journal.files.len()
+        )));
+        let mut files: Vec<_> = journal.files.iter().collect();
+        files.sort_by_key(|(_, f)| std::cmp::Reverse(f.last));
+        for (path, f) in files.iter().take(FILES_SHOWN) {
+            let mark = if f.created {
+                Tone::Good
+            } else {
+                Tone::Secondary
+            };
+            let note = if f.created { "new  ·  " } else { "" };
+            let side = format!(
+                "{note}{}  ·  {}",
+                counted(f.edits as usize, "edit"),
+                ago(f.last, now)
+            );
+            rows.push(Row::item(mark, short(path, &s.cwd)).side(side));
+        }
+        if files.len() > FILES_SHOWN {
+            let more = format!("and {} more", files.len() - FILES_SHOWN);
+            rows.push(Row::Text(more, Tone::Muted));
+        }
+    }
+    rows.push(Row::Heading("Conversation".into()));
+    let ended = |o| journal.commands.iter().filter(|c| c.outcome == o).count();
+    let mut facts = vec![format!(
+        "{}, {} failed",
+        counted(journal.commands.len(), "command"),
+        ended(Outcome::Failed)
+    )];
+    if journal.tokens.context > 0 {
+        facts.push(match journal.tokens.window {
+            Some(window) => {
+                let used = journal.tokens.context * 100 / window.max(1);
+                format!("{used}% of its context in use")
+            }
+            None => format!("{} tokens in its context", tokens(journal.tokens.context)),
+        });
+    }
+    if let Some(last) = journal.compactions.last() {
+        let times = counted(journal.compactions.len(), "time");
+        facts.push(format!("compacted {times}, {}", ago(*last, now)));
+    }
+    if journal.partial {
+        facts.push("some of the oldest parts are left out".into());
+    }
+    rows.push(Row::Text(facts.join("  ·  "), Tone::Secondary));
+    rows
+}
+
+fn process_row(p: &ProcessInfo) -> Row {
+    let mark = match p.kind {
+        _ if p.growing => Tone::Warn,
+        ProcessKind::Shell | ProcessKind::Helper => Tone::Muted,
+        ProcessKind::Agent => Tone::Primary,
+        ProcessKind::Server => Tone::Good,
+        _ => Tone::Secondary,
+    };
+    let mut note = vec![p.kind.label().to_owned()];
+    for port in &p.ports {
+        note.push(format!("port {port}"));
+    }
+    if p.growing {
+        note.push("its memory keeps growing".into());
+    }
+    if p.shared {
+        note.push("shared, so RULO leaves it alone".into());
+    }
+    note.push(p.command.chars().take(160).collect());
+    let mut side = bytes(p.rss_bytes);
+    if p.cpu_percent > 0 {
+        side = format!("{}%  ·  {side}", p.cpu_percent);
+    }
+    let row = Row::item(mark, &p.name).note(note.join("  ·  ")).side(side);
+    if !p.may_close() {
+        return row;
+    }
+    let act = Do::CloseProcess {
+        pid: p.pid,
+        started: p.started.clone(),
+    };
+    row.button(Button::danger("Close", act))
+}
+
+fn process_rows(processes: Option<&Processes>, view: &WorkspaceView) -> Vec<Row> {
+    let Some(found) = processes else {
+        return vec![Row::Text("Looking at the processes…".into(), Tone::Muted)];
+    };
+    let mut rows = Vec::new();
+    match found.pressure {
+        Pressure::Normal => {}
+        Pressure::High => rows.push(Row::item(Tone::Warn, "This computer is low on memory")),
+        Pressure::Critical => {
+            rows.push(Row::item(
+                Tone::Bad,
+                "This computer is almost out of memory",
+            ));
+        }
+    }
+    if !found.left_behind.is_empty() {
+        rows.push(Row::Heading("Left behind".into()));
+        let why = "They were started in a session of RULO and run on without it.";
+        rows.push(Row::Text(why.into(), Tone::Muted));
+        for left in &found.left_behind {
+            let whose = if left.session_open {
+                format!("detached from {}", left.project)
+            } else {
+                format!("its session in {} was closed", left.project)
+            };
+            let Row::Item { note, .. } = process_row(&left.process) else {
+                continue;
+            };
+            rows.push(process_row(&left.process).note(format!("{whose}  ·  {note}")));
+        }
+    }
+    if !found.repeated.is_empty() {
+        rows.push(Row::Heading("Repeated MCP servers".into()));
+        for r in &found.repeated {
+            let mark = if r.same_session {
+                Tone::Warn
+            } else {
+                Tone::Secondary
+            };
+            let note = if r.same_session {
+                "One session runs it more than once. Its agent may have it configured twice."
+            } else {
+                "Each agent starts its own copy."
+            };
+            let row = Row::item(mark, format!("{} ×{}", r.name, r.copies)).note(note);
+            rows.push(row.side(bytes(r.rss_bytes)));
+        }
+    }
+    let mut sessions: Vec<(&SessionView, &Vec<ProcessInfo>, u64)> = view
+        .sessions
+        .iter()
+        .filter_map(|s| {
+            let processes = found.panes.get(&s.pane_id)?;
+            Some((s, processes, processes.iter().map(|p| p.rss_bytes).sum()))
+        })
+        .collect();
+    sessions.sort_by_key(|(_, _, rss)| std::cmp::Reverse(*rss));
+    for (s, processes, rss) in sessions {
+        let title = format!("{}  ·  {}  ·  {}", s.project, s.display_title(), bytes(rss));
+        rows.push(Row::Heading(title));
+        rows.extend(
+            processes
+                .iter()
+                .map(|p| process_row(p).indented(p.depth.min(5))),
+        );
+    }
+    if rows.is_empty() {
+        rows.push(Row::Text("No processes to show".into(), Tone::Muted));
+    }
+    rows
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use rulo_core::journal::{Ask, CommandRun, FileTouch, Tokens};
+    use rulo_core::process_table::{LeftBehind, Repeated};
+
+    pub(crate) fn journal() -> Journal {
+        let run = |command: &str, at, outcome, error: &str| CommandRun {
+            command: command.into(),
+            cwd: "/Users/dev/gateway-api".into(),
+            at,
+            outcome,
+            error: error.into(),
+        };
+        let touch = |last, edits, created| FileTouch {
+            first: last - 60,
+            last,
+            edits,
+            created,
+        };
+        Journal {
+            asks: vec![
+                Ask {
+                    text: "Refresh expired sessions instead of logging the user out.\nDo not touch the mobile client.".into(),
+                    at: 1000,
+                },
+                Ask {
+                    text: "Also cover the case without a token".into(),
+                    at: 4000,
+                },
+            ],
+            files: [
+                ("/Users/dev/gateway-api/src/auth/session.rs".into(), touch(4600, 7, false)),
+                ("/Users/dev/gateway-api/src/auth/tokens.rs".into(), touch(4200, 2, true)),
+                ("/Users/dev/gateway-api/tests/refresh.rs".into(), touch(4400, 3, true)),
+            ]
+            .into(),
+            commands: vec![
+                run("cargo test -p auth", 4300, Outcome::Failed, "test refresh_without_token ... FAILED\nerror: test failed, to rerun pass `-p auth`"),
+                run("cargo clippy", 4500, Outcome::Passed, ""),
+            ],
+            compactions: vec![3000],
+            last_message: "The refresh works. One test still fails.".into(),
+            tokens: Tokens {
+                used: 480_000,
+                context: 151_000,
+                window: None,
+            },
+            last_event: 4600,
+            turn_started: 4000,
+            ..Journal::default()
+        }
+    }
+
+    pub(crate) fn processes() -> Processes {
+        let process = |pid, depth, name: &str, command: &str, mib: u64| ProcessInfo {
+            pid,
+            started: "Thu Dec 25 10:00:00 2026".into(),
+            kind: rulo_core::process_table::classify(command),
+            name: name.into(),
+            command: command.into(),
+            rss_bytes: mib * 1024 * 1024,
+            cpu_percent: if name == "vite" { 12 } else { 0 },
+            depth,
+            ports: if name == "vite" {
+                vec![5173]
+            } else {
+                Vec::new()
+            },
+            growing: name == "vite",
+            shared: false,
+        };
+        Processes {
+            panes: [(
+                "p1".to_owned(),
+                vec![
+                    process(10, 0, "zsh", "-zsh", 6),
+                    process(11, 1, "claude", "claude", 262),
+                    process(12, 2, "context7-mcp", "node /x/.bin/context7-mcp", 41),
+                    process(
+                        13,
+                        2,
+                        "vite",
+                        "node /Users/dev/gateway-api/node_modules/.bin/vite --port 5173",
+                        1600,
+                    ),
+                ],
+            )]
+            .into(),
+            left_behind: vec![LeftBehind {
+                process: process(40, 0, "next-server", "next-server (v16.1.0)", 420),
+                project: "web".into(),
+                session_open: false,
+            }],
+            repeated: vec![Repeated {
+                name: "context7-mcp".into(),
+                copies: 3,
+                rss_bytes: 124 * 1024 * 1024,
+                same_session: false,
+            }],
+            pressure: Pressure::High,
+        }
+    }
+
+    fn titles(rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|r| match r {
+                Row::Heading(t) => format!("# {t}"),
+                Row::Text(t, _) => t.clone(),
+                Row::Item { title, .. } => title.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_processes_page_only_offers_to_close_what_can_be_closed() {
+        let view = crate::ui_gallery::sample_view();
+        let rows = process_rows(Some(&processes()), &view);
+        let closable: Vec<&str> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item { title, buttons, .. } if !buttons.is_empty() => {
+                    assert!(buttons[0].danger, "it asks first");
+                    Some(title.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closable, ["next-server", "context7-mcp", "vite"]);
+        assert_eq!(titles(&rows)[0], "This computer is low on memory");
+    }
+
+    #[test]
+    fn a_dangerous_button_needs_a_second_click_on_the_same_place() {
+        let mut panel = Panel::new(Page::Processes, "p1".into());
+        panel.known.processes = Some(processes());
+        let view = crate::ui_gallery::sample_view();
+        panel.rebuild(&view, 5000);
+        assert!(panel.step(1));
+        let first = panel.focus.unwrap();
+        assert!(panel.press(first).is_none());
+        assert!(panel.is_armed(first));
+        panel.step(1);
+        let second = panel.focus.unwrap();
+        assert!(panel.press(second).is_none(), "another button starts over");
+        // The list changed under the pointer.
+        panel.known.processes.as_mut().unwrap().left_behind.clear();
+        panel.rebuild(&view, 5000);
+        assert!(!panel.is_armed(second));
+        let at = panel
+            .rows
+            .iter()
+            .position(|r| !r.buttons().is_empty())
+            .unwrap();
+        assert!(panel.press((at, 0)).is_none());
+        assert!(matches!(
+            panel.press((at, 0)),
+            Some(Do::CloseProcess { pid: 12, .. })
+        ));
+    }
+
+    #[test]
+    fn the_session_page_tells_what_the_agent_did_or_why_it_cannot() {
+        let view = crate::ui_gallery::sample_view();
+        let mut known = Known::default();
+        let rows = session_rows("p1", &known, &view, 5000);
+        assert!(titles(&rows).contains(&"Reading what it did…".to_owned()));
+        known.journal = Some(("p1".into(), Some(Box::new(journal()))));
+        let shown = titles(&session_rows("p1", &known, &view, 5000));
+        for want in [
+            "# Objective",
+            "Last asked: Also cover the case without a token",
+            "# Commands that still fail",
+            "cargo test -p auth",
+            "# Files it edited (3)",
+            "src/auth/session.rs",
+        ] {
+            assert!(shown.contains(&want.to_owned()), "{want} in {shown:#?}");
+        }
+        assert!(!shown.contains(&"cargo clippy".to_owned()));
+        known.journal = Some(("p1".into(), None));
+        let shown = titles(&session_rows("p1", &known, &view, 5000)).join("\n");
+        assert!(shown.contains("keeps no transcript"), "{shown}");
+        assert_eq!(
+            titles(&session_rows("gone", &known, &view, 5000)),
+            ["This session was closed"]
+        );
+    }
+
+    #[test]
+    fn amounts_read_like_a_person_says_them() {
+        assert_eq!(
+            (ago(100, 130), ago(100, 400)),
+            ("just now".into(), "5m ago".into())
+        );
+        assert_eq!(
+            (ago(0, 7300), ago(0, 200_000)),
+            ("2h ago".into(), "2d ago".into())
+        );
+        assert_eq!(
+            (bytes(1 << 20), bytes(3 << 30)),
+            ("1.0 MB".into(), "3.0 GB".into())
+        );
+        assert_eq!(
+            (tokens(900), tokens(151_000), tokens(1_250_000)),
+            ("900".into(), "151k".into(), "1.2M".into())
+        );
+    }
+}

@@ -317,7 +317,12 @@ pub(super) fn tab_mark(
 
 /// Breaks `text` into lines of at most `max_w`, at spaces when it can. Every space is kept, since
 /// in a command they matter.
-fn wrap_text(atlas: &mut GlyphAtlas, face: FontFace, text: &str, max_w: f32) -> Vec<String> {
+pub(super) fn wrap_text(
+    atlas: &mut GlyphAtlas,
+    face: FontFace,
+    text: &str,
+    max_w: f32,
+) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_inclusive(' ') {

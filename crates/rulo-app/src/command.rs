@@ -27,6 +27,13 @@ pub enum Command {
     FocusControls,
     /// Shows the changes of the focused session, or closes the panel.
     ToggleReview,
+    /// Shows the Supervisor, or closes it.
+    ToggleSupervisor,
+    /// Opens a page of the Supervisor about a session.
+    Supervise {
+        page: crate::panel::Page,
+        pane_id: String,
+    },
     ResizeSplit(NavDirection),
     EqualizeSplits,
     // Projects, Agents & Sidebar
@@ -174,7 +181,13 @@ impl RuloApp {
             self.request_redraw();
             return;
         }
+        if self.chrome.panel.is_some() && !self.panel_allows(&command) {
+            self.request_redraw();
+            return;
+        }
         match command {
+            Command::ToggleSupervisor => self.toggle_panel(),
+            Command::Supervise { page, pane_id } => self.open_panel(page, pane_id),
             Command::ToggleReview => self.toggle_review(None),
             Command::ReviewSession(pane_id) => self.toggle_review(Some(pane_id)),
             Command::FocusControls => self.focus_controls(),

@@ -16,6 +16,7 @@ mod input;
 mod interaction;
 mod menu;
 mod orbital;
+mod panel;
 mod path_preview;
 mod phone_setup;
 mod platform;

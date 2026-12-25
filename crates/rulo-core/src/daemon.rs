@@ -5,12 +5,13 @@ use crate::ipc::{
 };
 use crate::journal::Journal;
 use crate::process::{compute_cpu_percent, sample_pid_usage};
+use crate::process_table::{Ledger, Root, read_table};
 use crate::push::PushNote;
 use crate::remote_control::{RemoteControlManager, store_path_beside};
 use crate::resume::AgentHomes;
 use crate::saved_workspace::WorkspaceSaver;
 use crate::size_policy::{ClientId, PaneSize, PaneSizePolicy};
-use crate::supervise::{Facts, PaneWork, Report, SUPERVISION, Supervise, Supervisor};
+use crate::supervise::{self, Answer, Facts, PaneWork, Report, SUPERVISION, Supervise, Supervisor};
 use crate::terminal::{PtyInput, TerminalPane};
 use crate::theme::Theme;
 use crate::transport::{IpcListener, IpcStream};
@@ -155,10 +156,15 @@ struct DaemonState {
     remote_control: RemoteControlManager,
     /// What the supervisor knows about the agents, by pane.
     work: HashMap<String, PaneWork>,
+    /// Its own lock: reading the processes must not hold up the terminals.
+    ledger: Arc<Mutex<Ledger>>,
+    left_behind: u32,
 }
 
 /// How often the transcripts of the agents are read.
 const SUPERVISE_EVERY: Duration = Duration::from_secs(2);
+/// How often the processes of the sessions are noted down, to know later whose they were.
+const PROCESSES_EVERY: Duration = Duration::from_secs(10);
 /// Longest device name a mirror can give itself.
 const MAX_DEVICE_CHARS: usize = 60;
 /// How long after its last use the desktop window still has the user in front of it.
@@ -223,6 +229,7 @@ impl DaemonState {
             t.zoomed.hash(&mut h);
         }
         self.workspace.sessions.len().hash(&mut h);
+        self.left_behind.hash(&mut h);
         for s in &self.workspace.sessions {
             s.pane_id.hash(&mut h);
             s.tab_id.hash(&mut h);
@@ -350,20 +357,47 @@ impl DaemonState {
             mirror_clients: self.remote_clients.len(),
             mirrors: self.mirror_views(),
             supervision: SUPERVISION,
+            left_behind: self.left_behind,
         }
     }
 
-    fn supervise(&mut self, ask: Supervise) -> Option<Report> {
+    fn supervise(&mut self, ask: Supervise) -> Answer {
         match ask {
-            Supervise::Work { pane_id } => Some(Report::Work {
+            Supervise::Work { pane_id } => Answer::Now(Report::Work {
                 journal: self
                     .work
                     .get(&pane_id)
                     .map(|w| Box::new(Journal::clone(&w.journal))),
                 pane_id,
             }),
-            Supervise::Unknown => None,
+            Supervise::Processes => {
+                let (ledger, roots) = (Arc::clone(&self.ledger), self.roots());
+                Answer::Later(Box::new(move || {
+                    Report::Processes(supervise::processes(&ledger, &roots))
+                }))
+            }
+            Supervise::CloseProcess { pid, started } => {
+                let ledger = Arc::clone(&self.ledger);
+                Answer::Later(Box::new(move || {
+                    supervise::close_process(&ledger, pid, &started)
+                }))
+            }
+            Supervise::Unknown => Answer::Nothing,
         }
+    }
+
+    /// The shell of every session.
+    fn roots(&self) -> Vec<Root> {
+        let sessions = self.workspace.sessions.iter();
+        sessions
+            .filter_map(|s| {
+                Some(Root {
+                    pane_id: s.pane_id.clone(),
+                    project: s.project.clone(),
+                    pid: s.pane.child_pid()? as i32,
+                })
+            })
+            .collect()
     }
 
     fn supervision_facts(&self) -> Vec<Facts> {
@@ -831,6 +865,8 @@ pub fn run_daemon_at(
         gui_used: None,
         remote_control: RemoteControlManager::new(socket_path.parent().map(store_path_beside)),
         work: HashMap::new(),
+        ledger: Arc::default(),
+        left_behind: 0,
     }));
     // Named after the socket, so a daemon on a scratch one never touches the user's tabs.
     let mut saver = WorkspaceSaver::new(socket_path.with_extension("sessions.json"));
@@ -1033,11 +1069,24 @@ pub fn run_daemon_at(
             .name("rulo-daemon-supervisor".to_string())
             .spawn(move || {
                 let mut supervisor = Supervisor::new(AgentHomes::current());
+                let ledger = Arc::clone(&state.lock().ledger);
+                let mut last_table: Option<Instant> = None;
                 while !shutdown.load(Ordering::Acquire) {
                     thread::sleep(SUPERVISE_EVERY);
                     let facts = state.lock().supervision_facts();
                     let journals = supervisor.journals(&facts, Instant::now());
-                    state.lock().accept_journals(journals);
+                    let roots = {
+                        let mut st = state.lock();
+                        st.accept_journals(journals);
+                        st.roots()
+                    };
+                    if last_table.is_none_or(|at| at.elapsed() >= PROCESSES_EVERY) {
+                        last_table = Some(Instant::now());
+                        let table = read_table();
+                        ledger.lock().observe(&table, &roots, Instant::now());
+                        let left = ledger.lock().left_behind.len() as u32;
+                        state.lock().left_behind = left;
+                    }
                 }
             });
     }
@@ -1138,6 +1187,8 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
         let mut direct_reply: Option<DaemonMessage> = None;
         let mut wake_after_reply: Option<Arc<WakeSignal>> = None;
         let mut deferred_pty_write: Option<(PtyInput, Vec<u8>)> = None;
+        let mut deferred_report: Option<(Arc<ClientWriter>, Box<dyn FnOnce() -> Report + Send>)> =
+            None;
         let mut deferred_submit: Option<(Arc<TerminalPane>, PtyInput, Vec<u8>)> = None;
         let mut deferred_named_keys: Option<(PtyInput, Vec<String>)> = None;
         let active = counts_as_activity(&req);
@@ -1528,7 +1579,14 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
             }
             ClientRequest::Supervise(ask) => {
                 need_broadcast = false;
-                direct_reply = st.supervise(ask).map(DaemonMessage::Report);
+                match st.supervise(ask) {
+                    Answer::Now(report) => direct_reply = Some(DaemonMessage::Report(report)),
+                    Answer::Later(work) => {
+                        let client = st.clients.iter().find(|c| c.id == client_id).cloned();
+                        deferred_report = client.map(|client| (client, work));
+                    }
+                    Answer::Nothing => {}
+                }
             }
             ClientRequest::SetClientFocus { frontmost } => {
                 st.gui_frontmost = frontmost;
@@ -1576,6 +1634,13 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
             if write_frame(&mut *stream, &reply).is_err() {
                 break;
             }
+        }
+        if let Some((client, work)) = deferred_report {
+            // Its own thread, so that what the user types meanwhile is not held up.
+            thread::spawn(move || {
+                let report = DaemonMessage::Report(work());
+                let _ = write_frame(&mut *client.stream.lock(), &report);
+            });
         }
         if let Some(wake) = wake_after_reply {
             wake.notify();
@@ -1710,6 +1775,8 @@ mod tests {
             pending_pushes: Vec::new(),
             gui_used: None,
             work: HashMap::new(),
+            ledger: Arc::default(),
+            left_behind: 0,
             remote_control: RemoteControlManager::with_launcher(
                 None,
                 Arc::new(|_, _| "sleep 30".to_string()),
@@ -2541,11 +2608,11 @@ mod tests {
         );
         assert_eq!(st.workspace.sessions[0].recorded, Some(9));
         let ask = Supervise::Work { pane_id };
-        let Some(Report::Work { journal: told, .. }) = st.supervise(ask) else {
+        let Answer::Now(Report::Work { journal: told, .. }) = st.supervise(ask) else {
             panic!("a report");
         };
         assert_eq!(*told.unwrap(), journal);
-        assert!(st.supervise(Supervise::Unknown).is_none());
+        assert!(matches!(st.supervise(Supervise::Unknown), Answer::Nothing));
         st.accept_journals(HashMap::new());
         assert!(st.build_base_view().sessions[0].work.is_none());
     }

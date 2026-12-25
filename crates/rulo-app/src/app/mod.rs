@@ -9,6 +9,7 @@ mod ime;
 mod keyboard;
 mod menu_input;
 pub(crate) mod pane_size_sync;
+mod panel;
 mod phone;
 mod pointer;
 mod review;

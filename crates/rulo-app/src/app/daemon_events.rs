@@ -11,7 +11,7 @@ impl RuloApp {
         event_loop: &ActiveEventLoop,
     ) {
         match msg {
-            DaemonMessage::Report(_) => {}
+            DaemonMessage::Report(report) => self.accept_report(report),
             DaemonMessage::State(mut view) => {
                 if !self.protocol_warned && view.protocol_version != IPC_PROTOCOL_VERSION {
                     self.protocol_warned = true;
@@ -62,9 +62,18 @@ impl RuloApp {
                 self.pane_cell_cache
                     .retain_panes(&live_ids, |id| view.visible_panes.contains_key(id));
                 self.chrome.project_changed(&self.view, &view);
-                self.view = view;
+                if view.left_behind > self.view.left_behind && self.view.supervision > 0 {
+                    let n = view.left_behind as usize;
+                    let still = if n == 1 { "runs" } else { "run" };
+                    let what = crate::panel::counted(n, "process");
+                    self.show_toast(format!(
+                        "{what} still {still} after its session. See Supervisor"
+                    ));
+                }
+                let before = std::mem::replace(&mut self.view, view);
                 self.sync_attention();
                 self.sync_review();
+                self.sync_panel(&before);
                 self.request_redraw();
             }
             DaemonMessage::Selection { text } => {
@@ -141,6 +150,7 @@ impl RuloApp {
             }
             NotifyCallbackEvent::FocusPane { pane_id } => {
                 self.chrome.review = None;
+                self.chrome.panel = None;
                 self.client.send(ClientRequest::FocusPane {
                     pane_id: pane_id.clone(),
                 });

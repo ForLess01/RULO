@@ -4,6 +4,7 @@
 use crate::command::Command;
 use crate::icons::{IconId, LineIcon};
 use crate::input::KeybindTable;
+use crate::panel::Page;
 use rulo_agents::AgentKind;
 use rulo_core::{Rect, RightClickAction, SplitDirection};
 use std::path::{Path, PathBuf};
@@ -195,6 +196,14 @@ pub fn session_menu_entries(
             "Review Changes",
             IconId::Line(LineIcon::CheckCircle),
             Command::ReviewSession(pane_id.to_string()),
+        ),
+        item(
+            "Supervise",
+            IconId::Line(LineIcon::Gauge),
+            Command::Supervise {
+                page: Page::Session,
+                pane_id: pane_id.to_string(),
+            },
         ),
         item(
             archive_label,
@@ -648,6 +657,7 @@ mod tests {
             [
                 "Focus Session",
                 "Review Changes",
+                "Supervise",
                 "Archive Session",
                 "Close Session"
             ]
@@ -697,7 +707,7 @@ mod tests {
     #[test]
     fn an_archived_session_offers_to_come_back() {
         let e = session_menu_entries("p7", true, None);
-        assert_eq!(labels(&e)[2], "Unarchive Session");
+        assert_eq!(labels(&e)[3], "Unarchive Session");
     }
 
     #[test]

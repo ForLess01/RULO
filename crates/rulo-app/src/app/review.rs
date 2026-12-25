@@ -8,7 +8,10 @@ const LINES_PER_NOTCH: f32 = 3.0;
 impl RuloApp {
     /// Whether a panel covers the workspace, so nothing under it reacts.
     pub(crate) fn modal_open(&self) -> bool {
-        self.settings_open || self.chrome.review.is_some() || self.chrome.phone.is_some()
+        self.settings_open
+            || self.chrome.review.is_some()
+            || self.chrome.phone.is_some()
+            || self.chrome.panel.is_some()
     }
 
     /// Decides what a shortcut does while the panel is open: go somewhere else (which closes it),
@@ -48,6 +51,7 @@ impl RuloApp {
             return;
         };
         self.settings_open = false;
+        self.chrome.panel = None;
         self.chrome.search_focused = false;
         self.chrome.review = Some(ReviewState::new(
             s.pane_id.clone(),

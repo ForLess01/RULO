@@ -273,11 +273,12 @@ impl Default for AppConfig {
 }
 
 /// Actions whose default shortcut is newer than the first saved configs.
-const NEW_KEYBIND_ACTIONS: [&str; 4] = [
+const NEW_KEYBIND_ACTIONS: [&str; 5] = [
     "toggle_activity",
     "toggle_focus",
     "focus_controls",
     "review_changes",
+    "supervisor",
 ];
 
 /// Keys of a trigger in one spelling and order, to compare `Cmd+Shift+I` with `shift+super+i`.
@@ -318,6 +319,7 @@ pub fn default_keybinds() -> Vec<String> {
             "super+shift+y=toggle_focus".to_string(),
             "super+shift+o=focus_controls".to_string(),
             "super+shift+g=review_changes".to_string(),
+            "super+shift+s=supervisor".to_string(),
             "super+left_bracket=cycle_pane_prev".to_string(),
             "super+right_bracket=cycle_pane_next".to_string(),
             "super+ctrl+left=resize_split_left".to_string(),
@@ -387,6 +389,7 @@ pub fn default_keybinds() -> Vec<String> {
             "ctrl+shift+y=toggle_focus".to_string(),
             "ctrl+shift+o=focus_controls".to_string(),
             "ctrl+shift+g=review_changes".to_string(),
+            "ctrl+shift+s=supervisor".to_string(),
             "ctrl+alt+left_bracket=cycle_pane_prev".to_string(),
             "ctrl+alt+right_bracket=cycle_pane_next".to_string(),
             "ctrl+shift+left=resize_split_left".to_string(),

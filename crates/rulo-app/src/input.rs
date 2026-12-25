@@ -466,6 +466,7 @@ fn parse_action(spec: &str) -> Option<Command> {
         "toggle_activity" => Some(Command::ToggleActivity),
         "toggle_focus" => Some(Command::ToggleFocus),
         "review_changes" => Some(Command::ToggleReview),
+        "supervisor" => Some(Command::ToggleSupervisor),
         "focus_controls" => Some(Command::FocusControls),
         "resize_split_left" => Some(Command::ResizeSplit(NavDirection::Left)),
         "resize_split_right" => Some(Command::ResizeSplit(NavDirection::Right)),

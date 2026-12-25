@@ -7,6 +7,7 @@ pub mod ipc;
 pub mod journal;
 pub mod limit_wait;
 pub mod process;
+pub mod process_table;
 pub mod push;
 pub mod remote_control;
 pub mod resume;

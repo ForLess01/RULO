@@ -76,6 +76,8 @@ pub struct UiChromeState {
     pub attention: Attention,
     /// The changes panel, while it is open.
     pub review: Option<crate::review::ReviewState>,
+    /// The Supervisor, while it is open.
+    pub panel: Option<crate::panel::Panel>,
     /// The "Connect phone" sheet, while it is open.
     pub phone: Option<crate::phone_setup::PhoneSetup>,
     /// Newer version of RULO to tell the user about.
@@ -100,6 +102,7 @@ impl UiChromeState {
             sidebar_scroll: 0.0,
             attention: Attention::default(),
             review: None,
+            panel: None,
             phone: None,
             update: None,
         }
@@ -225,6 +228,12 @@ pub struct AppResourceMetrics {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HitTarget {
+    PanelCard,
+    PanelClose,
+    PanelPage(crate::panel::Page),
+    PanelSession(usize),
+    /// Its row and its place in it.
+    PanelButton(usize, usize),
     ReviewBackdrop,
     ReviewCard,
     ReviewClose,
@@ -663,6 +672,7 @@ mod compact_rail;
 mod expanded_sidebar;
 mod menu_view;
 mod overlays;
+mod panel;
 mod panes;
 mod phone;
 mod remote_control;
@@ -673,6 +683,7 @@ mod surface;
 mod titlebar;
 mod warp_dock;
 
+pub(crate) use panel::panel_extent;
 pub(crate) use panes::{draw_silk_wave, effective_pane_padding};
 pub(crate) use review::review_line_height;
 pub(crate) use settings::settings_max_scroll;
@@ -760,7 +771,10 @@ struct Frame<'a> {
 
 pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
     let pointer = input.mouse_pos;
-    if input.context_menu.is_some() || input.chrome.review.is_some() || input.chrome.phone.is_some()
+    if input.context_menu.is_some()
+        || input.chrome.review.is_some()
+        || input.chrome.phone.is_some()
+        || input.chrome.panel.is_some()
     {
         // Nothing under an open menu or panel reacts to the pointer.
         input.mouse_pos = (-100.0, -100.0);
@@ -812,6 +826,7 @@ pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
     attention::draw_balloon(&mut f);
     review::draw_review(&mut f, pointer);
     phone::draw_phone_setup(&mut f, pointer);
+    panel::draw_panel(&mut f, pointer);
     if let Some(menu) = f.inp.context_menu {
         menu_view::draw_context_menu(&mut f, menu);
     }

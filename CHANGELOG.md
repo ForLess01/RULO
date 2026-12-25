@@ -21,6 +21,10 @@ The release workflow publishes the section of each version as its release notes.
   that can interrupt it. `stall-minutes` changes the wait, and Settings › Notifications turns it off.
 - A question of Codex counts as waiting for you, although Codex reports that it works and its footer
   offers to interrupt it.
+- `⇧⌘S` opens the Supervisor: what each agent was asked, the files it edited, the commands that still fail,
+  and how full its context is.
+- Its *Processes* page shows what every session runs and what was left behind by closed ones, and can close
+  it. RULO tells you when a process outlives its session.
 - The time next to an agent is how long it has been in its status, and the turn's tokens have their
   own place.
 

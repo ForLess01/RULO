@@ -404,6 +404,11 @@ impl RuloApp {
             | HitTarget::AnswerClose
             | HitTarget::AnswerOpenChat(_)
             | HitTarget::AnswerOption { .. } => {}
+            HitTarget::PanelCard
+            | HitTarget::PanelClose
+            | HitTarget::PanelPage(_)
+            | HitTarget::PanelSession(_)
+            | HitTarget::PanelButton(..) => self.panel_click(&target),
             HitTarget::ReviewBackdrop
             | HitTarget::ReviewCard
             | HitTarget::ReviewClose
@@ -1547,6 +1552,10 @@ impl RuloApp {
             return;
         }
         if self.chrome.phone.is_some() {
+            return;
+        }
+        if self.chrome.panel.is_some() {
+            self.panel_wheel(delta);
             return;
         }
         if self.chrome.review.is_some() {

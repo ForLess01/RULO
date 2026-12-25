@@ -13,8 +13,9 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
     let capturing_shortcut = f.inp.capturing_shortcut;
     let settings_scroll = f.inp.settings_scroll;
     let notification_auth = f.inp.notification_auth;
-    // The changes panel shows it above itself.
-    let toast = f.inp.toast.filter(|_| f.inp.chrome.review.is_none());
+    // The changes panel and the Supervisor show it above themselves.
+    let covered = f.inp.chrome.review.is_some() || f.inp.chrome.panel.is_some();
+    let toast = f.inp.toast.filter(|_| !covered);
     let dl = &mut *f.inp.dl;
     let atlas = &mut *f.inp.atlas;
     let hover_preview = &f.inp.hover_preview;

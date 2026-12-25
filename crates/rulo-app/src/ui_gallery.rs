@@ -12,6 +12,7 @@ use crate::glyphs::GlyphAtlas;
 use crate::icons::IconAtlas;
 use crate::input::KeybindTable;
 use crate::orbital::ArcAnimator;
+use crate::panel::{Page, Panel};
 use crate::phone_setup::{PhoneAction, PhoneSetup};
 use crate::renderer::{DrawList, offscreen::OffscreenRenderer};
 use crate::review::{ReviewContent, ReviewState};
@@ -263,6 +264,22 @@ fn workspace(split: bool) -> WorkspaceView {
         );
     }
     view
+}
+
+/// The workspace of the gallery, for the tests of what is shown about one.
+pub(crate) fn sample_view() -> WorkspaceView {
+    workspace(false)
+}
+
+fn supervising(page: Page) -> Scene {
+    let mut s = scene(false);
+    s.view.supervision = 1;
+    let mut panel = Panel::new(page, "p1".into());
+    panel.known.journal = Some(("p1".into(), Some(Box::new(crate::panel::tests::journal()))));
+    panel.known.processes = Some(crate::panel::tests::processes());
+    panel.rebuild(&s.view, 5000);
+    s.chrome.panel = Some(panel);
+    s
 }
 
 fn scene(split: bool) -> Scene {
@@ -708,6 +725,14 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     let review = s.chrome.review.as_mut().expect("panel");
     review.content = ReviewContent::Ready(Review::default());
     out.push(("review-empty", s));
+    for page in Page::ALL {
+        let name = page.label();
+        out.push((name, supervising(page)));
+    }
+    let mut s = supervising(Page::Session);
+    s.config.theme = "daylight".into();
+    s.size = (720.0, 480.0);
+    out.push(("light-supervisor-small", s));
     out.extend(readme::scenes());
     out
 }
@@ -848,6 +873,38 @@ fn the_changes_panel_covers_the_workspace_and_offers_every_file() {
     s.chrome.review.as_mut().unwrap().agent = AgentKind::Shell;
     let out = frame(&s).1;
     assert!(hits_of(&out, |t| *t == HitTarget::ReviewMention).is_empty());
+}
+
+#[test]
+fn the_supervisor_shows_every_page_and_its_buttons_can_be_reached() {
+    for size in [(1280.0, 800.0), (720.0, 480.0)] {
+        for page in Page::ALL {
+            let mut s = supervising(page);
+            s.size = size;
+            let (dl, out, _) = frame(&s);
+            let pages = hits_of(&out, |t| matches!(t, HitTarget::PanelPage(_)));
+            assert_eq!(pages.len(), Page::ALL.len());
+            let card = hits_of(&out, |t| *t == HitTarget::PanelCard)[0];
+            assert!(dl.glyphs.iter().filter(|g| inside(card, g.rect)).count() > 100);
+            // Everything under it is out of reach.
+            let tab = hits_of(&out, |t| matches!(t, HitTarget::Tab(_)))[0];
+            let (x, y) = (tab.x + tab.w * 0.5, tab.y + tab.h * 0.5);
+            let top = out.hit_regions.iter().rev().find(|h| h.rect.contains(x, y));
+            assert!(
+                matches!(
+                    top.unwrap().target,
+                    HitTarget::PanelClose | HitTarget::PanelCard
+                ),
+                "{page:?} {size:?}"
+            );
+            for button in hits_of(&out, |t| matches!(t, HitTarget::PanelButton(..))) {
+                assert!(
+                    inside(card, [button.x, button.y, button.w, button.h]),
+                    "{page:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
