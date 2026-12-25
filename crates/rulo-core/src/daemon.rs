@@ -45,6 +45,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 struct WakeSignal {
     flag: Mutex<bool>,
     cv: Condvar,
+    /// The counter of changes of the pane that the user typed in, and what it said then.
+    echo: Mutex<Option<(Arc<AtomicU64>, u64)>>,
 }
 
 /// The agents whose quota some source reports.
@@ -90,6 +92,41 @@ impl WakeSignal {
         Self {
             flag: Mutex::new(false),
             cv: Condvar::new(),
+            echo: Mutex::new(None),
+        }
+    }
+
+    /// The user typed in a pane, so its next change must not wait behind the output of others.
+    fn typed(&self, changes: Arc<AtomicU64>) {
+        let before = changes.load(Ordering::Acquire);
+        *self.echo.lock() = Some((changes, before));
+        // Under the lock, so that `cool_down` cannot miss it between looking and waiting.
+        let _flag = self.flag.lock();
+        self.cv.notify_all();
+    }
+
+    fn echoed(&self) -> Option<bool> {
+        let echo = self.echo.lock();
+        let (changes, before) = echo.as_ref()?;
+        Some(changes.load(Ordering::Acquire) != *before)
+    }
+
+    /// Waits until the gap after the broadcast of `last` is over, or a typed key shows.
+    fn cool_down(&self, last: Instant) {
+        if let Some(rest) = TYPED_BROADCAST_GAP.checked_sub(last.elapsed()) {
+            thread::sleep(rest);
+        }
+        while let Some(rest) = broadcast_cooldown(last.elapsed()) {
+            let mut flag = self.flag.lock();
+            let pause = match self.echoed() {
+                Some(true) => break,
+                Some(false) => rest.min(Duration::from_millis(1)),
+                None => rest,
+            };
+            self.cv.wait_for(&mut flag, pause);
+        }
+        if self.echoed() == Some(true) {
+            *self.echo.lock() = None;
         }
     }
 
@@ -126,6 +163,14 @@ struct ClientWriter {
     /// Client accepts semantic color tags (`alpha == 0`) in `CompactPaneSnapshot` and resolves
     /// them against its own active theme (or SGR default/ANSI codes in `rulo mirror`).
     semantic_colors: AtomicBool,
+    /// Nobody can see its window, so it is sent no screens.
+    hidden: AtomicBool,
+}
+
+impl ClientWriter {
+    fn is_hidden(&self) -> bool {
+        self.hidden.load(Ordering::Acquire)
+    }
 }
 
 /// What is known about a client that attached with `rulo mirror`.
@@ -276,6 +321,9 @@ const MAX_COPIED_BYTES: usize = 256 * 1024;
 /// and serializes whole panes, and the GUI cannot show more states than it draws frames.
 const MIN_BROADCAST_GAP: Duration = Duration::from_millis(16);
 
+/// Shortest gap when what changed is the pane that the user types in.
+const TYPED_BROADCAST_GAP: Duration = Duration::from_millis(4);
+
 /// How long to coalesce further output before broadcasting again; `None` once the gap has
 /// passed, so the first update after a quiet moment (a typed key's echo) goes out at once.
 fn broadcast_cooldown(since_last: Duration) -> Option<Duration> {
@@ -299,6 +347,7 @@ impl DaemonState {
     /// Screens the clients show, which from now on are the ones that wake them.
     fn visible_pane_gens(&self) -> HashMap<String, u64> {
         let mut gens = HashMap::new();
+        let watched = self.clients.is_empty() || self.clients.iter().any(|c| !c.is_hidden());
         if let Some(tab) = self.workspace.active_tab() {
             let ids = if tab.zoomed {
                 vec![tab.focused_pane.clone()]
@@ -306,7 +355,7 @@ impl DaemonState {
                 tab.root.pane_ids()
             };
             for s in &self.workspace.sessions {
-                s.pane.set_on_screen(ids.contains(&s.pane_id));
+                s.pane.set_on_screen(watched && ids.contains(&s.pane_id));
             }
             for pid in ids {
                 if let Some(s) = self.workspace.session(&pid) {
@@ -631,7 +680,8 @@ impl DaemonState {
                     supervise::check(&all, &folder, &journal.unwrap_or_default(), ask)
                 }))
             }
-            Supervise::Unknown => Answer::Nothing,
+            // About the client that asks, so where it is known takes it.
+            Supervise::Hidden { .. } | Supervise::Unknown => Answer::Nothing,
         }
     }
 
@@ -1111,6 +1161,7 @@ impl DaemonState {
             let needed = self
                 .clients
                 .iter()
+                .filter(|c| !c.is_hidden())
                 .any(|c| c.last_sent_gens.lock().get(pid).copied() != Some(pane_gen));
             if needed {
                 if let Some(s) = self.workspace.session(pid) {
@@ -1135,8 +1186,12 @@ impl DaemonState {
                     view.visible_panes.insert(pid, delivered);
                 }
             }
+            let next_gens = if client.is_hidden() {
+                sent_gens.clone()
+            } else {
+                view.pane_gens.clone()
+            };
             drop(sent_gens);
-            let next_gens = view.pane_gens.clone();
             return vec![StateDelivery {
                 client,
                 msg: DaemonMessage::State(view),
@@ -1149,9 +1204,10 @@ impl DaemonState {
         for client in &self.clients {
             let wants_semantic = client.semantic_colors.load(Ordering::Acquire);
             let mut view = base_view.clone();
+            let hidden = client.is_hidden();
             let sent_gens = client.last_sent_gens.lock();
             for (pid, &pane_gen) in &base_view.pane_gens {
-                if sent_gens.get(pid).copied() != Some(pane_gen) {
+                if !hidden && sent_gens.get(pid).copied() != Some(pane_gen) {
                     if let Some(snap) = fresh_snaps.get(pid) {
                         let delivered = if wants_semantic {
                             snap.clone()
@@ -1162,11 +1218,16 @@ impl DaemonState {
                     }
                 }
             }
+            let next_gens = if hidden {
+                sent_gens.clone()
+            } else {
+                base_view.pane_gens.clone()
+            };
             drop(sent_gens);
             deliveries.push(StateDelivery {
                 client: Arc::clone(client),
                 msg: DaemonMessage::State(view),
-                next_gens: base_view.pane_gens.clone(),
+                next_gens,
                 seq,
             });
         }
@@ -1468,9 +1529,7 @@ pub fn run_daemon_at(
             .spawn(move || {
                 let mut last_broadcast = Instant::now() - Duration::from_secs(1);
                 while wake_signal.wait(&shutdown) {
-                    if let Some(rest) = broadcast_cooldown(last_broadcast.elapsed()) {
-                        thread::sleep(rest);
-                    }
+                    wake_signal.cool_down(last_broadcast);
                     wake_signal.clear();
                     let (deliveries, copied) = {
                         let mut st = state.lock();
@@ -1781,6 +1840,7 @@ pub fn run_daemon_at(
                         stream: Mutex::new(write_clone),
                         last_sent_gens: Mutex::new(HashMap::new()),
                         sent_seq: AtomicU64::new(0),
+                        hidden: AtomicBool::new(false),
                         semantic_colors: AtomicBool::new(false),
                     }));
                     id
@@ -2128,7 +2188,9 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                         s.pane.enter_ai_overlay_if_launching();
                     }
                     s.note_typed(&bytes);
+                    let changes = s.pane.dirty_counter();
                     deferred_pty_write = Some((s.pane.input(), bytes));
+                    st.wake_signal.typed(changes);
                 }
                 need_broadcast = false;
             }
@@ -2246,6 +2308,13 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                     .unwrap_or_default();
                 direct_reply = Some(DaemonMessage::Selection { text });
                 need_broadcast = false;
+            }
+            // The broadcast after it brings the screens up to date, or stops their output from waking
+            // anyone.
+            ClientRequest::Supervise(Supervise::Hidden { hidden }) => {
+                if let Some(client) = st.clients.iter().find(|c| c.id == client_id) {
+                    client.hidden.store(hidden, Ordering::Release);
+                }
             }
             ClientRequest::Supervise(ask) => {
                 need_broadcast = false;
@@ -2382,6 +2451,33 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_key_does_not_wait_behind_the_output_of_another_pane() {
+        let signal = Arc::new(WakeSignal::new());
+        let changes = Arc::new(AtomicU64::new(7));
+        let wait = |signal: &WakeSignal| {
+            let last = Instant::now();
+            signal.cool_down(last);
+            last.elapsed()
+        };
+        signal.notify();
+        assert!(wait(&signal) >= MIN_BROADCAST_GAP, "other output waits");
+
+        signal.typed(Arc::clone(&changes));
+        assert!(wait(&signal) >= MIN_BROADCAST_GAP, "nothing shows yet");
+        // More than once, because a busy computer can make any of them late.
+        let sooner = (0..50).any(|_| {
+            signal.typed(Arc::clone(&changes));
+            changes.fetch_add(1, Ordering::Release);
+            let took = wait(&signal);
+            assert!(took >= TYPED_BROADCAST_GAP, "keys cannot flood either");
+            assert!(signal.echo.lock().is_none(), "one key, one hurry");
+            took < MIN_BROADCAST_GAP
+        });
+        assert!(sooner);
+        assert!(wait(&signal) >= MIN_BROADCAST_GAP);
+    }
+
+    #[test]
     fn first_output_after_a_quiet_moment_is_broadcast_immediately() {
         assert_eq!(broadcast_cooldown(Duration::from_millis(16)), None);
         assert_eq!(broadcast_cooldown(Duration::from_secs(5)), None);
@@ -2398,6 +2494,7 @@ mod tests {
             stream: Mutex::new(IpcStream::from(daemon_side)),
             last_sent_gens: Mutex::new(HashMap::new()),
             sent_seq: AtomicU64::new(0),
+            hidden: AtomicBool::new(false),
             semantic_colors: AtomicBool::new(true),
         };
         // The GUI never reads, so a large frame fills the socket buffer and times out.
@@ -2494,9 +2591,53 @@ mod tests {
             stream: Mutex::new(IpcStream::from(daemon_side)),
             last_sent_gens: Mutex::new(HashMap::new()),
             sent_seq: AtomicU64::new(0),
+            hidden: AtomicBool::new(false),
             semantic_colors: AtomicBool::new(true),
         });
         (client, gui_side)
+    }
+
+    #[test]
+    fn a_window_nobody_sees_gets_no_screens_until_it_shows_again() {
+        let mut st = test_state();
+        st.workspace
+            .spawn_tab(std::env::temp_dir(), None, 80, 24)
+            .unwrap();
+        let (window, _window_end) = client_pair(1);
+        let (phone, _phone_end) = client_pair(2);
+        st.clients.push(Arc::clone(&window));
+        let pane = Arc::clone(&st.workspace.sessions[0].pane);
+        let screens = |st: &mut DaemonState| -> Vec<usize> {
+            let sent = st.prepare_state_broadcast();
+            sent.iter()
+                .map(|d| {
+                    *d.client.last_sent_gens.lock() = d.next_gens.clone();
+                    match &d.msg {
+                        DaemonMessage::State(view) => view.visible_panes.len(),
+                        _ => panic!("a state"),
+                    }
+                })
+                .collect()
+        };
+        assert_eq!(screens(&mut st), [1]);
+        assert!(pane.is_on_screen());
+
+        window.hidden.store(true, Ordering::Release);
+        pane.dirty_counter().fetch_add(1, Ordering::Release);
+        assert_eq!(
+            screens(&mut st),
+            [0],
+            "it still learns what the sessions do"
+        );
+        assert!(!pane.is_on_screen(), "output wakes nobody");
+
+        st.clients.push(phone);
+        assert_eq!(screens(&mut st), [0, 1], "the phone sees it");
+        assert!(pane.is_on_screen());
+        st.clients.pop();
+
+        window.hidden.store(false, Ordering::Release);
+        assert_eq!(screens(&mut st), [1], "what it missed comes at once");
     }
 
     #[test]

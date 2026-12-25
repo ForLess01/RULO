@@ -389,6 +389,7 @@ Windows), so the window can close and reopen without losing anything.
 
 ```sh
 cargo test --workspace      # unit and integration tests
+cargo run --release -p rulo-core --example bench   # load on the daemon, see docs/performance.md
 cargo clippy --workspace --all-targets
 cargo fmt --all
 ```

@@ -33,6 +33,9 @@ The release workflow publishes the section of each version as its release notes.
 - After an agent compacts its conversation, RULO offers to remind it of your instructions and decisions.
 - Coming back to a session after a while shows what was done, what is pending and what needs you, also in
   `rulo mirror` (`briefing = false` turns it off).
+- What you type shows at once while a build or an agent floods another pane (1.5 ms instead of 12 ms in the
+  daemon), and a covered or minimized window no longer gets screens that nobody sees. The measurements and how
+  to repeat them are in `docs/performance.md`.
 - Tasks: write down work for later, with its agent, model, priority and what goes first, and start it with one
   click when its agent has quota. They can start by themselves if you allow it; that is off by default
   (`start-tasks`, `tasks-at-once`).

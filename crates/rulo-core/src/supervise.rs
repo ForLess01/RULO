@@ -129,6 +129,11 @@ pub enum Supervise {
         cols: usize,
         rows: usize,
     },
+    /// Whether nobody can see the window of this client: covered, minimized or on another desktop.
+    /// It then gets what changes in the sessions, but not their screens.
+    Hidden {
+        hidden: bool,
+    },
     /// The user read what happened meanwhile in a session.
     DismissBriefing {
         pane_id: String,

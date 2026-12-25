@@ -1486,6 +1486,16 @@ impl TerminalPane {
         fence(Ordering::SeqCst);
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_on_screen(&self) -> bool {
+        self.on_screen.load(Ordering::Relaxed)
+    }
+
+    /// Goes up with every change of the screen.
+    pub(crate) fn dirty_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.dirty_gen)
+    }
+
     pub fn dirty_gen(&self) -> u64 {
         self.dirty_gen.load(Ordering::Acquire)
     }

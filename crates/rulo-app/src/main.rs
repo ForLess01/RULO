@@ -511,6 +511,11 @@ impl ApplicationHandler<AppEvent> for RuloApp {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Occluded(occluded) => {
                 self.window_occluded = occluded;
+                // An older daemon would hang up on it.
+                if self.view.supervision > 0 {
+                    let hidden = rulo_core::supervise::Supervise::Hidden { hidden: occluded };
+                    self.client.send(ClientRequest::Supervise(hidden));
+                }
                 if !occluded {
                     if let Some(ref mut r) = self.renderer {
                         r.invalidate();
