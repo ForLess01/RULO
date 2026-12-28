@@ -337,9 +337,16 @@ pub(super) fn scenes() -> Vec<(&'static str, Scene)> {
     let mut usage = supervising(Page::Usage);
     usage.size = context.size;
     usage.config.theme = "daylight".into();
+    let mut guide = supervising(Page::Session);
+    guide.size = context.size;
+    if let Some(panel) = guide.chrome.panel.as_mut() {
+        panel.start_tour();
+        panel.rebuild(&guide.view, 5000);
+    }
 
     vec![
         ("readme-supervisor", context),
+        ("readme-supervisor-guide", guide),
         ("readme-usage", usage),
         ("readme-agents", agents),
         ("readme-activity", activity),

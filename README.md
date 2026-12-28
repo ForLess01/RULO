@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="assets/AppIcon.png" width="128" alt="RULO logo">
+<img src="assets/AppIcon.png" width="120" alt="RULO logo">
 
 # RULO
 
-**A native, GPU-accelerated terminal built for running AI coding agents side by side.**
+**Native, GPU-accelerated terminal built for running AI coding agents side by side.**
 
-Written from scratch in Rust. Metal on macOS, wgpu elsewhere.
+Written in Rust · Metal on macOS, wgpu on Linux & Windows · Detached session daemon
 
 [![CI](https://github.com/ForLess01/RULO/actions/workflows/ci.yml/badge.svg)](https://github.com/ForLess01/RULO/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/ForLess01/RULO)](https://github.com/ForLess01/RULO/releases/latest)
@@ -14,242 +14,282 @@ Written from scratch in Rust. Metal on macOS, wgpu elsewhere.
 ![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)
 ![Rust](https://img.shields.io/badge/rust-2024%20edition-orange)
 
-<img src="docs/screenshots/agents.png" alt="Claude Code, Codex and a shell side by side, while a balloon in the sidebar asks to approve a command for another session" width="900">
+<p>
+  <a href="#supervisor">Supervisor</a> ·
+  <a href="#visual-tour">Screenshots</a> ·
+  <a href="#daemon-performance">Performance</a> ·
+  <a href="#installation">Install</a> ·
+  <a href="#shortcuts">Shortcuts</a> ·
+  <a href="#configuration">Config</a> ·
+  <a href="#architecture">Architecture</a>
+</p>
+
+<img src="docs/screenshots/agents.png" alt="Claude Code, Codex and a shell side by side, while an answer balloon in the sidebar asks to approve a command for another session" width="920">
 
 </div>
 
 ---
 
-Running Claude Code, Codex, Gemini CLI, OpenCode and Antigravity in parallel usually means a
-terminal, a multiplexer, a notifier daemon and a handful of wrapper scripts. RULO puts all of
-it in one native app: the terminal grid, the PTYs, the session manager, agent state detection
-and interactive notifications live together, so you always know which agent is working, which
-one is waiting for you, and which one just finished.
+Running Claude Code, Codex, Gemini CLI, OpenCode, and Antigravity in parallel usually requires a
+terminal, a multiplexer, a notifier daemon, and wrapper scripts. **RULO** combines the terminal
+grid, PTYs, detached session manager, agent state detection, supervision tools, and interactive
+notifications in one native binary.
 
-## Features
+| Pillar | What it replaces | How RULO handles it |
+| --- | --- | --- |
+| **Live Agent State** | Tab-switching and polling | Reads OSC 7501 directly from supported agents (screen fallback otherwise) |
+| **Zero-Switch Replies** | Jumping tabs for approvals | Sidebar answer balloons + interactive macOS banners with action buttons |
+| **Built-in Supervisor** | Manual diffing, logs, and scripts | 9-page sheet (`⇧⌘S`) for transcripts, checks, checkpoints, conflicts, quota, and tasks |
+| **Detached Daemon** | `tmux` + fragile wrappers | `rulo --daemon` owns PTYs across window restarts and mirrors them to your phone |
 
-- **Agent-aware sessions.** RULO recognises each agent from the pane's foreground process and
-  tracks its state live: `Working`, `Waiting` (approval or input needed), `Done`, `Failed`
-  and `Rate limited`.
-- **Sidebar built for agents.** Sessions are grouped by repository, with filter pills
-  (`All`, `Waiting`, `Working`), live status lines, elapsed time and search (`⌘F`).
-- **Status from the agent itself.** Claude Code, Codex, OpenCode and Antigravity report their status
-  (OSC 7501) and RULO takes them at their word. The others are read from the screen.
-- **Notices when nothing moves.** An agent that says it works, but shows no sign of it for 8 minutes, reads
-  *No visible progress* and sends a notice with *Keep Waiting* and *Interrupt*. RULO looks at its text,
-  tokens, files, CPU and running commands, not at the spinner, gives a running command three times as
-  long, and counts how often it had to reconnect. It never calls an agent frozen, because a long build
-  looks the same. `stall-minutes` changes the wait.
-- **Supervisor.** `⇧⌘S`, *View › Supervisor*, the warning sign at the bottom of the sidebar, or *Supervise* in the
-  menu of a session, tells what each agent was asked, the files it edited, the commands that still fail and how full its context is. It is read from the transcript that
-  Claude Code and Codex keep on your computer; nothing leaves it and no tokens are spent. The first time you open it, an interactive visual guide walks through each area with anchored balloons (replayable anytime via *? Guide* or `?`).
-- **Done is not verified.** Next to a finished agent RULO says *Verified*, *Unverified*, *Checks failed*, *Outdated
-  checks* or *Review needed*. It goes by the commands that really passed, whole and over the files as they are
-  now, not by what the agent says: `cargo test | tail` proves nothing. The *Checks* page of the Supervisor
-  lists what was verified and by whom, and runs the tests, linter and formatter of the project, or commands of
-  your own, when you ask. It knows Rust, Node, Python, Go, Flutter, Dart and Swift projects.
-- **How long the quota lasts.** The rings stay as they are; pointing at one also tells the recent use in
-  points an hour, how long the rest lasts, the risk of running out before it resets and how many agents work.
-  The *Usage* page has the last day, week and month, the tokens by project, model and session, and which
-  other agent has room. Every number says whether the provider told it, a transcript counts it or RULO
-  estimates it, and a quota that falls several times faster than usual is pointed out in the sidebar.
-- **Go on in another agent.** When an agent reaches its limit, the *Context* page of the Supervisor has the
-  objective, your instructions, the decisions, the changed files, the checks and what is left, and opens Codex,
-  Gemini, Antigravity, OpenCode or Claude Code with it in the prompt. You read it first, leave out what should
-  not travel, add what is missing, and nothing is sent until you press Enter. Files that hold secrets are not
-  listed, and texts that look like passwords or keys are hidden. *Copy as Markdown* takes it anywhere else.
-- **It compacted, and forgot.** After an agent compacts its conversation RULO tells how many of your
-  instructions and decisions are at risk, and *Remind agent* puts them back in the prompt. An instruction stays
-  until you take it out.
-- **While you were away.** Back in a session after 15 minutes or more, a card tells the objective, what was
-  done, what is pending and what needs you, without spending a token. It also shows in `rulo mirror`. Turn it
-  off in Settings › Panes or with `briefing = false`.
-- **Tasks that wait their turn.** Write down what is pending in the *Tasks* page, or add a session's context to
-  it when its agent reached the limit. Each task has an agent (or any with quota), a model, a priority and the
-  tasks that go first, and says what it waits for. *Start* opens the agent in its own tab, without taking you
-  there, and sends the task. RULO starts none by itself unless you press *Let Them Start* (`start-tasks`), and
-  then at most two at once (`tasks-at-once`), one per folder, with quota left and enough free memory.
-- **What works with each agent.** Agents change without notice. The *Agents* page has the installed version of
-  each, the one before it, and what was seen to work with it: its status, its questions, its quota, what it did
-  and reopening its conversation. When an update breaks one of them it says so and what RULO uses instead.
-  *Copy Diagnostics* and *Copy Screen* write a report without your name, your folders or known kinds of
-  secrets. Nothing is sent anywhere.
-- **Checkpoints.** RULO keeps a copy of the repository before and after each turn of an agent, uncommitted work
-  included. The *Checkpoints* page of the Supervisor compares any of them with now, brings back one file or
-  everything, or makes a branch from it. They live in RULO's own folder, never in your Git history, skip files
-  that hold secrets or are over 5 MB, and go away after 7 days or 500 MB for each repository.
-- **Agents out of each other's way.** RULO tells you when two agents edit the same file, when something else
-  changes a file an agent is working on, when the branch changes under one, and when they want the same port.
-  The *Conflicts* page of the Supervisor says who is involved and offers *Compare Changes*, *Create Worktree*
-  and *Continue*. The warning sign at the bottom of the sidebar opens it at any time and counts what is there,
-  also what is not urgent enough for a notice. An edit is only attributed to an agent whose transcript records it.
-- **Processes under control.** The *Processes* page of the Supervisor shows what every session runs, with memory,
-  CPU and ports, the MCP servers that run more than once, and the ones left behind when a session closed.
-  *Close* asks for a second click and never touches shared services such as tmux, Docker or a database.
-- **Chats that come back.** After an update, a crash or a restart, RULO opens your tabs and splits
-  again, with each agent in the chat it had. The flags an agent was started with do not come back, so
-  one that skipped permission checks asks again. `restore-sessions = false` turns this off.
-- **Goes on when the limit resets.** An agent stopped at its usage limit shows when it resets. Turn on
-  Settings › Panes › *Continue When a Limit Resets*, or right-click the session, and RULO sends it
-  `continue` a minute later. It is off by default because it spends your quota while you are away, and it
-  never sends text you left in the prompt. Claude Code has its own option, and RULO stays out of its way.
-- **Review before you trust.** `⇧⌘G`, or a click on the `+412 -96` of the active tab, shows what changed since the
-  last commit, new files included, and follows the agent while it works. It only reads, and
-  *Mention in Prompt* hands the file to the agent without sending anything.
-- **Worktrees when you want them.** Right-click a project or a tab › *New Worktree Tab* opens a second
-  folder of the repository, on its own branch, so two agents do not write over each other. RULO never
-  makes one by itself. `worktree-setup` runs your own command in it, for the files and ports that Git does
-  not carry ([details](#worktrees)). *Remove Worktree…* refuses while there is uncommitted work.
-- **Activity and Focus.** Activity (`⇧⌘I`) lists pending decisions and finished sessions, and
-  Return to workspace restores the original pane and its draft. Focus (`⇧⌘Y`) temporarily shows
-  just the active pane and a narrow sidebar. Restore brings back the previous layout.
-- **Answers from the sidebar.** When an agent in another tab asks something with numbered
-  choices, a balloon next to its session shows the command and the choices as buttons. Its
-  outline counts down 12 seconds and pauses under the pointer; when it runs out nothing is
-  answered. Hover the session, or press `⇧⌘O`, to bring it back. Settings › Notifications
-  changes that time or turns balloons off.
-- **Alerts you can see.** A session that waits, fails or finishes tints its row and its tab,
-  moving for a few seconds at first. The tint of a finished one goes when you open it.
-- **Interactive notifications.** On macOS, approve a prompt, pick a menu option or type a
-  quick reply straight from the notification banner. Numbered menus show their choices
-  even in the focused pane by default. Turn this off in Settings › Notifications.
-  Other focused alerts use sound only. Each agent has its own sound.
-- **Update notices.** RULO asks GitHub a few times a day whether a newer version is out and shows
-  it above the sidebar footer. It sends nothing about you. Turn it off in Settings › General.
-- **Appearance.** Choose Light or Dark, or select a custom palette. On macOS 26+ with
-  Metal, Settings › Appearance also offers native Liquid Glass for the toolbar, sidebar
-  and floating panels. It starts off and may increase GPU and battery use.
-- **Quota rings.** The sidebar footer shows what is left of each agent's usage windows
-  (5-hour, weekly) as rings with their numbers. Click a ring to launch the agent. Choose which
-  agents appear in Settings › General. OpenCode is off at first: its quota needs a browser cookie.
-- **Minimized sidebar.** `⌘B` shrinks it to a slim rail that keeps the sessions under their
-  project, each with its live status.
-- **Optional command bar.** Switch the input mode in Settings to write commands in a bar at the
-  bottom, with syntax highlighting, history search and completions, and to group each command
-  with its output so you can copy, edit or run it again.
-- **Hover previews.** Point at a link or a file path in the terminal to preview it, with
-  highlighted code and images.
-- **Sessions that survive restarts.** PTYs live in a background `rulo --daemon`. Quit the
-  window and every session keeps running; reopen RULO and it re-attaches.
-- **Fast rendering.** A Metal renderer with a CoreText glyph atlas on macOS and a wgpu backend
-  on other platforms. Output is coalesced into frames and only changed panes are sent to the
-  UI.
-- **Splits and tabs.** Binary split tree, zoom, pane focus and resizing, all keyboard driven.
-- **Themes.** 12 built-in themes (`rulo-dark`, `midnight`, `arctic`, `solar-dark`, `ember`,
-  `vampire`, `neon-city`, `mocha`, `graphite`, `rosewood`, `daylight`, `paper`), plus accent
-  colour and background tint, all live in Settings › Appearance.
-- **App icon variants.** Nine icons to choose from. On macOS the choice applies to the Dock
-  and to the app bundle, so Finder and Spotlight show it too.
-- **Right-click menus.** Panes, tabs, sessions, projects and agent rings each have their own
-  menu, with your real shortcuts and arrow-key control. The right-click action on a pane is
-  configurable.
-- **Ghostty-style config** with fully remappable keybindings.
+---
 
-<div align="center">
-<img src="docs/app-icons.png" alt="App icon variants: classic, ocean, sunset, forest, rose, flat, line, paper and neon" width="760">
-</div>
+## Agent Awareness & Notifications
 
-## Screenshots
+| Capability | Behavior | Trigger / Default |
+| --- | --- | --- |
+| **Session sidebar** | Groups sessions by repository with live status lines, elapsed time, token count, filters (`All`, `Waiting`, `Working`), and search. | `⌘F` search · `⌘B` compact rail |
+| **Direct status protocol** | Claude Code, Codex, OpenCode, and Antigravity report `Working`, `Waiting`, `Done`, `Failed`, and `Rate limited` via OSC 7501; others are parsed from screen output. | Automatic |
+| **Stall detection** | Watches transcript tokens, file writes, CPU, running commands (3× grace window), and reconnections—never the spinner—before surfacing *No visible progress* with *Keep Waiting* / *Interrupt*. | `stall-minutes = 8` (`0` disables) |
+| **Sidebar answer balloons** | When a background agent asks a numbered prompt, a countdown balloon appears next to its row with clickable options. Expires without answering; pauses on hover. | `answer-balloon-seconds = 12` · `⇧⌘O` recall |
+| **Interactive banners** | Approve prompts, select numbered options, or type quick replies from macOS Notification Center. Per-agent custom sounds. | Enabled by default |
+| **Activity & Focus modes** | *Activity* collects pending decisions and finished sessions; *Focus* isolates the active pane with a slim rail and restores your layout afterward. | `⇧⌘I` Activity · `⇧⌘Y` Focus |
+| **Away briefing** | Returning to a session after 15+ minutes shows objective, completed work, pending items, and blockers locally (zero tokens spent). Also works in `rulo mirror`. | `briefing = true` |
+| **Continue after limit** | Sends `continue` one minute after a rate-limit window resets (never sends unfinished drafts; defers to Claude Code's built-in resume). | Off by default (`continue-after-limit`) |
 
-Open **Supervisor** with `⇧⌘S`. In **Context**, compare the remaining quota of each agent and choose which
-points to share. *Unknown* means the agent has not reported a quota. You can scroll the list of open
-sessions without losing your place on the page.
+---
 
-<img src="docs/screenshots/supervisor.png" alt="Supervisor showing a compacted conversation, four handoff options with quota indicators and the instructions selected for sharing" width="900">
+## Supervisor
 
-**Usage** shows each quota window, when it resets and which estimates come from recent activity:
+Open with **`⇧⌘S`**, ***View › Supervisor***, the **sidebar footer button** (shows total conflict
+count), or ***Supervise*** in a session's context menu. Reads local Claude Code and Codex
+transcripts directly—nothing leaves your machine and no model tokens are spent.
 
-<img src="docs/screenshots/usage.png" alt="Supervisor in the daylight theme comparing five-hour and weekly quotas for Claude Code and Codex, with a warning about unusually fast usage" width="900">
+First-time users get an **interactive 6-step visual guide** with spotlight overlays and anchored
+balloons (replay anytime via **`? Guide`** in the header or **`?`**).
 
-Activity gathers what needs you and what has finished:
+```mermaid
+flowchart LR
+    S["Supervisor (⇧⌘S)"] --> ST["Per-Session Tools"]
+    S --> WS["Workspace Tools"]
 
-<img src="docs/screenshots/activity.png" alt="The Activity sidebar lists two sessions that need review and one that has finished" width="900">
+    ST --> P1["Session — objective, edits, failing cmds"]
+    ST --> P2["Context — compaction reminder & handoff"]
+    ST --> P3["Checks — real test/lint verification"]
+    ST --> P4["Checkpoints — pre/post-turn snapshots"]
 
-A new version shows above the sidebar footer:
+    WS --> W1["Conflicts — files, branches, ports, worktrees"]
+    WS --> W2["Processes — CPU, RAM, ports, orphan MCPs"]
+    WS --> W3["Usage — 5h/weekly quota & burn pace"]
+    WS --> W4["Tasks — queued runs with dependencies"]
+    WS --> W5["Agents — versions & feature matrix"]
+```
 
-<img src="docs/screenshots/update.png" alt="The update notice in the sidebar with its menu: what is new, copy the Homebrew command, skip this version" width="900">
+### Per-Session Pages
 
-Notification settings, with the answer balloons:
+| Page | Purpose | Key Actions |
+| --- | --- | --- |
+| **Session** | Live status, objective, failing commands, edited files, and context usage from the transcript. | *Go to Session*, *Review Changes* |
+| **Context** | Curated instructions, decisions, and pending work when an agent compacts or hits a limit. Filters secret-like strings automatically. | *Remind agent*, *Continue* (hand off to another agent), *Add to Tasks*, *Copy as Markdown* |
+| **Checks** | Marks finished work *Verified*, *Unverified*, *Checks failed*, *Outdated*, or *Review needed* based on full commands over current files (Rust, Node, Python, Go, Flutter, Dart, Swift). | *Run All*, *Run*, custom check commands |
+| **Checkpoints** | Pre- and post-turn repository snapshots (uncommitted edits included), stored outside Git history, skipping secrets and files > 5 MB. | *Compare*, *Restore File*, *Restore All*, *New Branch* |
 
-<img src="docs/screenshots/settings.png" alt="The Notifications tab of Settings with switches for alerts, answer balloons and sounds" width="900">
+### Workspace Pages
 
-Command bar, with each command grouped with its output:
+| Page | Purpose | Key Actions |
+| --- | --- | --- |
+| **Conflicts** | Detects two agents editing one file, external file edits, branch switches, port collisions, same-folder work, and overlapping worktrees. | *Compare Changes*, *Create Worktree*, *Continue* |
+| **Processes** | Lists child processes per session (CPU, RAM, ports), duplicate MCP servers, and orphans left by closed sessions. Protects shared services (`tmux`, Docker, DBs). | Two-click *Close* |
+| **Usage** | 5-hour and weekly quota windows, hourly burn pace, anomaly alerts, and token breakdown by session, project, and model. | Identifies agents with spare quota |
+| **Tasks** | Queue work with target agent, model, priority, and dependencies. Never auto-starts unless explicitly enabled (`start-tasks`, max `tasks-at-once`, 1 per folder). | *Start*, *Let Them Start*, edit dependencies |
+| **Agents** | Installed CLI versions, version changes, and verified feature compatibility per agent. | *Copy Diagnostics*, *Copy Screen* (redacted) |
 
-<img src="docs/screenshots/command-bar.png" alt="Three commands with their output above the command bar, where a git push is being typed" width="900">
+**Inline review & isolation:** Press **`⇧⌘G`** (or click `+412 -96` on the active tab) for a live
+read-only diff panel with *Mention in Prompt*. Right-click any project or tab › ***New Worktree
+Tab*** to isolate an agent on its own branch and folder ([worktree hooks](#worktrees)).
 
-Right-click menu on a pane:
+---
 
-<img src="docs/screenshots/menu.png" alt="Right-click menu with copy, paste, split and close actions and their shortcuts" width="900">
+## Visual Tour
 
-Light theme with the sidebar minimized:
+### Supervisor: Visual Guide & Context Handoff
 
-<img src="docs/screenshots/light-rail.png" alt="RULO in the daylight theme with the slim sidebar rail" width="900">
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/supervisor-guide.png" alt="Supervisor interactive visual guide spotlighting Session tools with an anchored tutorial balloon">
+      <p align="center"><sub><b>Visual Guide (<code>? Guide</code>)</b> — 6-step spotlight tour with anchored balloons on first open.</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/supervisor.png" alt="Supervisor Context page showing compaction reminder, handoff targets with remaining quota bars, and curated instructions">
+      <p align="center"><sub><b>Context &amp; Handoff</b> — Remind compacted agents or continue in another agent with quota bars.</sub></p>
+    </td>
+  </tr>
+</table>
 
-The screenshots use sample data.
+### Quota Pace & Activity Triage
 
-## Supported agents
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/usage.png" alt="Supervisor Usage page in daylight theme comparing 5-hour and weekly quotas for Claude Code and Codex">
+      <p align="center"><sub><b>Usage (Daylight)</b> — Provider quotas, hourly burn rate, and sudden-spike warnings.</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/activity.png" alt="Activity sidebar listing sessions waiting for review and completed sessions">
+      <p align="center"><sub><b>Activity Mode (<code>⇧⌘I</code>)</b> — Triage pending approvals and finished sessions in one list.</sub></p>
+    </td>
+  </tr>
+</table>
 
-| Agent | Detected as |
-| --- | --- |
-| Claude Code | `claude` |
-| Codex | `codex` |
-| Gemini CLI | `gemini` |
-| OpenCode | `opencode` |
-| Antigravity | `agy` |
-| Any other program | a regular shell session |
+### Terminal Experience & Chrome
 
-## Platform support
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/command-bar.png" alt="Optional Warp-style command bar grouping commands and output">
+      <p align="center"><sub><b>Command Bar</b> — Optional input bar with syntax highlighting, history search, and grouped blocks.</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/light-rail.png" alt="Daylight theme with minimized sidebar rail">
+      <p align="center"><sub><b>Compact Rail (<code>⌘B</code>)</b> — Slim project rail with live status, quota rings, and Supervisor access.</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/settings.png" alt="Notifications settings tab with answer balloons and per-agent sound selectors">
+      <p align="center"><sub><b>Settings</b> — Live toggles for notifications, answer balloons, sounds, themes, and Liquid Glass.</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/menu.png" alt="Native-style right-click context menu on a terminal pane">
+      <p align="center"><sub><b>Context Menus &amp; Updates</b> — Real keybinds in pane, tab, session, project, and ring menus.</sub></p>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>More visuals: update notice menu &amp; 9 Dock/app icon variants</summary>
+<br>
+<p align="center">
+  <img src="docs/screenshots/update.png" alt="Update notice in the sidebar with release notes and Homebrew upgrade action" width="840">
+</p>
+<p align="center">
+  <img src="docs/app-icons.png" alt="Nine app icon variants: classic, ocean, sunset, forest, rose, flat, line, paper, and neon" width="760">
+</p>
+</details>
+
+<sub>All screenshots are rendered directly from the Metal pipeline using sample workspace data.</sub>
+
+---
+
+## Terminal & Remote Capabilities
+
+- **Detached daemon & session restore:** PTYs live in `rulo --daemon`. Close and reopen the window
+  without losing running processes. After a full restart, tabs, splits, and agent chats (including
+  Claude Code and Codex TUI rollouts) restore automatically (`restore-sessions = true`).
+- **Clean agent environment:** Strips inherited `NO_COLOR` and stale proxy variables when RULO is
+  launched from another tool so agent TUIs keep full color.
+- **GPU rendering & theme system:** CoreText glyph atlas + Metal on macOS (optional native Liquid
+  Glass on macOS 26+), wgpu elsewhere. 12 built-in themes, custom accent/tint, 9 macOS Dock/bundle
+  icons, binary split trees with zoom, and hover file/image previews.
+- **Phone & SSH mirror (`rulo mirror`):** Connects any terminal or mobile SSH client (Moshi, Blink,
+  Termius) to the live daemon with a phone home screen, tappable action bar, session picker, quick
+  agent launcher, Split View, and optional Moshi push alerts (`rulo push setup`). See
+  [`docs/remote-access.md`](docs/remote-access.md).
+
+---
+
+## Daemon Performance
+
+Measured on Apple Silicon (15 cores, Rust 1.96 `--release`, daemon process; full report in
+[`docs/performance.md`](docs/performance.md)):
+
+| Scenario | Daemon CPU (1 core) | RSS Memory | IPC to Client |
+| --- | ---: | ---: | --- |
+| 1 idle shell | **0.03 %** | 8 MB | 0 B/s |
+| 20 idle sessions (restored in 97 ms) | **0.15 %** | 9 MB | 2 KB/s |
+| 5 agents actively working | **0.79 %** | 15 MB | 167 KB/s (13.5 msg/s) |
+| 10 agents actively working | **1.25 %** | 16 MB | 209 KB/s (13.8 msg/s) |
+| 5 agents + desktop window + phone mirror | **0.92 %** | 14 MB | 175 KB/s (14 msg/s) |
+| `yes` flood (visible vs. occluded window) | 78 % / 69 % | 22 MB / 21 MB | **953 KB/s → 9 KB/s** |
+
+```mermaid
+xychart-beta
+    title "Key-to-Display Latency Under Load (ms, lower is better)"
+    x-axis ["Idle (median)", "Idle (p95)", "Build Flood Before (median)", "Build Flood Now (median)", "Build Flood Now (p95)"]
+    y-axis "Milliseconds" 0 --> 18
+    bar [0.2, 0.3, 11.9, 1.5, 1.8]
+```
+
+- 100,000 lines parsed in **220 ms** (15 MB RAM; each pane keeps 4,000 lines of scrollback, 0.1 ms page scroll).
+- 12-minute soak test with 5 active agents stabilized at **12 MB** RSS.
+
+---
+
+## Supported Agents & Platforms
+
+<table>
+  <tr>
+    <td valign="top" width="45%">
+
+| Agent | Process | Status Protocol |
+| --- | --- | --- |
+| Claude Code | `claude` | OSC 7501 + transcript |
+| Codex | `codex` | OSC 7501 + transcript |
+| OpenCode | `opencode` | OSC 7501 |
+| Antigravity | `agy` | OSC 7501 |
+| Gemini CLI | `gemini` | Screen parser |
+| Anything else | shell | Regular terminal |
+
+  </td>
+  <td valign="top" width="55%">
 
 | Platform | Status |
 | --- | --- |
-| macOS 14+ (Apple Silicon) | Primary target: Metal renderer, native notifications, Dock badge and icon |
-| Linux (x86_64) | Builds and runs with the wgpu backend; desktop notifications; experimental |
-| Windows (x86_64) | Builds and runs with the wgpu backend; experimental |
+| **macOS 14+ (Apple Silicon)** | Primary target: Metal, native notifications, Dock badge & icon, Liquid Glass (macOS 26+) |
+| **Linux (x86_64)** | wgpu renderer, desktop notifications (experimental) |
+| **Windows (x86_64)** | wgpu renderer, loopback IPC (experimental) |
 
-CI builds and tests all three on every push.
+  </td>
+  </tr>
+</table>
+
+---
 
 ## Installation
 
-### Homebrew (macOS, Apple Silicon)
+### macOS — Homebrew Cask (recommended)
 
 ```sh
 brew install --cask forless01/tap/rulo
 ```
 
-To update, run `brew update && brew upgrade --cask rulo`, then close the RULO window and open it again. Your
-sessions keep running in the background process. If a new version cannot talk to that process,
-RULO says so and asks you to restart it, which closes the open sessions.
+Upgrade with `brew update && brew upgrade --cask rulo`, then reopen the window (running sessions
+stay alive in the daemon).
 
-RULO is not notarized by Apple, so the cask clears the download quarantine that would block its
-first launch.
+### Prebuilt Releases
 
-### Downloads
-
-[GitHub Releases](https://github.com/ForLess01/RULO/releases) has archives for macOS (Apple
-Silicon), Linux (x86_64) and Windows (x86_64), with their checksums in `SHA256SUMS`. On macOS,
-allow the first launch of a downloaded copy with:
+Download archives and `SHA256SUMS` from [GitHub Releases](https://github.com/ForLess01/RULO/releases).
+On macOS, clear the download quarantine before first launch:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/RULO.app
 ```
 
-To build from source you need a recent stable [Rust toolchain](https://rustup.rs).
+<details>
+<summary>Build from source (macOS, Linux, Windows)</summary>
 
-### macOS from source
+Requires a recent stable [Rust toolchain](https://rustup.rs).
 
+**macOS:**
 ```sh
 git clone https://github.com/ForLess01/RULO.git
 cd RULO
-scripts/bundle-macos.sh release     # builds and ad-hoc signs dist/RULO.app
+scripts/bundle-macos.sh release     # builds and signs dist/RULO.app
 open dist/RULO.app
 ```
 
-Move `dist/RULO.app` to `/Applications` if you like.
-
-### Linux from source
-
-Install the desktop development packages (Debian/Ubuntu names shown), then bundle:
-
+**Linux (Debian/Ubuntu dependencies shown):**
 ```sh
 sudo apt-get install pkg-config libx11-dev libxcb1-dev libxcb-render0-dev \
   libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev \
@@ -258,118 +298,99 @@ scripts/bundle-linux.sh release     # outputs dist/rulo-linux
 dist/rulo-linux/bin/rulo
 ```
 
-### Windows from source
-
+**Windows:**
 ```powershell
 ./scripts/bundle-windows.ps1 release   # outputs dist/rulo-windows
 ```
 
-### Running from source
-
+**Direct dev run:**
 ```sh
 cargo run -p rulo-app --release
 ```
 
-## Usage
+</details>
 
-Open RULO and start agents the way you normally would: run `claude`, `codex`, `gemini`, etc.
-in any pane. RULO picks them up automatically.
+---
 
-### Default shortcuts (macOS)
+## Shortcuts
 
-| Action | Shortcut |
-| --- | --- |
-| New tab / session | `⌘T` |
-| New project | `⌘N` |
-| Split vertically / horizontally | `⌘D` / `⇧⌘D` |
-| Close pane / tab | `⌘W` / `⇧⌘W` |
-| Focus pane | `⌥⌘` + arrows |
-| Zoom pane | `⇧⌘↩` |
-| Focus / restore workspace | `⇧⌘Y` |
-| Activity / return to workspace | `⇧⌘I` |
-| Review the changes of a session | `⇧⌘G`, then `↑` `↓`, `space`, `↩` to mention the file, `esc` |
-| Answers, hidden tabs and quotas from the keyboard | `⇧⌘O`, then `⇥` or arrows, `↩`, `esc` |
-| Equalize splits | `⌃⌘=` |
-| Select tab 1–9 | `⌘1` … `⌘9` |
-| Previous / next tab | `⇧⌘[` / `⇧⌘]` |
-| Toggle sidebar | `⌘B` |
-| Search sessions | `⌘F` |
-| Jump to the next waiting agent | `⇧⌘A` |
-| Previous / next agent | `⌥⌘K` / `⌥⌘J` |
-| Font size | `⌘=` / `⌘-` |
+Default macOS bindings (on Linux/Windows most use `Ctrl+Shift` instead of `⌘`, `Alt+1…9` for tabs,
+and `Ctrl+=`/`Ctrl+-` for font size; full table in [`crates/rulo-core/src/config.rs`](crates/rulo-core/src/config.rs)):
 
-On Linux and Windows most shortcuts use `Ctrl+Shift` instead of `⌘` (for example `Ctrl+Shift+T`
-for a new tab), `Alt+1…9` selects tabs, and `Ctrl+=` / `Ctrl+-` change the font size. The full
-tables are in [`crates/rulo-core/src/config.rs`](crates/rulo-core/src/config.rs).
+| Group | Action | Shortcut |
+| --- | --- | --- |
+| **Supervision** | Open / close Supervisor | `⇧⌘S` (`?` replays visual guide) |
+| | Review uncommitted changes | `⇧⌘G` (`↑` `↓`, `Space`, `↩` mention, `Esc`) |
+| | Activity mode / return | `⇧⌘I` |
+| | Focus mode / restore | `⇧⌘Y` |
+| | Jump to next waiting agent | `⇧⌘A` |
+| | Keyboard answers, hidden tabs & quotas | `⇧⌘O` (`⇥` / arrows, `↩`, `Esc`) |
+| **Tabs & Splits** | New tab / New project | `⌘T` / `⌘N` |
+| | Split vertically / horizontally | `⌘D` / `⇧⌘D` |
+| | Close pane / tab | `⌘W` / `⇧⌘W` |
+| | Focus pane / Zoom pane / Equalize | `⌥⌘` + arrows · `⇧⌘↩` · `⌃⌘=` |
+| | Switch tab 1–9 / Prev / Next | `⌘1`…`⌘9` · `⇧⌘[` / `⇧⌘]` |
+| **Navigation** | Toggle sidebar / Search sessions | `⌘B` / `⌘F` |
+| | Previous / next agent | `⌥⌘K` / `⌥⌘J` |
+| | Font size | `⌘=` / `⌘-` |
 
-### From your phone
-
-`rulo mirror` connects any terminal to the running RULO, so an SSH client on your phone
-(Moshi, Blink, Termius...) gets the same tabs, splits, chats and agents as the desktop app,
-with a tappable bottom bar, a searchable session/project picker, a quick agent launcher, and
-optional Split View. On a phone it starts at a list of your sessions, the ones that need you
-first; tap one to open it and answer the agent with a button. The pane size follows whichever device you typed on last (`rulo attach`
-remains as an alias). `rulo push setup` adds optional notifications on the phone through
-Moshi. Setup and keys are in [`docs/remote-access.md`](docs/remote-access.md).
+---
 
 ## Configuration
 
-RULO reads `~/.config/rulo/config`, using Ghostty-style `key = value` syntax. The file is
-created on first run, and most options can also be changed in Settings.
+RULO reads `~/.config/rulo/config` (Ghostty-style `key = value`, created on first launch; most
+options are editable live in Settings):
 
 ```ini
 theme = midnight
-liquid-glass = false
-glass-style = regular              # regular | clear
-glass-tone = theme                 # theme | light | dark
-glass-level = 2                    # 1 low, 2 medium, 3 high
-notify-focused-approvals = true
-notify-on-stalled = true
-stall-minutes = 8                  # 0 never says it
-answer-balloons = true
-answer-balloon-seconds = 12        # 4 to 60
-check-for-updates = true
-restore-sessions = true
-continue-after-limit = false
-briefing = true                    # what happened in a session while you were away
-start-tasks = false                # open the agents of waiting tasks without asking
-tasks-at-once = 2                  # 1 to 10
-checkpoints = true                 # copies before and after each turn of an agent
-checkpoint-days = 7
-checkpoint-megabytes = 500         # for each repository
 accent-color = "#7aa2f7"
 terminal-bg-tint = 0.05
 app-icon = ocean
+liquid-glass = false               # macOS 26+ (glass-style: regular|clear, glass-tone: theme|light|dark, glass-level: 1..3)
+
+notify-focused-approvals = true
+notify-on-stalled = true
+stall-minutes = 8                  # 0 disables stall notices
+answer-balloons = true
+answer-balloon-seconds = 12        # 4..60
+
+restore-sessions = true
+briefing = true                    # away summary after 15+ min
+continue-after-limit = false       # auto-continue after quota reset
+start-tasks = false                # auto-start queued Supervisor tasks
+tasks-at-once = 2                  # 1..10
+checkpoints = true                 # pre/post-turn repo snapshots
+checkpoint-days = 7
+checkpoint-megabytes = 500
+check-for-updates = true
+
 right-click-action = menu          # menu | paste | select
 macos-option-as-alt = left         # false | left | right | true
 
-# keybind = trigger=action ("unbind" removes a default, "text:" sends raw input)
+# Remap or unbind any shortcut ("text:" sends raw terminal bytes)
 keybind = super+d=split_vertical
 keybind = super+k=text:\x0c
 ```
 
-See [`CONTEXT.md`](CONTEXT.md) for the full list of options and the design notes behind
-them.
+Full option reference and design notes live in [`CONTEXT.md`](CONTEXT.md).
 
-### Worktrees
+<details id="worktrees">
+<summary><b>Worktrees</b> — automatic setup hook (<code>worktree-setup</code>) &amp; safety rules</summary>
 
-*New Worktree Tab* creates `my-app.worktrees/my-app-1` beside `my-app`, on a new branch `worktree-1` that starts
-at the current commit. Files that Git ignores are not in it, so tell RULO once how to prepare one:
+*New Worktree Tab* creates `my-app.worktrees/my-app-1` beside `my-app` on a new branch
+`worktree-1`. Configure one local hook (read only from your config, never from a repo) to copy
+ignored files or assign ports:
 
 ```ini
 worktree-setup = ~/bin/prepare-worktree.sh
 ```
 
-The command runs in the new tab, where you see its output, and a shell stays open after it, even if it
-fails or you stop it with `ctrl+c`. It is read only from your own config, never from a repository.
-It gets these variables:
-
-| Variable | Value |
+| Environment Variable | Value |
 | --- | --- |
-| `RULO_WORKTREE_SOURCE` | Folder of the original repository |
-| `RULO_WORKTREE_PATH` | Folder of the new worktree |
-| `RULO_WORKTREE_BRANCH` | Its branch |
-| `RULO_WORKTREE_NUMBER` | Its number, useful to give each one its own port or database |
+| `RULO_WORKTREE_SOURCE` | Original repository path |
+| `RULO_WORKTREE_PATH` | New worktree path |
+| `RULO_WORKTREE_BRANCH` | Created branch name |
+| `RULO_WORKTREE_NUMBER` | Numeric index (useful for ports/DBs) |
 
 ```sh
 #!/bin/sh
@@ -379,48 +400,65 @@ createdb "my_app_$RULO_WORKTREE_NUMBER"
 npm install
 ```
 
-*Remove Worktree…* asks first, closes its tabs and deletes the folder, including ignored files such as that
-`.env`. It is offered for the worktrees RULO created, and refuses while there are uncommitted changes, commits
-on no branch, another worktree inside, submodules in use, a lock, or an agent working in it. The branch stays, and so does anything your script made elsewhere, such as a database.
+*Remove Worktree…* asks before deleting, closes its tabs, and refuses while there are uncommitted
+changes, detached commits, nested worktrees, active submodules, Git locks, or a working agent.
+
+</details>
+
+---
 
 ## Architecture
 
-RULO is a Cargo workspace with five crates:
+The GUI is a thin client. A detached `rulo --daemon` owns every PTY, agent detector, and
+supervision engine, streaming per-pane deltas over a local socket (Unix socket on macOS/Linux,
+authenticated loopback TCP on Windows).
+
+```mermaid
+flowchart LR
+    subgraph Daemon["rulo --daemon (detached)"]
+        PTY["PTYs & alacritty_terminal (rulo-core)"]
+        AGT["Agent State & Prompt Parser (rulo-agents)"]
+        SUP["Supervisor Engine (transcripts, checks, checkpoints, conflicts)"]
+        PTY <--> AGT
+        PTY <--> SUP
+    end
+
+    IPC(("Local IPC delta stream"))
+    Daemon <--> IPC
+
+    IPC <--> GUI["Native GPU Window — Metal / wgpu (rulo-app)"]
+    IPC <--> MIR["Phone & SSH Mirror — rulo mirror (rulo-mirror)"]
+    GUI --> NOT["OS Notifications & Sounds (rulo-notify)"]
+```
 
 | Crate | Responsibility |
 | --- | --- |
-| [`rulo-core`](crates/rulo-core) | Terminal emulation ([`alacritty_terminal`](https://github.com/alacritty/alacritty)), PTYs ([`portable-pty`](https://github.com/wez/wezterm/tree/main/pty)), workspace and split tree, themes, config, and the session daemon with its IPC protocol |
-| [`rulo-agents`](crates/rulo-agents) | Agent detection, the agent state machine, prompt extraction for notification actions, and failure and rate-limit classifiers |
-| [`rulo-notify`](crates/rulo-notify) | Native notifications (`UNUserNotificationCenter` on macOS, `notify-rust` elsewhere), action routing and sounds |
-| [`rulo-mirror`](crates/rulo-mirror) | `rulo mirror`: interactive terminal mirror of the daemon for SSH and phone sessions (phone home and tappable bar, session picker, agent launcher, split view) |
-| [`rulo-app`](crates/rulo-app) | The application: winit + AppKit chrome, Metal/wgpu renderers, glyph atlas and UI |
+| [`rulo-core`](crates/rulo-core) | Terminal grid (`alacritty_terminal`), PTYs (`portable-pty`), split tree, themes, config, supervision data, and session daemon IPC |
+| [`rulo-agents`](crates/rulo-agents) | Agent detection, OSC 7501 & screen state machine, numbered prompt extraction, failure and rate-limit classifiers |
+| [`rulo-notify`](crates/rulo-notify) | Native notifications (`UNUserNotificationCenter` on macOS, `notify-rust` elsewhere), action routing, and per-agent sounds |
+| [`rulo-mirror`](crates/rulo-mirror) | `rulo mirror`: interactive terminal client for phone/SSH with phone home, tappable bar, session picker, and Split View |
+| [`rulo-app`](crates/rulo-app) | Native windowing (`winit` + AppKit), Metal/wgpu renderers, CoreText glyph atlas, Supervisor UI, and offscreen Metal UI gallery |
 
-The GUI is a thin client. A detached `rulo --daemon` owns every PTY and streams per-pane state
-deltas to the window over a local socket (Unix socket, or authenticated loopback TCP on
-Windows), so the window can close and reopen without losing anything.
+---
 
 ## Development
 
 ```sh
-cargo test --workspace      # unit and integration tests
-cargo run --release -p rulo-core --example bench   # load on the daemon, see docs/performance.md
+TMPDIR=/tmp cargo test --workspace                  # unit & integration tests (short TMPDIR for macOS Unix sockets)
+cargo run --release -p rulo-core --example bench    # daemon load & latency benchmark
 cargo clippy --workspace --all-targets
 cargo fmt --all
 ```
 
-Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+Contributions are welcome—please read [`CONTRIBUTING.md`](CONTRIBUTING.md) first.
 
-## Credits
+## Credits & License
 
-- Terminal emulation by [alacritty_terminal](https://github.com/alacritty/alacritty), PTYs by
-  [portable-pty](https://github.com/wez/wezterm), windowing by
-  [winit](https://github.com/rust-windowing/winit), SVG rendering by
-  [resvg](https://github.com/linebender/resvg).
-- Icon glyphs from [Symbols Nerd Font](https://www.nerdfonts.com) (MIT; the bundled icon sets
-  keep their own licenses).
-- Claude, Codex, Gemini, OpenCode and Antigravity are trademarks of their respective owners.
-  RULO is an independent project, not affiliated with or endorsed by any of them.
-
-## License
-
-[MIT](LICENSE) © Rendo
+- Built on [alacritty_terminal](https://github.com/alacritty/alacritty),
+  [portable-pty](https://github.com/wez/wezterm/tree/main/pty),
+  [winit](https://github.com/rust-windowing/winit),
+  [resvg](https://github.com/linebender/resvg), and
+  [Symbols Nerd Font](https://www.nerdfonts.com) (MIT).
+- Claude, Codex, Gemini, OpenCode, and Antigravity are trademarks of their respective owners.
+  RULO is an independent project.
+- Licensed under [MIT](LICENSE) © Rendo.
