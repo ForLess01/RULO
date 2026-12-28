@@ -212,7 +212,9 @@ fn newest_days(sessions: &Path, days: usize) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The chat of a rollout started by the user in `cwd`; subagents have rollouts too.
+/// The chat of a rollout started by the user in `cwd`. Subagents have rollouts too, with an
+/// object as their source. The terminal is told by its originator: since 0.178 it may give
+/// `vscode` as its source, like the editor's extension does.
 fn rollout_chat(path: &Path, cwd: &Path) -> Option<String> {
     #[derive(Deserialize)]
     struct Head {
@@ -223,6 +225,7 @@ fn rollout_chat(path: &Path, cwd: &Path) -> Option<String> {
         id: String,
         cwd: PathBuf,
         source: serde_json::Value,
+        originator: Option<String>,
     }
     let file = std::fs::File::open(path).ok()?;
     let mut line = String::new();
@@ -230,7 +233,9 @@ fn rollout_chat(path: &Path, cwd: &Path) -> Option<String> {
         .read_line(&mut line)
         .ok()?;
     let meta = serde_json::from_str::<Head>(&line).ok()?.payload;
-    (meta.source == "cli" && meta.cwd == cwd).then_some(meta.id)
+    let in_terminal = meta.source == "cli"
+        || (meta.source.is_string() && meta.originator.as_deref() == Some("codex-tui"));
+    (in_terminal && meta.cwd == cwd).then_some(meta.id)
 }
 
 /// Antigravity holds `conversations/<id>.db` open for as long as the chat is.
@@ -373,6 +378,26 @@ mod tests {
         assert_eq!(find_chat(&home.homes(), &codex).as_deref(), Some(CHAT));
         codex.since = SystemTime::now() + Duration::from_secs(60);
         assert_eq!(find_chat(&home.homes(), &codex), None);
+    }
+
+    #[test]
+    fn codex_in_a_terminal_is_known_by_its_originator_too() {
+        let found = |originator: &str, source: &str| {
+            let home = TempHome::new("codex-originator");
+            home.write(
+                "codex/sessions/2026/12/25/rollout-a.jsonl",
+                &format!(
+                    "{{\"payload\":{{\"id\":\"{CHAT}\",\"cwd\":\"/work/app\",\"originator\":\"{originator}\",\"source\":{source}}}}}\n"
+                ),
+            );
+            find_chat(&home.homes(), &process(AgentKind::Codex))
+        };
+        // What Codex 0.178 and 0.180 write for a chat of the terminal.
+        assert_eq!(found("codex-tui", "\"vscode\"").as_deref(), Some(CHAT));
+        assert_eq!(found("codex-tui", "\"cli\"").as_deref(), Some(CHAT));
+        // The editor's extension, and a subagent of a chat of the terminal.
+        assert_eq!(found("codex_vscode", "\"vscode\""), None);
+        assert_eq!(found("codex-tui", "{\"subagent\":\"review\"}"), None);
     }
 
     #[test]

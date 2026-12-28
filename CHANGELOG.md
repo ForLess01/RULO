@@ -60,6 +60,8 @@ The release workflow publishes the section of each version as its release notes.
   own place.
 - Agents keep their colors when RULO was started from a tool that sets `NO_COLOR`, such as another agent.
   Set it in your shell's dotfiles if you want panes without color.
+- A Codex pane comes back with its chat after a restart. Recent versions of Codex were not recognized, and
+  the pane opened the list of chats.
 
 ## 0.2.0
 
