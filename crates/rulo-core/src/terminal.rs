@@ -783,7 +783,15 @@ impl TerminalPane {
                 cmd = CommandBuilder::new("/bin/sh");
                 cmd.arg("-c");
                 cmd.arg(r#"set -m; trap : INT; "$1" -l -i -c "$2"; set +m; exec "$1" -l"#);
-                cmd.args(["rulo", &shell, &setup.command]);
+                // The outer shell owns job control. Interactive bash otherwise
+                // puts each program in a separate group and can run the next
+                // command after Ctrl+C interrupts the foreground program.
+                let command = if shell_title == "bash" {
+                    format!("set +m; trap 'exit 130' INT;\n{}", setup.command)
+                } else {
+                    setup.command.clone()
+                };
+                cmd.args(["rulo", &shell, &command]);
             } else if let Some(agent_cmd) = initial_command {
                 cmd.arg("-l");
                 cmd.arg("-i");

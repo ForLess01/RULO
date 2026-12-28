@@ -771,10 +771,17 @@ pub(crate) fn shell(command: &str) -> Command {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        cmd = Command::new(crate::terminal::resolve_default_shell().0);
+        let (shell, name) = crate::terminal::resolve_default_shell();
+        cmd = Command::new(shell);
         // Interactive too, because that is where version managers set themselves up.
         // What it says while it starts is told apart by the mark.
-        let command = format!("printf '\\036'; {command}");
+        // Interactive bash otherwise moves background jobs out of the group
+        // that Stop owns. A subshell also keeps `exit` from printing `logout`.
+        let command = if name == "bash" {
+            format!("set +m; printf '\\036'; (\n{command}\n)")
+        } else {
+            format!("printf '\\036'; {command}")
+        };
         cmd.args(["-i", "-l", "-c", &command]);
         cmd.process_group(0);
     }
