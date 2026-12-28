@@ -1598,7 +1598,7 @@ impl Workspace {
                 // text on screen keep the tab stuck as an AI agent!
                 let proc_is_shell = matches!(
                     proc_info.process_name.as_str(),
-                    "zsh" | "-zsh" | "bash" | "-bash" | "fish" | "sh"
+                    "zsh" | "-zsh" | "bash" | "-bash" | "fish" | "sh" | "dash" | "-dash"
                 );
                 let proc_cmd_agent = detect_agent_kind(&proc_info.command_line, "", "");
 
@@ -2191,11 +2191,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_agents_own_report_sets_its_status_until_it_leaves() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rulo-7501-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let agent = dir.join("claude");
         let _ = std::fs::remove_file(&agent);
-        std::os::unix::fs::symlink("/bin/sleep", &agent).unwrap();
+        std::fs::write(&agent, "#!/bin/sh\nsleep \"$@\"\n").unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         // Job control gives the agent the foreground, as an interactive shell does.
         let script = dir.join("shell.sh");
@@ -2243,11 +2245,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_agent_that_works_without_a_sign_of_it_says_so_until_it_leaves() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rulo-stall-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let agent = dir.join("claude");
         let _ = std::fs::remove_file(&agent);
-        std::os::unix::fs::symlink("/bin/sleep", &agent).unwrap();
+        std::fs::write(&agent, "#!/bin/sh\nsleep \"$@\"\n").unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
         let script = dir.join("shell.sh");
         let report = "printf '\\033]7501;state=working\\007'";
         let run = format!("set -m\n{report}\n{} 3\nread line\n", agent.display());
@@ -2351,11 +2355,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_interrupted_agent_goes_on_once_when_its_limit_resets() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rulo-limit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let agent = dir.join("codex");
-        std::os::unix::fs::symlink("/usr/bin/tee", &agent).unwrap();
+        std::fs::write(&agent, "#!/bin/sh\ntee \"$@\"\n").unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
         let heard = dir.join("heard");
         let resets = limit_wait::clock(
             SystemTime::now() + Duration::from_secs(3 * 3600),

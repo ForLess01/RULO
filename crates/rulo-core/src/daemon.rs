@@ -3544,10 +3544,13 @@ mod tests {
     /// A state whose pane runs a shell, and a program called `claude` that shows what it reads.
     #[cfg(unix)]
     fn with_an_agent(name: &str) -> (DaemonState, String, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rulo-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        std::os::unix::fs::symlink("/bin/cat", dir.join("claude")).unwrap();
+        let agent = dir.join("claude");
+        fs::write(&agent, "#!/bin/sh\ncat \"$@\"\n").unwrap();
+        fs::set_permissions(&agent, fs::Permissions::from_mode(0o755)).unwrap();
         let mut st = test_state();
         st.tasks = Tasks::open(&dir);
         st.workspace.spawn_tab(dir.clone(), None, 80, 24).unwrap();

@@ -829,7 +829,10 @@ impl Leaves {
                     return self.empty(root, &path);
                 }
                 let name = path.strip_prefix(root).ok().and_then(Path::to_str);
-                name.is_some_and(|name| self.paths.contains(name))
+                name.is_some_and(|name| {
+                    let normalized = name.replace('\\', "/");
+                    self.paths.contains(&normalized)
+                })
             })
         });
         all && any

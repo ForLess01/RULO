@@ -635,6 +635,23 @@ fn is_relevant_repo_path(repo_root: &Path, path: &Path) -> bool {
 
 /// Walks up from `cwd` to locate the canonical `(repo_root, git_dir)` pair
 /// (handling normal repos, linked worktrees, and submodules).
+/// Strips Windows extended-length verbatim prefixes (`\\?\` / `\\?\UNC\`) that
+/// `fs::canonicalize` produces and Git for Windows rejects (`//?/C:/...`).
+pub(crate) fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = path.to_str() {
+            if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{unc}"));
+            }
+            if let Some(rest) = s.strip_prefix(r"\\?\") {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path
+}
+
 pub fn resolve_git_repo_root(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     if !cwd.is_dir() {
         return None;
@@ -643,8 +660,9 @@ pub fn resolve_git_repo_root(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     while let Some(dir) = cur {
         let dot_git = dir.join(".git");
         if dot_git.is_dir() {
-            let root = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-            let git_dir = fs::canonicalize(&dot_git).unwrap_or(dot_git);
+            let root =
+                strip_windows_verbatim(fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
+            let git_dir = strip_windows_verbatim(fs::canonicalize(&dot_git).unwrap_or(dot_git));
             return Some((root, git_dir));
         }
         if dot_git.is_file() {
@@ -658,8 +676,11 @@ pub fn resolve_git_repo_root(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
                         dir.join(rel_path)
                     };
                     if resolved.is_dir() {
-                        let root = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-                        let git_dir = fs::canonicalize(&resolved).unwrap_or(resolved);
+                        let root = strip_windows_verbatim(
+                            fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()),
+                        );
+                        let git_dir =
+                            strip_windows_verbatim(fs::canonicalize(&resolved).unwrap_or(resolved));
                         return Some((root, git_dir));
                     }
                 }

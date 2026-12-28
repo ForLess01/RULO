@@ -244,7 +244,9 @@ mod tests {
             let _ = std::fs::remove_dir_all(&base);
             let app = base.join("my app");
             std::fs::create_dir_all(&app).unwrap();
-            let repo = Self(std::fs::canonicalize(&base).unwrap());
+            let repo = Self(crate::git::strip_windows_verbatim(
+                std::fs::canonicalize(&base).unwrap(),
+            ));
             for args in [
                 &["init", "-q", "-b", "main"][..],
                 &["config", "user.name", "t"],

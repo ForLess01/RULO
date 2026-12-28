@@ -29,7 +29,10 @@ fn status(name: &str) -> AgentStatus {
 
 /// What is wrong with how this screen is read.
 fn misread(sample: &str) -> Option<String> {
-    let (head, screen) = sample.split_once("\n---\n").expect("a head and a screen");
+    let normalized = sample.replace("\r\n", "\n");
+    let (head, screen) = normalized
+        .split_once("\n---\n")
+        .expect("a head and a screen");
     let head: HashMap<&str, &str> = head.lines().filter_map(|l| l.split_once(": ")).collect();
     let agent = detect_agent_kind(head["agent"], "", "");
     assert!(agent != AgentKind::Shell, "{} is no agent", head["agent"]);

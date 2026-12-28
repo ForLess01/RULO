@@ -887,11 +887,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn closing_spares_the_services_that_others_may_use() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rulo-spare-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // Use a script interpreter recognized by `program_name` instead of symlinking `/bin/sleep`,
+        // because multicall coreutils (e.g. uutils on Ubuntu) reject unknown `argv[0]` names.
+        let body = "#!/usr/bin/env python3\nimport sys, time\ntime.sleep(float(sys.argv[1]))\n";
         for name in ["redis-server", "vite"] {
-            std::os::unix::fs::symlink("/bin/sleep", dir.join(name)).unwrap();
+            let path = dir.join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let script = "./redis-server 61 & ./vite 61 & wait";
         let mut parent = Command::new("sh")
