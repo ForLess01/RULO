@@ -452,6 +452,7 @@ fn parse_action(spec: &str) -> Option<Command> {
         "new_tab" | "new_session" => Some(Command::NewSession),
         "close_pane" | "close_surface" => Some(Command::ClosePane),
         "close_tab" => Some(Command::CloseTab),
+        "reopen_closed" => Some(Command::ReopenClosed),
         "prev_tab" | "previous_tab" => Some(Command::PrevTab),
         "next_tab" => Some(Command::NextTab),
         "split_vertical" | "new_split:right" => Some(Command::SplitVertical),

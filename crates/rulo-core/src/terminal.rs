@@ -9,7 +9,7 @@ use crate::worktree::TabSetup;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{ClipboardType, Config as TermConfig, Term, TermMode};
 use alacritty_terminal::vte::ansi;
 use parking_lot::Mutex;
@@ -335,6 +335,39 @@ struct AiOverlayState {
     started_at: Instant,
 }
 
+/// What tells that the shell runs the launch line, and draws it no more. A shell takes the
+/// highlight off a pasted command after Enter by drawing it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OverlayStart {
+    /// `OSC 133;C`, from a shell with the integration of RULO.
+    CommandRuns,
+    /// The shell stops taking bracketed pastes.
+    PasteModeEnds,
+}
+
+/// `CSI ? 2004 l`, which ends bracketed paste mode.
+const PASTE_MODE_OFF: &[u8] = b"\x1b[?2004l";
+
+/// Puts the shell screen aside and gives the AI TUI an empty one.
+fn start_ai_overlay(
+    term: &mut Term<TermEventProxy>,
+    overlay: &Mutex<Option<AiOverlayState>>,
+    proxy: &TermEventProxy,
+) {
+    let mut config = TermConfig::default();
+    config.scrolling_history = SCROLLING_HISTORY_LIMIT;
+    let dims = TermDimensions {
+        cols: term.grid().columns(),
+        rows: term.grid().screen_lines(),
+    };
+    let fresh = Term::new(config, &dims, proxy.clone());
+    *overlay.lock() = Some(AiOverlayState {
+        saved_shell: std::mem::replace(term, fresh),
+        child_seen: false,
+        started_at: Instant::now(),
+    });
+}
+
 const MAX_TRACKED_BLOCKS: usize = 256;
 const SCROLLING_HISTORY_LIMIT: usize = 4_000;
 
@@ -413,6 +446,11 @@ impl CommandBlockTracker {
 
     fn set_cwd(&mut self, cwd: &std::path::Path) {
         self.current_cwd = cwd.display().to_string();
+    }
+
+    /// Number of the first line of the screen, counting those that left the scrollback.
+    fn screen_line(&self, term: &Term<TermEventProxy>) -> i64 {
+        self.evicted_lines + term.grid().history_size() as i64
     }
 
     #[inline]
@@ -688,6 +726,8 @@ pub struct TerminalPane {
     writer: PtyInput,
     proxy: TermEventProxy,
     ai_overlay: Arc<Mutex<Option<AiOverlayState>>>,
+    /// An AI CLI was launched, and its overlay starts when this happens.
+    overlay_start: Arc<Mutex<Option<OverlayStart>>>,
     title: Arc<Mutex<String>>,
     osc7_cwd: Arc<Mutex<(Option<PathBuf>, u64)>>,
     prompt_state: Arc<Mutex<ShellPromptState>>,
@@ -926,6 +966,7 @@ impl TerminalPane {
         let term = Arc::new(Mutex::new(Term::new(config, &dims, proxy.clone())));
         let master: Arc<Mutex<Box<dyn MasterPty + Send>>> = Arc::new(Mutex::new(pair.master));
         let ai_overlay: Arc<Mutex<Option<AiOverlayState>>> = Arc::new(Mutex::new(None));
+        let overlay_start: Arc<Mutex<Option<OverlayStart>>> = Arc::default();
         let blocks: Arc<Mutex<CommandBlockTracker>> =
             Arc::new(Mutex::new(CommandBlockTracker::new(&cwd)));
         let size = Arc::new(Mutex::new((cols, rows)));
@@ -935,6 +976,8 @@ impl TerminalPane {
             let term = Arc::clone(&term);
             let master = Arc::clone(&master);
             let ai_overlay = Arc::clone(&ai_overlay);
+            let overlay_start = Arc::clone(&overlay_start);
+            let proxy = proxy.clone();
             let osc7_cwd = Arc::clone(&osc7_cwd);
             let prompt_state = Arc::clone(&prompt_state);
             let program_status = Arc::clone(&program_status);
@@ -1027,13 +1070,44 @@ impl TerminalPane {
                                         }
                                     }
                                     let mut tracker = blocks.lock();
+                                    let mut feed =
+                                        |tracker: &mut CommandBlockTracker,
+                                         term: &mut Term<TermEventProxy>,
+                                         mut slice: &[u8]| {
+                                            let waits = || {
+                                                *overlay_start.lock()
+                                                    == Some(OverlayStart::PasteModeEnds)
+                                            };
+                                            let start = |term: &mut Term<TermEventProxy>| {
+                                                *overlay_start.lock() = None;
+                                                start_ai_overlay(term, &ai_overlay, &proxy);
+                                            };
+                                            if waits()
+                                                && let Some(at) = slice
+                                                    .windows(PASTE_MODE_OFF.len())
+                                                    .position(|w| w == PASTE_MODE_OFF)
+                                            {
+                                                let (head, rest) =
+                                                    slice.split_at(at + PASTE_MODE_OFF.len());
+                                                tracker.advance_slice(term, &mut parser, head);
+                                                start(term);
+                                                slice = rest;
+                                            }
+                                            tracker.advance_slice(term, &mut parser, slice);
+                                            // The sequence came in two reads.
+                                            if waits()
+                                                && !term.mode().contains(TermMode::BRACKETED_PASTE)
+                                            {
+                                                start(term);
+                                            }
+                                        };
                                     let mut pos = 0usize;
                                     for (end_off, ev) in osc_events.drain(..) {
                                         let end_clamped = end_off.min(chunk.len());
                                         if end_clamped > pos {
-                                            tracker.advance_slice(
-                                                &mut *guard,
-                                                &mut parser,
+                                            feed(
+                                                &mut tracker,
+                                                &mut guard,
                                                 &chunk[pos..end_clamped],
                                             );
                                             pos = end_clamped;
@@ -1054,6 +1128,22 @@ impl TerminalPane {
                                                     program_status.lock().program_ended();
                                                 }
                                                 tracker.on_prompt_event(&*guard, st);
+                                                let mut start = overlay_start.lock();
+                                                if *start == Some(OverlayStart::CommandRuns) {
+                                                    match st {
+                                                        ShellPromptState::Running => {
+                                                            *start = None;
+                                                            start_ai_overlay(
+                                                                &mut guard,
+                                                                &ai_overlay,
+                                                                &proxy,
+                                                            );
+                                                        }
+                                                        // The launch line was given up.
+                                                        ShellPromptState::Prompt => *start = None,
+                                                        _ => {}
+                                                    }
+                                                }
                                             }
                                             // Answered before the rest of the chunk, which may
                                             // hold the query that marks the end of the wait.
@@ -1067,11 +1157,7 @@ impl TerminalPane {
                                         }
                                     }
                                     if pos < chunk.len() {
-                                        tracker.advance_slice(
-                                            &mut *guard,
-                                            &mut parser,
-                                            &chunk[pos..],
-                                        );
+                                        feed(&mut tracker, &mut guard, &chunk[pos..]);
                                     }
                                 }
                                 let now = Instant::now();
@@ -1116,6 +1202,7 @@ impl TerminalPane {
             writer,
             proxy,
             ai_overlay,
+            overlay_start,
             title,
             osc7_cwd,
             prompt_state,
@@ -1414,6 +1501,9 @@ impl TerminalPane {
     /// (preserving all prior commands + the exact launch line) and swaps in a clean full-scrollback
     /// terminal buffer starting at `(0, 0)` for the AI TUI. When the AI CLI exits (`Ctrl+C` x2),
     /// the original shell buffer is automatically restored right below the launch line!
+    ///
+    /// Call it before sending Enter. The swap waits until the shell is done with the launch line,
+    /// where the shell tells. Returns whether this is such a launch.
     pub fn enter_ai_overlay_if_launching(&self) -> bool {
         if self.ai_overlay.lock().is_some() {
             return false;
@@ -1431,7 +1521,6 @@ impl TerminalPane {
         }
         let cursor_line = term.grid().cursor.point.line.0;
         let cols = term.grid().columns();
-        let rows = term.grid().screen_lines();
         let mut line_str = String::with_capacity(cols);
         for col in 0..cols {
             let cell = &term.grid()[Point::new(Line(cursor_line), Column(col))];
@@ -1441,19 +1530,24 @@ impl TerminalPane {
             line_str.push(cell.c);
         }
         if !is_ai_cli_launch_command(&line_str) {
+            *self.overlay_start.lock() = None;
             return false;
         }
 
-        let mut config = TermConfig::default();
-        config.scrolling_history = 4_000;
-        let dims = TermDimensions { cols, rows };
-        let fresh_ai_term = Term::new(config, &dims, self.proxy.clone());
-        let saved_shell = std::mem::replace(&mut *term, fresh_ai_term);
-        *self.ai_overlay.lock() = Some(AiOverlayState {
-            saved_shell,
-            child_seen: false,
-            started_at: Instant::now(),
-        });
+        let start = match *self.prompt_state.lock() {
+            ShellPromptState::Prompt | ShellPromptState::CommandInput => {
+                Some(OverlayStart::CommandRuns)
+            }
+            _ if term.mode().contains(TermMode::BRACKETED_PASTE) => {
+                Some(OverlayStart::PasteModeEnds)
+            }
+            _ => None,
+        };
+        *self.overlay_start.lock() = start;
+        if start.is_some() {
+            return true;
+        }
+        start_ai_overlay(&mut term, &self.ai_overlay, &self.proxy);
         self.dirty_gen.fetch_add(1, Ordering::Release);
         true
     }
@@ -1587,37 +1681,34 @@ impl TerminalPane {
 
     /// Extracts text between two `(row, col)` visible grid coordinates for clipboard copy.
     pub fn extract_selection_text(&self, a: (usize, usize), b: (usize, usize)) -> String {
-        let (start, end) = if a <= b { (a, b) } else { (b, a) };
         let term = self.term.lock();
-        let grid = term.grid();
-        let cols = grid.columns();
-        let rows = grid.screen_lines();
-        if rows == 0 || cols == 0 {
+        let last = term.grid().screen_lines().saturating_sub(1);
+        let offset = term.grid().display_offset() as i32;
+        let place = |(row, col): (usize, usize)| (row.min(last) as i32 - offset, col);
+        text_between(&term, place(a), place(b))
+    }
+
+    /// Extracts text between two `(line, col)` places of the scrollback or the screen, with the
+    /// numbers of `CompactPaneSnapshot::line_at_row`.
+    pub fn extract_lines(&self, a: (i64, usize), b: (i64, usize)) -> String {
+        let term = self.term.lock();
+        let screen = self.blocks.lock().screen_line(&term);
+        let (oldest, last) = (
+            -(term.grid().history_size() as i64),
+            term.grid().screen_lines() as i64 - 1,
+        );
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        let (start, end) = ((start.0 - screen, start.1), (end.0 - screen, end.1));
+        if end.0 < oldest || start.0 > last {
             return String::new();
         }
-        let offset = grid.display_offset() as i32;
-        let r0 = start.0.min(rows - 1);
-        let r1 = end.0.min(rows - 1);
-        let mut lines = Vec::new();
-        for row in r0..=r1 {
-            let c_start = if row == r0 { start.1.min(cols - 1) } else { 0 };
-            let c_end = if row == r1 {
-                end.1.min(cols - 1)
-            } else {
-                cols - 1
-            };
-            let grid_line = Line(row as i32 - offset);
-            let mut line_s = String::new();
-            for col in c_start..=c_end {
-                let cell = &grid[Point::new(grid_line, Column(col))];
-                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    continue;
-                }
-                line_s.push(cell.c);
-            }
-            lines.push(line_s.trim_end().to_string());
-        }
-        lines.join("\n")
+        let start = if start.0 < oldest { (oldest, 0) } else { start };
+        let end = if end.0 > last {
+            (last, usize::MAX)
+        } else {
+            end
+        };
+        text_between(&term, (start.0 as i32, start.1), (end.0 as i32, end.1))
     }
 
     pub fn is_alive(&self) -> bool {
@@ -1745,6 +1836,15 @@ impl TerminalPane {
     /// encoding theme-dependent colors (default fg/bg, cursor, ANSI 0..15) as semantic tags so
     /// every client resolves them locally against its own active theme.
     pub fn snapshot_compact_semantic(&self) -> crate::ipc::CompactPaneSnapshot {
+        self.compact_snapshot(false)
+    }
+
+    /// The same with the scrollback that a client can show in the empty rows of an agent.
+    pub fn snapshot_compact_with_spare_rows(&self) -> crate::ipc::CompactPaneSnapshot {
+        self.compact_snapshot(true)
+    }
+
+    fn compact_snapshot(&self, spare_rows: bool) -> crate::ipc::CompactPaneSnapshot {
         let term = self.term.lock();
         let grid = term.grid();
         let cols = grid.columns();
@@ -1767,41 +1867,7 @@ impl TerminalPane {
             let mut active_hl: Option<crate::ipc::CompactHyperlinkSpan> = None;
             for col in 0..cols {
                 let cell = &grid[Point::new(grid_line, Column(col))];
-                let flags = cell.flags;
-                let mut fg = crate::ipc::pack_terminal_color(cell.fg);
-                let mut bg = crate::ipc::pack_terminal_color(cell.bg);
-                if flags.contains(Flags::INVERSE) {
-                    std::mem::swap(&mut fg, &mut bg);
-                }
-                if flags.contains(Flags::DIM) {
-                    fg = crate::ipc::dim_packed_color(fg);
-                }
-                if flags.contains(Flags::HIDDEN) {
-                    fg = bg;
-                }
-                let mut packed_flags = 0u8;
-                if flags.contains(Flags::BOLD) {
-                    packed_flags |= 1 << 0;
-                }
-                if flags.contains(Flags::ITALIC) {
-                    packed_flags |= 1 << 1;
-                }
-                if flags.contains(Flags::UNDERLINE) {
-                    packed_flags |= 1 << 2;
-                }
-                if flags.contains(Flags::DIM) {
-                    packed_flags |= 1 << 3;
-                }
-                if flags.contains(Flags::WIDE_CHAR) {
-                    packed_flags |= 1 << 4;
-                }
-                if flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    packed_flags |= 1 << 5;
-                }
-                if flags.contains(Flags::WRAPLINE) {
-                    packed_flags |= crate::ipc::CELL_FLAG_WRAPLINE;
-                }
-                cells.push(crate::ipc::CompactCell(cell.c, fg, bg, packed_flags));
+                cells.push(pack_cell(cell));
                 record_cell_hyperlink(&mut hyperlinks, &mut active_hl, row, col, cell.hyperlink());
             }
             flush_cell_hyperlink(&mut hyperlinks, &mut active_hl);
@@ -1810,7 +1876,16 @@ impl TerminalPane {
         let cursor_row = (cursor_point.line.0.max(0) as usize).min(rows.saturating_sub(1));
         let cursor_col = cursor_point.column.0.min(cols.saturating_sub(1));
         let term_mode = term.mode().bits();
-        let blocks = self.blocks.lock().visible_blocks(&*term);
+        let (blocks, top_line) = {
+            let tracker = self.blocks.lock();
+            let top_line = tracker.screen_line(&term) - display_offset as i64;
+            (tracker.visible_blocks(&term), top_line)
+        };
+        let (spare_rows, spare_skip) = if spare_rows {
+            rows_for_the_gap(&term)
+        } else {
+            (Vec::new(), 0)
+        };
         drop(term);
 
         crate::ipc::CompactPaneSnapshot {
@@ -1827,6 +1902,10 @@ impl TerminalPane {
             semantic_colors: true,
             hyperlinks,
             blocks,
+            spare_rows,
+            filled_rows: 0,
+            top_line: Some(top_line),
+            spare_skip,
         }
     }
 
@@ -1834,6 +1913,110 @@ impl TerminalPane {
     pub fn snapshot_compact(&self, theme: &Theme) -> crate::ipc::CompactPaneSnapshot {
         self.snapshot_compact_semantic().resolve_legacy(theme)
     }
+}
+
+fn pack_cell(cell: &Cell) -> crate::ipc::CompactCell {
+    let flags = cell.flags;
+    let mut fg = crate::ipc::pack_terminal_color(cell.fg);
+    let mut bg = crate::ipc::pack_terminal_color(cell.bg);
+    if flags.contains(Flags::INVERSE) {
+        std::mem::swap(&mut fg, &mut bg);
+    }
+    if flags.contains(Flags::DIM) {
+        fg = crate::ipc::dim_packed_color(fg);
+    }
+    if flags.contains(Flags::HIDDEN) {
+        fg = bg;
+    }
+    let mut packed_flags = 0u8;
+    if flags.contains(Flags::BOLD) {
+        packed_flags |= 1 << 0;
+    }
+    if flags.contains(Flags::ITALIC) {
+        packed_flags |= 1 << 1;
+    }
+    if flags.contains(Flags::UNDERLINE) {
+        packed_flags |= 1 << 2;
+    }
+    if flags.contains(Flags::DIM) {
+        packed_flags |= 1 << 3;
+    }
+    if flags.contains(Flags::WIDE_CHAR) {
+        packed_flags |= 1 << 4;
+    }
+    if flags.contains(Flags::WIDE_CHAR_SPACER) {
+        packed_flags |= 1 << 5;
+    }
+    if flags.contains(Flags::WRAPLINE) {
+        packed_flags |= crate::ipc::CELL_FLAG_WRAPLINE;
+    }
+    crate::ipc::CompactCell(cell.c, fg, bg, packed_flags)
+}
+
+/// Text between two places of the grid, both included; the lines of the scrollback are negative.
+fn text_between(term: &Term<TermEventProxy>, a: (i32, usize), b: (i32, usize)) -> String {
+    let grid = term.grid();
+    let (cols, rows) = (grid.columns(), grid.screen_lines());
+    if rows == 0 || cols == 0 {
+        return String::new();
+    }
+    let (start, end) = if a <= b { (a, b) } else { (b, a) };
+    let mut lines = Vec::new();
+    for line in start.0..=end.0 {
+        let first = if line == start.0 { start.1 } else { 0 };
+        let last = if line == end.0 { end.1 } else { cols };
+        let text: String = (first.min(cols - 1)..=last.min(cols - 1))
+            .map(|col| &grid[Point::new(Line(line), Column(col))])
+            .filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
+            .map(|cell| cell.c)
+            .collect();
+        lines.push(text.trim_end().to_string());
+    }
+    lines.join("\n")
+}
+
+/// The scrollback that fits in the empty rows under what the program draws, oldest first, and
+/// how many lines after it are left out.
+///
+/// A program on the main screen that closes a menu or a panel leaves those rows empty, and the
+/// lines that the panel pushed out stay in the scrollback.
+fn rows_for_the_gap(term: &Term<TermEventProxy>) -> (Vec<crate::ipc::CompactCell>, usize) {
+    let grid = term.grid();
+    let (cols, rows) = (grid.columns(), grid.screen_lines() as i32);
+    if term.mode().contains(TermMode::ALT_SCREEN) || grid.display_offset() > 0 {
+        return (Vec::new(), 0);
+    }
+    let row = |line: i32| (0..cols).map(move |c| &grid[Point::new(Line(line), Column(c))]);
+    let empty = |line: i32| {
+        row(line).all(|cell| {
+            matches!(cell.c, ' ' | '\0')
+                && cell.bg == ansi::Color::Named(ansi::NamedColor::Background)
+                && !cell.flags.contains(Flags::INVERSE)
+        })
+    };
+    let last = (0..rows).rev().find(|&line| !empty(line)).unwrap_or(0);
+    let gap = rows - 1 - last.max(grid.cursor.point.line.0);
+    let oldest = -(grid.history_size() as i32);
+    // Programs draw their first lines again when everything fits, which leaves the ones that
+    // scrolled away twice.
+    let same = |a: i32, b: i32| row(a).map(|c| c.c).eq(row(b).map(|c| c.c));
+    // Short lines, such as a lone brace, are often the same by chance.
+    let tells = |n: i32| {
+        let ink = (0..n).flat_map(row).filter(|c| !matches!(c.c, ' ' | '\0'));
+        ink.take(8).count() == 8
+    };
+    let mut end = 0;
+    if gap > 0 {
+        while let Some(twice) = (1..=last.min(end - oldest))
+            .rev()
+            .find(|&n| (0..n).all(|i| same(end - n + i, i)) && tells(n))
+        {
+            end -= twice;
+        }
+    }
+    let start = (end - gap).max(oldest);
+    let rows = (start..end).flat_map(row).map(pack_cell).collect();
+    (rows, -end as usize)
 }
 
 fn flush_cell_hyperlink(
@@ -2152,9 +2335,17 @@ fn restore_shell_term(
     }
     saved_shell.scroll_display(Scroll::Bottom);
 
-    // Move cursor to the next line right below the user's `╰─❯ agy` launch line
+    // Move cursor to the next line right below the user's `╰─❯ agy` launch line, unless the
+    // shell did before its screen was put aside.
     let mut feed: ansi::Processor = ansi::Processor::new();
-    feed.advance(&mut saved_shell, b"\r\n");
+    if saved_shell.grid().cursor.point.column.0 > 0 {
+        feed.advance(&mut saved_shell, b"\r\n");
+    }
+    // The shell may be at its next prompt already. Without this mode a paste of several lines
+    // would run them.
+    if active_term.mode().contains(TermMode::BRACKETED_PASTE) {
+        feed.advance(&mut saved_shell, b"\x1b[?2004h");
+    }
     for line in resume_lines {
         feed.advance(&mut saved_shell, line.as_bytes());
         feed.advance(&mut saved_shell, b"\r\n");
@@ -2491,6 +2682,43 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn text_is_found_by_its_line_wherever_the_screen_is_scrolled() {
+        let command = "i=1; while [ $i -le 40 ]; do echo line $i; i=$((i+1)); done; \
+                       read x; echo line 41; echo line 42; read x";
+        let pane =
+            TerminalPane::spawn_service(std::env::temp_dir(), command, 40, 10, Arc::new(|| {}))
+                .expect("spawn pane");
+        let shows = |text: &str| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !pane.extract_screen_text().contains(text) {
+                assert!(Instant::now() < deadline, "{text} never came");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        shows("line 40\n");
+        let snap = pane.snapshot_compact_semantic();
+        let (start, end) = (snap.line_at_row(1), snap.line_at_row(3));
+        let selected = pane.extract_selection_text((1, 0), (3, 39));
+        assert_eq!(selected.lines().count(), 3);
+
+        pane.scroll_lines(5);
+        let back = pane.snapshot_compact_semantic();
+        assert_eq!(back.line_at_row(6), start);
+        assert_eq!(back.row_of_line(end), Some(8));
+        assert_eq!(pane.extract_lines((end, 39), (start, 0)), selected);
+        assert_ne!(pane.extract_selection_text((1, 0), (3, 39)), selected);
+
+        pane.write_bytes(b"\r");
+        pane.scroll_to_bottom();
+        shows("line 42\n");
+        assert_eq!(pane.extract_lines((start, 0), (end, 39)), selected);
+        // From before the first line to past the last one.
+        let all = pane.extract_lines((start - 1000, 7), (end + 1000, 0));
+        assert!(all.starts_with("line 1\nline 2\n") && all.contains("line 42"));
+        assert_eq!(pane.extract_lines((end + 500, 0), (end + 1000, 0)), "");
+    }
+
     #[test]
     fn resize_with_huge_dimensions_is_clamped() {
         let pane = TerminalPane::spawn(std::env::temp_dir(), None, 80, 24, Arc::new(|| {}))
@@ -3054,5 +3282,138 @@ mod tests {
             state_after(&format!("{working}\\033[?1049h\\033[!p")),
             Some(ProgramState::Working)
         );
+    }
+
+    /// A shell at its prompt with `claude` typed, that runs `script` once Enter arrives. It
+    /// draws the command again first, as zsh does to take the highlight off a pasted one.
+    #[cfg(unix)]
+    fn shell_with_claude_typed(prompt: &str, script: &str) -> TerminalPane {
+        let again = "\\b\\b\\b\\b\\b\\bclaude";
+        let pane = TerminalPane::spawn_service(
+            std::env::temp_dir(),
+            &format!("stty -echo; printf '{prompt}$ claude'; read x; printf '{again}'; {script}"),
+            40,
+            8,
+            Arc::new(|| {}),
+        )
+        .expect("spawn service pane");
+        assert!(wait_for(|| pane.extract_screen_text().contains("$ claude")
+            && overlay_entry_allowed(
+                foreground_pgid(&**pane.master.lock()),
+                pane.child_pid
+            )));
+        pane.enter_ai_overlay_if_launching();
+        pane.write_bytes(b"\r");
+        pane
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_starts_on_a_screen_without_its_launch_line() {
+        let run = "sh -c 'printf LOGO; sleep 1'; printf 'back'; sleep 5";
+        for (prompt, starts) in [
+            // zsh with the shell integration of RULO.
+            ("\\033]133;A\\007", "\\r\\n\\033]133;C\\007"),
+            // zsh and bash without it.
+            ("\\033[?2004h", "\\033[?2004l\\r\\n"),
+        ] {
+            let pane = shell_with_claude_typed(prompt, &format!("printf '{starts}'; {run}"));
+            assert!(wait_for(|| pane.extract_screen_text().contains("LOGO")));
+            let screen = pane.extract_screen_text();
+            assert_eq!(screen.trim(), "LOGO", "{prompt}");
+            assert!(wait_for(|| pane.extract_screen_text().contains("back")));
+            let screen = pane.extract_screen_text();
+            assert_eq!(screen.trim(), "$ claude\nback", "{prompt}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_that_never_ran_leaves_the_next_command_on_the_shell_screen() {
+        let prompt = "\\033]133;A\\007";
+        let next = format!("printf '\\r\\n{prompt}$ ls\\r\\n\\033]133;C\\007file'; sleep 5");
+        let pane = shell_with_claude_typed(prompt, &next);
+        assert!(wait_for(|| pane.extract_screen_text().contains("file")));
+        let screen = pane.extract_screen_text();
+        assert_eq!(screen.trim(), "$ claude\n$ ls\nfile");
+    }
+
+    /// A function or a line that the shell refuses starts no program, so the next prompt lands
+    /// on the screen of the agent.
+    #[cfg(unix)]
+    #[test]
+    fn a_launch_that_ends_in_the_shell_keeps_its_paste_mode() {
+        let prompt = "\\033]133;A\\007\\033[?2004h";
+        let refused =
+            format!("printf '\\033[?2004l\\r\\n\\033]133;C\\007no match\\r\\n{prompt}$ '; read x");
+        let pane = shell_with_claude_typed(prompt, &refused);
+        assert!(wait_for(|| pane.ai_overlay.lock().is_some()));
+        assert!(wait_for(|| pane
+            .extract_screen_text()
+            .contains("no match\n$")));
+        assert!(wait_for(|| pane.restore_ai_overlay_if_at_shell()));
+        assert!(pane.takes_paste());
+        assert!(pane.prepare_paste_bytes("a\nb").starts_with(b"\x1b[200~"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_marks_nothing_switches_the_screen_at_once() {
+        let pane = shell_with_claude_typed("", "printf LOGO; sleep 5");
+        assert!(pane.ai_overlay.lock().is_some());
+    }
+
+    #[cfg(unix)]
+    fn spare_rows_after(script: &str) -> Vec<String> {
+        let pane = TerminalPane::spawn_service(
+            std::env::temp_dir(),
+            &format!("stty -echo; printf '{script}\\033]0;ready\\007'; sleep 5"),
+            20,
+            6,
+            Arc::new(|| {}),
+        )
+        .expect("spawn service pane");
+        assert!(wait_for(|| pane.title() == "ready"));
+        let snap = pane.snapshot_compact_with_spare_rows();
+        assert!(snap.is_consistent());
+        assert!(pane.snapshot_compact_semantic().spare_rows.is_empty());
+        let line = |cells: &[crate::ipc::CompactCell]| {
+            let text: String = cells.iter().map(|c| c.0).collect();
+            text.trim_end().to_owned()
+        };
+        snap.spare_rows.chunks(snap.cols).map(line).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_panel_leaves_room_for_the_lines_it_pushed_out() {
+        let text = "one\\r\\ntwo\\r\\nthree\\r\\nfour\\r\\n";
+        let panel = "> /\\r\\na\\r\\nb\\r\\nc\\r\\nd";
+        // The panel pushed `one`, `two` and `three` out, and its rows are empty now.
+        let closed = format!("{text}{panel}\\033[4A\\r\\033[J> ");
+        assert_eq!(spare_rows_after(&closed), ["one", "two", "three"]);
+        // Nothing to fill while it is open, on the alternate screen or without a scrollback.
+        assert!(spare_rows_after(&format!("{text}{panel}")).is_empty());
+        assert!(spare_rows_after(&format!("{closed}\\033[?1049h")).is_empty());
+        assert!(spare_rows_after("one\\r\\n> ").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lines_that_a_program_draws_again_are_not_shown_twice() {
+        let frame = "Claude Code\\r\\nv1\\r\\n> /";
+        let menu = "\\r\\na\\r\\nb\\r\\nc\\r\\nd";
+        // `Claude Code` scrolled away, and the program starts over from the top of the screen.
+        let again = format!("{frame}{menu}\\033[H\\033[J");
+        assert!(spare_rows_after(&format!("{again}{frame}")).is_empty());
+        assert!(spare_rows_after(&format!("{again}{again}{frame}")).is_empty());
+        assert_eq!(
+            spare_rows_after(&format!("$ claude\\r\\n{again}{frame}")),
+            ["$ claude"]
+        );
+        // Two short lines that are the same by chance are both shown.
+        let code = "a\\r\\n}\\r\\n}\\r\\n> /";
+        let closed = format!("{code}\\r\\na\\r\\nb\\r\\nc\\r\\nd\\033[4A\\r\\033[J> ");
+        assert_eq!(spare_rows_after(&closed), ["a", "}"]);
     }
 }

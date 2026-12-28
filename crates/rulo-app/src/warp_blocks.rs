@@ -1122,6 +1122,10 @@ mod tests {
             semantic_colors: false,
             hyperlinks: Vec::new(),
             blocks: Vec::new(),
+            spare_rows: Vec::new(),
+            filled_rows: 0,
+            top_line: None,
+            spare_skip: 0,
         }
     }
 

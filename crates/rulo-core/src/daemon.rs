@@ -15,7 +15,7 @@ use crate::process_table::{Ledger, Pressure, Root, read_table};
 use crate::push::PushNote;
 use crate::remote_control::{RemoteControlManager, store_path_beside};
 use crate::resume::AgentHomes;
-use crate::saved_workspace::WorkspaceSaver;
+use crate::saved_workspace::{ClosedSaver, WorkspaceSaver};
 use crate::size_policy::{ClientId, PaneSize, PaneSizePolicy};
 use crate::supervise::{
     self, About, Answer, Facts, PaneWork, Report, SUPERVISION, Supervise, Supervisor, Verdict,
@@ -400,6 +400,7 @@ impl DaemonState {
         let mut h = DefaultHasher::new();
         self.workspace.active_tab.hash(&mut h);
         self.workspace.tabs.len().hash(&mut h);
+        self.workspace.closed.is_empty().hash(&mut h);
         for t in &self.workspace.tabs {
             t.id.hash(&mut h);
             t.space_id.hash(&mut h);
@@ -538,6 +539,7 @@ impl DaemonState {
             mirror_clients: self.remote_clients.len(),
             mirrors: self.mirror_views(),
             supervision: SUPERVISION,
+            reopens: !self.workspace.closed.is_empty(),
             left_behind: self.left_behind,
             missing_agents: self.missing_agents.clone(),
             tasks_seen: self.tasks_seen,
@@ -1058,7 +1060,7 @@ impl DaemonState {
         for pid in view.pane_gens.keys() {
             if let Some(s) = self.workspace.session(pid) {
                 let snap = if semantic_colors {
-                    s.pane.snapshot_compact_semantic()
+                    screen_of(s)
                 } else {
                     s.pane.snapshot_compact(&self.theme)
                 };
@@ -1215,7 +1217,7 @@ impl DaemonState {
                 .any(|c| c.last_sent_gens.lock().get(pid).copied() != Some(pane_gen));
             if needed {
                 if let Some(s) = self.workspace.session(pid) {
-                    fresh_snaps.insert(pid.clone(), s.pane.snapshot_compact_semantic());
+                    fresh_snaps.insert(pid.clone(), screen_of(s));
                 }
             }
         }
@@ -1557,16 +1559,21 @@ pub fn run_daemon_at(
     }));
     // Named after the socket, so a daemon on a scratch one never touches the user's tabs.
     let mut saver = WorkspaceSaver::new(socket_path.with_extension("sessions.json"));
+    let mut closed_saver = ClosedSaver::new(socket_path.with_extension("closed.json"));
     {
         let mut st = state.lock();
         st.remote_control.restore(Instant::now());
         if !crate::AppConfig::load().restore_sessions {
             saver.forget();
-        } else if let Some(saved) = saver.load() {
-            st.workspace.restore(saved, &AgentHomes::current());
+            closed_saver.forget();
+        } else {
+            if let Some(saved) = saver.load() {
+                st.workspace.restore(saved, &AgentHomes::current());
+            }
+            st.workspace.set_closed(closed_saver.load());
         }
     }
-    let saver = Arc::new(Mutex::new(saver));
+    let saver = Arc::new(Mutex::new((saver, closed_saver)));
 
     // 1. Event-driven PTY wake broadcaster: ZERO idle wakeups (Condvar), instant first frame after
     //    idle (0ms interactive typing latency), and one broadcast per 16ms during heavy output.
@@ -1739,13 +1746,18 @@ pub fn run_daemon_at(
                             st.take_detached_notifications(),
                             std::mem::take(&mut st.pending_pushes),
                             state_deliveries,
-                            st.workspace.saved(),
+                            (st.workspace.saved(), st.workspace.closed.clone()),
                         )
                     };
-                    if keep_sessions {
-                        saver.lock().observe(&workspace, now);
-                    } else {
-                        saver.lock().forget();
+                    {
+                        let (saver, closed_saver) = &mut *saver.lock();
+                        if keep_sessions {
+                            saver.observe(&workspace.0, now);
+                            closed_saver.save(&workspace.1);
+                        } else {
+                            saver.forget();
+                            closed_saver.forget();
+                        }
                     }
                     flush_pending(&state, pending);
                     flush_detached_notifications(detached);
@@ -1911,10 +1923,15 @@ pub fn run_daemon_at(
     wake_signal.notify();
     // Everything was closed. If the panes ended by themselves with agents in them, the system is
     // shutting down and they are wanted back.
-    let mut saver = saver.lock();
-    if !(state.lock().panes_ended && saver.saved_an_agent()) {
+    let (saver, closed_saver) = &mut *saver.lock();
+    let st = state.lock();
+    if !(st.panes_ended && saver.saved_an_agent()) {
         saver.forget();
     }
+    if crate::AppConfig::load().restore_sessions {
+        closed_saver.save(&st.workspace.closed);
+    }
+    drop(st);
     let _ = fs::remove_file(socket_path);
     Ok(())
 }
@@ -1943,10 +1960,20 @@ fn counts_as_activity(req: &ClientRequest) -> bool {
             | ClientRequest::FocusChanged { .. }
             | ClientRequest::SetClientFocus { .. }
             | ClientRequest::ExtractSelection { .. }
+            | ClientRequest::ExtractLines { .. }
             | ClientRequest::Supervise(_)
             | ClientRequest::ToggleRemoteControl { .. }
             | ClientRequest::DisconnectMirror { .. }
     )
+}
+
+/// What a pane shows. Only agents get spare rows: a shell leaves rows empty when it is cleared.
+fn screen_of(s: &crate::workspace::SessionMeta) -> CompactPaneSnapshot {
+    if s.agent.is_ai_agent() {
+        s.pane.snapshot_compact_with_spare_rows()
+    } else {
+        s.pane.snapshot_compact_semantic()
+    }
 }
 
 fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mutex<DaemonState>>) {
@@ -2094,7 +2121,12 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
             } => {
                 let _ = st.workspace.split_focused(direction, agent, cols, rows);
             }
+            ClientRequest::ReopenClosed => {
+                st.workspace.reopen_closed(&AgentHomes::current());
+            }
             ClientRequest::ClosePane { pane_id } => {
+                st.workspace
+                    .remember_closing(std::slice::from_ref(&pane_id));
                 if let Some(MonitorEffect::Dismiss(pid)) = st.monitor.remove_pane(&pane_id) {
                     st.queue_broadcast(DaemonMessage::Dismiss(pid));
                 }
@@ -2109,6 +2141,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
             ClientRequest::CloseTab { tab_idx } => {
                 if let Some(tab) = st.workspace.tabs.get(tab_idx).cloned() {
                     let mut empty = false;
+                    st.workspace.remember_closing(&tab.root.pane_ids());
                     for id in tab.root.pane_ids() {
                         if let Some(MonitorEffect::Dismiss(pid)) = st.monitor.remove_pane(&id) {
                             st.queue_broadcast(DaemonMessage::Dismiss(pid));
@@ -2136,6 +2169,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
             }
             ClientRequest::CloseProject { space_id } => {
                 let pane_ids = st.workspace.pane_ids_for_space(&space_id);
+                st.workspace.remember_closing(&pane_ids);
                 let mut empty = false;
                 for id in pane_ids {
                     if let Some(s) = st.workspace.session(&id) {
@@ -2356,6 +2390,18 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                     .map(|s| s.pane.extract_selection_text(start, end))
                     .unwrap_or_default();
                 direct_reply = Some(DaemonMessage::Selection { text });
+                need_broadcast = false;
+            }
+            ClientRequest::ExtractLines {
+                pane_id,
+                start,
+                end,
+            } => {
+                let session = st.workspace.session(&pane_id);
+                let text = session.map(|s| s.pane.extract_lines(start, end));
+                direct_reply = Some(DaemonMessage::Selection {
+                    text: text.unwrap_or_default(),
+                });
                 need_broadcast = false;
             }
             // The broadcast after it brings the screens up to date, or stops their output from waking
@@ -3452,32 +3498,37 @@ mod tests {
         let saved = sock.with_extension("sessions.json");
         fs::write(&saved, serde_json::to_string(&before.saved()).unwrap()).unwrap();
 
-        let sock_srv = sock.clone();
-        let daemon = thread::spawn(move || run_daemon_at(&sock_srv, None, false));
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let mut stream = loop {
-            match IpcStream::connect(&sock) {
-                Ok(s) => break s,
-                Err(e) if Instant::now() >= deadline => panic!("connect: {e}"),
-                Err(_) => thread::sleep(Duration::from_millis(20)),
-            }
+        let start = || {
+            let sock_srv = sock.clone();
+            let daemon = thread::spawn(move || run_daemon_at(&sock_srv, None, false));
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut stream = loop {
+                match IpcStream::connect(&sock) {
+                    Ok(s) => break s,
+                    Err(e) if Instant::now() >= deadline => panic!("connect: {e}"),
+                    Err(_) => thread::sleep(Duration::from_millis(20)),
+                }
+            };
+            let attach = ClientRequest::Attach {
+                initial_cwd: dir.clone(),
+                protocol_version: IPC_PROTOCOL_VERSION,
+                remote: false,
+                resume: false,
+                semantic_colors: true,
+                knows_stalled: true,
+                device: None,
+            };
+            write_frame(&mut stream, &attach).unwrap();
+            let DaemonMessage::State(view) = read_frame(&mut stream).unwrap() else {
+                panic!("the first answer is the state");
+            };
+            (daemon, stream, view)
         };
-        let attach = ClientRequest::Attach {
-            initial_cwd: dir.clone(),
-            protocol_version: IPC_PROTOCOL_VERSION,
-            remote: false,
-            resume: false,
-            semantic_colors: true,
-            knows_stalled: true,
-            device: None,
-        };
-        write_frame(&mut stream, &attach).unwrap();
-        let DaemonMessage::State(view) = read_frame(&mut stream).unwrap() else {
-            panic!("the first answer is the state");
-        };
+        let (daemon, mut stream, view) = start();
         let shown: Vec<_> = view.tabs.iter().map(|t| &t.id).collect();
         assert_eq!(shown, before.tabs.iter().map(|t| &t.id).collect::<Vec<_>>());
         assert_eq!(view.active_tab, 0);
+        assert!(!view.reopens);
 
         for s in &view.sessions {
             let pane_id = s.pane_id.clone();
@@ -3485,6 +3536,26 @@ mod tests {
         }
         daemon.join().unwrap().unwrap();
         assert!(!saved.exists(), "the user closed everything");
+
+        // Closing the last one ends the daemon, and the next one can still reopen it.
+        let (daemon, mut stream, view) = start();
+        assert_eq!((view.tabs.len(), view.reopens), (1, true));
+        write_frame(&mut stream, &ClientRequest::ReopenClosed).unwrap();
+        let view = loop {
+            match read_frame(&mut stream).unwrap() {
+                DaemonMessage::State(view) if view.tabs.len() == 2 => break view,
+                _ => {}
+            }
+        };
+        assert!(view.reopens, "the other one was closed before");
+        let reopened = &view.tabs[view.active_tab];
+        assert!(!shown.contains(&&reopened.id));
+        assert_eq!(view.focused_session().unwrap().cwd, before.sessions[1].cwd);
+        for s in &view.sessions {
+            let pane_id = s.pane_id.clone();
+            write_frame(&mut stream, &ClientRequest::ClosePane { pane_id }).unwrap();
+        }
+        daemon.join().unwrap().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 

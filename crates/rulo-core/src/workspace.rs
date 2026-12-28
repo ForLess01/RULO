@@ -2,7 +2,7 @@ use crate::git::GitStatsCache;
 use crate::limit_wait::{self, LimitWait, RETRY_GAP};
 use crate::process::compute_cpu_percent;
 use crate::resume::{AgentHomes, AgentProcess, claude_has_transcript, find_chat, resume_command};
-use crate::saved_workspace::{SavedSession, SavedTab, SavedWorkspace};
+use crate::saved_workspace::{ClosedTab, SavedSession, SavedTab, SavedWorkspace};
 use crate::terminal::TerminalPane;
 use crate::worktree::TabSetup;
 use rulo_agents::detector::GENERIC_BLOCKED_DETAIL;
@@ -303,6 +303,17 @@ impl SplitNode {
                     RemoveResult::RemovedDescendant => RemoveResult::RemovedDescendant,
                     RemoveResult::NotFound => RemoveResult::NotFound,
                 }
+            }
+        }
+    }
+
+    fn rename_leaf(&mut self, from: &str, to: &str) {
+        match self {
+            SplitNode::Leaf(id) if id == from => *id = to.to_owned(),
+            SplitNode::Leaf(_) => {}
+            SplitNode::Split { first, second, .. } => {
+                first.rename_leaf(from, to);
+                second.rename_leaf(from, to);
             }
         }
     }
@@ -622,6 +633,9 @@ const CONTINUE_PROMPT: &str = "continue";
 /// Codex takes an Enter that comes right after the text for part of a paste.
 const CONTINUE_ENTER_DELAY: Duration = Duration::from_millis(400);
 
+/// How many times something was closed that can be reopened.
+const MAX_CLOSED: usize = 20;
+
 pub struct SessionGroup {
     pub project: String,
     pub pane_ids: Vec<String>,
@@ -646,6 +660,8 @@ pub struct Workspace {
     pub continue_after_limit: bool,
     /// Silence after which an agent at work is said to show no progress.
     pub stall_after: Option<Duration>,
+    /// The tabs of each thing the user closed, the last one at the end.
+    pub closed: Vec<Vec<ClosedTab>>,
     next_id: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -668,6 +684,7 @@ impl Workspace {
             git_cache: GitStatsCache::new(Some(Arc::clone(&wake))),
             continue_after_limit: false,
             stall_after: Some(Duration::from_secs(8 * 60)),
+            closed: Vec::new(),
             next_id: 1,
             wake,
         }
@@ -877,17 +894,12 @@ impl Workspace {
     /// Opens the saved tabs again, each agent in the chat it had. A pane whose folder is gone
     /// opens in the home folder, without its chat.
     pub fn restore(&mut self, saved: SavedWorkspace, homes: &AgentHomes) {
-        let last_id = |id: &str| id.rsplit('-').next().and_then(|n| n.parse::<u64>().ok());
         let used = saved
             .tabs
             .iter()
             .flat_map(|t| [&t.id, &t.space_id])
             .chain(saved.sessions.iter().map(|s| &s.pane_id));
-        self.next_id = used
-            .filter_map(|id| last_id(id))
-            .max()
-            .unwrap_or(0)
-            .saturating_add(1);
+        self.skip_ids(used);
         self.space_projects = saved.space_projects.into_iter().collect();
         self.tabs = saved
             .tabs
@@ -903,31 +915,189 @@ impl Workspace {
         self.active_tab = saved.active_tab.min(self.tabs.len().saturating_sub(1));
 
         for s in saved.sessions {
-            let folder_exists = s.cwd.is_dir();
-            let cwd = if folder_exists {
-                s.cwd.clone()
-            } else {
-                crate::home_dir()
-            };
-            let command = folder_exists
-                .then(|| restore_command(s.agent, s.chat.as_deref(), &cwd, homes))
-                .flatten();
-            let wake = Arc::clone(&self.wake);
-            match TerminalPane::spawn(cwd.clone(), command.as_deref(), 120, 36, wake) {
-                Ok(pane) => {
-                    let agent = command.is_some().then_some(s.agent);
-                    self.add_session(&s.pane_id, &s.tab_id, cwd, agent, Arc::new(pane));
-                    if let Some(session) = self.sessions.last_mut() {
-                        session.archived = s.archived;
-                        if folder_exists {
-                            session.title = s.title;
-                            session.chat = s.chat.map(|id| (s.agent, id));
-                        }
-                    }
+            let pane_id = s.pane_id.clone();
+            if let Err(err) = self.open_saved(s, homes) {
+                tracing::warn!("could not bring back a pane: {err}");
+                self.close_pane(&pane_id);
+            }
+        }
+    }
+
+    /// New ids will not repeat these.
+    fn skip_ids<'a>(&mut self, used: impl Iterator<Item = &'a String>) {
+        let last = used
+            .filter_map(|id| id.rsplit('-').next()?.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        self.next_id = self.next_id.max(last.saturating_add(1));
+    }
+
+    /// Starts the program of a saved pane, whose tab is there already.
+    fn open_saved(&mut self, s: SavedSession, homes: &AgentHomes) -> Result<(), String> {
+        let folder_exists = s.cwd.is_dir();
+        let cwd = if folder_exists {
+            s.cwd
+        } else {
+            crate::home_dir()
+        };
+        let command = folder_exists
+            .then(|| restore_command(s.agent, s.chat.as_deref(), &cwd, homes))
+            .flatten();
+        let wake = Arc::clone(&self.wake);
+        let pane = TerminalPane::spawn(cwd.clone(), command.as_deref(), 120, 36, wake)?;
+        let agent = command.is_some().then_some(s.agent);
+        self.add_session(&s.pane_id, &s.tab_id, cwd, agent, Arc::new(pane));
+        if let Some(session) = self.sessions.last_mut() {
+            session.archived = s.archived;
+            if folder_exists {
+                session.title = s.title;
+                session.chat = s.chat.map(|id| (s.agent, id));
+            }
+        }
+        Ok(())
+    }
+
+    /// Call it before the user's request to close `panes` is carried out.
+    pub fn remember_closing(&mut self, panes: &[String]) {
+        let saved = self.saved();
+        let closed: Vec<ClosedTab> = saved
+            .tabs
+            .into_iter()
+            .enumerate()
+            .filter_map(|(at, tab)| {
+                let mut sessions = saved.sessions.clone();
+                sessions.retain(|s| s.tab_id == tab.id && panes.contains(&s.pane_id));
+                (!sessions.is_empty()).then_some(ClosedTab { at, tab, sessions })
+            })
+            .collect();
+        if closed.is_empty() {
+            return;
+        }
+        self.closed.push(closed);
+        if self.closed.len() > MAX_CLOSED {
+            self.closed.remove(0);
+        }
+    }
+
+    /// Takes what an earlier daemon remembered.
+    pub fn set_closed(&mut self, closed: Vec<Vec<ClosedTab>>) {
+        let tabs = closed.iter().flatten();
+        self.skip_ids(tabs.flat_map(|c| {
+            let panes = c.sessions.iter().map(|s| &s.pane_id);
+            [&c.tab.id, &c.tab.space_id].into_iter().chain(panes)
+        }));
+        self.closed = closed;
+    }
+
+    /// Opens again what the user closed last, each agent in the chat it had. Returns whether
+    /// there was something to open.
+    pub fn reopen_closed(&mut self, homes: &AgentHomes) -> bool {
+        while let Some(tabs) = self.closed.pop() {
+            let mut opened = false;
+            for tab in tabs {
+                opened |= self.reopen_tab(tab, homes);
+            }
+            if opened {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn reopen_tab(&mut self, closed: ClosedTab, homes: &AgentHomes) -> bool {
+        let ClosedTab {
+            at,
+            mut tab,
+            mut sessions,
+        } = closed;
+        let was_closed = |id: &String| sessions.iter().any(|s| s.pane_id == *id);
+        let mut others = tab.root.pane_ids();
+        others.retain(|id| !was_closed(id));
+        others.sort();
+        // One side of a split goes back to its place, unless the rest of the tab changed.
+        let place = self.tabs.iter().position(|t| {
+            let mut panes = t.root.pane_ids();
+            panes.sort();
+            t.id == tab.id && panes == others
+        });
+        // The folder of a removed worktree does not come back.
+        sessions.retain(|s| s.cwd.is_dir());
+        if sessions.is_empty() {
+            return false;
+        }
+        for id in tab.root.pane_ids() {
+            let stays = place.is_some() && others.contains(&id);
+            if !stays && !sessions.iter().any(|s| s.pane_id == id) {
+                tab.root.remove_leaf(&id);
+            }
+        }
+        if place.is_none() {
+            let id = self.alloc_id("tab");
+            self.rename_closed(&tab.id, &id);
+            tab.id = id;
+        }
+        let mut opened = Vec::new();
+        for mut s in sessions {
+            // What is kept about a pane must not pass to another one, so it gets a new id.
+            let old = std::mem::replace(&mut s.pane_id, self.alloc_id("pane"));
+            let new = s.pane_id.clone();
+            s.tab_id = tab.id.clone();
+            if let Err(err) = self.open_saved(s, homes) {
+                tracing::warn!("could not reopen a pane: {err}");
+                tab.root.remove_leaf(&old);
+                continue;
+            }
+            tab.root.rename_leaf(&old, &new);
+            self.rename_closed(&old, &new);
+            if tab.focused_pane == old {
+                tab.focused_pane = new.clone();
+            }
+            opened.push(new);
+        }
+        let Some(first) = opened.first() else {
+            return false;
+        };
+        if !opened.contains(&tab.focused_pane) {
+            tab.focused_pane = first.clone();
+        }
+        let tab = Tab {
+            id: tab.id,
+            space_id: tab.space_id,
+            zoomed: tab.zoomed && place.is_none(),
+            root: tab.root,
+            focused_pane: tab.focused_pane,
+        };
+        self.active_tab = match place {
+            Some(at) => {
+                // The project may have moved to another space meanwhile.
+                let space_id = std::mem::take(&mut self.tabs[at].space_id);
+                self.tabs[at] = Tab { space_id, ..tab };
+                at
+            }
+            None => {
+                let at = at.min(self.tabs.len());
+                self.tabs.insert(at, tab);
+                at
+            }
+        };
+        let tab = &self.tabs[self.active_tab];
+        self.space_last_tab
+            .insert(tab.space_id.clone(), tab.id.clone());
+        true
+    }
+
+    /// What was closed earlier refers to a reopened pane or tab by its new id.
+    fn rename_closed(&mut self, from: &str, to: &str) {
+        for closed in self.closed.iter_mut().flatten() {
+            closed.tab.root.rename_leaf(from, to);
+            for id in [&mut closed.tab.id, &mut closed.tab.focused_pane] {
+                if id == from {
+                    *id = to.to_owned();
                 }
-                Err(err) => {
-                    tracing::warn!("could not bring back a pane: {err}");
-                    self.close_pane(&s.pane_id);
+            }
+            for s in &mut closed.sessions {
+                if s.tab_id == from {
+                    s.tab_id = to.to_owned();
                 }
             }
         }
@@ -2501,6 +2671,125 @@ mod tests {
             format!("claude --resume {chat}")
         );
         let _ = std::fs::remove_dir_all(&homes.claude);
+    }
+
+    fn quiet_workspace() -> Workspace {
+        Workspace::new(Arc::new(|| {}))
+    }
+
+    /// Closes panes the way the user does.
+    fn close(w: &mut Workspace, panes: &[String]) {
+        w.remember_closing(panes);
+        for id in panes {
+            w.close_pane(id);
+        }
+    }
+
+    /// The titles of each tab, and the tab in front.
+    fn titles(w: &Workspace) -> (Vec<Vec<String>>, usize) {
+        let title = |id: &String| w.session(id).unwrap().title.clone();
+        let tabs = w.tabs.iter();
+        let tabs = tabs.map(|t| t.root.pane_ids().iter().map(title).collect());
+        (tabs.collect(), w.active_tab)
+    }
+
+    #[test]
+    fn what_was_closed_comes_back_where_it_was_the_last_one_first() {
+        let folder = std::env::temp_dir();
+        let homes = AgentHomes::current();
+        let mut w = quiet_workspace();
+        let a = w.spawn_tab(folder.clone(), None, 80, 24).unwrap();
+        let b = w.spawn_tab(folder.clone(), None, 80, 24).unwrap();
+        let split = w
+            .split_focused(SplitDirection::Horizontal, None, 80, 24)
+            .unwrap();
+        w.spawn_tab(folder.clone(), None, 80, 24).unwrap();
+        for (s, title) in w.sessions.iter_mut().zip(["a", "b", "split", "c"]) {
+            s.title = title.into();
+        }
+        w.tabs[1].root.set_ratio_at(&[], 0.7);
+        let layout = |w: &Workspace| {
+            let SplitNode::Split { ratio, .. } = &w.tabs[1].root else {
+                panic!("not split");
+            };
+            (titles(w).0, *ratio)
+        };
+        let before = layout(&w);
+        assert!(!w.reopen_closed(&homes), "nothing was closed yet");
+
+        // One side of a split, then the rest of that tab.
+        close(&mut w, std::slice::from_ref(&split));
+        close(&mut w, std::slice::from_ref(&b));
+        assert_eq!(titles(&w).0, [["a"], ["c"]]);
+        assert!(w.reopen_closed(&homes));
+        assert_eq!(
+            titles(&w),
+            (
+                vec![vec!["a".into()], vec!["b".into()], vec!["c".into()]],
+                1
+            )
+        );
+        assert!(w.reopen_closed(&homes));
+        assert_eq!(layout(&w), before);
+        assert_eq!(w.focused_session().unwrap().title, "split");
+        assert!(!w.reopen_closed(&homes));
+        assert!(
+            w.session(&split).is_none(),
+            "a pane never gets the id of a closed one"
+        );
+        assert!(w.session(&a).is_some());
+    }
+
+    #[test]
+    fn a_closed_project_comes_back_with_its_tabs_and_chats_also_after_a_restart() {
+        let folder = std::env::temp_dir().join(format!("rulo-reopen-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let homes = AgentHomes::current();
+        let chat = "ses_d5d2ffe8nn";
+        let mut w = quiet_workspace();
+        w.spawn_tab(folder.clone(), None, 80, 24).unwrap();
+        w.spawn_tab(folder.clone(), None, 80, 24).unwrap();
+        w.sessions[0].title = "one".into();
+        w.sessions[1].title = "two".into();
+        w.sessions[1].agent = AgentKind::OpenCode;
+        w.sessions[1].chat = Some((AgentKind::OpenCode, chat.into()));
+        let space = w.tabs[0].space_id.clone();
+        let panes = w.pane_ids_for_space(&space);
+        close(&mut w, &panes);
+        assert!(w.tabs.is_empty());
+
+        let two = &mut w.closed[0][1].sessions[0];
+        assert_eq!(two.agent, AgentKind::OpenCode);
+        assert_eq!(two.chat.as_deref(), Some(chat));
+        // Without starting it here: `restore_command` has its own test.
+        two.agent = AgentKind::Shell;
+        let saved = serde_json::to_string(&w.closed).unwrap();
+        let mut after = quiet_workspace();
+        after.set_closed(serde_json::from_str(&saved).unwrap());
+        after.spawn_new_space(folder.clone(), None, 80, 24).unwrap();
+        after.sessions[0].title = "new".into();
+        assert_ne!(after.tabs[0].space_id, space);
+        assert!(after.reopen_closed(&homes));
+        assert_eq!(titles(&after).0, [["one"], ["two"], ["new"]]);
+        assert_eq!(after.tabs[0].space_id, after.tabs[1].space_id);
+
+        // A folder that is gone has nothing to come back to: the one closed before it does.
+        let last = after.tabs[2].root.pane_ids();
+        close(&mut after, &last);
+        let gone = folder.join("worktree");
+        std::fs::create_dir_all(&gone).unwrap();
+        let pane = after.spawn_tab(gone.clone(), None, 80, 24).unwrap();
+        close(&mut after, &[pane]);
+        std::fs::remove_dir_all(&gone).unwrap();
+        assert!(after.reopen_closed(&homes));
+        assert_eq!(after.focused_session().unwrap().title, "new");
+
+        for _ in 0..MAX_CLOSED + 5 {
+            let pane = after.focused_pane_id().unwrap().to_owned();
+            after.remember_closing(&[pane]);
+        }
+        assert_eq!(after.closed.len(), MAX_CLOSED);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

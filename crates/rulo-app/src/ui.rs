@@ -707,7 +707,7 @@ mod titlebar;
 mod warp_dock;
 
 pub(crate) use panel::{nav_extent, panel_extent};
-pub(crate) use panes::{draw_silk_wave, effective_pane_padding};
+pub(crate) use panes::{draw_silk_wave, effective_pane_padding, fill_agent_panes};
 pub(crate) use review::review_line_height;
 pub(crate) use settings::settings_max_scroll;
 use settings::{draw_folder_tab_content, draw_settings_modal};
@@ -735,7 +735,7 @@ pub struct UiFrameInput<'a> {
     pub capturing_shortcut: Option<&'a str>,
     pub settings_scroll: f32,
     pub notification_auth: rulo_notify::NotificationAuthStatus,
-    pub selection: Option<(&'a str, (usize, usize), (usize, usize))>,
+    pub selection: Option<&'a crate::selection::Selection>,
     pub hover_preview: Option<HoverPreviewView<'a>>,
     pub hovered_url: Option<(&'a str, &'a [CellSpan])>,
     pub toast: Option<&'a str>,
@@ -1319,6 +1319,10 @@ mod hit_tests {
             semantic_colors: true,
             hyperlinks: Vec::new(),
             blocks: Vec::new(),
+            spare_rows: Vec::new(),
+            filled_rows: 0,
+            top_line: None,
+            spare_skip: 0,
         };
         assert_eq!(last_non_empty_row(&sem_snap, midnight_bg), 2);
 
@@ -1339,6 +1343,10 @@ mod hit_tests {
             semantic_colors: false,
             hyperlinks: Vec::new(),
             blocks: Vec::new(),
+            spare_rows: Vec::new(),
+            filled_rows: 0,
+            top_line: None,
+            spare_skip: 0,
         };
         assert_eq!(last_non_empty_row(&leg_snap, midnight_bg), 2);
 

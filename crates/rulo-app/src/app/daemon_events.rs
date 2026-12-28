@@ -30,7 +30,14 @@ impl RuloApp {
                 }
                 if !view.visible_panes.is_empty() {
                     self.interaction.last_hover_cell = None;
-                    for pid in view.visible_panes.keys() {
+                    for (pid, new) in &view.visible_panes {
+                        if let Some(selection) = &mut self.interaction.selection
+                            && selection.pane_id == *pid
+                            && let Some(old) = self.view.visible_panes.get(pid)
+                            && !selection.follow(old, new)
+                        {
+                            self.interaction.selection = None;
+                        }
                         let replaced = self.view.visible_panes.remove(pid).map(|old| old.cells);
                         self.pane_cell_cache.mark_pane_dirty(pid, replaced);
                     }
@@ -49,6 +56,9 @@ impl RuloApp {
                             s.status_detail = s.display_status_detail().to_string();
                         }
                     }
+                }
+                for pid in ui::fill_agent_panes(&mut view, self.config.input_mode) {
+                    self.pane_cell_cache.mark_pane_dirty(&pid, None);
                 }
                 let (_, waiting, _, _) = view.counts();
                 if waiting != self.last_waiting_badge {

@@ -1,6 +1,7 @@
 //! Transient pointer, drag, hover and selection state, grouped so it can be reset in one place.
 
 use crate::path_preview::DetectedUrl;
+use crate::selection::Selection;
 use crate::ui::HitTarget;
 use rulo_core::{Rect, SplitDirection, TermMouseButton};
 use std::time::Instant;
@@ -61,8 +62,10 @@ pub(crate) struct InteractionState {
     pub(crate) last_sidebar_border_click: Option<Instant>,
     pub(crate) dragging_tab: Option<TabDrag>,
     pub(crate) dragging_session: Option<SessionDrag>,
-    pub(crate) selection: Option<(String, (usize, usize), (usize, usize))>,
+    pub(crate) selection: Option<Selection>,
     pub(crate) selecting_pane: bool,
+    /// When the text may scroll again under a selection dragged past its edge.
+    pub(crate) edge_scroll_at: Option<Instant>,
     pub(crate) last_pane_click: Option<(Instant, String, (usize, usize), u8)>,
     pub(crate) selecting_warp_dock: Option<String>,
     pub(crate) last_dock_click: Option<(Instant, String, (usize, usize), u8)>,
@@ -96,6 +99,7 @@ impl InteractionState {
         self.dragging_tab = None;
         self.dragging_session = None;
         self.selecting_pane = false;
+        self.edge_scroll_at = None;
         self.selecting_warp_dock = None;
         self.dragging_sidebar = false;
     }
@@ -154,8 +158,9 @@ mod tests {
                 current_y: 4.0,
                 active: true,
             }),
-            selection: Some(("p".into(), (0, 0), (1, 1))),
+            selection: Some(Selection::default()),
             selecting_pane: true,
+            edge_scroll_at: Some(Instant::now()),
             last_pane_click: Some((Instant::now(), "p".into(), (0, 0), 2)),
             selecting_warp_dock: Some("p".into()),
             last_dock_click: Some((Instant::now(), "p".into(), (0, 0), 2)),

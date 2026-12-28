@@ -1,5 +1,6 @@
 use super::*;
 use crate::renderer::{GlyphInstance, QuadInstance};
+use crate::selection::{columns_in, rows_in};
 use rulo_core::ipc::CompactCell;
 use std::collections::{HashMap, HashSet};
 
@@ -141,9 +142,8 @@ fn theme_terminal_sig(theme: &Theme) -> u64 {
 pub(super) const PANE_HEADER_H: f32 = 26.0;
 /// The fill, dimmer and loading track must all meet at the same square corner.
 const SPLIT_PANE_RADIUS: f32 = 0.0;
-/// Stroke of the loading border, and the time its light takes to go around the pane once.
+/// Stroke of the loading border.
 const LOADING_BORDER_W: f32 = 1.75;
-const LOADING_LAP_SECS: f32 = 5.0;
 /// Breathing channel between split panes so each viewport reads as a crisp Apple surface.
 const SPLIT_DIVIDER_GAP: f32 = 6.0;
 
@@ -348,13 +348,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     };
                     pane_output_layouts.push((pane_id.clone(), output_rect, origin_y));
 
-                    let pane_sel = selection.and_then(|(sel_pid, a, b)| {
-                        if sel_pid == pane_id {
-                            Some(if a <= b { (a, b) } else { (b, a) })
-                        } else {
-                            None
-                        }
-                    });
+                    let pane_sel = selection.filter(|s| s.pane_id == *pane_id);
                     let pane_hovered_path = hover_preview
                         .as_ref()
                         .map(|hp| hp.detected)
@@ -584,25 +578,12 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     let bg_end = dl.quads.len();
 
                     // Active selection highlight (drawn over cell backgrounds without busting cache)
-                    if let Some(((r0, c0), (r1, c1))) = pane_sel {
-                        let r_start = r0.min(snap_rows - 1);
-                        let r_end = r1.min(snap_rows - 1);
-                        for r in r_start..=r_end {
+                    if let Some((start, end)) = pane_sel.map(|s| s.range()) {
+                        for r in rows_in(compact, start, end) {
                             let cy = origin_y + r as f32 * cell_h;
                             let row_slice = &compact.cells[r * snap_cols..(r + 1) * snap_cols];
-                            let sc = if r == r0 {
-                                selection_start_col(
-                                    c0.min(snap_cols - 1),
-                                    row_slice[c0.min(snap_cols - 1)].3,
-                                )
-                            } else {
-                                0
-                            };
-                            let ec = if r == r1 {
-                                c1.min(snap_cols - 1)
-                            } else {
-                                snap_cols - 1
-                            };
+                            let (first, ec) = columns_in(compact, r, start, end);
+                            let sc = selection_start_col(first, row_slice[first].3);
                             if ec >= sc {
                                 let extra_wide =
                                     if (row_slice[ec].3 & FLAG_WIDE) != 0 && ec + 1 < snap_cols {
@@ -939,6 +920,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     is_focused,
                     anim_time_secs + pane_idx as f32 * 0.43,
                     reduce_motion,
+                    config,
                 );
             }
         }
@@ -1376,6 +1358,20 @@ fn draw_loading_border(
 fn warp_dock_yields_to(mode: alacritty_terminal::term::TermMode) -> bool {
     use alacritty_terminal::term::TermMode;
     mode.contains(TermMode::ALT_SCREEN) || !mode.contains(TermMode::SHOW_CURSOR)
+}
+
+/// Shows the scrollback in the rows that an agent leaves empty, where the screen hangs from the
+/// bottom of the pane: otherwise the lines that its last menu pushed out look cut off. Returns
+/// the panes that changed.
+pub(crate) fn fill_agent_panes(view: &mut WorkspaceView, mode: TerminalInputMode) -> Vec<String> {
+    let panes = &mut view.visible_panes;
+    let changed = view.sessions.iter().filter(|s| {
+        let fill = mode == TerminalInputMode::Warp && s.agent.is_ai_agent();
+        panes
+            .get_mut(&s.pane_id)
+            .is_some_and(|snap| snap.fill_empty_rows(fill))
+    });
+    changed.map(|s| s.pane_id.clone()).collect()
 }
 
 #[cfg(test)]

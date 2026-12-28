@@ -69,6 +69,18 @@ impl RuloApp {
         Some((row, col))
     }
 
+    /// The same cell as the program of the pane counts it, for what is sent to it.
+    pub(crate) fn tui_cell_at_point(
+        &self,
+        pane_id: &str,
+        px: f32,
+        py: f32,
+    ) -> Option<(usize, usize)> {
+        let (row, col) = self.cell_at_point(pane_id, px, py)?;
+        let filled = self.view.visible_panes.get(pane_id)?.filled_rows;
+        Some((row.saturating_sub(filled), col))
+    }
+
     pub(crate) fn span_rect_for_path(&self, detected: &DetectedPath) -> Option<Rect> {
         let renderer = self.renderer.as_ref()?;
         let cell_w = renderer.atlas.term_metrics.cell_w;

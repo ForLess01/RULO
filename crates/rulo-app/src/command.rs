@@ -15,6 +15,7 @@ pub enum Command {
     NewSession,
     ClosePane,
     CloseTab,
+    ReopenClosed,
     PrevTab,
     NextTab,
     SelectTab(usize),
@@ -123,6 +124,7 @@ impl From<MenuAction> for Command {
             MenuAction::NextTab => Command::NextTab,
             MenuAction::ClosePane => Command::ClosePane,
             MenuAction::CloseTab => Command::CloseTab,
+            MenuAction::ReopenClosed => Command::ReopenClosed,
             MenuAction::JumpWaitingAgent => Command::JumpWaitingAgent,
             MenuAction::LaunchAgent(agent) => Command::LaunchAgent(agent),
             MenuAction::CopySelection => Command::CopySelection,
@@ -237,6 +239,13 @@ impl RuloApp {
                 self.client.send(ClientRequest::CloseTab {
                     tab_idx: self.view.active_tab,
                 });
+            }
+            Command::ReopenClosed => {
+                if self.view.reopens {
+                    self.client.send(ClientRequest::ReopenClosed);
+                } else {
+                    self.show_toast("Nothing to reopen");
+                }
             }
             Command::PrevTab => {
                 self.cycle_visible_tab(-1);
@@ -426,7 +435,8 @@ impl RuloApp {
                     if let Some(snap) = self.view.visible_panes.get(&pid) {
                         if snap.rows > 0 && snap.cols > 0 {
                             let end = (snap.rows - 1, snap.cols - 1);
-                            self.interaction.selection = Some((pid, (0, 0), end));
+                            self.interaction.selection =
+                                Some(Selection::new(pid, snap, (0, 0), end));
                             self.interaction.selecting_pane = false;
                         }
                     }

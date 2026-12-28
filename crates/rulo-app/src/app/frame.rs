@@ -10,6 +10,10 @@ impl RuloApp {
             return;
         }
         self.tick_balloon();
+        // The input mode may have changed since the screens came.
+        for pid in ui::fill_agent_panes(&mut self.view, self.config.input_mode) {
+            self.pane_cell_cache.mark_pane_dirty(&pid, None);
+        }
         let modal = self.modal_open();
         let Some(renderer) = &mut self.renderer else {
             return;
@@ -19,11 +23,7 @@ impl RuloApp {
             renderer.configure_glass(window, self.config.glass);
         }
         let (w, h) = renderer.logical_size();
-        let sel_ref = self
-            .interaction
-            .selection
-            .as_ref()
-            .map(|(pid, a, b)| (pid.as_str(), *a, *b));
+        let sel_ref = self.interaction.selection.as_ref();
         let now = Instant::now();
         if let Some(img) = self
             .active_preview
@@ -143,6 +143,11 @@ impl RuloApp {
             self.chrome.sidebar_scroll = self.sidebar_max_scroll;
             self.request_redraw();
         }
+
+        // The text may have moved under the pointer.
+        if self.interaction.selecting_pane && self.extend_selection_to_pointer() {
+            self.request_redraw();
+        }
     }
 
     pub(crate) fn on_about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -227,6 +232,10 @@ impl RuloApp {
                     });
                 }
             }
+        }
+
+        if let Some(at) = self.scroll_at_selection_edge(now) {
+            next_wakeup = Some(next_wakeup.map_or(at, |cur| cur.min(at)));
         }
 
         let dt = self.frame_pacer.dt_secs(now);

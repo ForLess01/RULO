@@ -49,6 +49,17 @@ pub struct SavedSession {
     pub archived: bool,
 }
 
+/// A tab with panes that the user closed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClosedTab {
+    /// Its place among the tabs.
+    pub at: usize,
+    /// As it was before, with the panes that stayed open.
+    pub tab: SavedTab,
+    /// Only the closed ones.
+    pub sessions: Vec<SavedSession>,
+}
+
 /// An agent only a newer version knows opens as a shell, instead of losing every tab.
 fn agent_or_shell<'de, D: serde::Deserializer<'de>>(from: D) -> Result<AgentKind, D::Error> {
     let name = serde_json::Value::deserialize(from)?;
@@ -198,6 +209,59 @@ impl WorkspaceSaver {
             .as_ref()
             .and_then(|body| serde_json::from_str::<SavedWorkspace>(body).ok())
             .is_some_and(|w| w.sessions.iter().any(|s| s.agent.is_ai_agent()))
+    }
+}
+
+/// Keeps what the user closed, to reopen it also after closing everything or a restart.
+pub struct ClosedSaver {
+    path: PathBuf,
+    written: String,
+}
+
+impl ClosedSaver {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            written: "[]".into(),
+        }
+    }
+
+    pub fn load(&mut self) -> Vec<Vec<ClosedTab>> {
+        let small = std::fs::metadata(&self.path).is_ok_and(|m| m.len() <= MAX_FILE);
+        let text = small.then(|| std::fs::read_to_string(&self.path).ok());
+        let Some(text) = text.flatten() else {
+            return Vec::new();
+        };
+        let mut closed: Vec<Vec<ClosedTab>> = serde_json::from_str(&text).unwrap_or_else(|err| {
+            tracing::warn!("ignoring an unreadable list of closed tabs: {err}");
+            Vec::new()
+        });
+        let placed = |c: &ClosedTab| {
+            c.sessions
+                .iter()
+                .all(|s| c.tab.root.contains_leaf(&s.pane_id))
+        };
+        closed.retain(|tabs| tabs.iter().all(placed));
+        self.written = text;
+        closed
+    }
+
+    pub fn save(&mut self, closed: &[Vec<ClosedTab>]) {
+        let Ok(body) = serde_json::to_string(closed) else {
+            return;
+        };
+        if self.written == body {
+            return;
+        }
+        match write_private(&self.path, &body) {
+            Ok(()) => self.written = body,
+            Err(err) => tracing::warn!("could not save what was closed: {err}"),
+        }
+    }
+
+    pub fn forget(&mut self) {
+        self.written = "[]".into();
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 

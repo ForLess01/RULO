@@ -35,6 +35,7 @@ pub enum MenuAction {
     NextTab,
     ClosePane,
     CloseTab,
+    ReopenClosed,
     JumpWaitingAgent,
     LaunchAgent(AgentKind),
     CopySelection,
@@ -148,6 +149,11 @@ mod macos_menu {
             #[unsafe(method(closeTab:))]
             fn close_tab(&self, _sender: Option<&AnyObject>) {
                 dispatch(MenuAction::CloseTab);
+            }
+
+            #[unsafe(method(reopenClosed:))]
+            fn reopen_closed(&self, _sender: Option<&AnyObject>) {
+                dispatch(MenuAction::ReopenClosed);
             }
 
             #[unsafe(method(jumpWaitingAgent:))]
@@ -460,6 +466,15 @@ mod macos_menu {
                 "Close Tab",
                 sel!(closeTab:),
                 Command::CloseTab,
+                keybinds,
+            );
+            add_bound(
+                mtm,
+                &session_menu,
+                &target,
+                "Reopen Closed",
+                sel!(reopenClosed:),
+                Command::ReopenClosed,
                 keybinds,
             );
             attach_submenu(mtm, &main_menu, "Panes", &session_menu);

@@ -23,6 +23,7 @@ mod platform;
 mod preview_media;
 mod renderer;
 mod review;
+mod selection;
 mod shaders;
 mod syntax;
 #[cfg(test)]
@@ -51,14 +52,15 @@ use crate::interaction::{
 use crate::menu::{MenuAction, NativeMenuBar};
 use crate::path_preview::{
     DetectedPath, FilePreviewData, PathPreviewCache, build_file_preview, copy_to_clipboard,
-    detect_url_at, extract_selection_from_snapshot, open_path, open_target, read_file_for_copy,
-    reveal_in_finder, select_line_bounds_in_snapshot, select_word_bounds_in_snapshot,
+    detect_url_at, open_path, open_target, read_file_for_copy, reveal_in_finder,
+    select_line_bounds_in_snapshot, select_word_bounds_in_snapshot,
 };
 use crate::platform::{
     ClipboardPayload, activate_app, begin_window_drag, configure_macos_window,
     format_paths_for_paste, is_app_frontmost, materialize_clipboard_media, read_clipboard_payload,
 };
 use crate::renderer::{DrawList, Renderer};
+use crate::selection::{Copied, Selection, edge_scroll};
 use crate::thermometer::Thermometer;
 use crate::ui::{
     AppResourceMetrics, HitRegion, HitTarget, HoverPreviewView, SettingsTab, UiChromeState,
@@ -611,7 +613,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                     if let Some((pid, _)) = self.interaction.mouse_down_in_tui.take() {
                         self.interaction.last_tui_motion_cell = None;
                         let (mx, my) = self.mouse_pos;
-                        let (row, col) = self.cell_at_point(&pid, mx, my).unwrap_or((0, 0));
+                        let (row, col) = self.tui_cell_at_point(&pid, mx, my).unwrap_or((0, 0));
                         self.client.send(ClientRequest::MouseEvent {
                             pane_id: pid,
                             button: TermMouseButton::Left,
@@ -656,8 +658,9 @@ impl ApplicationHandler<AppEvent> for RuloApp {
 
                 if self.interaction.selecting_pane {
                     self.interaction.selecting_pane = false;
-                    if let Some((_, a, b)) = self.interaction.selection {
-                        if a == b {
+                    self.interaction.edge_scroll_at = None;
+                    if let Some(selection) = &self.interaction.selection {
+                        if selection.is_empty() {
                             self.interaction.selection = None;
                         } else if self.config.copy_on_select {
                             self.request_copy_active_selection();

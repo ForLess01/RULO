@@ -79,6 +79,10 @@ fn snapshot(lines: &[(&str, u32)], cols: usize, rows: usize) -> CompactPaneSnaps
         semantic_colors: true,
         hyperlinks: Vec::new(),
         blocks: Vec::new(),
+        spare_rows: Vec::new(),
+        filled_rows: 0,
+        top_line: None,
+        spare_skip: 0,
     }
 }
 
@@ -1102,6 +1106,41 @@ fn an_unchanged_view_builds_an_identical_draw_list() {
     build(&s, &mut a, &mut atlas, &icons, 1.0);
     build(&s, &mut b, &mut atlas, &icons, 7.3);
     assert!(a.same_as(&b));
+}
+
+#[test]
+fn an_agent_that_closed_a_menu_keeps_its_text_up_to_the_top_of_the_pane() {
+    let mut s = scene(true);
+    let pid = s.view.focused_pane_id().unwrap().to_string();
+    let icons = IconAtlas::build();
+    let mut atlas = GlyphAtlas::new(SCALE, &s.config.font_family, s.config.font_size);
+    let mut draw = |s: &Scene| {
+        let mut dl = DrawList::new();
+        build(s, &mut dl, &mut atlas, &icons, 1.0);
+        dl
+    };
+    let text: Vec<String> = (0..20).map(|n| format!("line {n}")).collect();
+    let fg = CELL_COLOR_DEFAULT_FG;
+    let lines: Vec<(&str, u32)> = text.iter().map(|l| (l.as_str(), fg)).collect();
+    // The last 12 lines are on the screen, the 8 before them went to the scrollback.
+    let mut sent = snapshot(&lines[8..], 60, 20);
+    sent.spare_rows = snapshot(&lines[..8], 60, 8).cells;
+    let whole = snapshot(&lines, 60, 20);
+    let mut screen = |mode, snap: &CompactPaneSnapshot, filled: usize| {
+        s.config.input_mode = mode;
+        s.view.visible_panes.insert(pid.clone(), snap.clone());
+        let changed = crate::ui::fill_agent_panes(&mut s.view, mode);
+        assert_eq!(changed.len(), usize::from(filled > 0));
+        assert_eq!(s.view.visible_panes[&pid].filled_rows, filled);
+        draw(&s)
+    };
+    let warp = TerminalInputMode::Warp;
+    assert!(screen(warp, &sent, 8).same_as(&screen(warp, &whole, 0)));
+    // Without the command bar the screen starts at the top, like in any terminal.
+    let classic = TerminalInputMode::Classic;
+    let mut plain = sent.clone();
+    plain.spare_rows.clear();
+    assert!(screen(classic, &sent, 0).same_as(&screen(classic, &plain, 0)));
 }
 
 /// Replaces the focused pane's screen the way a daemon update does.

@@ -46,7 +46,7 @@ impl RuloApp {
     pub(crate) fn reset_pointer_state(&mut self) {
         if let Some((pid, button)) = self.interaction.mouse_down_in_tui.take() {
             let (mx, my) = self.mouse_pos;
-            let (row, col) = self.cell_at_point(&pid, mx, my).unwrap_or((0, 0));
+            let (row, col) = self.tui_cell_at_point(&pid, mx, my).unwrap_or((0, 0));
             self.client.send(ClientRequest::MouseEvent {
                 pane_id: pid,
                 button,
@@ -78,7 +78,7 @@ impl RuloApp {
                     self.interaction.mouse_down_in_tui = None;
                     self.interaction.last_tui_motion_cell = None;
                     let (mx, my) = self.mouse_pos;
-                    let (row, col) = self.cell_at_point(&pid, mx, my).unwrap_or((0, 0));
+                    let (row, col) = self.tui_cell_at_point(&pid, mx, my).unwrap_or((0, 0));
                     self.client.send(ClientRequest::MouseEvent {
                         pane_id: pid,
                         button,
@@ -107,7 +107,7 @@ impl RuloApp {
             if !self.pane_mouse_reporting(&pane_id) {
                 return;
             }
-            if let Some((row, col)) = self.cell_at_point(&pane_id, mx, my) {
+            if let Some((row, col)) = self.tui_cell_at_point(&pane_id, mx, my) {
                 self.active_preview = None;
                 self.client.send(ClientRequest::FocusPane {
                     pane_id: pane_id.clone(),
@@ -270,7 +270,7 @@ impl RuloApp {
                         .get(&pane_id)
                         .and_then(|snap| select_word_bounds_in_snapshot(snap, row, col));
                     if let Some((a, b)) = bounds {
-                        self.interaction.selection = Some((pane_id, a, b));
+                        self.select_cells(pane_id, a, b);
                         self.interaction.selecting_pane = false;
                         self.request_copy_active_selection();
                     }
@@ -299,7 +299,68 @@ impl RuloApp {
     }
 
     fn has_selection(&self) -> bool {
-        matches!(&self.interaction.selection, Some((_, a, b)) if a != b)
+        let selection = self.interaction.selection.as_ref();
+        selection.is_some_and(|s| !s.is_empty())
+    }
+
+    /// Selects from one cell of a pane to another.
+    fn select_cells(&mut self, pane_id: String, a: (usize, usize), b: (usize, usize)) {
+        let snap = self.view.visible_panes.get(&pane_id);
+        self.interaction.selection = snap.map(|snap| Selection::new(pane_id.clone(), snap, a, b));
+    }
+
+    /// Takes the end of the selection to the pointer. Returns whether it moved.
+    pub(crate) fn extend_selection_to_pointer(&mut self) -> bool {
+        let (mx, my) = self.mouse_pos;
+        let Some(pane_id) = self.interaction.selection.as_ref().map(|s| &s.pane_id) else {
+            return false;
+        };
+        let Some(cell) = self.cell_at_point(pane_id, mx, my) else {
+            return false;
+        };
+        let snap = self.view.visible_panes.get(pane_id);
+        match (snap, &mut self.interaction.selection) {
+            (Some(snap), Some(selection)) => selection.extend_to(snap, cell),
+            _ => false,
+        }
+    }
+
+    /// Scrolls while a selection is dragged above or below the text of its pane. Returns when
+    /// to do it again.
+    pub(crate) fn scroll_at_selection_edge(&mut self, now: Instant) -> Option<Instant> {
+        const EVERY: Duration = Duration::from_millis(40);
+        if !self.interaction.selecting_pane {
+            return None;
+        }
+        let pane_id = self.interaction.selection.as_ref()?.pane_id.clone();
+        let (_, text, _) = self
+            .pane_output_layouts
+            .iter()
+            .find(|(id, _, _)| *id == pane_id)?;
+        let cell_h = self.renderer.as_ref()?.atlas.term_metrics.cell_h;
+        let delta = edge_scroll(self.mouse_pos.1, text.y, text.y + text.h, cell_h);
+        let snap = self.view.visible_panes.get(&pane_id)?;
+        // A full-screen program has no scrollback, and would take this for its own wheel.
+        let alt = alacritty_terminal::term::TermMode::ALT_SCREEN.bits();
+        if delta == 0 || snap.term_mode & alt != 0 || (delta < 0 && snap.display_offset == 0) {
+            return None;
+        }
+        if let Some(at) = self.interaction.edge_scroll_at.filter(|at| now < *at) {
+            return Some(at);
+        }
+        self.client.send(ClientRequest::ScrollLines {
+            pane_id,
+            delta,
+            col: 0,
+            row: 0,
+            // Shift keeps it from the program.
+            mods: TermModifiers {
+                shift: true,
+                ..Default::default()
+            },
+        });
+        self.interaction.edge_scroll_at = Some(now + EVERY);
+        self.interaction.edge_scroll_at
     }
 
     /// Switches pane focus optimistically on the client for 0ms visual latency and
@@ -1028,7 +1089,7 @@ impl RuloApp {
                 if self.pane_mouse_reporting(&pane_id) && !self.modifiers.shift_key() {
                     self.interaction.selection = None;
                     self.interaction.selecting_pane = false;
-                    if let Some((row, col)) = self.cell_at_point(&pane_id, mx, my) {
+                    if let Some((row, col)) = self.tui_cell_at_point(&pane_id, mx, my) {
                         self.client.send(ClientRequest::MouseEvent {
                             pane_id: pane_id.clone(),
                             button: TermMouseButton::Left,
@@ -1068,13 +1129,13 @@ impl RuloApp {
                                 select_word_bounds_in_snapshot(snap, cell.0, cell.1)
                             });
                         if let Some((a, b)) = bounds {
-                            self.interaction.selection = Some((pane_id, a, b));
+                            self.select_cells(pane_id, a, b);
                             self.interaction.selecting_pane = false;
                             if self.config.copy_on_select {
                                 self.request_copy_active_selection();
                             }
                         } else {
-                            self.interaction.selection = Some((pane_id, cell, cell));
+                            self.select_cells(pane_id, cell, cell);
                             self.interaction.selecting_pane = true;
                         }
                     } else if click_count == 3 {
@@ -1084,17 +1145,17 @@ impl RuloApp {
                             .get(&pane_id)
                             .and_then(|snap| select_line_bounds_in_snapshot(snap, cell.0));
                         if let Some((a, b)) = bounds {
-                            self.interaction.selection = Some((pane_id, a, b));
+                            self.select_cells(pane_id, a, b);
                             self.interaction.selecting_pane = false;
                             if self.config.copy_on_select {
                                 self.request_copy_active_selection();
                             }
                         } else {
-                            self.interaction.selection = Some((pane_id, cell, cell));
+                            self.select_cells(pane_id, cell, cell);
                             self.interaction.selecting_pane = true;
                         }
                     } else {
-                        self.interaction.selection = Some((pane_id, cell, cell));
+                        self.select_cells(pane_id, cell, cell);
                         self.interaction.selecting_pane = true;
                     }
                 } else {
@@ -1439,7 +1500,7 @@ impl RuloApp {
 
         if let Some((pid, btn)) = self.interaction.mouse_down_in_tui.clone() {
             if self.pane_mouse_drag(&pid) {
-                if let Some((row, col)) = self.cell_at_point(&pid, mx, my) {
+                if let Some((row, col)) = self.tui_cell_at_point(&pid, mx, my) {
                     let key = (pid.clone(), row, col);
                     if self.interaction.last_tui_motion_cell.as_ref() != Some(&key) {
                         self.interaction.last_tui_motion_cell = Some(key);
@@ -1483,18 +1544,7 @@ impl RuloApp {
         }
 
         if self.interaction.selecting_pane {
-            if let Some(pid_clone) = self
-                .interaction
-                .selection
-                .as_ref()
-                .map(|(pid, _, _)| pid.clone())
-            {
-                if let Some(cell) = self.cell_at_point(&pid_clone, mx, my) {
-                    if let Some((_, _, ref mut end)) = self.interaction.selection {
-                        *end = cell;
-                    }
-                }
-            }
+            self.extend_selection_to_pointer();
         } else if self.config.focus_follows_mouse
             && !self.modal_open()
             && !self.chrome.search_focused
@@ -1522,7 +1572,7 @@ impl RuloApp {
                 .cloned()
             {
                 if self.pane_mouse_motion(&pid) {
-                    if let Some((row, col)) = self.cell_at_point(&pid, mx, my) {
+                    if let Some((row, col)) = self.tui_cell_at_point(&pid, mx, my) {
                         let key = (pid.clone(), row, col);
                         if self.interaction.last_tui_motion_cell.as_ref() != Some(&key) {
                             self.interaction.last_tui_motion_cell = Some(key);
@@ -1604,7 +1654,10 @@ impl RuloApp {
         if self.settings_open {
             if matches!(
                 self.settings_tab,
-                SettingsTab::Shortcuts | SettingsTab::Appearance | SettingsTab::Notifications
+                SettingsTab::Shortcuts
+                    | SettingsTab::Appearance
+                    | SettingsTab::Notifications
+                    | SettingsTab::Panes
             ) {
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
@@ -1758,7 +1811,7 @@ impl RuloApp {
 
         if lines != 0 {
             self.active_preview = None;
-            let (row, col) = self.cell_at_point(&pane_id, mx, my).unwrap_or((0, 0));
+            let (row, col) = self.tui_cell_at_point(&pane_id, mx, my).unwrap_or((0, 0));
             self.client.send(ClientRequest::ScrollLines {
                 pane_id,
                 delta: lines,

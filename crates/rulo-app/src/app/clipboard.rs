@@ -105,23 +105,23 @@ impl RuloApp {
     }
 
     pub(crate) fn request_copy_active_selection(&mut self) {
-        let Some((pid, a, b)) = self.interaction.selection.clone() else {
+        let Some(selection) = &self.interaction.selection else {
             return;
         };
-        if let Some(snap) = self.view.visible_panes.get(&pid) {
-            let text = extract_selection_from_snapshot(snap, a, b);
-            if !text.trim().is_empty() && copy_to_clipboard(&text) {
-                self.show_toast("Copied");
+        let Some(snap) = self.view.visible_panes.get(&selection.pane_id) else {
+            return;
+        };
+        match selection.copied(snap) {
+            Copied::Text(text) => {
+                if !text.trim().is_empty() && copy_to_clipboard(&text) {
+                    self.show_toast("Copied");
+                }
             }
-            return;
+            Copied::Ask(start, end) => self.client.send(ClientRequest::ExtractLines {
+                pane_id: selection.pane_id.clone(),
+                start,
+                end,
+            }),
         }
-        if a == b {
-            return;
-        }
-        self.client.send(ClientRequest::ExtractSelection {
-            pane_id: pid,
-            start: a,
-            end: b,
-        });
     }
 }

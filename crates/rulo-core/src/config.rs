@@ -294,12 +294,13 @@ impl Default for AppConfig {
 }
 
 /// Actions whose default shortcut is newer than the first saved configs.
-const NEW_KEYBIND_ACTIONS: [&str; 5] = [
+const NEW_KEYBIND_ACTIONS: [&str; 6] = [
     "toggle_activity",
     "toggle_focus",
     "focus_controls",
     "review_changes",
     "supervisor",
+    "reopen_closed",
 ];
 
 /// Keys of a trigger in one spelling and order, to compare `Cmd+Shift+I` with `shift+super+i`.
@@ -350,6 +351,7 @@ pub fn default_keybinds() -> Vec<String> {
             "super+t=new_tab".to_string(),
             "super+w=close_pane".to_string(),
             "super+shift+w=close_tab".to_string(),
+            "super+shift+t=reopen_closed".to_string(),
             "super+shift+left_bracket=prev_tab".to_string(),
             "super+shift+right_bracket=next_tab".to_string(),
             "super+digit_1=select_tab:1".to_string(),
@@ -420,6 +422,7 @@ pub fn default_keybinds() -> Vec<String> {
             "ctrl+shift+t=new_tab".to_string(),
             "ctrl+shift+w=close_pane".to_string(),
             "ctrl+alt+w=close_tab".to_string(),
+            "ctrl+shift+z=reopen_closed".to_string(),
             "ctrl+shift+left_bracket=prev_tab".to_string(),
             "ctrl+shift+right_bracket=next_tab".to_string(),
             "alt+digit_1=select_tab:1".to_string(),
@@ -1072,7 +1075,7 @@ impl AppConfig {
             "# --- Keybindings (Ghostty format: keybind = trigger=action) -----------------\n",
         );
         out.push_str(
-            "# Actions: new_tab, close_pane, close_tab, prev_tab, next_tab, select_tab:1..9,\n",
+            "# Actions: new_tab, close_pane, close_tab, reopen_closed, prev_tab, next_tab, select_tab:1..9,\n",
         );
         out.push_str(
             "#   split_vertical, split_horizontal, focus_left/down/up/right, toggle_zoom,\n",

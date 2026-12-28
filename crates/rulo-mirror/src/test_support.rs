@@ -31,6 +31,10 @@ pub fn snapshot(lines: &[&str], cols: usize) -> CompactPaneSnapshot {
         semantic_colors: false,
         hyperlinks: Vec::new(),
         blocks: Vec::new(),
+        spare_rows: Vec::new(),
+        filled_rows: 0,
+        top_line: None,
+        spare_skip: 0,
     }
 }
 
@@ -96,6 +100,7 @@ pub fn view_with(snap: CompactPaneSnapshot) -> WorkspaceView {
         mirror_clients: 0,
         mirrors: Vec::new(),
         supervision: 0,
+        reopens: false,
         left_behind: 0,
         missing_agents: Vec::new(),
         tasks_seen: 0,

@@ -420,9 +420,101 @@ pub struct CompactPaneSnapshot {
     /// Omitted on wire when empty for full compatibility with older clients/daemons.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<CompactCommandBlock>,
+    /// Scrollback for the empty rows under what an agent draws: see `fill_empty_rows`, after
+    /// which it holds those empty rows. Absent for other panes and from older daemons.
+    #[serde(default, with = "rle_cells", skip_serializing_if = "Vec::is_empty")]
+    pub spare_rows: Vec<CompactCell>,
+    /// Rows at the top that come from the scrollback and are not on the screen of the program.
+    #[serde(skip)]
+    pub filled_rows: usize,
+    /// Number of the first visible line, which stays with the text while it scrolls. Absent
+    /// from older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_line: Option<i64>,
+    /// Lines between `spare_rows` and the screen that are not shown, as the screen repeats them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub spare_skip: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl CompactPaneSnapshot {
+    /// Number of the line in the first row of the screen of the program.
+    fn first_line(&self) -> i64 {
+        self.top_line.unwrap_or(-(self.display_offset as i64))
+    }
+
+    /// Number of the line at the top when nothing is scrolled back. It only goes down when the
+    /// lines are counted again, as after clearing the scrollback.
+    pub fn newest_top_line(&self) -> i64 {
+        self.first_line() + self.display_offset as i64
+    }
+
+    /// Number of the line that `row` shows.
+    pub fn line_at_row(&self, row: usize) -> i64 {
+        let line = self.first_line() + row as i64 - self.filled_rows as i64;
+        if row < self.filled_rows {
+            line - self.spare_skip as i64
+        } else {
+            line
+        }
+    }
+
+    /// The row that shows a line, if it is in view.
+    pub fn row_of_line(&self, line: i64) -> Option<usize> {
+        let row = line - self.first_line() + self.filled_rows as i64;
+        let above = row + self.spare_skip as i64;
+        if row >= self.filled_rows as i64 {
+            (row < self.rows as i64).then_some(row as usize)
+        } else {
+            (0..self.filled_rows as i64)
+                .contains(&above)
+                .then_some(above as usize)
+        }
+    }
+
+    /// Moves the screen down over its empty rows and shows `spare_rows` above it, or puts it
+    /// back. Returns whether that changed anything.
+    pub fn fill_empty_rows(&mut self, fill: bool) -> bool {
+        let spare = self.spare_rows.len();
+        if spare == 0 || fill == (self.filled_rows > 0) {
+            return false;
+        }
+        let n = spare / self.cols;
+        if fill {
+            let empty = self.cells.split_off(self.cells.len() - spare);
+            let screen = std::mem::take(&mut self.cells);
+            self.cells = std::mem::replace(&mut self.spare_rows, empty);
+            self.cells.extend(screen);
+        } else {
+            let screen = self.cells.split_off(spare);
+            let above = std::mem::replace(&mut self.cells, screen);
+            let empty = std::mem::replace(&mut self.spare_rows, above);
+            self.cells.extend(empty);
+        }
+        self.filled_rows = if fill { n } else { 0 };
+        let last = self.rows - 1;
+        let moved = |row: usize| {
+            if fill {
+                (row + n).min(last)
+            } else {
+                row.saturating_sub(n)
+            }
+        };
+        self.cursor_row = moved(self.cursor_row);
+        for link in &mut self.hyperlinks {
+            link.row = moved(link.row);
+        }
+        for block in &mut self.blocks {
+            block.row_start = moved(block.row_start);
+            block.row_end = moved(block.row_end);
+            block.output_row_start = block.output_row_start.map(moved);
+        }
+        true
+    }
+
     pub fn from_snapshot(s: &TerminalRenderSnapshot) -> Self {
         Self {
             cols: s.cols,
@@ -438,6 +530,10 @@ impl CompactPaneSnapshot {
             semantic_colors: false,
             hyperlinks: s.hyperlinks.clone(),
             blocks: Vec::new(),
+            spare_rows: Vec::new(),
+            filled_rows: 0,
+            top_line: None,
+            spare_skip: 0,
         }
     }
 
@@ -448,6 +544,8 @@ impl CompactPaneSnapshot {
         (1..=crate::terminal::MAX_COLS).contains(&self.cols)
             && (1..=crate::terminal::MAX_ROWS).contains(&self.rows)
             && self.cells.len() == self.cols * self.rows
+            && self.spare_rows.len() < self.cells.len()
+            && self.spare_rows.len() % self.cols == 0
             && self.hyperlinks.len() <= MAX_SNAPSHOT_HYPERLINKS
             && self.hyperlinks.iter().all(|h| {
                 h.row < self.rows
@@ -502,6 +600,11 @@ impl CompactPaneSnapshot {
             semantic_colors: false,
             hyperlinks: self.hyperlinks.clone(),
             blocks: self.blocks.clone(),
+            // The clients that need this do not know them.
+            spare_rows: Vec::new(),
+            filled_rows: 0,
+            top_line: None,
+            spare_skip: 0,
         }
     }
 
@@ -814,6 +917,9 @@ pub struct WorkspaceView {
     /// What `ClientRequest::Supervise` may ask for; 0 with a daemon that would hang up on it.
     #[serde(default)]
     pub supervision: u32,
+    /// Something was closed that `ClientRequest::ReopenClosed` brings back.
+    #[serde(default)]
+    pub reopens: bool,
     /// Processes that go on without the session that started them.
     #[serde(default)]
     pub left_behind: u32,
@@ -1302,6 +1408,9 @@ pub enum ClientRequest {
     CloseProject {
         space_id: String,
     },
+    /// Opens again what was closed last. Only for a daemon whose view says it `reopens`: an
+    /// older one would hang up.
+    ReopenClosed,
     /// Terminates all child/foreground processes running inside every pane of `space_id`
     /// while keeping the project's tabs open.
     KillProjectProcesses {
@@ -1411,6 +1520,14 @@ pub enum ClientRequest {
         pane_id: String,
         start: (usize, usize),
         end: (usize, usize),
+    },
+    /// The text between two `(line, column)` places, as numbered by
+    /// `CompactPaneSnapshot::line_at_row`. Only for a daemon that sends `top_line`: an older one
+    /// would hang up.
+    ExtractLines {
+        pane_id: String,
+        start: (i64, usize),
+        end: (i64, usize),
     },
     SetClientFocus {
         frontmost: bool,
@@ -1692,6 +1809,7 @@ mod tests {
             mirror_clients: 0,
             mirrors: Vec::new(),
             supervision: 0,
+            reopens: false,
             left_behind: 0,
             missing_agents: Vec::new(),
             tasks_seen: 0,
@@ -1763,6 +1881,7 @@ mod tests {
             mirror_clients: 0,
             mirrors: Vec::new(),
             supervision: 0,
+            reopens: false,
             left_behind: 0,
             missing_agents: Vec::new(),
             tasks_seen: 0,
@@ -2125,6 +2244,10 @@ mod tests {
             semantic_colors: true,
             hyperlinks: Vec::new(),
             blocks: Vec::new(),
+            spare_rows: Vec::new(),
+            filled_rows: 0,
+            top_line: None,
+            spare_skip: 0,
         };
         let legacy = snap.resolve_legacy(&Theme::default());
         assert!(!legacy.semantic_colors);
@@ -2162,6 +2285,10 @@ mod tests {
                 id: Some("hl-1".to_string()),
             }],
             blocks: Vec::new(),
+            spare_rows: Vec::new(),
+            filled_rows: 0,
+            top_line: None,
+            spare_skip: 0,
         };
         assert!(valid.is_consistent());
         let json = serde_json::to_string(&valid).unwrap();
@@ -2176,5 +2303,58 @@ mod tests {
         let mut bad_uri = valid;
         bad_uri.hyperlinks[0].uri = "a".repeat(MAX_HYPERLINK_URI_BYTES + 1);
         assert!(!bad_uri.is_consistent());
+    }
+
+    #[test]
+    fn spare_rows_fill_the_empty_ones_and_go_back() {
+        let row = |ch| vec![CompactCell(ch, CELL_COLOR_DEFAULT_FG, CELL_COLOR_DEFAULT_BG, 0); 2];
+        let sent = CompactPaneSnapshot {
+            cols: 2,
+            rows: 4,
+            cells: [row('c'), row('>'), row(' '), row(' ')].concat(),
+            cursor_col: 1,
+            cursor_row: 1,
+            cursor_visible: true,
+            cursor_shape: Default::default(),
+            display_offset: 0,
+            title: String::new(),
+            term_mode: 0,
+            semantic_colors: true,
+            hyperlinks: vec![CompactHyperlinkSpan {
+                row: 0,
+                col_start: 0,
+                col_end: 1,
+                uri: "https://example.com".into(),
+                id: None,
+            }],
+            blocks: Vec::new(),
+            spare_rows: [row('a'), row('b')].concat(),
+            filled_rows: 0,
+            top_line: None,
+            spare_skip: 0,
+        };
+        let wire = serde_json::to_string(&sent).unwrap();
+        let mut snap: CompactPaneSnapshot = serde_json::from_str(&wire).unwrap();
+        assert!(snap.is_consistent());
+
+        assert!(snap.fill_empty_rows(true));
+        assert!(!snap.fill_empty_rows(true), "only once");
+        assert!(snap.is_consistent());
+        assert_eq!(
+            snap.cells,
+            [row('a'), row('b'), row('c'), row('>')].concat()
+        );
+        assert_eq!((snap.cursor_row, snap.hyperlinks[0].row), (3, 2));
+        assert_eq!(snap.filled_rows, 2);
+
+        assert!(snap.fill_empty_rows(false));
+        assert_eq!(serde_json::to_string(&snap).unwrap(), wire);
+
+        let mut odd = sent;
+        odd.spare_rows.pop();
+        assert!(!odd.is_consistent());
+        odd.spare_rows.clear();
+        assert!(!odd.fill_empty_rows(true));
+        assert!(!serde_json::to_string(&odd).unwrap().contains("spare_rows"));
     }
 }
