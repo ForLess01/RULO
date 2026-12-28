@@ -738,7 +738,8 @@ mod tests {
             let _ = run_daemon_at(&sock_srv, None, false);
         });
 
-        // The Mac GUI attaches and lays the pane out at 120 columns.
+        // Pick a size different from the initial 120 columns, so the first frame
+        // cannot satisfy the wait before the daemon processes the resize.
         let (gui, gui_rx) = connect_with_channel(&sock, false);
         let pane = loop {
             match gui_rx
@@ -751,13 +752,10 @@ mod tests {
         };
         gui.send(ClientRequest::ResizePane {
             pane_id: pane.clone(),
-            cols: 120,
+            cols: 118,
             rows: 40,
         });
-        gui.send(ClientRequest::ScrollToBottom {
-            pane_id: pane.clone(),
-        });
-        wait_for_pane_cols(&gui_rx, &pane, 120);
+        wait_for_pane_cols(&gui_rx, &pane, 118);
 
         // The phone attaches last: its size wins.
         let (phone, phone_rx) = connect_with_channel(&sock, true);
@@ -765,9 +763,6 @@ mod tests {
             pane_id: pane.clone(),
             cols: 50,
             rows: 20,
-        });
-        phone.send(ClientRequest::ScrollToBottom {
-            pane_id: pane.clone(),
         });
         wait_for_pane_cols(&phone_rx, &pane, 50);
 
