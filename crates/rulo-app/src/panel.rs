@@ -1773,7 +1773,7 @@ pub(crate) mod tests {
 
     #[test]
     fn handoff_keeps_unknown_quota_distinct_from_an_exhausted_limit() {
-        let mut view = crate::ui_gallery::sample_view();
+        let mut view = crate::test_workspace::sample_view();
         view.quotas
             .entry(AgentKind::Codex)
             .or_default()
@@ -1808,7 +1808,7 @@ pub(crate) mod tests {
     #[test]
     fn the_context_can_be_read_and_changed_before_it_goes_anywhere() {
         let mut panel = Panel::new(Page::Context, "p1".into());
-        let view = crate::ui_gallery::sample_view();
+        let view = crate::test_workspace::sample_view();
         panel.rebuild(&view, 5000);
         assert!(
             matches!(&panel.rows[0], Row::Text(..)),
@@ -1904,7 +1904,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_tasks_page_tells_what_each_waits_for_and_changes_it() {
-        let view = crate::ui_gallery::sample_view();
+        let view = crate::test_workspace::sample_view();
         let mut panel = Panel::new(Page::Tasks, "p1".into());
         panel.known.tasks = Some(queue());
         panel.rebuild(&view, 5000);
@@ -1996,7 +1996,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_agents_page_tells_versions_and_what_works() {
-        let mut view = crate::ui_gallery::sample_view();
+        let mut view = crate::test_workspace::sample_view();
         let mut panel = Panel::new(Page::Agents, "p1".into());
         panel.rebuild(&view, 5000);
         assert_eq!(panel.rows.len(), 1, "it is still asking");
@@ -2020,7 +2020,7 @@ pub(crate) mod tests {
 
     #[test]
     fn usage_says_where_each_number_comes_from() {
-        let mut view = crate::ui_gallery::sample_view();
+        let mut view = crate::test_workspace::sample_view();
         let codex = view.quotas.get_mut(&AgentKind::Codex).unwrap();
         for window in [&mut codex.five_hour, &mut codex.weekly] {
             window.as_mut().unwrap().used_percent = 20.0;
@@ -2218,7 +2218,7 @@ pub(crate) mod tests {
     #[test]
     fn checks_tell_exactly_what_was_verified_and_run_only_when_asked() {
         let mut panel = Panel::new(Page::Checks, "p1".into());
-        let view = crate::ui_gallery::sample_view();
+        let view = crate::test_workspace::sample_view();
         panel.known.checks = Some(("p1".into(), "/w".into(), verification()));
         panel.rebuild(&view, 5000);
         let notes: Vec<&str> = panel
@@ -2276,7 +2276,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_conflict_offers_to_compare_to_separate_and_to_go_on() {
-        let mut view = crate::ui_gallery::sample_view();
+        let mut view = crate::test_workspace::sample_view();
         assert_eq!(
             conflict_rows(&view, 5000).len(),
             1,
@@ -2300,7 +2300,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_processes_page_only_offers_to_close_what_can_be_closed() {
-        let view = crate::ui_gallery::sample_view();
+        let view = crate::test_workspace::sample_view();
         let rows = process_rows(Some(&processes()), &view);
         let closable: Vec<&str> = rows
             .iter()
@@ -2320,7 +2320,7 @@ pub(crate) mod tests {
     fn a_dangerous_button_needs_a_second_click_on_the_same_place() {
         let mut panel = Panel::new(Page::Processes, "p1".into());
         panel.known.processes = Some(processes());
-        let view = crate::ui_gallery::sample_view();
+        let view = crate::test_workspace::sample_view();
         panel.rebuild(&view, 5000);
         assert!(panel.step(1));
         let first = panel.focus.unwrap();
@@ -2347,7 +2347,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_session_page_tells_what_the_agent_did_or_why_it_cannot() {
-        let view = crate::ui_gallery::sample_view();
+        let view = crate::test_workspace::sample_view();
         let mut known = Known::default();
         let rows = session_rows("p1", &known, &view, 5000);
         assert!(titles(&rows).contains(&"Reading what it did…".to_owned()));

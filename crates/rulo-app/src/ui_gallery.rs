@@ -16,6 +16,7 @@ use crate::panel::{Page, Panel};
 use crate::phone_setup::{PhoneAction, PhoneSetup};
 use crate::renderer::{DrawList, offscreen::OffscreenRenderer};
 use crate::review::{ReviewContent, ReviewState};
+use crate::test_workspace::{sample_view, session};
 use crate::ui::{
     AppResourceMetrics, ChromeControl, HitTarget, PaneCellCache, RemoteUiState, SettingsTab,
     UiChromeState, UiFrameInput, UiFrameOutput, build_ui_frame,
@@ -27,13 +28,11 @@ use rulo_agents::{AgentKind, AgentStatus};
 use rulo_core::checks::Level;
 use rulo_core::config::TerminalInputMode;
 use rulo_core::ipc::MirrorView;
-use rulo_core::ipc::{
-    CELL_COLOR_DEFAULT_BG, CELL_COLOR_DEFAULT_FG, QuotaView, TabView, pack_ansi_color,
-};
+use rulo_core::ipc::{CELL_COLOR_DEFAULT_BG, CELL_COLOR_DEFAULT_FG, TabView, pack_ansi_color};
 use rulo_core::review::{ChangeKind, DiffLine, FileChange, LineKind, Review};
 use rulo_core::supervise::WorkBrief;
 use rulo_core::workspace::{SplitDirection, SplitNode};
-use rulo_core::{AppConfig, CompactCell, CompactPaneSnapshot, Rect, SessionView, WorkspaceView};
+use rulo_core::{AppConfig, CompactCell, CompactPaneSnapshot, Rect, WorkspaceView};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod readme;
@@ -130,93 +129,10 @@ fn shell_screen() -> CompactPaneSnapshot {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn session(
-    id: usize,
-    title: &str,
-    project: &str,
-    agent: AgentKind,
-    status: AgentStatus,
-    detail: &str,
-    elapsed: f64,
-    git: (&str, u32, u32),
-) -> SessionView {
-    SessionView {
-        pane_id: format!("p{id}"),
-        tab_id: format!("t{id}"),
-        title: title.into(),
-        project: project.into(),
-        cwd: format!("/Users/dev/{project}").into(),
-        agent,
-        status,
-        status_detail: detail.into(),
-        turn_tokens: (status == AgentStatus::Working).then(|| "↓ 7.6k".into()),
-        elapsed_secs: elapsed,
-        archived: false,
-        git_branch: Some(git.0.into()),
-        git_added: git.1,
-        git_deleted: git.2,
-        rss_bytes: 180 * 1024 * 1024 * id as u64,
-        cpu_percent: 3.5 * id as f32,
-        background_tasks: 0,
-        background_detail: String::new(),
-        prompt: None,
-        continues_after_limit: None,
-        health: None,
-        work: None,
-    }
-}
-
 fn workspace(split: bool) -> WorkspaceView {
-    use AgentKind::*;
-    use AgentStatus::*;
-    let api = ("feat/session-store", 412, 96);
-    let web = ("main", 18, 3);
-    let sessions = vec![
-        session(
-            1,
-            "Refactor session store",
-            "gateway-api",
-            Claude,
-            Working,
-            "Running cargo test",
-            27.0,
-            api,
-        ),
-        session(
-            2,
-            "Review retry policy",
-            "gateway-api",
-            Codex,
-            Blocked,
-            "Waiting for approval",
-            190.0,
-            api,
-        ),
-        session(3, "gateway-api", "gateway-api", Shell, Idle, "", 900.0, api),
-        session(
-            4,
-            "Checkout total rounding bug in multi-currency carts",
-            "storefront",
-            OpenCode,
-            Done,
-            "Done",
-            1260.0,
-            web,
-        ),
-        session(
-            5,
-            "Migrate icons to SVG sprites",
-            "storefront",
-            Agy,
-            Failed,
-            "Tests failed",
-            4000.0,
-            web,
-        ),
-        session(6, "storefront", "storefront", Shell, Idle, "", 8000.0, web),
-    ];
-    let mut tabs: Vec<TabView> = sessions
+    let mut view = sample_view();
+    let mut tabs: Vec<TabView> = view
+        .sessions
         .iter()
         .map(|s| TabView {
             id: s.tab_id.clone(),
@@ -226,12 +142,6 @@ fn workspace(split: bool) -> WorkspaceView {
             zoomed: false,
         })
         .collect();
-    let mut view = WorkspaceView {
-        active_tab: 0,
-        daemon_rss_bytes: 49 << 20,
-        daemon_cpu_percent: 0.8,
-        ..Default::default()
-    };
     view.visible_panes.insert("p1".into(), agent_screen());
     if split {
         tabs[0].root = SplitNode::Split {
@@ -243,34 +153,11 @@ fn workspace(split: bool) -> WorkspaceView {
         tabs.remove(2);
         view.visible_panes.insert("p3".into(), shell_screen());
     }
-    view.sessions = sessions;
     if split {
         view.sessions[2].tab_id = "t1".into();
     }
     view.tabs = tabs;
-    for (agent, five, week) in [(Claude, 38.0, 61.0), (Codex, 82.0, 45.0), (Agy, 12.0, 20.0)] {
-        let window = |used_percent| QuotaWindow {
-            used_percent,
-            resets_in: Some("1h 47m".into()),
-            resets_at: None,
-        };
-        view.quotas.insert(
-            agent,
-            QuotaView {
-                used_percent: Some(five),
-                five_hour: Some(window(five)),
-                weekly: Some(window(week)),
-                age_secs: Some(30),
-                ..Default::default()
-            },
-        );
-    }
     view
-}
-
-/// The workspace of the gallery, for the tests of what is shown about one.
-pub(crate) fn sample_view() -> WorkspaceView {
-    workspace(false)
 }
 
 fn supervising(page: Page) -> Scene {

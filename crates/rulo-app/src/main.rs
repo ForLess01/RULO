@@ -25,6 +25,8 @@ mod renderer;
 mod review;
 mod shaders;
 mod syntax;
+#[cfg(test)]
+mod test_workspace;
 mod thermometer;
 mod ui;
 #[cfg(all(test, target_os = "macos", not(feature = "wgpu-backend")))]
