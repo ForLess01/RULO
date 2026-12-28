@@ -748,6 +748,17 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
+            HitTarget::SettingsToggleWorking => {
+                self.config.working_animation = !self.config.working_animation;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsWorkingStyle(style) => {
+                self.config.working_animation = true;
+                self.config.working_animation_style = style;
+                self.apply_config_and_save();
+                return;
+            }
             HitTarget::SettingsToggleUpdates => {
                 self.toggle_update_checks();
                 return;

@@ -62,6 +62,53 @@ impl WarpDockStyle {
     }
 }
 
+/// How the outline of a pane moves while its agent works (`working-animation-style`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkingAnimation {
+    /// Curtains of light that sway and change their hue.
+    #[default]
+    Aurora,
+    /// Rippling liquid film with droplets that surge, coalesce, and pinch off.
+    Liquid,
+    /// Waves over a grid of dots.
+    Pixels,
+    /// Two lights that leave the top and burst where they meet.
+    Pulse,
+    /// One light with a long tail.
+    Comet,
+}
+
+impl WorkingAnimation {
+    pub const ALL: [Self; 5] = [
+        Self::Aurora,
+        Self::Liquid,
+        Self::Pixels,
+        Self::Pulse,
+        Self::Comet,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Aurora => "aurora",
+            Self::Liquid => "liquid",
+            Self::Pixels => "pixels",
+            Self::Pulse => "pulse",
+            Self::Comet => "comet",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Aurora => "Aurora",
+            Self::Liquid => "Liquid",
+            Self::Pixels => "Pixels",
+            Self::Pulse => "Pulse",
+            Self::Comet => "Comet",
+        }
+    }
+}
+
 /// Which macOS Option key acts as Alt/Meta (Ghostty's `macos-option-as-alt`).
 /// `False` keeps Option composing characters, which international layouts need
 /// to type `@`, `[`, `{`, `#`, ...
@@ -225,6 +272,9 @@ pub struct AppConfig {
     pub input_mode: TerminalInputMode,
     /// Warp Command Dock presentation: `docked` (default, flush) or `floating` (capsule).
     pub warp_dock_style: WarpDockStyle,
+    /// Whether the outline of a pane moves while its agent works, and how.
+    pub working_animation: bool,
+    pub working_animation_style: WorkingAnimation,
     pub macos_option_as_alt: MacosOptionAsAlt,
     /// Right-click behaviour in terminal panes: `menu` (default), `paste` or `select`.
     pub right_click_action: RightClickAction,
@@ -285,6 +335,8 @@ impl Default for AppConfig {
             sidebar_quotas: vec![AgentKind::Claude, AgentKind::Codex, AgentKind::Agy],
             input_mode: TerminalInputMode::Classic,
             warp_dock_style: WarpDockStyle::Docked,
+            working_animation: true,
+            working_animation_style: WorkingAnimation::default(),
             macos_option_as_alt: MacosOptionAsAlt::False,
             right_click_action: RightClickAction::Menu,
             shell_integration: true,
@@ -839,6 +891,17 @@ impl AppConfig {
                         _ => {}
                     }
                 }
+                "working-animation" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.working_animation = b;
+                    }
+                }
+                "working-animation-style" => {
+                    let style = WorkingAnimation::ALL
+                        .into_iter()
+                        .find(|s| val.eq_ignore_ascii_case(s.as_str()));
+                    cfg.working_animation_style = style.unwrap_or(cfg.working_animation_style);
+                }
                 "right-click-action" => match val.to_ascii_lowercase().as_str() {
                     "menu" | "context-menu" => cfg.right_click_action = RightClickAction::Menu,
                     "paste" => cfg.right_click_action = RightClickAction::Paste,
@@ -1041,6 +1104,14 @@ impl AppConfig {
         out.push_str(&format!(
             "warp-dock-style = {}\n",
             self.warp_dock_style.as_str()
+        ));
+        out.push_str(
+            "# Outline of a pane whose agent works: aurora | liquid | pixels | pulse | comet.\n",
+        );
+        out.push_str(&format!(
+            "working-animation = {}\nworking-animation-style = {}\n",
+            self.working_animation,
+            self.working_animation_style.as_str()
         ));
         out.push_str("# Right-click in a pane: menu | paste | select (select word + copy).\n");
         out.push_str(
@@ -1765,6 +1836,27 @@ keybind = super+alt+digit_2=select_agent:2
             let taken = load(&format!("keybind = {respelled}={action}\n"));
             assert_eq!(taken.trigger_for_action("toggle_focus"), None, "{action}");
         }
+    }
+
+    #[test]
+    fn the_working_animation_is_kept_while_it_is_off() {
+        let usual = AppConfig::parse_ghostty_config("font-size = 14\n");
+        assert!(usual.working_animation);
+        assert_eq!(usual.working_animation_style, WorkingAnimation::Aurora);
+        for style in WorkingAnimation::ALL {
+            let raw = format!(
+                "working-animation = off\nworking-animation-style = {}\n",
+                style.label()
+            );
+            let read = AppConfig::parse_ghostty_config(&raw);
+            let again = AppConfig::parse_ghostty_config(&read.to_ghostty_config());
+            for cfg in [read, again] {
+                assert!(!cfg.working_animation);
+                assert_eq!(cfg.working_animation_style, style);
+            }
+        }
+        let unknown = AppConfig::parse_ghostty_config("working-animation-style = disco\n");
+        assert_eq!(unknown.working_animation_style, WorkingAnimation::Aurora);
     }
 
     #[test]

@@ -286,7 +286,15 @@ fn draw_rail_session(
             dl.rounded_rect(tile, TILE_RADIUS, Rgba::TRANSPARENT, ink, 1.5, clip);
         } else {
             let phase = f.inp.anim_time_secs / 2.4 + seq as f32 * 0.27;
-            dl.loading_border(tile, TILE_RADIUS, 1.5, brand, phase, clip);
+            dl.loading_border(
+                WorkingAnimation::Comet,
+                tile,
+                TILE_RADIUS,
+                1.5,
+                brand,
+                phase,
+                clip,
+            );
             f.needs_smooth_anim = true;
         }
     }

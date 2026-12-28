@@ -33,6 +33,7 @@ use rulo_core::review::{ChangeKind, DiffLine, FileChange, LineKind, Review};
 use rulo_core::supervise::WorkBrief;
 use rulo_core::workspace::{SplitDirection, SplitNode};
 use rulo_core::{AppConfig, CompactCell, CompactPaneSnapshot, Rect, WorkspaceView};
+use rulo_core::{Rgba, WorkingAnimation};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod readme;
@@ -1553,7 +1554,7 @@ fn pane_headers_show_right_aligned_status_and_shell() {
 
 #[test]
 fn a_working_pane_has_a_loading_border() {
-    use crate::renderer::QUAD_MODE_LOADING_BORDER;
+    use crate::renderer::loading_border_mode;
     for split in [false, true] {
         let mut s = scene(split);
         let borders = |s: &Scene, anim: f32| {
@@ -1565,7 +1566,9 @@ fn a_working_pane_has_a_loading_border() {
             let found: Vec<_> = dl
                 .quads
                 .iter()
-                .filter(|q| q.ring_params[0] == QUAD_MODE_LOADING_BORDER)
+                .filter(|q| {
+                    q.ring_params[0] == loading_border_mode(s.config.working_animation_style)
+                })
                 .copied()
                 .collect();
             (found, pane)
@@ -1584,15 +1587,83 @@ fn a_working_pane_has_a_loading_border() {
 }
 
 #[test]
+fn the_working_animation_can_be_chosen_or_turned_off() {
+    use crate::renderer::loading_border_mode;
+    // The mark in the sidebar is not a loading border.
+    let modes = |s: &Scene| -> Vec<f32> {
+        let (dl, _, _) = frame(s);
+        let all = dl.quads.iter().map(|q| q.ring_params[0]);
+        all.filter(|m| *m > 6.5).collect()
+    };
+    let mut s = scene(false);
+    for style in WorkingAnimation::ALL {
+        s.config.working_animation_style = style;
+        assert_eq!(modes(&s), [loading_border_mode(style)]);
+    }
+    s.config.working_animation = false;
+    assert!(modes(&s).is_empty());
+
+    // The settings show every one, moving only while they are on.
+    s.settings = Some(SettingsTab::Panes);
+    for on in [true, false] {
+        s.config.working_animation = on;
+        let (_, out, _) = frame(&s);
+        assert_eq!(out.settings_move, on);
+        for style in WorkingAnimation::ALL {
+            let shown = hits_of(&out, |t| *t == HitTarget::SettingsWorkingStyle(style));
+            assert_eq!(shown.len(), 1, "{style:?}");
+        }
+        let switch = hits_of(&out, |t| *t == HitTarget::SettingsToggleWorking);
+        assert_eq!(switch.len(), 1);
+    }
+    s.config.working_animation = true;
+    s.reduce_motion = true;
+    assert!(!frame(&s).1.settings_move);
+}
+
+/// Several moments of each working animation, one row for each.
+#[test]
+#[ignore = "writes a PNG file for visual review; needs a Metal GPU"]
+fn render_working_animations() {
+    let dir = std::path::PathBuf::from(std::env::var("RULO_GALLERY_DIR").expect("a directory"));
+    let icons = IconAtlas::build();
+    let gpu = OffscreenRenderer::new(&icons).expect("Metal device");
+    let light = std::env::var("RULO_GALLERY_LIGHT").is_ok();
+    let theme = rulo_core::themes::theme_by_name(if light { "daylight" } else { "midnight" });
+    let (w, h, gap) = (400.0, 220.0, 16.0);
+    let mut dl = DrawList::new();
+    let size = (4.0 * (w + gap) + gap, 5.0 * (h + gap) + gap);
+    dl.rect(Rect::new(0.0, 0.0, size.0, size.1), theme.terminal_bg, None);
+    let [r, g, b] = AgentKind::Claude.brand_rgb();
+    for (row, style) in WorkingAnimation::ALL.into_iter().enumerate() {
+        for (col, phase) in [0.1, 0.35, 0.6, 0.85].into_iter().enumerate() {
+            let (x, y) = (col as f32 * (w + gap) + gap, row as f32 * (h + gap) + gap);
+            let ink = theme.visible_mark(Rgba::new(r, g, b, 1.0));
+            dl.loading_border(style, Rect::new(x, y, w, h), 0.0, 1.75, ink, phase, None);
+        }
+    }
+    let mut atlas = GlyphAtlas::new(SCALE, "Menlo", 13.0);
+    let (w, h, rgba) = gpu.render(&dl, &mut atlas, size, SCALE);
+    let file = std::fs::File::create(dir.join("working.png")).expect("png file");
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let written = enc.write_header();
+    written
+        .and_then(|mut to| to.write_image_data(&rgba))
+        .expect("png encode");
+}
+
+#[test]
 fn reduced_motion_keeps_working_agents_still() {
-    use crate::renderer::QUAD_MODE_LOADING_BORDER;
+    use crate::renderer::loading_border_mode;
     let mut s = compact();
     s.reduce_motion = true;
     let (dl, _, _) = frame(&s);
     assert!(
         dl.quads
             .iter()
-            .all(|q| q.ring_params[0] != QUAD_MODE_LOADING_BORDER)
+            .all(|q| q.ring_params[0] < loading_border_mode(WorkingAnimation::Comet))
     );
     assert_eq!(ambient_interval(&s), None);
 }

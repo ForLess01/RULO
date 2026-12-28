@@ -218,7 +218,7 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
 
     // 6. Tabbed Settings Modal Overlay
     if settings_open {
-        draw_settings_modal(
+        let moves = draw_settings_modal(
             dl,
             &mut hits,
             config,
@@ -232,7 +232,11 @@ pub(super) fn draw_overlays(f: &mut Frame<'_>) {
             width,
             height,
             mouse_pos,
+            f.inp.anim_time_secs,
+            f.inp.reduce_motion,
         );
+        f.settings_move = moves;
+        f.needs_smooth_anim |= moves;
     }
 
     f.preview_popover_rect = preview_popover_rect;

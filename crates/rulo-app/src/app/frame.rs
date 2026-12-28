@@ -109,6 +109,7 @@ impl RuloApp {
         self.session_row_rects = frame.session_row_rects;
         self.filter_anim_interval_ms = frame.filter_anim_interval_ms;
         self.smooth_anim = frame.smooth_anim;
+        self.settings_move = frame.settings_move;
         self.main_rect = frame.main_rect;
         self.pane_rects = frame.pane_rects;
         self.pane_output_layouts = frame.pane_output_layouts;
@@ -288,7 +289,10 @@ impl RuloApp {
                 Some(cur) => cur.min(wake_at),
                 None => wake_at,
             });
-        } else if !self.window_occluded && self.window_focused && !self.modal_open() {
+        } else if !self.window_occluded
+            && self.window_focused
+            && (!self.modal_open() || self.settings_move)
+        {
             if let Some(interval_ms) = self.filter_anim_interval_ms {
                 let (due, wake_at) = self
                     .frame_pacer

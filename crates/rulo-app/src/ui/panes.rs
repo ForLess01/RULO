@@ -1314,6 +1314,17 @@ fn loading_border_rect(full: Rect, multi_pane: bool) -> Rect {
     )
 }
 
+/// How long a loading border takes to start over.
+pub(super) fn loop_secs(style: WorkingAnimation) -> f32 {
+    match style {
+        WorkingAnimation::Aurora => 14.0,
+        WorkingAnimation::Liquid => 12.0,
+        WorkingAnimation::Pixels => 8.0,
+        WorkingAnimation::Pulse => 3.4,
+        WorkingAnimation::Comet => 5.0,
+    }
+}
+
 /// Loading border of a pane whose agent is working. Returns whether it needs more frames.
 fn draw_loading_border(
     dl: &mut DrawList,
@@ -1323,7 +1334,11 @@ fn draw_loading_border(
     is_focused: bool,
     anim_time_secs: f32,
     reduce_motion: bool,
+    config: &AppConfig,
 ) -> bool {
+    if !config.working_animation {
+        return false;
+    }
     if !session.agent.is_ai_agent() || session.status != AgentStatus::Working {
         return false;
     }
@@ -1339,12 +1354,14 @@ fn draw_loading_border(
         );
         return false;
     }
+    let style = config.working_animation_style;
     dl.loading_border(
+        style,
         outline,
         SPLIT_PANE_RADIUS,
         LOADING_BORDER_W,
         color.with_alpha(if is_focused { 1.0 } else { 0.8 }),
-        anim_time_secs / LOADING_LAP_SECS,
+        anim_time_secs / loop_secs(style),
         None,
     );
     true

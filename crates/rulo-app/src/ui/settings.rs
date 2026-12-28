@@ -29,7 +29,10 @@ pub(super) fn draw_settings_modal(
     width: f32,
     height: f32,
     mouse_pos: (f32, f32),
-) {
+    anim_time_secs: f32,
+    reduce_motion: bool,
+) -> bool {
+    let mut moves = false;
     let (mx, my) = mouse_pos;
     let full = Rect::new(0.0, 0.0, width, height);
     // The scrim darkens the window, not whatever floating element was drawn before.
@@ -928,6 +931,99 @@ pub(super) fn draw_settings_modal(
         }
         SettingsTab::Panes => {
             y -= SETTINGS_ROWS_LEAD + scroll;
+
+            draw_toggle_row(
+                dl,
+                hits,
+                theme,
+                atlas,
+                icons,
+                body_clip,
+                left_x,
+                right_edge,
+                y,
+                LineIcon::Activity,
+                "Animate Working Agents",
+                config.working_animation,
+                HitTarget::SettingsToggleWorking,
+                mouse_pos,
+            );
+            y += GENERAL_ROW_H;
+
+            // Each style as it looks, on a small pane.
+            let styles = WorkingAnimation::ALL;
+            let gap = 8.0;
+            let w = (right_edge - left_x + gap) / styles.len() as f32 - gap;
+            for (i, style) in styles.into_iter().enumerate() {
+                let x = left_x + i as f32 * (w + gap);
+                let card = Rect::new(x, y, w, WORKING_CARD_H);
+                let Some(vis) = intersect_rect(card, body_clip) else {
+                    continue;
+                };
+                let on = config.working_animation;
+                let active = on && config.working_animation_style == style;
+                dl.rounded_rect(
+                    card,
+                    8.0,
+                    if vis.contains(mx, my) {
+                        theme.pill_hover_bg
+                    } else {
+                        theme.pill_bg
+                    },
+                    if active {
+                        theme.accent_orange
+                    } else {
+                        theme.border
+                    },
+                    if active { 1.5 } else { 1.0 },
+                    Some(body_clip),
+                );
+                let pane = Rect::new(x + 7.0, y + 7.0, w - 14.0, WORKING_CARD_H - 32.0);
+                let bg = theme.terminal_bg;
+                dl.rounded_rect(pane, 4.0, bg, Rgba::TRANSPARENT, 0.0, Some(body_clip));
+                for (line, part) in [0.5, 0.34, 0.42].into_iter().enumerate() {
+                    let text = Rect::new(
+                        pane.x + 15.0,
+                        pane.y + 15.0 + line as f32 * 7.0,
+                        pane.w * part,
+                        2.0,
+                    );
+                    dl.rounded_rect(
+                        text,
+                        1.0,
+                        theme.overlay(0.16),
+                        Rgba::TRANSPARENT,
+                        0.0,
+                        Some(body_clip),
+                    );
+                }
+                let still = reduce_motion || !on;
+                let phase = if still {
+                    0.5
+                } else {
+                    anim_time_secs / super::panes::loop_secs(style)
+                };
+                moves |= !still;
+                let ink = theme.accent_orange.with_alpha(if on { 1.0 } else { 0.4 });
+                dl.loading_border(style, pane, 4.0, 1.5, ink, phase, Some(body_clip));
+                dl.text_centered_in(
+                    atlas,
+                    Rect::new(x, y + WORKING_CARD_H - 23.0, w, 20.0),
+                    style.label(),
+                    FontFace::UiSmall,
+                    if active {
+                        theme.text_primary
+                    } else {
+                        theme.text_secondary
+                    },
+                    Some(vis),
+                );
+                hits.push(HitRegion {
+                    rect: vis,
+                    target: HitTarget::SettingsWorkingStyle(style),
+                });
+            }
+            y += WORKING_CARD_H + 12.0;
 
             draw_stepper_row(
                 dl,
@@ -1869,6 +1965,7 @@ pub(super) fn draw_settings_modal(
         rect: done_btn,
         target: HitTarget::SettingsClose,
     });
+    moves
 }
 
 const THEME_CARD_H: f32 = 40.0;
@@ -1884,7 +1981,9 @@ const ICON_COLS: usize = 5;
 /// Six rows and the quota chips fit the card at the smallest window.
 const GENERAL_ROW_H: f32 = 36.0;
 /// Rows of the Panes tab.
-const PANE_ROWS: f32 = 10.0;
+const PANE_ROWS: f32 = 11.0;
+/// A working animation to choose, with its name.
+const WORKING_CARD_H: f32 = 84.0;
 /// Tabs that open with a control row instead of a heading start this much higher.
 const SETTINGS_ROWS_LEAD: f32 = 4.0;
 /// Rows that belong to the switch above them start under its label.
@@ -1895,10 +1994,11 @@ const EVENT_ROW_H: f32 = 30.0;
 const AGENT_SOUND_ROW_H: f32 = 30.0;
 
 /// Shortcuts the user can rebind: icon, label, action.
-const EDITABLE_SHORTCUTS: [(LineIcon, &str, &str); 23] = [
+const EDITABLE_SHORTCUTS: [(LineIcon, &str, &str); 24] = [
     (LineIcon::SquarePlus, "New Tab", "new_tab"),
     (LineIcon::SquareX, "Close Active Pane", "close_pane"),
     (LineIcon::XCircle, "Close Tab", "close_tab"),
+    (LineIcon::Reset, "Reopen Closed", "reopen_closed"),
     (
         LineIcon::SplitRight,
         "Split Right (Vertical)",
@@ -2004,7 +2104,9 @@ pub(crate) fn settings_max_scroll(
                 + 4.0
         }
         // The rows, and the tip under them.
-        SettingsTab::Panes => PANE_ROWS * GENERAL_ROW_H + 24.0 - SETTINGS_ROWS_LEAD,
+        SettingsTab::Panes => {
+            PANE_ROWS * GENERAL_ROW_H + WORKING_CARD_H + 12.0 + 24.0 - SETTINGS_ROWS_LEAD
+        }
         SettingsTab::General => 0.0,
     };
     (content_h - visible_h).max(0.0)

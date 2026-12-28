@@ -29,7 +29,7 @@ use objc2_metal::{
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 use rulo_agents::AgentKind;
-use rulo_core::{Rect, Rgba};
+use rulo_core::{Rect, Rgba, WorkingAnimation};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use std::ptr::NonNull;
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
@@ -150,7 +150,15 @@ pub fn truncated_text<'a>(
 }
 
 /// Quad mode of [`DrawList::loading_border`] in `quad.wgsl`.
-pub const QUAD_MODE_LOADING_BORDER: f32 = 7.0;
+pub const fn loading_border_mode(style: WorkingAnimation) -> f32 {
+    match style {
+        WorkingAnimation::Comet => 7.0,
+        WorkingAnimation::Aurora => 8.0,
+        WorkingAnimation::Pixels => 9.0,
+        WorkingAnimation::Liquid => 10.0,
+        WorkingAnimation::Pulse => 11.0,
+    }
+}
 
 impl DrawList {
     pub fn new() -> Self {
@@ -411,10 +419,12 @@ impl DrawList {
         });
     }
 
-    /// Light running clockwise along the rounded outline of `r` over a faint track of the same
-    /// colour. `phase` is the lap position (0..1). The inside is not painted.
+    /// Moving light along the rounded outline of `r`. `phase` is the place in its loop (0..1).
+    /// The inside is not painted.
+    #[allow(clippy::too_many_arguments)]
     pub fn loading_border(
         &mut self,
+        style: WorkingAnimation,
         r: Rect,
         radius: f32,
         stroke: f32,
@@ -429,7 +439,7 @@ impl DrawList {
             border_color: color.with_alpha(color.a * 0.20).to_array(),
             clip_rect: clip_arr,
             params: [radius, stroke],
-            ring_params: [QUAD_MODE_LOADING_BORDER, phase.rem_euclid(1.0)],
+            ring_params: [loading_border_mode(style), phase.rem_euclid(1.0)],
         });
     }
 

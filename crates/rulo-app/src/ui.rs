@@ -11,7 +11,7 @@ use crate::warp_prompt::{CommandHistory, WarpPromptState, WarpPromptStore};
 use rulo_agents::{AgentKind, AgentStatus};
 use rulo_core::{
     AppConfig, CompactPaneSnapshot, Rect, Rgba, RightClickAction, SessionFilter, SessionView,
-    SplitDirection, TerminalInputMode, Theme, WarpDockStyle, WorkspaceView,
+    SplitDirection, TerminalInputMode, Theme, WarpDockStyle, WorkingAnimation, WorkspaceView,
 };
 use std::collections::HashSet;
 
@@ -349,6 +349,8 @@ pub enum HitTarget {
     SettingsTintInc,
     SettingsAppIcon(String),
     SettingsToggleUpdates,
+    SettingsToggleWorking,
+    SettingsWorkingStyle(WorkingAnimation),
     SettingsToggleRestore,
     SettingsToggleContinue,
     SettingsToggleCheckpoints,
@@ -672,6 +674,8 @@ pub struct UiFrameOutput {
     pub filter_anim_interval_ms: Option<u64>,
     /// True when a smooth display-rate animation (e.g. orbital arc tween) needs native vsync cadence.
     pub smooth_anim: bool,
+    /// Something moves in the settings, which otherwise keep the window still.
+    pub settings_move: bool,
     pub main_rect: Rect,
     pub pane_rects: Vec<(String, Rect)>,
     /// Per-pane `(pane_id, output_rect, origin_y)` for pixel-accurate hit-testing in Classic & Warp modes.
@@ -772,6 +776,7 @@ struct Frame<'a> {
     search_ime_anchor: Option<(f32, f32, f32)>,
     filter_anim_interval_ms: Option<u64>,
     needs_smooth_anim: bool,
+    settings_move: bool,
     preview_popover_rect: Option<Rect>,
     warp_palette_rect: Option<(String, Rect)>,
     hits: Vec<HitRegion>,
@@ -823,6 +828,7 @@ pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
         search_ime_anchor: None,
         filter_anim_interval_ms: None,
         needs_smooth_anim: false,
+        settings_move: false,
         preview_popover_rect: None,
         warp_palette_rect: None,
         hits: Vec::with_capacity(80),
@@ -875,6 +881,7 @@ pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
         session_row_rects: f.session_row_rects,
         filter_anim_interval_ms,
         smooth_anim,
+        settings_move: f.settings_move,
         main_rect: f.main_rect,
         pane_rects: f.pane_rects,
         pane_output_layouts: f.pane_output_layouts,
