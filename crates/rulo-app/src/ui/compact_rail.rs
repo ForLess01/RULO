@@ -1,4 +1,7 @@
-use super::sidebar::{draw_remote_button, draw_sound_button, remote_active_count};
+use super::sidebar::{
+    draw_remote_button, draw_sound_button, draw_supervisor_button, remote_active_count,
+    side_tooltip,
+};
 use super::*;
 
 const RAIL_W: f32 = SIDEBAR_COMPACT_W - 1.0;
@@ -18,7 +21,8 @@ pub(super) fn draw_compact_rail(f: &mut Frame<'_>) {
     let (_, _, _, archived_n) = f.inp.view.ai_chat_counts();
     let show_archived = archived_n > 0 || f.inp.chrome.archived_expanded;
     let show_remote = remote_active_count(f) > 0;
-    let buttons = 1.0
+    // The Supervisor and the sound are always there.
+    let buttons = 2.0
         + f32::from(show_archived)
         + f32::from(show_remote)
         + f32::from(notice(&f.inp).is_some());
@@ -41,14 +45,6 @@ pub(super) fn draw_compact_rail(f: &mut Frame<'_>) {
 /// Fill of a borderless rail control under the pointer.
 fn hover_fill(dl: &mut DrawList, theme: &Theme, rect: Rect, clip: Option<Rect>) {
     dl.rounded_rect(rect, 8.0, theme.pill_hover_bg, Rgba::TRANSPARENT, 0.0, clip);
-}
-
-/// Tooltip to the right of the rail, centred on `anchor`.
-fn rail_tooltip(f: &mut Frame<'_>, anchor: Rect, line1: String, line2: String) {
-    let (w, h) = tooltip_size(f.inp.atlas, &line1, &line2);
-    let y = (anchor.y + (anchor.h - h) * 0.5)
-        .clamp(TOPBAR_H + 6.0, (f.inp.height - h - 6.0).max(TOPBAR_H + 6.0));
-    f.deferred_tooltip = Some((Rect::new(f.sidebar_w + 8.0, y, w, h), line1, line2));
 }
 
 /// The filter button. Returns where the list starts.
@@ -106,7 +102,7 @@ fn draw_rail_filter(f: &mut Frame<'_>, y: f32) {
             SessionFilter::Waiting => format!("Waiting for input · {n}"),
             SessionFilter::Working => format!("Working right now · {n}"),
         };
-        rail_tooltip(f, rect, line1, "Click to cycle filter".to_string());
+        side_tooltip(f, rect, line1, "Click to cycle filter".to_string());
     }
     let dl = &mut *f.inp.dl;
     let atlas = &mut *f.inp.atlas;
@@ -231,7 +227,7 @@ fn draw_rail_project(
             format_cpu_detail(p.cpu_percent),
             format_mem_detail(p.rss_bytes),
         );
-        rail_tooltip(f, rect, line1, line2);
+        side_tooltip(f, rect, line1, line2);
     }
     f.hits.push(HitRegion {
         rect,
@@ -347,7 +343,7 @@ fn draw_rail_session(
         }
         let usage = usage_label(s.cpu_percent, s.rss_bytes);
         line2.push_str(&format!("  ·  {usage}"));
-        rail_tooltip(f, tile, line1, line2);
+        side_tooltip(f, tile, line1, line2);
     }
     f.hits.push(HitRegion {
         rect: tile,
@@ -378,7 +374,7 @@ fn draw_rail_notice(f: &mut Frame<'_>, rect: Rect) {
         None,
     );
     if hover {
-        rail_tooltip(f, rect, notice.text, notice.hint.to_string());
+        side_tooltip(f, rect, notice.text, notice.hint.to_string());
     }
     f.hits.push(HitRegion {
         rect,
@@ -454,6 +450,7 @@ fn draw_rail_footer(f: &mut Frame<'_>, top: f32, archived: Option<usize>, remote
     if notice(&f.inp).is_some() {
         draw_rail_notice(f, next_button());
     }
+    draw_supervisor_button(f, next_button());
     if remote {
         draw_remote_button(f, next_button());
     }

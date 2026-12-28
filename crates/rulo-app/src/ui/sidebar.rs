@@ -197,6 +197,72 @@ pub(super) fn draw_sound_button(f: &mut Frame<'_>, rect: Rect) {
     });
 }
 
+/// Width of the Supervisor button: an icon, plus the count while there are conflicts.
+pub(super) fn supervisor_button_width(f: &mut Frame<'_>) -> f32 {
+    match f.inp.view.conflicts.len() {
+        0 => 26.0,
+        n => 32.0 + f.inp.atlas.measure_text(FontFace::UiSmall, &n.to_string()),
+    }
+}
+
+/// Opens the Supervisor on its conflicts. It is always there, unlike the notice, and also counts
+/// the conflicts that are not urgent enough for one.
+pub(super) fn draw_supervisor_button(f: &mut Frame<'_>, rect: Rect) {
+    let theme = f.inp.theme;
+    let conflicts = &f.inp.view.conflicts;
+    let n = conflicts.len();
+    let hover = !f.inp.settings_open && rect.contains(f.mx, f.my);
+    let color = if conflicts.iter().any(|c| c.what.is_urgent()) {
+        theme.status_waiting
+    } else if hover {
+        theme.text_primary
+    } else {
+        theme.text_secondary
+    };
+    let dl = &mut *f.inp.dl;
+    let cy = rect.y + rect.h * 0.5;
+    if hover {
+        dl.rounded_rect(rect, 7.0, theme.pill_hover_bg, Rgba::TRANSPARENT, 0.0, None);
+    }
+    let icon_x = if n == 0 {
+        rect.x + rect.w * 0.5
+    } else {
+        rect.x + 13.0
+    };
+    let icon = IconId::Line(LineIcon::TriangleAlert);
+    dl.icon_tinted(f.inp.icons, icon_x, cy, 14.5, icon, color, None);
+    if n > 0 {
+        dl.text_vcentered(
+            f.inp.atlas,
+            rect.x + 24.0,
+            cy,
+            &n.to_string(),
+            FontFace::UiSmall,
+            color,
+            None,
+        );
+    }
+    if hover {
+        let state = match n {
+            0 => "No conflicts between agents".to_owned(),
+            n => format!("{} between agents", counted(n, "conflict")),
+        };
+        side_tooltip(f, rect, "Supervisor".to_owned(), state);
+    }
+    f.hits.push(HitRegion {
+        rect,
+        target: HitTarget::SupervisorOpen,
+    });
+}
+
+/// Hover card beside the sidebar, level with `anchor`.
+pub(super) fn side_tooltip(f: &mut Frame<'_>, anchor: Rect, line1: String, line2: String) {
+    let (w, h) = tooltip_size(f.inp.atlas, &line1, &line2);
+    let y = (anchor.y + (anchor.h - h) * 0.5)
+        .clamp(TOPBAR_H + 6.0, (f.inp.height - h - 6.0).max(TOPBAR_H + 6.0));
+    f.deferred_tooltip = Some((Rect::new(f.sidebar_w + 8.0, y, w, h), line1, line2));
+}
+
 /// Remote Control services plus mirror clients running now.
 pub(super) fn remote_active_count(f: &Frame<'_>) -> usize {
     remote_control::active_count(&f.inp.view.remote_controls) + f.inp.view.mirror_clients

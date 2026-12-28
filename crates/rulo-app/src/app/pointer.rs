@@ -646,6 +646,11 @@ impl RuloApp {
                 let page = crate::panel::Page::Session;
                 self.dispatch(Command::Supervise { page, pane_id });
             }
+            HitTarget::SupervisorOpen => {
+                let page = crate::panel::Page::Conflicts;
+                let pane_id = self.view.focused_pane_id().unwrap_or_default().to_owned();
+                self.dispatch(Command::Supervise { page, pane_id });
+            }
             HitTarget::SupervisorNotice(page, pane_id) => {
                 let focused = self.view.focused_pane_id().unwrap_or_default();
                 let pane_id = pane_id.unwrap_or_else(|| focused.to_owned());

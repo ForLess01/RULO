@@ -403,6 +403,19 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     let mut s = scene(false);
     s.chrome.sidebar_expanded = false;
     out.push(("compact", s));
+
+    // Nothing urgent: only the button at the bottom of the sidebar tells.
+    for (name, expanded, mouse) in [
+        ("supervisor-button", true, (166.0, 781.0)),
+        ("supervisor-button-compact", false, (24.0, 744.0)),
+    ] {
+        let mut s = scene(false);
+        s.chrome.sidebar_expanded = expanded;
+        s.view.conflicts = crate::panel::tests::conflicts();
+        s.view.conflicts.retain(|c| !c.what.is_urgent());
+        s.mouse = mouse;
+        out.push((name, s));
+    }
     let mut s = scene(false);
     s.config.input_mode = TerminalInputMode::Warp;
     s.view.active_tab = 2;
@@ -1879,6 +1892,45 @@ fn a_conflict_goes_before_other_notices_and_leads_to_its_page() {
         s.view.conflicts.remove(0);
         assert_eq!(notices(&s, &to_page), 0);
         assert_eq!(notices(&s, &HitTarget::UpdateNotice), 1);
+    }
+}
+
+#[test]
+fn the_supervisor_is_one_click_away_without_any_conflict() {
+    for expanded in [true, false] {
+        for size in [(1280.0, 800.0), (720.0, 480.0)] {
+            let mut s = scene(false);
+            s.chrome.sidebar_expanded = expanded;
+            s.size = size;
+            let button = |s: &Scene| {
+                let out = frame(s).1;
+                let found = hits_of(&out, |t| *t == HitTarget::SupervisorOpen);
+                assert_eq!(found.len(), 1, "expanded {expanded} {size:?}");
+                let rect = found[0];
+                assert!(
+                    rect.x >= 0.0 && rect.y + rect.h <= size.1,
+                    "{rect:?} {size:?}"
+                );
+                for other in [HitTarget::SoundToggleBtn, HitTarget::RemoteGlobal] {
+                    for r in hits_of(&out, |t| *t == other) {
+                        let apart = r.x + r.w <= rect.x
+                            || rect.x + rect.w <= r.x
+                            || r.y + r.h <= rect.y
+                            || rect.y + rect.h <= r.y;
+                        assert!(apart, "{other:?} {r:?} over {rect:?}");
+                    }
+                }
+                rect
+            };
+            button(&s);
+            // Not urgent, so no notice tells about it: the button does.
+            let silent = frame(&s).0.glyphs.len();
+            s.view.conflicts = crate::panel::tests::conflicts();
+            s.view.conflicts.retain(|c| !c.what.is_urgent());
+            assert!(!s.view.conflicts.is_empty());
+            button(&s);
+            assert!(frame(&s).0.glyphs.len() > silent, "it says how many");
+        }
     }
 }
 

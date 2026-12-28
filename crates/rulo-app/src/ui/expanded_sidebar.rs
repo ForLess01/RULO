@@ -1,4 +1,7 @@
-use super::sidebar::{draw_remote_button, draw_sound_button, remote_button_width};
+use super::sidebar::{
+    draw_remote_button, draw_sound_button, draw_supervisor_button, remote_button_width,
+    supervisor_button_width,
+};
 use super::*;
 use rulo_core::checks::Level;
 
@@ -339,7 +342,7 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
     }
     y += 38.0;
 
-    // Archived drawer on the left, Remote Control and sound on the right.
+    // Archived drawer on the left; Supervisor, Remote Control and sound on the right.
     let archived_h = 34.0;
     // Quota rings with their numbers underneath.
     let toolbar_h = if f.inp.config.sidebar_quotas.is_empty() {
@@ -1402,6 +1405,14 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let remote_w = remote_button_width(f);
     let remote_rect = Rect::new(sound_rect.x - 2.0 - remote_w, bar_cy - 13.0, remote_w, 26.0);
     draw_remote_button(f, remote_rect);
+    let supervisor_w = supervisor_button_width(f);
+    let supervisor_rect = Rect::new(
+        remote_rect.x - 2.0 - supervisor_w,
+        bar_cy - 13.0,
+        supervisor_w,
+        26.0,
+    );
+    draw_supervisor_button(f, supervisor_rect);
 
     // An empty drawer is nothing to open: the row shows up with the first archived session.
     if archived_n == 0 && !chrome.archived_expanded {
@@ -1412,7 +1423,7 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
     let arch_rect = Rect::new(
         pad - 4.0,
         bar_cy - 13.0,
-        (remote_rect.x - 4.0 - (pad - 4.0)).max(0.0),
+        (supervisor_rect.x - 4.0 - (pad - 4.0)).max(0.0),
         26.0,
     );
     let arch_hover = !settings_open && arch_rect.contains(mx, my);

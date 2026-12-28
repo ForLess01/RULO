@@ -130,6 +130,7 @@ impl From<MenuAction> for Command {
             MenuAction::FocusSearch => Command::FocusSearch,
             MenuAction::ClearTerminal => Command::ClearTerminal,
             MenuAction::ToggleSidebar => Command::ToggleSidebar,
+            MenuAction::ToggleSupervisor => Command::ToggleSupervisor,
             MenuAction::ToggleFullscreen => Command::ToggleFullscreen,
             MenuAction::FontSizeIncrease => Command::FontSizeIncrease,
             MenuAction::FontSizeDecrease => Command::FontSizeDecrease,

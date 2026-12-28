@@ -52,6 +52,8 @@ The release workflow publishes the section of each version as its release notes.
 - RULO tells you above the footer of the sidebar when two agents edit the same file, when a file changes
   outside its agent, or when the branch changes under one. The *Conflicts* page of the Supervisor also lists
   taken ports, agents in the same folder, uncommitted work of another agent and overlapping worktrees.
+- The Supervisor has a button at the bottom of the sidebar, with or without conflicts. It opens the *Conflicts*
+  page and counts them, also the ones that are not urgent enough for a notice. It is in the *View* menu too.
 - `⇧⌘S` opens the Supervisor: what each agent was asked, the files it edited, the commands that still fail,
   and how full its context is.
 - Its *Processes* page shows what every session runs and what was left behind by closed ones, and can close

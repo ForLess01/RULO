@@ -346,6 +346,8 @@ pub enum HitTarget {
     SettingsCheckUpdates,
     /// Row or rail button that says a newer version is out.
     UpdateNotice,
+    /// The button of the sidebar that opens the Supervisor on its conflicts.
+    SupervisorOpen,
     /// The notice above the footer that leads to a page of the Supervisor.
     SupervisorNotice(crate::panel::Page, Option<String>),
     /// What happened while the user was away.

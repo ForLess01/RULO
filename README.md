@@ -40,8 +40,8 @@ one is waiting for you, and which one just finished.
   tokens, files, CPU and running commands, not at the spinner, gives a running command three times as
   long, and counts how often it had to reconnect. It never calls an agent frozen, because a long build
   looks the same. `stall-minutes` changes the wait.
-- **Supervisor.** `⇧⌘S`, or *Supervise* in the menu of a session, tells what each agent was asked, the files it
-  edited, the commands that still fail and how full its context is. It is read from the transcript that
+- **Supervisor.** `⇧⌘S`, *View › Supervisor*, the warning sign at the bottom of the sidebar, or *Supervise* in the
+  menu of a session, tells what each agent was asked, the files it edited, the commands that still fail and how full its context is. It is read from the transcript that
   Claude Code and Codex keep on your computer; nothing leaves it and no tokens are spent.
 - **Done is not verified.** Next to a finished agent RULO says *Verified*, *Unverified*, *Checks failed*, *Outdated
   checks* or *Review needed*. It goes by the commands that really passed, whole and over the files as they are
@@ -81,7 +81,8 @@ one is waiting for you, and which one just finished.
 - **Agents out of each other's way.** RULO tells you when two agents edit the same file, when something else
   changes a file an agent is working on, when the branch changes under one, and when they want the same port.
   The *Conflicts* page of the Supervisor says who is involved and offers *Compare Changes*, *Create Worktree*
-  and *Continue*. An edit is only attributed to an agent whose transcript records it.
+  and *Continue*. The warning sign at the bottom of the sidebar opens it at any time and counts what is there,
+  also what is not urgent enough for a notice. An edit is only attributed to an agent whose transcript records it.
 - **Processes under control.** The *Processes* page of the Supervisor shows what every session runs, with memory,
   CPU and ports, the MCP servers that run more than once, and the ones left behind when a session closed.
   *Close* asks for a second click and never touches shared services such as tmux, Docker or a database.

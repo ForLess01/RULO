@@ -42,6 +42,7 @@ pub enum MenuAction {
     FocusSearch,
     ClearTerminal,
     ToggleSidebar,
+    ToggleSupervisor,
     ToggleFullscreen,
     FontSizeIncrease,
     FontSizeDecrease,
@@ -197,6 +198,11 @@ mod macos_menu {
             #[unsafe(method(toggleSidebar:))]
             fn toggle_sidebar(&self, _sender: Option<&AnyObject>) {
                 dispatch(MenuAction::ToggleSidebar);
+            }
+
+            #[unsafe(method(toggleSupervisor:))]
+            fn toggle_supervisor(&self, _sender: Option<&AnyObject>) {
+                dispatch(MenuAction::ToggleSupervisor);
             }
 
             #[unsafe(method(toggleFullscreen:))]
@@ -507,6 +513,15 @@ mod macos_menu {
                 "Toggle Sidebar",
                 sel!(toggleSidebar:),
                 Command::ToggleSidebar,
+                keybinds,
+            );
+            add_bound(
+                mtm,
+                &view_menu,
+                &target,
+                "Supervisor",
+                sel!(toggleSupervisor:),
+                Command::ToggleSupervisor,
                 keybinds,
             );
             add_bound(
