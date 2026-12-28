@@ -252,6 +252,7 @@ mod tests {
                 &["config", "user.name", "t"],
                 &["config", "user.email", "t@t"],
                 &["config", "commit.gpgsign", "false"],
+                &["config", "core.autocrlf", "false"],
                 &["config", "core.hooksPath", "/dev/null"],
             ] {
                 git(&app, args).unwrap();
