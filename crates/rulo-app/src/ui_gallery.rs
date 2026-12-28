@@ -660,6 +660,23 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.config.theme = "daylight".into();
     s.size = (720.0, 480.0);
     out.push(("light-supervisor-small", s));
+    for (name, step, light, size) in [
+        ("supervisor-tour-step1", 0, false, (1280.0, 800.0)),
+        ("supervisor-tour-step2", 1, false, (1280.0, 800.0)),
+        ("supervisor-tour-step5-light", 4, true, (1280.0, 800.0)),
+        ("supervisor-tour-step6-small", 5, false, (720.0, 480.0)),
+    ] {
+        let mut s = supervising(Page::Conflicts);
+        if light {
+            s.config.theme = "daylight".into();
+        }
+        s.size = size;
+        let panel = s.chrome.panel.as_mut().expect("panel");
+        panel.start_tour();
+        panel.set_tour_step(step);
+        panel.rebuild(&s.view, 5000);
+        out.push((name, s));
+    }
     out.extend(readme::scenes());
     out
 }
@@ -847,6 +864,65 @@ fn the_supervisor_shows_every_page_and_its_buttons_can_be_reached() {
                     inside(card, [button.x, button.y, button.w, button.h]),
                     "{page:?}"
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_supervisor_tour_balloons_fit_and_stay_interactive_at_every_step() {
+    for size in [(1280.0, 800.0), (720.0, 480.0)] {
+        for step in 0..crate::panel::TOUR_STEPS.len() {
+            let mut s = supervising(Page::Conflicts);
+            s.size = size;
+            let panel = s.chrome.panel.as_mut().expect("panel");
+            panel.start_tour();
+            panel.set_tour_step(step);
+            panel.rebuild(&s.view, 5000);
+
+            let (dl, out, _) = frame(&s);
+            let card = hits_of(&out, |t| *t == HitTarget::PanelCard)[0];
+            let guide = hits_of(&out, |t| *t == HitTarget::PanelTourOpen);
+            assert_eq!(guide.len(), 1, "step {step} {size:?}");
+            assert!(inside(
+                card,
+                [guide[0].x, guide[0].y, guide[0].w, guide[0].h]
+            ));
+
+            let balloons = hits_of(&out, |t| *t == HitTarget::PanelTourCard);
+            assert_eq!(balloons.len(), 1, "step {step} {size:?}");
+            let balloon = balloons[0];
+            assert!(
+                inside(card, [balloon.x, balloon.y, balloon.w, balloon.h]),
+                "balloon {balloon:?} outside card {card:?} at step {step} {size:?}"
+            );
+            assert!(
+                dl.glyphs.iter().filter(|g| inside(balloon, g.rect)).count() > 25,
+                "balloon text missing at step {step} {size:?}"
+            );
+
+            let next = hits_of(&out, |t| *t == HitTarget::PanelTourNext);
+            assert_eq!(next.len(), 1, "Next/Done button at step {step} {size:?}");
+            assert!(inside(
+                balloon,
+                [next[0].x, next[0].y, next[0].w, next[0].h]
+            ));
+
+            let close = hits_of(&out, |t| *t == HitTarget::PanelTourClose);
+            let expected_close = if step == 0 { 2 } else { 1 };
+            assert_eq!(close.len(), expected_close, "step {step} {size:?}");
+
+            let back = hits_of(&out, |t| *t == HitTarget::PanelTourBack);
+            assert_eq!(back.len(), usize::from(step > 0), "step {step} {size:?}");
+
+            let dots = hits_of(&out, |t| matches!(t, HitTarget::PanelTourStep(_)));
+            assert_eq!(
+                dots.len(),
+                crate::panel::TOUR_STEPS.len(),
+                "step {step} {size:?}"
+            );
+            for dot in dots {
+                assert!(inside(balloon, [dot.x, dot.y, dot.w, dot.h]));
             }
         }
     }

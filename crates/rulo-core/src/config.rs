@@ -213,6 +213,8 @@ pub struct AppConfig {
     pub worktree_setup: String,
     /// Version the user chose not to hear about again; empty for none.
     pub skipped_update: String,
+    /// Whether the interactive visual guide of the Supervisor has already been shown.
+    pub supervisor_tour_seen: bool,
 
     // Agent Quota Rings
     pub quota_ring_mode: QuotaRingMode,
@@ -277,6 +279,7 @@ impl Default for AppConfig {
             checkpoint_megabytes: 500,
             worktree_setup: String::new(),
             skipped_update: String::new(),
+            supervisor_tour_seen: false,
             quota_ring_mode: QuotaRingMode::Remaining,
             // OpenCode only reports its quota through a browser cookie, so it is opt-in.
             sidebar_quotas: vec![AgentKind::Claude, AgentKind::Codex, AgentKind::Agy],
@@ -797,6 +800,11 @@ impl AppConfig {
                     }
                 }
                 "skipped-update" => cfg.skipped_update = val.to_string(),
+                "supervisor-tour-seen" => {
+                    if let Some(b) = parse_bool(val) {
+                        cfg.supervisor_tour_seen = b;
+                    }
+                }
                 "quota-ring-mode" => match val.to_ascii_lowercase().as_str() {
                     "used" => cfg.quota_ring_mode = QuotaRingMode::Used,
                     "remaining" => cfg.quota_ring_mode = QuotaRingMode::Remaining,
@@ -996,6 +1004,9 @@ impl AppConfig {
         out.push_str(&format!("check-for-updates = {}\n", self.check_for_updates));
         if !self.skipped_update.is_empty() {
             out.push_str(&format!("skipped-update = {}\n", self.skipped_update));
+        }
+        if self.supervisor_tour_seen {
+            out.push_str("supervisor-tour-seen = true\n");
         }
         out.push_str(&format!(
             "quota-ring-mode = {}\n",
@@ -1779,5 +1790,23 @@ keybind = super+alt+digit_2=select_agent:2
         };
         let round = AppConfig::parse_ghostty_config(&cfg.to_ghostty_config());
         assert!(!round.shell_integration);
+    }
+
+    #[test]
+    fn supervisor_tour_seen_defaults_false_and_round_trips() {
+        let def = AppConfig::default();
+        assert!(!def.supervisor_tour_seen);
+        assert!(!def.to_ghostty_config().contains("supervisor-tour-seen"));
+
+        let seen = AppConfig {
+            supervisor_tour_seen: true,
+            ..AppConfig::default()
+        };
+        let saved = seen.to_ghostty_config();
+        assert!(saved.contains("supervisor-tour-seen = true"));
+        assert!(AppConfig::parse_ghostty_config(&saved).supervisor_tour_seen);
+        assert!(
+            !AppConfig::parse_ghostty_config("supervisor-tour-seen = false\n").supervisor_tour_seen
+        );
     }
 }

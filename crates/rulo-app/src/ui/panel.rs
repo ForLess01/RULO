@@ -1,6 +1,8 @@
 use super::*;
 use crate::icons::LineIcon;
-use crate::panel::{Button, Do, Page, Panel, PanelLayout, Row, Tone, session_status};
+use crate::panel::{
+    Button, Do, Page, Panel, PanelLayout, Row, TOUR_STEPS, Tone, Tour, TourTarget, session_status,
+};
 
 const HEADING_H: f32 = 38.0;
 const LINE_H: f32 = 17.0;
@@ -169,6 +171,27 @@ fn accent(theme: &Theme) -> Rgba {
         .readable_on(theme.terminal_bg, theme.text_primary)
 }
 
+#[derive(Default)]
+struct NavAnchors {
+    session_tools: Option<Rect>,
+    context: Option<Rect>,
+    checks_and_checkpoints: Option<Rect>,
+    workspace_tools: Option<Rect>,
+}
+
+fn union_rect(acc: Option<Rect>, rect: Rect) -> Option<Rect> {
+    Some(match acc {
+        None => rect,
+        Some(a) => {
+            let x0 = a.x.min(rect.x);
+            let y0 = a.y.min(rect.y);
+            let x1 = (a.x + a.w).max(rect.x + rect.w);
+            let y1 = (a.y + a.h).max(rect.y + rect.h);
+            Rect::new(x0, y0, x1 - x0, y1 - y0)
+        }
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn navigation(
     dl: &mut DrawList,
@@ -180,7 +203,8 @@ fn navigation(
     view: &WorkspaceView,
     mouse: (f32, f32),
     hit: &mut impl FnMut(Rect, HitTarget),
-) {
+) -> NavAnchors {
+    let mut anchors = NavAnchors::default();
     dl.rect(nav, theme.overlay(0.025), Some(nav));
     let max = nav_extent(panel, view, nav);
     let scroll = panel.nav_scroll.clamp(0.0, max);
@@ -191,8 +215,12 @@ fn navigation(
                      on: bool,
                      group: Option<&str>,
                      status: Option<Tone>,
-                     count: Option<usize>| {
+                     count: Option<usize>|
+     -> (Option<Rect>, Option<Rect>) {
+        let mut group_rect = None;
         if let Some(name) = group {
+            let header = Rect::new(nav.x + 8.0, y, nav.w - 16.0, NAV_GROUP);
+            group_rect = intersect_rect(header, nav);
             dl.text_vcentered(
                 atlas,
                 nav.x + 18.0,
@@ -206,7 +234,9 @@ fn navigation(
         }
         let rect = Rect::new(nav.x + 8.0, y, nav.w - 16.0, NAV_STEP - 2.0);
         y += NAV_STEP;
-        let visible = intersect_rect(rect, nav)?;
+        let Some(visible) = intersect_rect(rect, nav) else {
+            return (group_rect, None);
+        };
         let cy = rect.y + rect.h * 0.5;
         let color = if on { accent } else { theme.text_secondary };
         if on || visible.contains(mouse.0, mouse.1) {
@@ -256,7 +286,7 @@ fn navigation(
             if on { theme.text_primary } else { color },
             Some(nav),
         );
-        Some(visible)
+        (group_rect, Some(visible))
     };
     for page in Page::ALL {
         let group = match page {
@@ -265,14 +295,35 @@ fn navigation(
             _ => None,
         };
         let count = (page == Page::Conflicts).then_some(view.conflicts.len());
-        if let Some(rect) = entry(
+        let (group_rect, item_rect) = entry(
             page.label(),
             IconId::Line(page_icon(page)),
             page == panel.page,
             group,
             None,
             count,
-        ) {
+        );
+        if let Some(g) = group_rect {
+            match page {
+                Page::Session => anchors.session_tools = union_rect(anchors.session_tools, g),
+                Page::Conflicts => {
+                    anchors.workspace_tools = union_rect(anchors.workspace_tools, g);
+                }
+                _ => {}
+            }
+        }
+        if let Some(rect) = item_rect {
+            if page.is_about_a_session() {
+                anchors.session_tools = union_rect(anchors.session_tools, rect);
+            } else {
+                anchors.workspace_tools = union_rect(anchors.workspace_tools, rect);
+            }
+            if page == Page::Context {
+                anchors.context = Some(rect);
+            }
+            if matches!(page, Page::Checks | Page::Checkpoints) {
+                anchors.checks_and_checkpoints = union_rect(anchors.checks_and_checkpoints, rect);
+            }
             hit(rect, HitTarget::PanelPage(page));
         }
     }
@@ -284,7 +335,7 @@ fn navigation(
             .enumerate()
             .filter(|(_, s)| !s.archived)
         {
-            if let Some(rect) = entry(
+            if let (_, Some(rect)) = entry(
                 s.display_title(),
                 IconId::from_agent(s.agent),
                 s.pane_id == panel.pane_id,
@@ -297,6 +348,7 @@ fn navigation(
         }
     }
     scrollbar(dl, theme, nav, max, scroll);
+    anchors
 }
 
 pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
@@ -321,6 +373,7 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
     // Header
     let bar = layout.header;
     let cy = bar.y + bar.h * 0.5;
+    let accent = accent(theme);
     let close = Rect::new(bar.x + bar.w - 38.0, cy - 12.0, 24.0, 24.0);
     if close.contains(mx, my) {
         dl.rounded_rect(
@@ -343,8 +396,37 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
         Some(bar),
     );
     hit(close, HitTarget::PanelClose);
+    let guide_label = "?  Guide";
+    let guide_w = atlas.measure_text(FontFace::UiTiny, guide_label) + 16.0;
+    let guide = Rect::new(close.x - guide_w - 8.0, cy - 12.0, guide_w, 24.0);
+    let guide_on = panel.tour.is_some();
+    let guide_hover = guide.contains(mx, my);
+    let guide_fill = if guide_on {
+        accent.with_alpha(0.14)
+    } else if guide_hover {
+        theme.pill_hover_bg
+    } else {
+        theme.input_bg
+    };
+    let guide_line = if guide_on { accent } else { theme.border };
+    let guide_ink = if guide_on {
+        accent
+    } else if guide_hover {
+        theme.text_primary
+    } else {
+        theme.text_secondary
+    };
+    dl.rounded_rect(guide, 6.0, guide_fill, guide_line, 1.0, Some(bar));
+    dl.text_centered_in(
+        atlas,
+        guide,
+        guide_label,
+        FontFace::UiTiny,
+        guide_ink,
+        Some(bar),
+    );
+    hit(guide, HitTarget::PanelTourOpen);
     let title = "Supervisor";
-    let accent = accent(theme);
     dl.icon_tinted(
         icons,
         bar.x + PAD + 9.0,
@@ -390,7 +472,7 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
         .filter(|_| panel.page.is_about_a_session())
     {
         let (tone, status) = session_status(s);
-        let bounds = Rect::new(after, bar.y, close.x - after - 14.0, bar.h);
+        let bounds = Rect::new(after, bar.y, (guide.x - after - 12.0).max(0.0), bar.h);
         let used = tag(dl, atlas, theme, bounds, status, ink(theme, tone), bar);
         if bounds.w > used + 80.0 {
             dl.agent_icon(icons, after + 8.0, cy, 16.0, s.agent, 1.0, Some(bar));
@@ -417,7 +499,7 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
     let edge = Rect::new(layout.body.x - 1.0, layout.nav.y, 1.0, layout.nav.h);
     dl.rect(edge, theme.border, None);
 
-    navigation(
+    let nav_anchors = navigation(
         dl,
         atlas,
         icons,
@@ -737,7 +819,13 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
 
     let bar = layout.footer;
     let mut x = bar.x + PAD;
-    let keys: &[(&str, &str)] = if panel.typing {
+    let keys: &[(&str, &str)] = if let Some(tour) = panel.tour {
+        if tour.is_last() {
+            &[("← →", "Step"), ("Enter", "Done"), ("Esc", "Skip guide")]
+        } else {
+            &[("← →", "Step"), ("Enter", "Next"), ("Esc", "Skip guide")]
+        }
+    } else if panel.typing {
         &[("Enter", "Add"), ("Esc", "Stop editing")]
     } else {
         &[
@@ -746,6 +834,7 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
             ("Enter", "Select"),
             ("Space", "Scroll"),
             ("R", "Refresh"),
+            ("?", "Guide"),
             ("Esc", "Close"),
         ]
     };
@@ -776,8 +865,402 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
         );
         x += w + text + 24.0;
     }
+    if let Some(tour) = panel.tour {
+        draw_tour(
+            dl,
+            atlas,
+            icons,
+            f.inp.theme,
+            theme,
+            layout,
+            guide,
+            &nav_anchors,
+            tour,
+            (mx, my),
+            &mut hit,
+        );
+    }
     if let Some(message) = f.inp.toast {
         overlays::draw_toast(dl, layout.card, message, theme, atlas);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TailSide {
+    Left,
+    Top,
+}
+
+fn tour_spotlight(
+    target: TourTarget,
+    layout: PanelLayout,
+    guide: Rect,
+    anchors: &NavAnchors,
+) -> (Rect, TailSide) {
+    let pad_nav = |r: Rect| {
+        let padded = Rect::new(r.x - 3.0, r.y - 3.0, r.w + 6.0, r.h + 6.0);
+        intersect_rect(padded, layout.nav).unwrap_or(r)
+    };
+    match target {
+        TourTarget::SessionTools => (
+            pad_nav(anchors.session_tools.unwrap_or(layout.nav)),
+            TailSide::Left,
+        ),
+        TourTarget::ContextPage => (
+            pad_nav(anchors.context.unwrap_or(layout.nav)),
+            TailSide::Left,
+        ),
+        TourTarget::ChecksAndCheckpoints => (
+            pad_nav(anchors.checks_and_checkpoints.unwrap_or(layout.nav)),
+            TailSide::Left,
+        ),
+        TourTarget::WorkspaceTools => (
+            pad_nav(anchors.workspace_tools.unwrap_or(layout.nav)),
+            TailSide::Left,
+        ),
+        TourTarget::Body => {
+            let h = (layout.body.h * 0.40).clamp(96.0, 204.0);
+            let rect = Rect::new(
+                layout.body.x + 12.0,
+                layout.body.y + 8.0,
+                layout.body.w - 24.0,
+                h,
+            );
+            (rect, TailSide::Top)
+        }
+        TourTarget::GuideButton => (
+            Rect::new(guide.x - 4.0, guide.y - 4.0, guide.w + 8.0, guide.h + 8.0),
+            TailSide::Top,
+        ),
+    }
+}
+
+fn on_accent_ink(bg: Rgba) -> Rgba {
+    let dark = Rgba::new(0.08, 0.08, 0.10, 1.0);
+    let light = Rgba::new(0.98, 0.98, 0.99, 1.0);
+    if light.contrast(bg) >= dark.contrast(bg) {
+        light
+    } else {
+        dark
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_tour(
+    dl: &mut DrawList,
+    atlas: &mut GlyphAtlas,
+    icons: &IconAtlas,
+    window_theme: &Theme,
+    card_theme: &Theme,
+    layout: PanelLayout,
+    guide: Rect,
+    anchors: &NavAnchors,
+    tour: Tour,
+    (mx, my): (f32, f32),
+    hit: &mut impl FnMut(Rect, HitTarget),
+) {
+    const TAIL: f32 = 8.0;
+    const BALLOON_PAD: f32 = 16.0;
+    const BODY_LINE_H: f32 = 18.0;
+
+    let step = tour.current();
+    let card_accent = accent(card_theme);
+    let (spotlight, side) = tour_spotlight(step.target, layout, guide, anchors);
+
+    // 4-strip dim scrim over the Supervisor card, leaving `spotlight` crisp and untouched.
+    let card = layout.card;
+    let scrim = card_theme.well(0.36);
+    let top_h = (spotlight.y - card.y).max(0.0);
+    let bot_y = spotlight.y + spotlight.h;
+    let bot_h = (card.y + card.h - bot_y).max(0.0);
+    let left_w = (spotlight.x - card.x).max(0.0);
+    let right_x = spotlight.x + spotlight.w;
+    let right_w = (card.x + card.w - right_x).max(0.0);
+    for strip in [
+        Rect::new(card.x, card.y, card.w, top_h),
+        Rect::new(card.x, bot_y, card.w, bot_h),
+        Rect::new(card.x, spotlight.y, left_w, spotlight.h),
+        Rect::new(right_x, spotlight.y, right_w, spotlight.h),
+    ] {
+        if strip.w > 0.0 && strip.h > 0.0 {
+            dl.rect(strip, scrim, Some(card));
+        }
+    }
+
+    // Accent spotlight ring with a subtle outer glow.
+    let halo = Rect::new(
+        spotlight.x - 2.0,
+        spotlight.y - 2.0,
+        spotlight.w + 4.0,
+        spotlight.h + 4.0,
+    );
+    dl.rounded_rect(
+        halo,
+        10.0,
+        Rgba::TRANSPARENT,
+        card_accent.with_alpha(0.24),
+        3.0,
+        Some(card),
+    );
+    dl.rounded_rect(
+        spotlight,
+        8.0,
+        Rgba::TRANSPARENT,
+        card_accent,
+        2.0,
+        Some(card),
+    );
+
+    // Measure balloon text and place it next to the spotlight without clipping.
+    let max_w = match side {
+        TailSide::Left => layout.body.w - 30.0,
+        TailSide::Top => layout.card.w - 32.0,
+    };
+    let bw = 340.0_f32.min(max_w).max(240.0);
+    let inner_w = bw - BALLOON_PAD * 2.0;
+    let lines = attention::wrap_text(atlas, FontFace::UiSmall, step.body, inner_w);
+    let bh = BALLOON_PAD
+        + 24.0
+        + 8.0
+        + 20.0
+        + 6.0
+        + lines.len().max(1) as f32 * BODY_LINE_H
+        + 14.0
+        + 28.0
+        + BALLOON_PAD;
+
+    let min_x = card.x + 14.0;
+    let max_x = (card.x + card.w - bw - 14.0).max(min_x);
+    let min_y = layout.body.y + 10.0;
+    let max_y = (layout.footer.y - bh - 10.0).max(min_y);
+
+    let (bx, by) = match side {
+        TailSide::Left => {
+            let x = (spotlight.x + spotlight.w + TAIL + 12.0).clamp(min_x, max_x);
+            let y = (spotlight.y + spotlight.h * 0.5 - bh * 0.5).clamp(min_y, max_y);
+            (x, y)
+        }
+        TailSide::Top => {
+            let x = (spotlight.x + spotlight.w * 0.5 - bw * 0.5).clamp(min_x, max_x);
+            let y = (spotlight.y + spotlight.h + TAIL + 8.0).clamp(min_y, max_y);
+            (x, y)
+        }
+    };
+    let balloon = Rect::new(bx, by, bw, bh);
+
+    // Clicking outside the balloon dismisses the guide rather than triggering rows behind it.
+    hit(card, HitTarget::PanelTourBackdrop);
+
+    // Directional tail drawn on the Supervisor surface right behind the balloon edge.
+    match side {
+        TailSide::Left => {
+            let tip_y = (spotlight.y + spotlight.h * 0.5).clamp(
+                balloon.y + SURFACE_RADIUS + TAIL,
+                (balloon.y + balloon.h - SURFACE_RADIUS - TAIL)
+                    .max(balloon.y + SURFACE_RADIUS + TAIL),
+            );
+            for step_i in 0..(TAIL * 2.0) as usize {
+                let dx = step_i as f32 * 0.5;
+                let half = dx + 0.5;
+                let at = balloon.x - TAIL + dx;
+                dl.rect(
+                    Rect::new(at, tip_y - half, 0.5, half * 2.0),
+                    card_accent,
+                    Some(card),
+                );
+            }
+        }
+        TailSide::Top => {
+            let tip_x = (spotlight.x + spotlight.w * 0.5).clamp(
+                balloon.x + SURFACE_RADIUS + TAIL,
+                (balloon.x + balloon.w - SURFACE_RADIUS - TAIL)
+                    .max(balloon.x + SURFACE_RADIUS + TAIL),
+            );
+            for step_i in 0..(TAIL * 2.0) as usize {
+                let dy = step_i as f32 * 0.5;
+                let half = dy + 0.5;
+                let at = balloon.y - TAIL + dy;
+                dl.rect(
+                    Rect::new(tip_x - half, at, half * 2.0, 0.5),
+                    card_accent,
+                    Some(card),
+                );
+            }
+        }
+    }
+
+    // Elevated balloon surface with accent outline.
+    let pop = &popover_surface(dl, window_theme, balloon, SURFACE_RADIUS);
+    hit(balloon, HitTarget::PanelTourCard);
+    let pop_accent = accent(pop);
+    dl.rounded_rect(
+        balloon,
+        SURFACE_RADIUS,
+        Rgba::TRANSPARENT,
+        pop_accent.with_alpha(0.85),
+        1.5,
+        None,
+    );
+
+    // Header row: step counter pill + close button.
+    let left = balloon.x + BALLOON_PAD;
+    let right = balloon.x + balloon.w - BALLOON_PAD;
+    let mut y = balloon.y + BALLOON_PAD;
+    let badge_text = format!("Step {} of {}", tour.step + 1, TOUR_STEPS.len());
+    let badge_w = atlas.measure_text(FontFace::UiTiny, &badge_text) + 14.0;
+    let badge = Rect::new(left, y + 2.0, badge_w, 20.0);
+    let badge_bg = pop.terminal_bg.mix(pop_accent, 0.14);
+    dl.rounded_rect(badge, 6.0, badge_bg, Rgba::TRANSPARENT, 0.0, Some(balloon));
+    dl.text_centered_in(
+        atlas,
+        badge,
+        &badge_text,
+        FontFace::UiTiny,
+        pop_accent.readable_on(badge_bg, pop.text_primary),
+        Some(balloon),
+    );
+
+    let close = Rect::new(right - 22.0, y + 1.0, 22.0, 22.0);
+    if close.contains(mx, my) {
+        dl.rounded_rect(
+            close,
+            6.0,
+            pop.pill_hover_bg,
+            Rgba::TRANSPARENT,
+            0.0,
+            Some(balloon),
+        );
+    }
+    dl.icon_tinted(
+        icons,
+        close.x + 11.0,
+        close.y + 11.0,
+        13.0,
+        IconId::Line(LineIcon::Close),
+        if close.contains(mx, my) {
+            pop.text_primary
+        } else {
+            pop.text_secondary
+        },
+        Some(balloon),
+    );
+    hit(close, HitTarget::PanelTourClose);
+
+    // Title
+    y += 24.0 + 8.0;
+    dl.text_vcentered_truncated(
+        atlas,
+        left,
+        y + 10.0,
+        inner_w,
+        step.title,
+        FontFace::UiMedium,
+        pop.text_primary,
+        Some(balloon),
+    );
+
+    // Body copy
+    y += 20.0 + 6.0;
+    for line in &lines {
+        dl.text_vcentered(
+            atlas,
+            left,
+            y + BODY_LINE_H * 0.5,
+            line.trim_end(),
+            FontFace::UiSmall,
+            pop.text_secondary,
+            Some(balloon),
+        );
+        y += BODY_LINE_H;
+    }
+
+    // Bottom bar: clickable step dots on the left, Back/Skip + Next/Done on the right.
+    let bar_y = balloon.y + balloon.h - BALLOON_PAD - 28.0;
+    let bar_cy = bar_y + 14.0;
+
+    let next_label = if tour.is_last() { "Done" } else { "Next" };
+    let next_w = (atlas.measure_text(FontFace::UiSmall, next_label) + 24.0).max(60.0);
+    let next_rect = Rect::new(right - next_w, bar_y + 1.0, next_w, 26.0);
+    let next_hover = next_rect.contains(mx, my);
+    let next_fill = if next_hover {
+        pop_accent.mix(pop.text_primary, 0.14)
+    } else {
+        pop_accent
+    };
+    dl.rounded_rect(
+        next_rect,
+        6.0,
+        next_fill,
+        Rgba::TRANSPARENT,
+        0.0,
+        Some(balloon),
+    );
+    dl.text_centered_in(
+        atlas,
+        next_rect,
+        next_label,
+        FontFace::UiSmall,
+        on_accent_ink(next_fill),
+        Some(balloon),
+    );
+    hit(next_rect, HitTarget::PanelTourNext);
+
+    let (sec_label, sec_target) = if tour.step > 0 {
+        ("Back", HitTarget::PanelTourBack)
+    } else {
+        ("Skip", HitTarget::PanelTourClose)
+    };
+    let sec_w = (atlas.measure_text(FontFace::UiSmall, sec_label) + 18.0).max(50.0);
+    let sec_rect = Rect::new(next_rect.x - 8.0 - sec_w, bar_y + 1.0, sec_w, 26.0);
+    let sec_hover = sec_rect.contains(mx, my);
+    dl.rounded_rect(
+        sec_rect,
+        6.0,
+        if sec_hover {
+            pop.pill_hover_bg
+        } else {
+            pop.input_bg
+        },
+        pop.border,
+        1.0,
+        Some(balloon),
+    );
+    dl.text_centered_in(
+        atlas,
+        sec_rect,
+        sec_label,
+        FontFace::UiSmall,
+        if sec_hover {
+            pop.text_primary
+        } else {
+            pop.text_secondary
+        },
+        Some(balloon),
+    );
+    hit(sec_rect, sec_target);
+
+    // Step indicator dots on the left (clickable to jump to any balloon).
+    let mut dot_x = left;
+    let max_dot_x = sec_rect.x - 10.0;
+    for i in 0..TOUR_STEPS.len() {
+        let active = i == tour.step;
+        let w = if active { 16.0 } else { 6.0 };
+        if dot_x + w > max_dot_x {
+            break;
+        }
+        let pill = Rect::new(dot_x, bar_cy - 3.0, w, 6.0);
+        let hit_rect = Rect::new(dot_x - 3.0, bar_cy - 10.0, w + 6.0, 20.0);
+        let hovered = hit_rect.contains(mx, my);
+        let fill = if active {
+            pop_accent
+        } else if hovered {
+            pop.text_secondary
+        } else {
+            pop.overlay(0.24)
+        };
+        dl.rounded_rect(pill, 3.0, fill, Rgba::TRANSPARENT, 0.0, Some(balloon));
+        hit(hit_rect, HitTarget::PanelTourStep(i));
+        dot_x += w + 6.0;
     }
 }
 

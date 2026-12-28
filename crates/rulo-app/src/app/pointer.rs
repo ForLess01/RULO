@@ -409,7 +409,14 @@ impl RuloApp {
             | HitTarget::PanelPage(_)
             | HitTarget::PanelSession(_)
             | HitTarget::PanelField
-            | HitTarget::PanelButton(..) => self.panel_click(&target),
+            | HitTarget::PanelButton(..)
+            | HitTarget::PanelTourOpen
+            | HitTarget::PanelTourBackdrop
+            | HitTarget::PanelTourCard
+            | HitTarget::PanelTourBack
+            | HitTarget::PanelTourNext
+            | HitTarget::PanelTourClose
+            | HitTarget::PanelTourStep(_) => self.panel_click(&target),
             HitTarget::ReviewBackdrop
             | HitTarget::ReviewCard
             | HitTarget::ReviewClose

@@ -10,7 +10,10 @@ const PIXELS_PER_NOTCH: f32 = 48.0;
 impl RuloApp {
     /// Shows the Supervisor about the focused session. The same command closes it.
     pub(crate) fn toggle_panel(&mut self) {
-        if self.chrome.panel.take().is_some() {
+        if let Some(panel) = self.chrome.panel.take() {
+            if panel.tour.is_some() {
+                self.mark_tour_seen();
+            }
             return;
         }
         let pane_id = self.view.focused_pane_id().unwrap_or_default().to_owned();
@@ -27,7 +30,26 @@ impl RuloApp {
         self.chrome.search_focused = false;
         self.chrome.review = None;
         self.chrome.phone = None;
-        self.chrome.panel = Some(Panel::new(page, pane_id));
+        let mut panel = Panel::new(page, pane_id);
+        if !self.config.supervisor_tour_seen {
+            panel.start_tour();
+        }
+        self.chrome.panel = Some(panel);
+        self.load_panel();
+    }
+
+    fn mark_tour_seen(&mut self) {
+        if !self.config.supervisor_tour_seen {
+            self.config.supervisor_tour_seen = true;
+            self.apply_config_and_save();
+        }
+    }
+
+    fn close_panel_tour(&mut self) {
+        if let Some(panel) = &mut self.chrome.panel {
+            panel.finish_tour();
+        }
+        self.mark_tour_seen();
         self.load_panel();
     }
 
@@ -371,7 +393,44 @@ impl RuloApp {
 
     pub(crate) fn panel_click(&mut self, target: &HitTarget) {
         match target {
-            HitTarget::PanelClose => self.chrome.panel = None,
+            HitTarget::PanelClose => {
+                if self.chrome.panel.as_ref().is_some_and(|p| p.tour.is_some()) {
+                    self.mark_tour_seen();
+                }
+                self.chrome.panel = None;
+            }
+            HitTarget::PanelTourOpen => {
+                let open = self.chrome.panel.as_ref().is_some_and(|p| p.tour.is_some());
+                if open {
+                    self.close_panel_tour();
+                } else {
+                    if let Some(panel) = &mut self.chrome.panel {
+                        panel.start_tour();
+                    }
+                    self.load_panel();
+                }
+            }
+            HitTarget::PanelTourNext => {
+                let still_open = self.chrome.panel.as_mut().is_some_and(|p| p.advance_tour());
+                if !still_open {
+                    self.mark_tour_seen();
+                }
+                self.load_panel();
+            }
+            HitTarget::PanelTourBack => {
+                if let Some(panel) = &mut self.chrome.panel {
+                    panel.retreat_tour();
+                }
+                self.load_panel();
+            }
+            HitTarget::PanelTourStep(idx) => {
+                if let Some(panel) = &mut self.chrome.panel {
+                    panel.set_tour_step(*idx);
+                }
+                self.load_panel();
+            }
+            HitTarget::PanelTourClose | HitTarget::PanelTourBackdrop => self.close_panel_tour(),
+            HitTarget::PanelTourCard => {}
             HitTarget::PanelPage(page) => {
                 if let Some(panel) = &mut self.chrome.panel {
                     panel.open_page(*page);
@@ -402,6 +461,35 @@ impl RuloApp {
     }
 
     pub(crate) fn panel_key(&mut self, event: &winit::event::KeyEvent) {
+        let tour_open = self.chrome.panel.as_ref().is_some_and(|p| p.tour.is_some());
+        if tour_open {
+            match &event.logical_key {
+                Key::Named(NamedKey::Escape) => self.close_panel_tour(),
+                Key::Named(NamedKey::Enter) if !event.repeat => {
+                    let still_open = self.chrome.panel.as_mut().is_some_and(|p| p.advance_tour());
+                    if !still_open {
+                        self.mark_tour_seen();
+                    }
+                    self.load_panel();
+                }
+                Key::Named(NamedKey::ArrowRight | NamedKey::Tab | NamedKey::Space) => {
+                    let still_open = self.chrome.panel.as_mut().is_some_and(|p| p.advance_tour());
+                    if !still_open {
+                        self.mark_tour_seen();
+                    }
+                    self.load_panel();
+                }
+                Key::Named(NamedKey::ArrowLeft | NamedKey::Backspace) => {
+                    if let Some(panel) = &mut self.chrome.panel {
+                        panel.retreat_tour();
+                    }
+                    self.load_panel();
+                }
+                _ => return,
+            }
+            self.request_redraw();
+            return;
+        }
         let Some(panel) = &mut self.chrome.panel else {
             return;
         };
@@ -427,6 +515,10 @@ impl RuloApp {
                 panel.typing = true;
                 panel.focus = None;
                 self.rebuild_panel();
+            }
+            Key::Character(c) if c.as_str() == "?" => {
+                panel.start_tour();
+                self.load_panel();
             }
             Key::Named(NamedKey::Escape) => self.chrome.panel = None,
             Key::Named(NamedKey::ArrowRight | NamedKey::Tab) => {
@@ -480,6 +572,9 @@ impl RuloApp {
     }
 
     pub(crate) fn panel_wheel(&mut self, delta: MouseScrollDelta) {
+        if self.chrome.panel.as_ref().is_some_and(|p| p.tour.is_some()) {
+            return;
+        }
         let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
         let by = match delta {
             MouseScrollDelta::LineDelta(_, y) => -y * PIXELS_PER_NOTCH,

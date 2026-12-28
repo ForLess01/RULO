@@ -353,6 +353,8 @@ impl RuloApp {
                 HitTarget::WarpDock(_) => CursorIcon::Text,
                 HitTarget::PreviewCard
                 | HitTarget::WarpPaletteCard(_)
+                | HitTarget::PanelCard
+                | HitTarget::PanelTourCard
                 | HitTarget::TitlebarDrag
                 | HitTarget::AppMetrics => CursorIcon::Default,
                 _ => CursorIcon::Pointer,

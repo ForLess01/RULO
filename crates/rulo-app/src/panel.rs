@@ -298,6 +298,101 @@ pub struct Kept {
     pub problem: Option<String>,
 }
 
+/// Where a step of the Supervisor visual guide anchors its balloon and spotlight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TourTarget {
+    /// The four per-session pages in the left navigation.
+    SessionTools,
+    /// The main content area of the active page.
+    Body,
+    /// The Context entry in the left navigation.
+    ContextPage,
+    /// The Checks and Checkpoints entries in the left navigation.
+    ChecksAndCheckpoints,
+    /// The five workspace-wide pages in the left navigation.
+    WorkspaceTools,
+    /// The Guide button in the header.
+    GuideButton,
+}
+
+/// One balloon in the interactive Supervisor walkthrough.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TourStep {
+    pub target: TourTarget,
+    /// Page to display while this step is active, or `None` to return to the page the user opened.
+    pub page: Option<Page>,
+    pub title: &'static str,
+    pub body: &'static str,
+}
+
+pub const TOUR_STEPS: &[TourStep] = &[
+    TourStep {
+        target: TourTarget::SessionTools,
+        page: Some(Page::Session),
+        title: "One agent at a time",
+        body: "These four pages inspect a single session: what the agent did, its context, project checks, and file checkpoints. Pick any open session below to switch.",
+    },
+    TourStep {
+        target: TourTarget::Body,
+        page: Some(Page::Session),
+        title: "What the agent actually did",
+        body: "Read the objective, failing commands, edited files, and context usage straight from the transcript. Action buttons sit on the right of each row.",
+    },
+    TourStep {
+        target: TourTarget::ContextPage,
+        page: Some(Page::Context),
+        title: "Keep or hand off context",
+        body: "When an agent compacts or hits a quota limit, choose which points to keep, remind it, copy as Markdown, or continue the work in another agent.",
+    },
+    TourStep {
+        target: TourTarget::ChecksAndCheckpoints,
+        page: Some(Page::Checks),
+        title: "Verify and roll back safely",
+        body: "Checks runs your tests to prove edits passed. Checkpoints saves snapshots before and after each turn so you can compare or restore files anytime.",
+    },
+    TourStep {
+        target: TourTarget::WorkspaceTools,
+        page: Some(Page::Conflicts),
+        title: "Watch the whole workspace",
+        body: "Catch file or port conflicts, close leftover processes, track quota pace, queue tasks, and inspect installed agents.",
+    },
+    TourStep {
+        target: TourTarget::GuideButton,
+        page: None,
+        title: "Replay this guide anytime",
+        body: "Use ← → to switch pages, ↑ ↓ and Enter for actions, or Esc to close. Click Guide here or press ? whenever you want to see these tips again.",
+    },
+];
+
+/// Active state of the interactive Supervisor visual guide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tour {
+    pub step: usize,
+    /// Page to restore when the guide finishes or is skipped.
+    pub return_page: Page,
+}
+
+impl Tour {
+    pub fn start(return_page: Page) -> Self {
+        Self {
+            step: 0,
+            return_page,
+        }
+    }
+
+    pub fn current(self) -> &'static TourStep {
+        &TOUR_STEPS[self.step.min(TOUR_STEPS.len() - 1)]
+    }
+
+    pub fn target_page(self) -> Page {
+        self.current().page.unwrap_or(self.return_page)
+    }
+
+    pub fn is_last(self) -> bool {
+        self.step + 1 >= TOUR_STEPS.len()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Panel {
     pub page: Page,
@@ -313,6 +408,8 @@ pub struct Panel {
     pub draft: String,
     pub typing: bool,
     pub known: Known,
+    /// Interactive walkthrough balloons when open.
+    pub tour: Option<Tour>,
 }
 
 impl Panel {
@@ -328,6 +425,64 @@ impl Panel {
             draft: String::new(),
             typing: false,
             known: Known::default(),
+            tour: None,
+        }
+    }
+
+    /// Starts (or restarts) the visual guide and switches to its first page.
+    pub fn start_tour(&mut self) {
+        let return_page = self.tour.map_or(self.page, |t| t.return_page);
+        let tour = Tour::start(return_page);
+        self.open_page(tour.target_page());
+        self.tour = Some(tour);
+    }
+
+    /// Moves to step `index`, updating the displayed page to match.
+    pub fn set_tour_step(&mut self, index: usize) -> bool {
+        let Some(mut tour) = self.tour else {
+            return false;
+        };
+        let clamped = index.min(TOUR_STEPS.len().saturating_sub(1));
+        tour.step = clamped;
+        let target_page = tour.target_page();
+        if self.page != target_page {
+            self.open_page(target_page);
+        } else {
+            self.nav_scroll = 0.0;
+        }
+        self.tour = Some(tour);
+        true
+    }
+
+    /// Advances the guide by one step; returns `false` and closes it after the last step.
+    pub fn advance_tour(&mut self) -> bool {
+        let Some(tour) = self.tour else {
+            return false;
+        };
+        if tour.is_last() {
+            self.finish_tour();
+            return false;
+        }
+        self.set_tour_step(tour.step + 1)
+    }
+
+    /// Moves back one step if not already on the first step.
+    pub fn retreat_tour(&mut self) -> bool {
+        let Some(tour) = self.tour else {
+            return false;
+        };
+        if tour.step == 0 {
+            return false;
+        }
+        self.set_tour_step(tour.step - 1)
+    }
+
+    /// Closes the visual guide and restores the page the user originally opened.
+    pub fn finish_tour(&mut self) {
+        if let Some(tour) = self.tour.take()
+            && self.page != tour.return_page
+        {
+            self.open_page(tour.return_page);
         }
     }
 
@@ -2391,5 +2546,40 @@ pub(crate) mod tests {
             (tokens(900), tokens(151_000), tokens(1_250_000)),
             ("900".into(), "151k".into(), "1.2M".into())
         );
+    }
+
+    #[test]
+    fn the_supervisor_tour_walks_pages_and_restores_where_it_started() {
+        let mut panel = Panel::new(Page::Conflicts, "p1".into());
+        assert!(panel.tour.is_none());
+
+        panel.start_tour();
+        assert_eq!(panel.tour, Some(Tour::start(Page::Conflicts)));
+        assert_eq!(panel.page, Page::Session);
+        assert!(!panel.retreat_tour(), "cannot move before step 0");
+
+        let mut seen_pages = vec![panel.page];
+        while panel.advance_tour() {
+            seen_pages.push(panel.page);
+        }
+        assert!(panel.tour.is_none(), "finishes after the last step");
+        assert_eq!(panel.page, Page::Conflicts, "restores the starting page");
+        assert_eq!(seen_pages.len(), TOUR_STEPS.len());
+        assert!(seen_pages.contains(&Page::Session));
+        assert!(seen_pages.contains(&Page::Context));
+        assert!(seen_pages.contains(&Page::Checks));
+        assert!(seen_pages.contains(&Page::Conflicts));
+
+        // Skipping early also restores the starting page.
+        panel.open_page(Page::Usage);
+        panel.start_tour();
+        assert_eq!(panel.page, Page::Session);
+        assert!(panel.set_tour_step(2));
+        assert_eq!(panel.page, Page::Context);
+        assert!(panel.retreat_tour());
+        assert_eq!(panel.tour.unwrap().step, 1);
+        panel.finish_tour();
+        assert!(panel.tour.is_none());
+        assert_eq!(panel.page, Page::Usage);
     }
 }

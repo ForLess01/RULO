@@ -56,6 +56,8 @@ The release workflow publishes the section of each version as its release notes.
   page and counts them, also the ones that are not urgent enough for a notice. It is in the *View* menu too.
 - `⇧⌘S` opens the Supervisor: what each agent was asked, the files it edited, the commands that still fail,
   and how full its context is.
+- The Supervisor shows an interactive visual guide with anchored balloons the first time you open it, and
+  you can replay it anytime from the *? Guide* button in its header or by pressing `?`.
 - Its *Processes* page shows what every session runs and what was left behind by closed ones, and can close
   it. RULO tells you when a process outlives its session.
 - The time next to an agent is how long it has been in its status, and the turn's tokens have their

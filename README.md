@@ -42,7 +42,7 @@ one is waiting for you, and which one just finished.
   looks the same. `stall-minutes` changes the wait.
 - **Supervisor.** `⇧⌘S`, *View › Supervisor*, the warning sign at the bottom of the sidebar, or *Supervise* in the
   menu of a session, tells what each agent was asked, the files it edited, the commands that still fail and how full its context is. It is read from the transcript that
-  Claude Code and Codex keep on your computer; nothing leaves it and no tokens are spent.
+  Claude Code and Codex keep on your computer; nothing leaves it and no tokens are spent. The first time you open it, an interactive visual guide walks through each area with anchored balloons (replayable anytime via *? Guide* or `?`).
 - **Done is not verified.** Next to a finished agent RULO says *Verified*, *Unverified*, *Checks failed*, *Outdated
   checks* or *Review needed*. It goes by the commands that really passed, whole and over the files as they are
   now, not by what the agent says: `cargo test | tail` proves nothing. The *Checks* page of the Supervisor

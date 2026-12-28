@@ -235,6 +235,16 @@ pub enum HitTarget {
     PanelField,
     /// Its row and its place in it.
     PanelButton(usize, usize),
+    /// Opens or restarts the Supervisor visual walkthrough.
+    PanelTourOpen,
+    /// Dim area behind the active walkthrough balloon: closes the walkthrough.
+    PanelTourBackdrop,
+    /// Body of the walkthrough balloon: swallows clicks that miss its controls.
+    PanelTourCard,
+    PanelTourBack,
+    PanelTourNext,
+    PanelTourClose,
+    PanelTourStep(usize),
     ReviewBackdrop,
     ReviewCard,
     ReviewClose,
