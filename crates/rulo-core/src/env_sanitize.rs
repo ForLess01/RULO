@@ -1,4 +1,5 @@
-//! Sanitizes ephemeral sandbox proxy and dangling CA certificate environment variables.
+//! Sanitizes environment variables that describe whoever launched RULO and not its panes:
+//! ephemeral sandbox proxies, dangling CA certificates and `NO_COLOR`.
 //!
 //! When RULO (or its detached `rulo --daemon`) is launched from a short-lived sandboxed
 //! subshell (for example an AI agent's tool runner), it can inherit an ephemeral loopback
@@ -9,6 +10,11 @@
 //!
 //! Legitimate user proxies (corporate proxies, local Clash/Proxyman/mitmproxy setups with
 //! persistent certificates) are never modified.
+//!
+//! Agent tool runners also set `NO_COLOR` for the commands they run. A daemon started from one
+//! would pass it on to every pane, and the agents in them would draw without any color. Panes
+//! always support color, so the inherited value is dropped. Users who want `NO_COLOR` set it in
+//! their dotfiles, which the login shell of each pane reads later.
 
 use std::ffi::OsString;
 use std::net::IpAddr;
@@ -37,15 +43,19 @@ const CA_CERT_VARS: [&str; 9] = [
     "npm_config_cafile",
 ];
 
-/// Returns the names of stale or ephemeral sandbox proxy / CA environment variables
-/// present in the current process environment that should be removed before spawning
-/// long-lived daemons or PTY shells.
-pub(crate) fn stale_proxy_env_removals_current() -> Vec<&'static str> {
+/// Returns the names of the variables present in the current process environment that should
+/// be removed before spawning long-lived daemons or PTY shells.
+pub(crate) fn inherited_env_removals_current() -> Vec<&'static str> {
     let temp_dir = std::env::temp_dir();
-    stale_proxy_env_removals(|var| std::env::var_os(var), &temp_dir, |path| path.exists())
+    let mut removals =
+        stale_proxy_env_removals(|var| std::env::var_os(var), &temp_dir, |path| path.exists());
+    if std::env::var_os("NO_COLOR").is_some() {
+        removals.push("NO_COLOR");
+    }
+    removals
 }
 
-/// Pure, testable decision function for [`stale_proxy_env_removals_current`].
+/// Pure, testable decision function for the stale or ephemeral sandbox proxy / CA variables.
 pub(crate) fn stale_proxy_env_removals(
     get: impl Fn(&str) -> Option<OsString>,
     temp_dir: &Path,

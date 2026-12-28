@@ -826,7 +826,7 @@ impl TerminalPane {
             }
         }
         cmd.cwd(&cwd);
-        for var in crate::env_sanitize::stale_proxy_env_removals_current() {
+        for var in crate::env_sanitize::inherited_env_removals_current() {
             cmd.env_remove(var);
         }
         for (name, value) in setup.iter().flat_map(|setup| &setup.env) {
@@ -2354,6 +2354,58 @@ mod tests {
             "service pane must exit with its command"
         );
         assert!(pane.extract_screen_text().contains("service-done"));
+    }
+
+    /// Runs itself again in a process that inherits `NO_COLOR` and has empty dotfiles, so the
+    /// result depends on neither the developer's shell nor on changing this process.
+    #[cfg(unix)]
+    #[test]
+    fn a_pane_does_not_inherit_no_color_but_a_setup_can_set_it() {
+        const CHILD: &str = "RULO_TEST_NO_COLOR_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let home =
+                std::env::temp_dir().join(format!("rulo-no-color-test-{}", std::process::id()));
+            std::fs::create_dir_all(&home).unwrap();
+            for file in [".zshrc", ".bash_profile", ".profile"] {
+                std::fs::write(home.join(file), "").unwrap();
+            }
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "terminal::tests::a_pane_does_not_inherit_no_color_but_a_setup_can_set_it",
+                ])
+                .env(CHILD, "1")
+                .env("NO_COLOR", "1")
+                .env("HOME", &home)
+                .env("ZDOTDIR", &home)
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&home);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+
+        let show = "printf 'color=%s.' \"${NO_COLOR-unset}\"";
+        let shows = |pane: &TerminalPane, expected: &str| {
+            wait_for(|| pane.extract_screen_text().contains("color="));
+            let screen = pane.extract_screen_text();
+            assert!(screen.contains(expected), "expected {expected}: {screen}");
+        };
+        let cwd = std::env::temp_dir();
+        let pane = TerminalPane::spawn_service(cwd.clone(), show, 80, 24, Arc::new(|| {})).unwrap();
+        shows(&pane, "color=unset.");
+
+        let setup = TabSetup {
+            command: show.to_owned(),
+            env: vec![("NO_COLOR".to_owned(), "setup".to_owned())],
+        };
+        let pane = TerminalPane::spawn_with_setup(cwd, &setup, 80, 24, Arc::new(|| {})).unwrap();
+        shows(&pane, "color=setup.");
     }
 
     #[test]

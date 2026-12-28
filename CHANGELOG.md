@@ -58,6 +58,8 @@ The release workflow publishes the section of each version as its release notes.
   it. RULO tells you when a process outlives its session.
 - The time next to an agent is how long it has been in its status, and the turn's tokens have their
   own place.
+- Agents keep their colors when RULO was started from a tool that sets `NO_COLOR`, such as another agent.
+  Set it in your shell's dotfiles if you want panes without color.
 
 ## 0.2.0
 
