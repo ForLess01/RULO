@@ -50,6 +50,7 @@ notifications in one native binary.
 | --- | --- | --- |
 | **Session sidebar** | Groups sessions by repository with live status lines, elapsed time, token count, filters (`All`, `Waiting`, `Working`), and search. | `⌘F` search · `⌘B` compact rail |
 | **Direct status protocol** | Claude Code, Codex, OpenCode, and Antigravity report `Working`, `Waiting`, `Done`, `Failed`, and `Rate limited` via OSC 7501; others are parsed from screen output. | Automatic |
+| **Working pane animations** | Five GPU shader outlines for active agent panes — *Aurora* (default), *Liquid* (rippling wetting film, coalescing droplets, capillary pinch-off & 3D specular optics), *Pixels*, *Pulse*, and *Comet* — with live previews in *Settings › Panes* (respects Reduced Motion). | `working-animation-style = aurora` |
 | **Stall detection** | Watches transcript tokens, file writes, CPU, running commands (3× grace window), and reconnections—never the spinner—before surfacing *No visible progress* with *Keep Waiting* / *Interrupt*. | `stall-minutes = 8` (`0` disables) |
 | **Sidebar answer balloons** | When a background agent asks a numbered prompt, a countdown balloon appears next to its row with clickable options. Expires without answering; pauses on hover. | `answer-balloon-seconds = 12` · `⇧⌘O` recall |
 | **Interactive banners** | Approve prompts, select numbered options, or type quick replies from macOS Notification Center. Per-agent custom sounds. | Enabled by default |
@@ -157,22 +158,29 @@ Tab*** to isolate an agent on its own branch and folder ([worktree hooks](#workt
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/settings.png" alt="Notifications settings tab with answer balloons and per-agent sound selectors">
-      <p align="center"><sub><b>Settings</b> — Live toggles for notifications, answer balloons, sounds, themes, and Liquid Glass.</sub></p>
+      <img src="docs/screenshots/settings-panes.png" alt="Panes settings tab showing the Animate Working Agents live picker with Aurora, Liquid, Pixels, Pulse, and Comet styles">
+      <p align="center"><sub><b>Working-Agent Animations</b> — Live previews for Aurora, Liquid, Pixels, Pulse, and Comet in <i>Settings › Panes</i>.</sub></p>
     </td>
     <td width="50%">
+      <img src="docs/screenshots/settings.png" alt="Notifications settings tab with answer balloons and per-agent sound selectors">
+      <p align="center"><sub><b>Notifications &amp; Sounds</b> — Live toggles for macOS banners, answer balloons, and per-agent sounds.</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
       <img src="docs/screenshots/menu.png" alt="Native-style right-click context menu on a terminal pane">
-      <p align="center"><sub><b>Context Menus &amp; Updates</b> — Real keybinds in pane, tab, session, project, and ring menus.</sub></p>
+      <p align="center"><sub><b>Context Menus</b> — Real keybinds in pane, tab, session, project, and quota-ring menus.</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/update.png" alt="Update notice in the sidebar with release notes and Homebrew upgrade action">
+      <p align="center"><sub><b>In-App Updates</b> — Sidebar update notice with release notes and one-click Homebrew upgrade.</sub></p>
     </td>
   </tr>
 </table>
 
 <details>
-<summary>More visuals: update notice menu &amp; 9 Dock/app icon variants</summary>
+<summary>More visuals: 9 Dock/app icon variants</summary>
 <br>
-<p align="center">
-  <img src="docs/screenshots/update.png" alt="Update notice in the sidebar with release notes and Homebrew upgrade action" width="840">
-</p>
 <p align="center">
   <img src="docs/app-icons.png" alt="Nine app icon variants: classic, ocean, sunset, forest, rose, flat, line, paper, and neon" width="760">
 </p>
@@ -184,14 +192,19 @@ Tab*** to isolate an agent on its own branch and folder ([worktree hooks](#workt
 
 ## Terminal & Remote Capabilities
 
-- **Detached daemon & session restore:** PTYs live in `rulo --daemon`. Close and reopen the window
-  without losing running processes. After a full restart, tabs, splits, and agent chats (including
-  Claude Code and Codex TUI rollouts) restore automatically (`restore-sessions = true`).
+- **Detached daemon, session restore & undo close:** PTYs live in `rulo --daemon`. Close and reopen
+  the window without losing running processes. After a full restart, tabs, splits, and agent chats
+  (including Claude Code, Codex, OpenCode, and Antigravity) restore automatically
+  (`restore-sessions = true`). Press **`⇧⌘T`** (`Ctrl+Shift+Z` on Linux/Windows) to reopen the last
+  closed pane, tab, or project—up to 20 steps back, persisted across restarts.
+- **Scroll-anchored text selection:** Terminal selections stay anchored to logical lines while output
+  scrolls, extend past viewport edges when dragging or scrolling, and copy the exact selected range.
 - **Clean agent environment:** Strips inherited `NO_COLOR` and stale proxy variables when RULO is
   launched from another tool so agent TUIs keep full color.
-- **GPU rendering & theme system:** CoreText glyph atlas + Metal on macOS (optional native Liquid
-  Glass on macOS 26+), wgpu elsewhere. 12 built-in themes, custom accent/tint, 9 macOS Dock/bundle
-  icons, binary split trees with zoom, and hover file/image previews.
+- **GPU rendering, shaders & themes:** CoreText glyph atlas + Metal on macOS (optional native Liquid
+  Glass on macOS 26+), wgpu elsewhere. Five live working-agent border shaders (*Aurora*, *Liquid*,
+  *Pixels*, *Pulse*, *Comet*), 12 built-in themes, custom accent/tint, 9 macOS Dock/bundle icons,
+  binary split trees with zoom, and hover file/image previews.
 - **Phone & SSH mirror (`rulo mirror`):** Connects any terminal or mobile SSH client (Moshi, Blink,
   Termius) to the live daemon with a phone home screen, tappable action bar, session picker, quick
   agent launcher, Split View, and optional Moshi push alerts (`rulo push setup`). See
@@ -328,6 +341,7 @@ and `Ctrl+=`/`Ctrl+-` for font size; full table in [`crates/rulo-core/src/config
 | **Tabs & Splits** | New tab / New project | `⌘T` / `⌘N` |
 | | Split vertically / horizontally | `⌘D` / `⇧⌘D` |
 | | Close pane / tab | `⌘W` / `⇧⌘W` |
+| | Reopen what was closed last | `⇧⌘T` |
 | | Focus pane / Zoom pane / Equalize | `⌥⌘` + arrows · `⇧⌘↩` · `⌃⌘=` |
 | | Switch tab 1–9 / Prev / Next | `⌘1`…`⌘9` · `⇧⌘[` / `⇧⌘]` |
 | **Navigation** | Toggle sidebar / Search sessions | `⌘B` / `⌘F` |
@@ -364,6 +378,8 @@ checkpoint-days = 7
 checkpoint-megabytes = 500
 check-for-updates = true
 
+working-animation = true           # outline of a pane whose agent works
+working-animation-style = aurora   # aurora | liquid | pixels | pulse | comet
 right-click-action = menu          # menu | paste | select
 macos-option-as-alt = left         # false | left | right | true
 

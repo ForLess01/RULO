@@ -4,6 +4,15 @@ The release workflow publishes the section of each version as its release notes.
 
 ## Unreleased
 
+- `⇧⌘T` (`Ctrl+Shift+Z` on Linux and Windows) reopens the pane, tab or project closed last, in its place and
+  each agent in its chat. It goes back 20 times, also after closing the last tab or a restart.
+- The outline of a pane whose agent works has five animations: Aurora (the new default), Liquid, Pixels, Pulse
+  and Comet, the one there was. Settings › Panes shows them moving, and turns them off.
+- Selected text stays selected while it scrolls, and copying takes that text. A selection can be longer than
+  the screen: scroll while dragging, or drag past an edge.
+- With the command bar, an agent that closes a menu or a panel no longer leaves the top of its pane empty: the
+  lines that the menu pushed out come back down.
+- An agent launched from the command bar no longer starts with its own command on the first line.
 - Supervisor groups session tools, workspace pages and open sessions in a scrollable sidebar. Agent icons,
   status labels and quota bars make it easier to compare agents before handing off a task.
 - Tabs, splits and folders come back after an update, a crash or a restart of the Mac, and Claude Code,

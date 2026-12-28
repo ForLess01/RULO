@@ -304,6 +304,10 @@ pub(super) fn scenes() -> Vec<(&'static str, Scene)> {
     let mut settings = team();
     settings.settings = Some(SettingsTab::Notifications);
 
+    let mut settings_panes = team();
+    settings_panes.config.working_animation_style = WorkingAnimation::Liquid;
+    settings_panes.settings = Some(SettingsTab::Panes);
+
     let mut update = team();
     update.chrome.update = Some("0.3.0".into());
     update.menu = Some(open_menu(
@@ -351,6 +355,7 @@ pub(super) fn scenes() -> Vec<(&'static str, Scene)> {
         ("readme-agents", agents),
         ("readme-activity", activity),
         ("readme-settings", settings),
+        ("readme-settings-panes", settings_panes),
         ("readme-update", update),
         ("readme-menu", menu),
         ("readme-command-bar", command_bar),
