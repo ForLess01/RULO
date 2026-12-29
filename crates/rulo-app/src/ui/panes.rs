@@ -256,6 +256,22 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     config.active_pane_border,
                 );
             }
+            // Full-pane working animations paint behind the header and terminal cells so glyphs
+            // stay razor-sharp.
+            if config.working_animation_style.is_full_pane()
+                && let Some(session) = session_opt
+            {
+                needs_smooth_anim |= draw_loading_border(
+                    dl,
+                    theme,
+                    loading_border_rect(*full_rect, multi_pane),
+                    session,
+                    is_focused,
+                    anim_time_secs + pane_idx as f32 * 0.43,
+                    reduce_motion,
+                    config,
+                );
+            }
             if let Some(header) = header_rect {
                 draw_pane_header(dl, atlas, icons, theme, *header, session_opt, is_focused);
                 hits.push(HitRegion {
@@ -910,8 +926,10 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     Some(*full_rect),
                 );
             }
-            // Last, so the light stays bright over the dimming of an unfocused pane.
-            if let Some(session) = session_opt {
+            // Border animations draw last so the light stays bright over unfocused pane dimming.
+            if !config.working_animation_style.is_full_pane()
+                && let Some(session) = session_opt
+            {
                 needs_smooth_anim |= draw_loading_border(
                     dl,
                     theme,
@@ -1318,10 +1336,25 @@ fn loading_border_rect(full: Rect, multi_pane: bool) -> Rect {
 pub(super) fn loop_secs(style: WorkingAnimation) -> f32 {
     match style {
         WorkingAnimation::Aurora => 14.0,
-        WorkingAnimation::Liquid => 12.0,
+        WorkingAnimation::Liquid => 10.0,
         WorkingAnimation::Pixels => 8.0,
         WorkingAnimation::Pulse => 3.4,
         WorkingAnimation::Comet => 5.0,
+        WorkingAnimation::Mercury => 11.0,
+        WorkingAnimation::Silk => 14.0,
+        WorkingAnimation::Neuro => 12.0,
+        WorkingAnimation::Rays => 13.0,
+        WorkingAnimation::Contour => 16.0,
+        WorkingAnimation::Prism => 6.0,
+        WorkingAnimation::Electric => 4.5,
+        WorkingAnimation::Brackets => 5.0,
+        WorkingAnimation::Horizon => 10.0,
+        WorkingAnimation::Dither => 9.0,
+        WorkingAnimation::Orb => 11.0,
+        WorkingAnimation::Mesh => 15.0,
+        WorkingAnimation::Threads => 9.0,
+        WorkingAnimation::Scanner => 5.5,
+        WorkingAnimation::Ripple => 8.0,
     }
 }
 
@@ -1355,13 +1388,19 @@ fn draw_loading_border(
         return false;
     }
     let style = config.working_animation_style;
-    dl.loading_border(
+    let params = crate::renderer::WorkingAnimationParams {
+        intensity: config.working_animation_intensity,
+        position: config.working_animation_position,
+        scale: config.working_animation_scale,
+    };
+    dl.loading_border_tuned(
         style,
         outline,
         SPLIT_PANE_RADIUS,
         LOADING_BORDER_W,
         color.with_alpha(if is_focused { 1.0 } else { 0.8 }),
-        anim_time_secs / loop_secs(style),
+        anim_time_secs * config.working_animation_speed / loop_secs(style),
+        params,
         None,
     );
     true

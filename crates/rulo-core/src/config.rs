@@ -62,31 +62,93 @@ impl WarpDockStyle {
     }
 }
 
-/// How the outline of a pane moves while its agent works (`working-animation-style`).
+/// How a pane animates while its agent works (`working-animation-style`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkingAnimation {
-    /// Curtains of light that sway and change their hue.
+    /// Curtains of light that sway and change their hue along the outline.
     #[default]
     Aurora,
-    /// Rippling liquid film with droplets that surge, coalesce, and pinch off.
+    /// Organic 3D noise-carved fluid waves with shimmering water caustics.
     Liquid,
-    /// Waves over a grid of dots.
+    /// Waves over a grid of dots along the outline.
     Pixels,
     /// Two lights that leave the top and burst where they meet.
     Pulse,
-    /// One light with a long tail.
+    /// One light with a long tail along the outline.
     Comet,
+    /// Molten liquid metal / chrome waves with RGB dispersion and caustic glints.
+    Mercury,
+    /// Flowing softly lit silk fabric folds across the full pane behind text.
+    Silk,
+    /// Luminous pulsing neural filament web across the full pane behind text.
+    Neuro,
+    /// Volumetric diagonal light shafts and drifting motes across the full pane.
+    Rays,
+    /// Animated topographic contour isolines across the full pane behind text.
+    Contour,
+    /// Twin prismatic spectral beams with RGB dispersion sweeping around the outline.
+    Prism,
+    /// High-voltage domain-warped electric plasma arcs crackling along the outline.
+    Electric,
+    /// Minimal glowing HUD corner brackets with scanning ticks at the four corners.
+    Brackets,
+    /// Atmospheric luminous glow rising softly from the bottom edge of the pane.
+    Horizon,
+    /// Ordered 4x4 Bayer matrix retro-dithered gradient waves along the border.
+    Dither,
+    /// Breathing iridescent AI energy orb floating in the bottom-right corner behind text.
+    Orb,
+    /// Orbiting Apple-style luminous mesh gradient anchors across the full pane behind text.
+    Mesh,
+    /// Flowing harmonic wave threads gliding across the pane behind text.
+    Threads,
+    /// Sleek horizontal laser scanline sweeping over a delicate micro-grid behind text.
+    Scanner,
+    /// Concentric luminous interference ripples radiating across the full pane behind text.
+    Ripple,
 }
 
 impl WorkingAnimation {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 20] = [
         Self::Aurora,
         Self::Liquid,
         Self::Pixels,
         Self::Pulse,
         Self::Comet,
+        Self::Mercury,
+        Self::Silk,
+        Self::Neuro,
+        Self::Rays,
+        Self::Contour,
+        Self::Prism,
+        Self::Electric,
+        Self::Brackets,
+        Self::Horizon,
+        Self::Dither,
+        Self::Orb,
+        Self::Mesh,
+        Self::Threads,
+        Self::Scanner,
+        Self::Ripple,
     ];
+
+    /// Whether this animation paints across the pane interior behind terminal text.
+    pub const fn is_full_pane(self) -> bool {
+        matches!(
+            self,
+            Self::Silk
+                | Self::Neuro
+                | Self::Rays
+                | Self::Contour
+                | Self::Horizon
+                | Self::Orb
+                | Self::Mesh
+                | Self::Threads
+                | Self::Scanner
+                | Self::Ripple
+        )
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -95,6 +157,21 @@ impl WorkingAnimation {
             Self::Pixels => "pixels",
             Self::Pulse => "pulse",
             Self::Comet => "comet",
+            Self::Mercury => "mercury",
+            Self::Silk => "silk",
+            Self::Neuro => "neuro",
+            Self::Rays => "rays",
+            Self::Contour => "contour",
+            Self::Prism => "prism",
+            Self::Electric => "electric",
+            Self::Brackets => "brackets",
+            Self::Horizon => "horizon",
+            Self::Dither => "dither",
+            Self::Orb => "orb",
+            Self::Mesh => "mesh",
+            Self::Threads => "threads",
+            Self::Scanner => "scanner",
+            Self::Ripple => "ripple",
         }
     }
 
@@ -105,6 +182,97 @@ impl WorkingAnimation {
             Self::Pixels => "Pixels",
             Self::Pulse => "Pulse",
             Self::Comet => "Comet",
+            Self::Mercury => "Mercury",
+            Self::Silk => "Silk",
+            Self::Neuro => "Neuro",
+            Self::Rays => "Rays",
+            Self::Contour => "Contour",
+            Self::Prism => "Prism",
+            Self::Electric => "Electric",
+            Self::Brackets => "Brackets",
+            Self::Horizon => "Horizon",
+            Self::Dither => "Dither",
+            Self::Orb => "Orb",
+            Self::Mesh => "Mesh",
+            Self::Threads => "Threads",
+            Self::Scanner => "Scanner",
+            Self::Ripple => "Ripple",
+        }
+    }
+}
+
+/// Spatial anchor or flow direction for working-agent animations (`working-animation-position`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkingAnimationPosition {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+    Center,
+}
+
+impl WorkingAnimationPosition {
+    pub const ALL: [Self; 5] = [
+        Self::Bottom,
+        Self::Top,
+        Self::Left,
+        Self::Right,
+        Self::Center,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bottom => "bottom",
+            Self::Top => "top",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Center => "center",
+        }
+    }
+
+    pub const fn shader_index(self) -> f32 {
+        match self {
+            Self::Bottom => 0.0,
+            Self::Top => 1.0,
+            Self::Left => 2.0,
+            Self::Right => 3.0,
+            Self::Center => 4.0,
+        }
+    }
+
+    /// Context-aware short label for the Settings › Panes segmented selector.
+    pub const fn label_for(self, style: WorkingAnimation) -> &'static str {
+        match style {
+            WorkingAnimation::Orb => match self {
+                Self::Bottom => "Bot-R",
+                Self::Top => "Top-R",
+                Self::Left => "Bot-L",
+                Self::Right => "Top-L",
+                Self::Center => "Center",
+            },
+            WorkingAnimation::Rays => match self {
+                Self::Bottom => "Top-L",
+                Self::Top => "Top-R",
+                Self::Left => "Bot-L",
+                Self::Right => "Bot-R",
+                Self::Center => "Center",
+            },
+            WorkingAnimation::Scanner => match self {
+                Self::Bottom => "Down",
+                Self::Top => "Up",
+                Self::Left => "Right",
+                Self::Right => "Left",
+                Self::Center => "Dual",
+            },
+            _ => match self {
+                Self::Bottom => "Bottom",
+                Self::Top => "Top",
+                Self::Left => "Left",
+                Self::Right => "Right",
+                Self::Center => "Center",
+            },
         }
     }
 }
@@ -272,9 +440,16 @@ pub struct AppConfig {
     pub input_mode: TerminalInputMode,
     /// Warp Command Dock presentation: `docked` (default, flush) or `floating` (capsule).
     pub warp_dock_style: WarpDockStyle,
-    /// Whether the outline of a pane moves while its agent works, and how.
+    /// Whether the pane animates while its agent works, and how.
     pub working_animation: bool,
     pub working_animation_style: WorkingAnimation,
+    pub working_animation_position: WorkingAnimationPosition,
+    /// Brightness/visibility multiplier (`0.3..=1.6`, default `1.0`).
+    pub working_animation_intensity: f32,
+    /// Animation speed multiplier (`0.4..=2.4`, default `1.0`).
+    pub working_animation_speed: f32,
+    /// Wave/border reach or pattern scale (`0.5..=1.6`, default `1.0`).
+    pub working_animation_scale: f32,
     pub macos_option_as_alt: MacosOptionAsAlt,
     /// Right-click behaviour in terminal panes: `menu` (default), `paste` or `select`.
     pub right_click_action: RightClickAction,
@@ -337,6 +512,10 @@ impl Default for AppConfig {
             warp_dock_style: WarpDockStyle::Docked,
             working_animation: true,
             working_animation_style: WorkingAnimation::default(),
+            working_animation_position: WorkingAnimationPosition::default(),
+            working_animation_intensity: 1.0,
+            working_animation_speed: 1.0,
+            working_animation_scale: 1.0,
             macos_option_as_alt: MacosOptionAsAlt::False,
             right_click_action: RightClickAction::Menu,
             shell_integration: true,
@@ -902,6 +1081,33 @@ impl AppConfig {
                         .find(|s| val.eq_ignore_ascii_case(s.as_str()));
                     cfg.working_animation_style = style.unwrap_or(cfg.working_animation_style);
                 }
+                "working-animation-position" => {
+                    let pos = WorkingAnimationPosition::ALL
+                        .into_iter()
+                        .find(|p| val.eq_ignore_ascii_case(p.as_str()));
+                    cfg.working_animation_position = pos.unwrap_or(cfg.working_animation_position);
+                }
+                "working-animation-intensity" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.working_animation_intensity = v.clamp(0.3, 1.6);
+                    }
+                }
+                "working-animation-speed" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.working_animation_speed = v.clamp(0.4, 2.4);
+                    }
+                }
+                "working-animation-scale" => {
+                    if let Ok(v) = val.parse::<f32>()
+                        && v.is_finite()
+                    {
+                        cfg.working_animation_scale = v.clamp(0.5, 1.6);
+                    }
+                }
                 "right-click-action" => match val.to_ascii_lowercase().as_str() {
                     "menu" | "context-menu" => cfg.right_click_action = RightClickAction::Menu,
                     "paste" => cfg.right_click_action = RightClickAction::Paste,
@@ -1106,12 +1312,16 @@ impl AppConfig {
             self.warp_dock_style.as_str()
         ));
         out.push_str(
-            "# Outline of a pane whose agent works: aurora | liquid | pixels | pulse | comet.\n",
+            "# Working-agent pane animation: aurora | liquid | pixels | pulse | comet | mercury | silk | neuro | rays | contour | prism | electric | brackets | horizon | dither | orb | mesh | threads | scanner | ripple.\n",
         );
         out.push_str(&format!(
-            "working-animation = {}\nworking-animation-style = {}\n",
+            "working-animation = {}\nworking-animation-style = {}\nworking-animation-position = {}\nworking-animation-intensity = {:.2}\nworking-animation-speed = {:.2}\nworking-animation-scale = {:.2}\n",
             self.working_animation,
-            self.working_animation_style.as_str()
+            self.working_animation_style.as_str(),
+            self.working_animation_position.as_str(),
+            self.working_animation_intensity.clamp(0.3, 1.6),
+            self.working_animation_speed.clamp(0.4, 2.4),
+            self.working_animation_scale.clamp(0.5, 1.6),
         ));
         out.push_str("# Right-click in a pane: menu | paste | select (select word + copy).\n");
         out.push_str(
@@ -1857,6 +2067,23 @@ keybind = super+alt+digit_2=select_agent:2
         }
         let unknown = AppConfig::parse_ghostty_config("working-animation-style = disco\n");
         assert_eq!(unknown.working_animation_style, WorkingAnimation::Aurora);
+
+        let tuned = AppConfig::parse_ghostty_config(
+            "working-animation-style = horizon\n\
+             working-animation-position = top\n\
+             working-animation-intensity = 1.45\n\
+             working-animation-speed = 1.8\n\
+             working-animation-scale = 1.3\n",
+        );
+        let round = AppConfig::parse_ghostty_config(&tuned.to_ghostty_config());
+        assert_eq!(round.working_animation_style, WorkingAnimation::Horizon);
+        assert_eq!(
+            round.working_animation_position,
+            WorkingAnimationPosition::Top
+        );
+        assert!((round.working_animation_intensity - 1.45).abs() < 0.01);
+        assert!((round.working_animation_speed - 1.8).abs() < 0.01);
+        assert!((round.working_animation_scale - 1.3).abs() < 0.01);
     }
 
     #[test]

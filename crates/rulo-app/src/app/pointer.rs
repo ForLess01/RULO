@@ -759,6 +759,60 @@ impl RuloApp {
                 self.apply_config_and_save();
                 return;
             }
+            HitTarget::SettingsWorkingPosition(pos) => {
+                self.config.working_animation = true;
+                self.config.working_animation_position = pos;
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsWorkingIntensityDec => {
+                self.config.working_animation_intensity =
+                    ((self.config.working_animation_intensity - 0.15) * 100.0).round() / 100.0;
+                self.config.working_animation_intensity =
+                    self.config.working_animation_intensity.clamp(0.30, 1.60);
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsWorkingIntensityInc => {
+                self.config.working_animation_intensity =
+                    ((self.config.working_animation_intensity + 0.15) * 100.0).round() / 100.0;
+                self.config.working_animation_intensity =
+                    self.config.working_animation_intensity.clamp(0.30, 1.60);
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsWorkingSpeedDec => {
+                self.config.working_animation_speed =
+                    ((self.config.working_animation_speed - 0.20) * 100.0).round() / 100.0;
+                self.config.working_animation_speed =
+                    self.config.working_animation_speed.clamp(0.40, 2.40);
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsWorkingSpeedInc => {
+                self.config.working_animation_speed =
+                    ((self.config.working_animation_speed + 0.20) * 100.0).round() / 100.0;
+                self.config.working_animation_speed =
+                    self.config.working_animation_speed.clamp(0.40, 2.40);
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsWorkingScaleDec => {
+                self.config.working_animation_scale =
+                    ((self.config.working_animation_scale - 0.15) * 100.0).round() / 100.0;
+                self.config.working_animation_scale =
+                    self.config.working_animation_scale.clamp(0.50, 1.60);
+                self.apply_config_and_save();
+                return;
+            }
+            HitTarget::SettingsWorkingScaleInc => {
+                self.config.working_animation_scale =
+                    ((self.config.working_animation_scale + 0.15) * 100.0).round() / 100.0;
+                self.config.working_animation_scale =
+                    self.config.working_animation_scale.clamp(0.50, 1.60);
+                self.apply_config_and_save();
+                return;
+            }
             HitTarget::SettingsToggleUpdates => {
                 self.toggle_update_checks();
                 return;

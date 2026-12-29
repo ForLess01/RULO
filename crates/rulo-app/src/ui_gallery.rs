@@ -1632,7 +1632,8 @@ fn render_working_animations() {
     let theme = rulo_core::themes::theme_by_name(if light { "daylight" } else { "midnight" });
     let (w, h, gap) = (400.0, 220.0, 16.0);
     let mut dl = DrawList::new();
-    let size = (4.0 * (w + gap) + gap, 5.0 * (h + gap) + gap);
+    let rows = WorkingAnimation::ALL.len() as f32;
+    let size = (4.0 * (w + gap) + gap, rows * (h + gap) + gap);
     dl.rect(Rect::new(0.0, 0.0, size.0, size.1), theme.terminal_bg, None);
     let [r, g, b] = AgentKind::Claude.brand_rgb();
     for (row, style) in WorkingAnimation::ALL.into_iter().enumerate() {

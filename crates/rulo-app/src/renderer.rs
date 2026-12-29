@@ -29,7 +29,7 @@ use objc2_metal::{
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 use rulo_agents::AgentKind;
-use rulo_core::{Rect, Rgba, WorkingAnimation};
+use rulo_core::{Rect, Rgba, WorkingAnimation, WorkingAnimationPosition};
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
 use std::ptr::NonNull;
 #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
@@ -149,6 +149,24 @@ pub fn truncated_text<'a>(
     acc.into()
 }
 
+/// Per-instance visual tuning passed to `quad.wgsl` for working-agent animations via `border_color.rgb`.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkingAnimationParams {
+    pub intensity: f32,
+    pub position: WorkingAnimationPosition,
+    pub scale: f32,
+}
+
+impl Default for WorkingAnimationParams {
+    fn default() -> Self {
+        Self {
+            intensity: 1.0,
+            position: WorkingAnimationPosition::Bottom,
+            scale: 1.0,
+        }
+    }
+}
+
 /// Quad mode of [`DrawList::loading_border`] in `quad.wgsl`.
 pub const fn loading_border_mode(style: WorkingAnimation) -> f32 {
     match style {
@@ -157,6 +175,21 @@ pub const fn loading_border_mode(style: WorkingAnimation) -> f32 {
         WorkingAnimation::Pixels => 9.0,
         WorkingAnimation::Liquid => 10.0,
         WorkingAnimation::Pulse => 11.0,
+        WorkingAnimation::Mercury => 12.0,
+        WorkingAnimation::Silk => 13.0,
+        WorkingAnimation::Neuro => 14.0,
+        WorkingAnimation::Rays => 15.0,
+        WorkingAnimation::Contour => 16.0,
+        WorkingAnimation::Prism => 17.0,
+        WorkingAnimation::Electric => 18.0,
+        WorkingAnimation::Brackets => 19.0,
+        WorkingAnimation::Horizon => 20.0,
+        WorkingAnimation::Dither => 21.0,
+        WorkingAnimation::Orb => 22.0,
+        WorkingAnimation::Mesh => 23.0,
+        WorkingAnimation::Threads => 24.0,
+        WorkingAnimation::Scanner => 25.0,
+        WorkingAnimation::Ripple => 26.0,
     }
 }
 
@@ -419,8 +452,7 @@ impl DrawList {
         });
     }
 
-    /// Moving light along the rounded outline of `r`. `phase` is the place in its loop (0..1).
-    /// The inside is not painted.
+    /// Moving light along or inside `r` with default visual tuning.
     #[allow(clippy::too_many_arguments)]
     pub fn loading_border(
         &mut self,
@@ -432,11 +464,42 @@ impl DrawList {
         phase: f32,
         clip: Option<Rect>,
     ) {
+        self.loading_border_tuned(
+            style,
+            r,
+            radius,
+            stroke,
+            color,
+            phase,
+            WorkingAnimationParams::default(),
+            clip,
+        );
+    }
+
+    /// Moving light along or inside `r`. `phase` is the place in its loop (0..1).
+    /// `params` packs `(intensity, position, scale)` into `border_color.rgb` (preserving `.a` for Comet).
+    #[allow(clippy::too_many_arguments)]
+    pub fn loading_border_tuned(
+        &mut self,
+        style: WorkingAnimation,
+        r: Rect,
+        radius: f32,
+        stroke: f32,
+        color: Rgba,
+        phase: f32,
+        params: WorkingAnimationParams,
+        clip: Option<Rect>,
+    ) {
         let clip_arr = clip.map(|c| [c.x, c.y, c.w, c.h]).unwrap_or(NO_CLIP);
         self.push_quad(QuadInstance {
             rect: [r.x, r.y, r.w, r.h],
             color: color.to_array(),
-            border_color: color.with_alpha(color.a * 0.20).to_array(),
+            border_color: [
+                params.intensity.clamp(0.3, 1.6),
+                params.position.shader_index(),
+                params.scale.clamp(0.5, 1.6),
+                color.a * 0.20,
+            ],
             clip_rect: clip_arr,
             params: [radius, stroke],
             ring_params: [loading_border_mode(style), phase.rem_euclid(1.0)],

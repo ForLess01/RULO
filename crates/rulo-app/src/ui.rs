@@ -11,7 +11,8 @@ use crate::warp_prompt::{CommandHistory, WarpPromptState, WarpPromptStore};
 use rulo_agents::{AgentKind, AgentStatus};
 use rulo_core::{
     AppConfig, CompactPaneSnapshot, Rect, Rgba, RightClickAction, SessionFilter, SessionView,
-    SplitDirection, TerminalInputMode, Theme, WarpDockStyle, WorkingAnimation, WorkspaceView,
+    SplitDirection, TerminalInputMode, Theme, WarpDockStyle, WorkingAnimation,
+    WorkingAnimationPosition, WorkspaceView,
 };
 use std::collections::HashSet;
 
@@ -351,6 +352,13 @@ pub enum HitTarget {
     SettingsToggleUpdates,
     SettingsToggleWorking,
     SettingsWorkingStyle(WorkingAnimation),
+    SettingsWorkingPosition(WorkingAnimationPosition),
+    SettingsWorkingIntensityDec,
+    SettingsWorkingIntensityInc,
+    SettingsWorkingSpeedDec,
+    SettingsWorkingSpeedInc,
+    SettingsWorkingScaleDec,
+    SettingsWorkingScaleInc,
     SettingsToggleRestore,
     SettingsToggleContinue,
     SettingsToggleCheckpoints,

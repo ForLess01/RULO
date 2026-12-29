@@ -61,7 +61,8 @@ pub fn home_dir() -> PathBuf {
 pub use client::DaemonClient;
 pub use config::{
     APP_ICON_NAMES, AppConfig, DEFAULT_APP_ICON, MacosOptionAsAlt, QuotaRingMode, RightClickAction,
-    TerminalInputMode, WarpDockStyle, WorkingAnimation, canonical_app_icon, parse_hex_color,
+    TerminalInputMode, WarpDockStyle, WorkingAnimation, WorkingAnimationPosition,
+    canonical_app_icon, parse_hex_color,
 };
 pub use git::{GitRepoStats, GitStatsCache};
 pub use ipc::{

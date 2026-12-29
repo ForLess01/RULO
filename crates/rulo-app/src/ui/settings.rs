@@ -950,13 +950,18 @@ pub(super) fn draw_settings_modal(
             );
             y += GENERAL_ROW_H;
 
-            // Each style as it looks, on a small pane.
+            // Each style as it looks, on a small pane (5-column grid).
             let styles = WorkingAnimation::ALL;
-            let gap = 8.0;
-            let w = (right_edge - left_x + gap) / styles.len() as f32 - gap;
+            let gap = WORKING_GRID_GAP;
+            let cols = WORKING_GRID_COLS;
+            let rows = styles.len().div_ceil(cols);
+            let w = (right_edge - left_x + gap) / cols as f32 - gap;
             for (i, style) in styles.into_iter().enumerate() {
-                let x = left_x + i as f32 * (w + gap);
-                let card = Rect::new(x, y, w, WORKING_CARD_H);
+                let col = i % cols;
+                let row = i / cols;
+                let x = left_x + col as f32 * (w + gap);
+                let cy = y + row as f32 * (WORKING_CARD_H + gap);
+                let card = Rect::new(x, cy, w, WORKING_CARD_H);
                 let Some(vis) = intersect_rect(card, body_clip) else {
                     continue;
                 };
@@ -978,37 +983,65 @@ pub(super) fn draw_settings_modal(
                     if active { 1.5 } else { 1.0 },
                     Some(body_clip),
                 );
-                let pane = Rect::new(x + 7.0, y + 7.0, w - 14.0, WORKING_CARD_H - 32.0);
+                let pane = Rect::new(x + 6.0, cy + 6.0, w - 12.0, WORKING_CARD_H - 28.0);
                 let bg = theme.terminal_bg;
                 dl.rounded_rect(pane, 4.0, bg, Rgba::TRANSPARENT, 0.0, Some(body_clip));
+                let still = reduce_motion || !on;
+                let phase = if still {
+                    0.5
+                } else {
+                    anim_time_secs * config.working_animation_speed / super::panes::loop_secs(style)
+                };
+                moves |= !still;
+                let ink = theme.accent_orange.with_alpha(if on { 1.0 } else { 0.4 });
+                let anim_params = crate::renderer::WorkingAnimationParams {
+                    intensity: config.working_animation_intensity,
+                    position: config.working_animation_position,
+                    scale: config.working_animation_scale,
+                };
+                if style.is_full_pane() {
+                    dl.loading_border_tuned(
+                        style,
+                        pane,
+                        4.0,
+                        1.5,
+                        ink,
+                        phase,
+                        anim_params,
+                        Some(body_clip),
+                    );
+                }
                 for (line, part) in [0.5, 0.34, 0.42].into_iter().enumerate() {
                     let text = Rect::new(
-                        pane.x + 15.0,
-                        pane.y + 15.0 + line as f32 * 7.0,
+                        pane.x + 13.0,
+                        pane.y + 13.0 + line as f32 * 6.5,
                         pane.w * part,
                         2.0,
                     );
                     dl.rounded_rect(
                         text,
                         1.0,
-                        theme.overlay(0.16),
+                        theme.overlay(if style.is_full_pane() { 0.24 } else { 0.16 }),
                         Rgba::TRANSPARENT,
                         0.0,
                         Some(body_clip),
                     );
                 }
-                let still = reduce_motion || !on;
-                let phase = if still {
-                    0.5
-                } else {
-                    anim_time_secs / super::panes::loop_secs(style)
-                };
-                moves |= !still;
-                let ink = theme.accent_orange.with_alpha(if on { 1.0 } else { 0.4 });
-                dl.loading_border(style, pane, 4.0, 1.5, ink, phase, Some(body_clip));
+                if !style.is_full_pane() {
+                    dl.loading_border_tuned(
+                        style,
+                        pane,
+                        4.0,
+                        1.5,
+                        ink,
+                        phase,
+                        anim_params,
+                        Some(body_clip),
+                    );
+                }
                 dl.text_centered_in(
                     atlas,
-                    Rect::new(x, y + WORKING_CARD_H - 23.0, w, 20.0),
+                    Rect::new(x, cy + WORKING_CARD_H - 21.0, w, 19.0),
                     style.label(),
                     FontFace::UiSmall,
                     if active {
@@ -1023,7 +1056,130 @@ pub(super) fn draw_settings_modal(
                     target: HitTarget::SettingsWorkingStyle(style),
                 });
             }
-            y += WORKING_CARD_H + 12.0;
+            y += rows as f32 * WORKING_CARD_H + (rows.saturating_sub(1)) as f32 * gap + 12.0;
+
+            // Animation position / anchor selector (labels adapt to the active style).
+            let pos_w = 290.0;
+            let pos_seg = Rect::new(right_edge - pos_w, y, pos_w, 28.0);
+            draw_settings_row_label(
+                dl,
+                atlas,
+                icons,
+                theme,
+                body_clip,
+                left_x,
+                pos_seg.y + 14.0,
+                LineIcon::ActivePane,
+                "Animation Position",
+            );
+            if intersect_rect(pos_seg, body_clip).is_some() {
+                dl.rounded_rect(
+                    pos_seg,
+                    6.0,
+                    theme.input_bg,
+                    theme.border,
+                    1.0,
+                    Some(body_clip),
+                );
+                let positions = WorkingAnimationPosition::ALL;
+                let seg_w = (pos_w - 4.0) / positions.len() as f32;
+                for (i, pos) in positions.into_iter().enumerate() {
+                    let r = Rect::new(
+                        pos_seg.x + 2.0 + i as f32 * seg_w,
+                        pos_seg.y + 2.0,
+                        seg_w,
+                        24.0,
+                    );
+                    let Some(vis) = intersect_rect(r, body_clip) else {
+                        continue;
+                    };
+                    let active = config.working_animation_position == pos;
+                    if active {
+                        dl.rounded_rect(
+                            r,
+                            5.0,
+                            theme.pill_active_bg,
+                            theme.control_active_border,
+                            1.0,
+                            Some(body_clip),
+                        );
+                    }
+                    dl.text_centered_in(
+                        atlas,
+                        r,
+                        pos.label_for(config.working_animation_style),
+                        FontFace::UiSmall,
+                        if active {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        },
+                        Some(vis),
+                    );
+                    hits.push(HitRegion {
+                        rect: vis,
+                        target: HitTarget::SettingsWorkingPosition(pos),
+                    });
+                }
+            }
+            y += GENERAL_ROW_H;
+
+            draw_stepper_row(
+                dl,
+                hits,
+                theme,
+                atlas,
+                icons,
+                body_clip,
+                left_x,
+                right_edge,
+                y,
+                LineIcon::Contrast,
+                "Animation Intensity",
+                &format!("{:.0}%", config.working_animation_intensity * 100.0),
+                HitTarget::SettingsWorkingIntensityDec,
+                HitTarget::SettingsWorkingIntensityInc,
+                mouse_pos,
+            );
+            y += GENERAL_ROW_H;
+
+            draw_stepper_row(
+                dl,
+                hits,
+                theme,
+                atlas,
+                icons,
+                body_clip,
+                left_x,
+                right_edge,
+                y,
+                LineIcon::Activity,
+                "Animation Speed",
+                &format!("{:.1}×", config.working_animation_speed),
+                HitTarget::SettingsWorkingSpeedDec,
+                HitTarget::SettingsWorkingSpeedInc,
+                mouse_pos,
+            );
+            y += GENERAL_ROW_H;
+
+            draw_stepper_row(
+                dl,
+                hits,
+                theme,
+                atlas,
+                icons,
+                body_clip,
+                left_x,
+                right_edge,
+                y,
+                LineIcon::Padding,
+                "Animation Scale",
+                &format!("{:.0}%", config.working_animation_scale * 100.0),
+                HitTarget::SettingsWorkingScaleDec,
+                HitTarget::SettingsWorkingScaleInc,
+                mouse_pos,
+            );
+            y += GENERAL_ROW_H;
 
             draw_stepper_row(
                 dl,
@@ -1131,49 +1287,61 @@ pub(super) fn draw_settings_modal(
                 LineIcon::Mouse,
                 "Right-Click Action",
             );
-            dl.rounded_rect(rc_seg, 6.0, theme.input_bg, theme.border, 1.0, None);
-            let seg_w = (rc_w - 4.0) / 3.0;
-            for (i, (label, action)) in [
-                ("Menu", RightClickAction::Menu),
-                ("Paste", RightClickAction::Paste),
-                ("Select Word", RightClickAction::Select),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let r = Rect::new(
-                    rc_seg.x + 2.0 + i as f32 * seg_w,
-                    rc_seg.y + 2.0,
-                    seg_w,
-                    24.0,
+            if intersect_rect(rc_seg, body_clip).is_some() {
+                dl.rounded_rect(
+                    rc_seg,
+                    6.0,
+                    theme.input_bg,
+                    theme.border,
+                    1.0,
+                    Some(body_clip),
                 );
-                let active = config.right_click_action == action;
-                if active {
-                    dl.rounded_rect(
-                        r,
-                        5.0,
-                        theme.pill_active_bg,
-                        theme.control_active_border,
-                        1.0,
-                        None,
+                let seg_w = (rc_w - 4.0) / 3.0;
+                for (i, (label, action)) in [
+                    ("Menu", RightClickAction::Menu),
+                    ("Paste", RightClickAction::Paste),
+                    ("Select Word", RightClickAction::Select),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let r = Rect::new(
+                        rc_seg.x + 2.0 + i as f32 * seg_w,
+                        rc_seg.y + 2.0,
+                        seg_w,
+                        24.0,
                     );
-                }
-                dl.text_centered_in(
-                    atlas,
-                    r,
-                    label,
-                    FontFace::UiSmall,
+                    let Some(vis) = intersect_rect(r, body_clip) else {
+                        continue;
+                    };
+                    let active = config.right_click_action == action;
                     if active {
-                        theme.text_primary
-                    } else {
-                        theme.text_secondary
-                    },
-                    Some(r),
-                );
-                hits.push(HitRegion {
-                    rect: r,
-                    target: HitTarget::SettingsRightClick(action),
-                });
+                        dl.rounded_rect(
+                            r,
+                            5.0,
+                            theme.pill_active_bg,
+                            theme.control_active_border,
+                            1.0,
+                            Some(body_clip),
+                        );
+                    }
+                    dl.text_centered_in(
+                        atlas,
+                        r,
+                        label,
+                        FontFace::UiSmall,
+                        if active {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        },
+                        Some(vis),
+                    );
+                    hits.push(HitRegion {
+                        rect: vis,
+                        target: HitTarget::SettingsRightClick(action),
+                    });
+                }
             }
             y += GENERAL_ROW_H;
 
@@ -1981,9 +2149,11 @@ const ICON_COLS: usize = 5;
 /// Six rows and the quota chips fit the card at the smallest window.
 const GENERAL_ROW_H: f32 = 36.0;
 /// Rows of the Panes tab.
-const PANE_ROWS: f32 = 11.0;
+const PANE_ROWS: f32 = 15.0;
 /// A working animation to choose, with its name.
-const WORKING_CARD_H: f32 = 84.0;
+const WORKING_CARD_H: f32 = 76.0;
+const WORKING_GRID_COLS: usize = 5;
+const WORKING_GRID_GAP: f32 = 7.0;
 /// Tabs that open with a control row instead of a heading start this much higher.
 const SETTINGS_ROWS_LEAD: f32 = 4.0;
 /// Rows that belong to the switch above them start under its label.
@@ -2105,7 +2275,10 @@ pub(crate) fn settings_max_scroll(
         }
         // The rows, and the tip under them.
         SettingsTab::Panes => {
-            PANE_ROWS * GENERAL_ROW_H + WORKING_CARD_H + 12.0 + 24.0 - SETTINGS_ROWS_LEAD
+            let rows = WorkingAnimation::ALL.len().div_ceil(WORKING_GRID_COLS);
+            let grid_h =
+                rows as f32 * WORKING_CARD_H + rows.saturating_sub(1) as f32 * WORKING_GRID_GAP;
+            PANE_ROWS * GENERAL_ROW_H + grid_h + 12.0 + 24.0 - SETTINGS_ROWS_LEAD
         }
         SettingsTab::General => 0.0,
     };

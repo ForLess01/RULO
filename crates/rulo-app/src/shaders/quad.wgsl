@@ -104,197 +104,490 @@ fn turn_hue(c: vec3<f32>, a: f32) -> vec3<f32> {
     return clamp(turned, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
 }
 
-// The smaller of two distances, melted together where they are within `k`.
-fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
-    let h = max(k - abs(a - b), 0.0) / k;
-    return min(a, b) - h * h * k * 0.25;
-}
-
 fn cell_noise(cell: vec2<f32>) -> f32 {
     return fract(sin(dot(cell, vec2<f32>(12.9898, 78.233))) * 43758.5453);
 }
 
-// Inward unit normal of a rounded rectangle, C1-continuous across straight edges and corners.
-fn rounded_box_inward_normal(p: vec2<f32>, half_size: vec2<f32>, r: f32) -> vec2<f32> {
-    let q = abs(p) - half_size + vec2<f32>(r, r);
-    let s = vec2<f32>(select(-1.0, 1.0, p.x >= 0.0), select(-1.0, 1.0, p.y >= 0.0));
-    var n_out: vec2<f32>;
-    if (q.x > 0.0 && q.y > 0.0) {
-        n_out = normalize(q) * s;
-    } else if (q.x > q.y) {
-        n_out = vec2<f32>(s.x, 0.0);
-    } else {
-        n_out = vec2<f32>(0.0, s.y);
+// Procedural 3D gradient noise (inspired by Apple Intelligence / AuroraGlow wave carving).
+fn hash33(p: vec3<f32>) -> vec3<f32> {
+    let q = vec3<f32>(
+        dot(p, vec3<f32>(127.1, 311.7, 74.7)),
+        dot(p, vec3<f32>(269.5, 183.3, 246.1)),
+        dot(p, vec3<f32>(113.5, 271.9, 124.6)),
+    );
+    return vec3<f32>(-1.0, -1.0, -1.0) + 2.0 * fract(sin(q) * 43758.5453123);
+}
+
+fn grad_noise3d(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (vec3<f32>(3.0, 3.0, 3.0) - 2.0 * f);
+
+    let n000 = dot(hash33(i + vec3<f32>(0.0, 0.0, 0.0)), f - vec3<f32>(0.0, 0.0, 0.0));
+    let n100 = dot(hash33(i + vec3<f32>(1.0, 0.0, 0.0)), f - vec3<f32>(1.0, 0.0, 0.0));
+    let n010 = dot(hash33(i + vec3<f32>(0.0, 1.0, 0.0)), f - vec3<f32>(0.0, 1.0, 0.0));
+    let n110 = dot(hash33(i + vec3<f32>(1.0, 1.0, 0.0)), f - vec3<f32>(1.0, 1.0, 0.0));
+    let n001 = dot(hash33(i + vec3<f32>(0.0, 0.0, 1.0)), f - vec3<f32>(0.0, 0.0, 1.0));
+    let n101 = dot(hash33(i + vec3<f32>(1.0, 0.0, 1.0)), f - vec3<f32>(1.0, 0.0, 1.0));
+    let n011 = dot(hash33(i + vec3<f32>(0.0, 1.0, 1.0)), f - vec3<f32>(0.0, 1.0, 1.0));
+    let n111 = dot(hash33(i + vec3<f32>(1.0, 1.0, 1.0)), f - vec3<f32>(1.0, 1.0, 1.0));
+
+    let nx00 = mix(n000, n100, u.x);
+    let nx10 = mix(n010, n110, u.x);
+    let nx01 = mix(n001, n101, u.x);
+    let nx11 = mix(n011, n111, u.x);
+    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+fn fbm3d(p: vec3<f32>) -> f32 {
+    return 0.62 * grad_noise3d(p) + 0.34 * grad_noise3d(p * 2.1 + vec3<f32>(7.3, 13.1, 4.7));
+}
+
+// Iterative curl-interference water caustics (adapted from paper-design/shaders water.ts).
+// Uses integer harmonics of `q = tau * phase` so the caustic web loops seamlessly at phase 1.0.
+fn water_caustic(uv_in: vec2<f32>, q: f32) -> f32 {
+    var uv = uv_in;
+    var n = vec2<f32>(0.1, 0.1);
+    var acc = vec2<f32>(0.0, 0.0);
+    var sc = 1.45;
+    let c = cos(0.5);
+    let s = sin(0.5);
+    for (var j: i32 = 0; j < 5; j = j + 1) {
+        uv = vec2<f32>(c * uv.x - s * uv.y, s * uv.x + c * uv.y);
+        n = vec2<f32>(c * n.x - s * n.y, s * n.x + c * n.y);
+        let fj = f32(j);
+        let dir = select(-1.0, 1.0, (j & 1) == 0);
+        let speed = (1.0 + floor(fj * 0.5)) * dir;
+        let wq = uv * sc + vec2<f32>(fj * 1.7, fj * 2.3) + n + vec2<f32>(speed * q, -speed * q);
+        n = n + sin(wq);
+        acc = acc + cos(wq) / sc;
+        sc = sc * 1.18;
     }
-    return -n_out;
+    let raw = clamp((acc.x + acc.y + 1.15) * 0.36, 0.0, 1.6);
+    return raw * raw;
 }
 
-// A deformed liquid droplet in perimeter-depth coordinates with smooth C-infinity teardrop
-// tapering and quadrupole Rayleigh surface-tension oscillation.
-fn liquid_drop(
-    u: f32,
-    wall_d: f32,
-    total: f32,
-    place: f32,
-    hang: f32,
-    size: f32,
-    stretch_u: f32,
-    stretch_d: f32,
-    dir: f32,
-    wobble: f32,
-) -> f32 {
-    let along = (fract(u - place + 0.5) - 0.5) * total;
-    let dd = wall_d - hang;
-    let su = max(stretch_u, 0.8);
-    let sd = max(stretch_d, 0.8);
-    // Smooth hydrodynamic teardrop asymmetry: slightly fuller leading nose, tapered wake.
-    let along_n = along / (size * su + 0.001);
-    let smooth_dir = (along_n * dir) / sqrt(1.0 + along_n * along_n);
-    let taper = 1.0 + 0.12 * smooth_dir;
-    let v = vec2<f32>(along / su, dd / (sd * taper));
-    let dist = length(v);
-    let ang = atan2(v.y, v.x);
-    // Fundamental l=2 Rayleigh quadrupole surface-tension oscillation.
-    let cap_osc = 0.045 * size * sin(2.0 * ang + wobble);
-    return (dist - (size + cap_osc)) * min(su, sd);
+// Multi-band metallic chrome reflection curve (adapted from paper-design/shaders liquid-metal.ts).
+fn chrome_band(stripe_p: f32, blur: f32, bump: f32, tint: f32) -> f32 {
+    let c1 = 0.98;
+    let c2 = 0.09;
+    let b = max(blur, 0.015);
+    let w0 = 0.14 * (1.0 - 0.35 * bump);
+    let w1 = 0.16 * (1.0 + 0.35 * bump);
+    let w2 = max(1.0 - w0 - w1, 0.2);
+
+    var ch = mix(c2, c1, smoothstep(0.0, 2.0 * b, stripe_p));
+    ch = mix(ch, c2, smoothstep(w0, w0 + 2.0 * b, stripe_p));
+
+    let b1 = w0 + 0.40 * (1.0 - bump) * w1;
+    ch = mix(ch, c1, smoothstep(b1, b1 + 2.0 * b, stripe_p));
+
+    let b2 = w0 + 0.55 * (1.0 - bump) * w1;
+    ch = mix(ch, c2, smoothstep(b2, b2 + 2.0 * b, stripe_p));
+
+    let b3 = w0 + w1;
+    ch = mix(ch, c1, smoothstep(b3, b3 + 2.0 * b, stripe_p));
+
+    let grad_t = clamp((stripe_p - b3) / w2, 0.0, 1.0);
+    let grad = mix(c1, c2, smoothstep(0.0, 1.0, grad_t));
+    ch = mix(ch, grad, smoothstep(b3, b3 + 0.6 * b, stripe_p));
+
+    // Metallic tint via gentle color-burn + lift so agent hue shines through molten chrome.
+    let burned = 1.0 - min(1.0, (1.0 - ch) / max(tint, 0.12));
+    return clamp(mix(ch, burned, 0.58) * (0.42 + 0.68 * tint), 0.0, 1.0);
 }
 
-// Signed distance field of the liquid border: a living wetting film with traveling capillary
-// swells plus six interacting droplets that surge, coalesce, pull hourglass necks, and pinch off.
-fn liquid_field(u: f32, wall_d: f32, total: f32, phase: f32, scale: f32, stroke: f32) -> f32 {
-    let tau = 6.28318530718;
-    let a = tau * u;
-    let q = tau * phase;
-
-    // Continuous wetting boundary film with traveling gravity-capillary wave packets.
-    let base_film = max(stroke * 0.72, 1.35 * scale);
-    let swell_cw = pow(0.5 + 0.5 * sin(2.0 * a - q), 3.0) * 2.2 * scale;
-    let swell_ccw = pow(0.5 + 0.5 * sin(3.0 * a + 2.0 * q + 1.3), 3.0) * 1.6 * scale;
-    let ripple = (
-        0.75 * sin(5.0 * a - 2.0 * q)
-        + 0.45 * sin(9.0 * a + 3.0 * q + 0.9)
-        + 0.25 * sin(13.0 * a - 4.0 * q + 2.1)
-    ) * scale;
-    let film_h = base_film + swell_cw + swell_ccw + max(ripple, -base_film * 0.40);
-    let film = wall_d - film_h;
-
-    // 1. Primary gliding liquid surge (CW): stretches along the film as it accelerates, swells
-    // inward as it slows, and merges dramatically with the counter-flow wave.
-    let p1 = phase + 0.045 * sin(q) + 0.015 * sin(2.0 * q + 0.5);
-    let v1 = 1.0 + 0.28 * cos(q) + 0.19 * cos(2.0 * q + 0.5);
-    let s1 = 0.5 + 0.5 * sin(2.0 * q - 0.4);
-    let hang1 = (2.6 + 7.2 * s1 * s1) * scale;
-    let d1 = liquid_drop(
-        u, wall_d, total, p1, hang1,
-        (6.0 + 1.4 * s1) * scale,
-        1.55 + 0.45 * clamp(v1, 0.4, 1.5),
-        0.95 + 0.20 * s1,
-        1.0,
-        2.0 * q,
-    );
-
-    // 2. Counter-flowing heavy wave body (CCW): collides & coalesces with drop 1 twice per loop.
-    let p2 = 0.58 - phase + 0.038 * sin(2.0 * q + 1.4);
-    let v2 = 1.0 - 0.48 * cos(2.0 * q + 1.4);
-    let s2 = 0.5 + 0.5 * sin(3.0 * q + 1.6);
-    let hang2 = (2.4 + 6.8 * s2 * s2) * scale;
-    let d2 = liquid_drop(
-        u, wall_d, total, p2, hang2,
-        (5.6 + 1.3 * (1.0 - s2)) * scale,
-        1.48 + 0.42 * clamp(v2, 0.4, 1.5),
-        0.96 + 0.18 * s2,
-        -1.0,
-        -2.0 * q + 1.1,
-    );
-
-    // 3. Plateau-Rayleigh pinching pendant (CW): dwells along the film, stretches an hourglass
-    // capillary neck inward, pinches off cleanly into a plump floating liquid orb, and recoils.
-    let p3 = phase + 0.46 + 0.024 * sin(q + 2.0);
-    let lift3_raw = 0.5 - 0.5 * cos(2.0 * q + 0.35);
-    let lift3 = lift3_raw * lift3_raw * (3.0 - 2.0 * lift3_raw);
-    let free3 = smoothstep(0.58, 0.94, lift3);
-    let neck3 = sin(3.14159265 * lift3) * (1.0 - free3);
-    let hang3 = (2.8 + 14.5 * lift3) * scale;
-    let d3 = liquid_drop(
-        u, wall_d, total, p3, hang3,
-        (5.4 - 0.75 * free3) * scale,
-        mix(1.75, 1.06, lift3),
-        1.0 + 0.32 * neck3 - 0.04 * free3,
-        1.0,
-        4.0 * q + 0.7,
-    );
-
-    // 4. Opposite pinching pendant (CCW, out of phase with drop 3) so a fresh neck/bead forms
-    // on the other side of the pane while drop 3 is re-absorbed into the film.
-    let p4 = 0.84 - phase + 0.022 * sin(q + 0.9);
-    let lift4_raw = 0.5 + 0.5 * cos(2.0 * q + 0.35);
-    let lift4 = lift4_raw * lift4_raw * (3.0 - 2.0 * lift4_raw);
-    let free4 = smoothstep(0.58, 0.94, lift4);
-    let neck4 = sin(3.14159265 * lift4) * (1.0 - free4);
-    let hang4 = (2.6 + 13.8 * lift4) * scale;
-    let d4 = liquid_drop(
-        u, wall_d, total, p4, hang4,
-        (4.8 - 0.65 * free4) * scale,
-        mix(1.68, 1.05, lift4),
-        1.0 + 0.30 * neck4 - 0.04 * free4,
-        -1.0,
-        -4.0 * q + 2.1,
-    );
-
-    // 5. Fast surfing bead (CW, 2x): glides along the wetting film, overtakes waves, and merges.
-    let p5 = 2.0 * phase + 0.17 + 0.022 * sin(3.0 * q + 0.4);
-    let b5 = 0.5 + 0.5 * sin(3.0 * q + 0.8);
-    let hang5 = (2.2 + 7.4 * b5 * b5) * scale;
-    let d5 = liquid_drop(
-        u, wall_d, total, p5, hang5,
-        (4.2 + 0.7 * b5) * scale,
-        1.85 - 0.42 * b5,
-        0.94 + 0.18 * b5,
-        1.0,
-        5.0 * q + 1.8,
-    );
-
-    // 6. Satellite pearl trailing drop 3's pinch-off wake (free micro-droplet).
-    let p6 = phase + 0.405 + 0.016 * sin(2.0 * q + 0.9);
-    let sat6 = pow(max(0.5 - 0.5 * cos(2.0 * q - 0.45), 0.0), 1.6);
-    let hang6 = (2.6 + 13.0 * sat6) * scale;
-    let d6 = liquid_drop(
-        u, wall_d, total, p6, hang6,
-        (3.1 + 0.45 * (1.0 - sat6)) * scale,
-        mix(1.45, 1.03, sat6),
-        1.0 + 0.16 * sin(3.14159265 * sat6),
-        1.0,
-        -4.0 * q + 0.4,
-    );
-
-    // Two-stage metaball fusion: generous drop-to-drop coalescence, tuned film meniscus for real
-    // hourglass capillary bridges that pinch cleanly as pendants pull away.
-    let k_merge = 9.5 * scale;
-    let k_film = 7.4 * scale;
-    var drops = smooth_min(d1, d2, k_merge);
-    drops = smooth_min(drops, d3, k_merge);
-    drops = smooth_min(drops, d4, k_merge);
-    drops = smooth_min(drops, d5, k_merge * 0.85);
-    drops = smooth_min(drops, d6, k_merge * 0.70);
-
-    return smooth_min(film, drops, k_film);
+// Iterative neural filament web (adapted from paper-design/shaders neuro-noise.ts).
+// Uses integer harmonics of `q = tau * phase` so it loops seamlessly at phase 1.0.
+fn neuro_web(uv_in: vec2<f32>, q: f32) -> f32 {
+    var uv = uv_in;
+    var acc = vec2<f32>(0.0, 0.0);
+    var res = vec2<f32>(0.0, 0.0);
+    var sc = 7.0;
+    let c = cos(1.0);
+    let s = sin(1.0);
+    for (var j: i32 = 0; j < 11; j = j + 1) {
+        uv = vec2<f32>(c * uv.x - s * uv.y, s * uv.x + c * uv.y);
+        acc = vec2<f32>(c * acc.x - s * acc.y, s * acc.x + c * acc.y);
+        let fj = f32(j);
+        let dir = select(-1.0, 1.0, (j & 1) == 0);
+        let layer = uv * sc + vec2<f32>(fj * 1.3, fj * 1.7) + acc + vec2<f32>(dir * q, -dir * q);
+        acc = acc + sin(layer);
+        res = res + (vec2<f32>(0.5, 0.5) + 0.5 * cos(layer)) / sc;
+        sc = sc * 1.22;
+    }
+    return res.x + res.y;
 }
 
-fn outline_light(in: QuadOut, p: vec2<f32>, half_size: vec2<f32>, mode: i32) -> vec4<f32> {
+// Ordered 4x4 Bayer dithering threshold in [0, 1) for retro-modern dithered waves.
+fn bayer4(cell: vec2<f32>) -> f32 {
+    let x = i32(cell.x) & 3;
+    let y = i32(cell.y) & 3;
+    let b0 = ((x & 1) << 1) | ((x ^ y) & 1);
+    let b1 = (((x >> 1) & 1) << 1) | (((x >> 1) ^ (y >> 1)) & 1);
+    return (f32((b0 << 2) | b1) + 0.5) / 16.0;
+}
+
+// Full-pane and spatial working animations (modes 13..16, 20, 22..26), rendered behind text.
+fn full_pane_anim(in: QuadOut, p: vec2<f32>, half_size: vec2<f32>, mode: i32) -> vec4<f32> {
     let tau = 6.28318530718;
     let stroke = in.style_params.y;
     let phase = in.style_params.w;
-    // Small outlines, like the previews in the settings, get a thinner light.
+    let q = tau * phase;
+    let intensity = clamp(in.border_color.x, 0.3, 1.6);
+    let pos_idx = i32(in.border_color.y + 0.5);
+    let user_scale = clamp(in.border_color.z, 0.5, 1.6);
     let scale = clamp(min(half_size.x, half_size.y) / 90.0, 0.4, 1.0);
-    var reach = stroke + 7.0;
-    if (mode == 8) {
+    let r = clamp(in.style_params.x, 0.0, min(half_size.x, half_size.y));
+    let d = sd_rounded_box(p, half_size, r);
+    if (d > 0.65) {
+        discard;
+    }
+    let edge = 1.0 - smoothstep(-0.65, 0.65, d);
+    let rim = edge * smoothstep(-0.65, 0.65, d + stroke);
+    let unit = max(min(half_size.x, half_size.y), 32.0);
+    let uv = p / unit;
+    let uv_s = uv / user_scale;
+    // Small preview cards in Settings get higher contrast so full-pane patterns read clearly;
+    // full terminal panes stay calm and text-safe behind terminal glyphs.
+    let preview_boost = mix(1.90, 1.0, smoothstep(0.42, 0.85, scale));
+    let orbit1 = vec2<f32>(cos(q), sin(q));
+    let orbit2 = vec2<f32>(cos(2.0 * q + 1.1), sin(2.0 * q + 1.1));
+
+    var rgb = in.color.rgb;
+    var a_field = 0.0;
+    var rim_alpha = 0.42;
+
+    if (mode == 13) {
+        // Silk: flowing softly lit fabric folds across the full pane (inspired by React Bits Silk).
+        let ca = cos(0.42);
+        let sa = sin(0.42);
+        let rot = vec2<f32>(ca * uv_s.x - sa * uv_s.y, sa * uv_s.x + ca * uv_s.y) * 1.45;
+        let tex = vec2<f32>(rot.x, rot.y + 0.16 * sin(3.8 * rot.x - q));
+        let warp = cos(2.2 * tex.x + 3.4 * tex.y + q) + 0.45 * sin(2.6 * tex.y - q);
+        let fold = 0.5 + 0.5 * sin(3.4 * (tex.x + tex.y + 0.72 * warp) + 0.55 * sin(7.5 * (tex.x + tex.y) - 2.0 * q));
+        let sheen = pow(clamp(fold, 0.0, 1.0), 2.4);
+        let highlight = pow(clamp(fold, 0.0, 1.0), 6.0);
+        let hue = 0.28 * sin(rot.x * 1.6 - q) + 0.16 * (fold - 0.5);
+        let base_rgb = turn_hue(in.color.rgb, hue);
+        rgb = mix(base_rgb, mix(base_rgb, vec3<f32>(1.0, 1.0, 1.0), 0.52), highlight * 0.85);
+        a_field = (0.04 + 0.15 * sheen + 0.06 * highlight) * preview_boost;
+        rim_alpha = 0.36 + 0.42 * sheen;
+    } else if (mode == 14) {
+        // Neuro: crisp luminous neural filament web (adapted from paper-design/shaders neuro-noise.ts).
+        let raw = neuro_web(uv_s * 0.62, q);
+        let sq = raw * raw * 1.85;
+        let veins = clamp(pow(max(sq, 0.0), 3.4), 0.0, 1.45);
+        let nodes = smoothstep(0.55, 1.25, veins);
+        let pulse = 0.80 + 0.20 * sin(q - length(uv) * 2.4);
+        let hue = 0.34 * sin(length(uv) * 2.2 - q) - 0.14;
+        let base_rgb = turn_hue(in.color.rgb, hue);
+        let node_rgb = mix(turn_hue(in.color.rgb, hue + 0.38), vec3<f32>(1.0, 1.0, 1.0), 0.68);
+        rgb = mix(base_rgb, node_rgb, nodes * 0.90);
+        a_field = clamp(veins * 0.14 * pulse * mix(2.4, 1.0, smoothstep(0.42, 0.85, scale)), 0.0, 0.62);
+        rim_alpha = 0.34 + 0.48 * clamp(veins, 0.0, 1.0);
+    } else if (mode == 15) {
+        // Rays: volumetric light shafts and drifting motes (anchorable to any corner or center).
+        var origin = vec2<f32>(-half_size.x * 0.72, -half_size.y * 1.25);
+        if (pos_idx == 1) {
+            origin = vec2<f32>(half_size.x * 0.72, -half_size.y * 1.25);
+        } else if (pos_idx == 2) {
+            origin = vec2<f32>(-half_size.x * 0.72, half_size.y * 1.25);
+        } else if (pos_idx == 3) {
+            origin = vec2<f32>(half_size.x * 0.72, half_size.y * 1.25);
+        } else if (pos_idx == 4) {
+            origin = vec2<f32>(0.0, 0.0);
+        }
+        let rel = p - origin;
+        let ang = atan2(rel.y, rel.x);
+        let span = max(length(half_size * 2.0), 1.0) * user_scale;
+        let dist_n = length(rel) / span;
+        let sway = 0.45 * sin(q + 1.8 * ang) + 0.25 * cos(2.0 * q - 3.0 * ang);
+        let shaft1 = 0.5 + 0.5 * sin(11.0 * ang + q + sway);
+        let shaft2 = 0.5 + 0.5 * sin(19.0 * ang - 2.0 * q - 0.6 * sway);
+        let beam = pow(clamp(shaft1 * 0.65 + shaft2 * 0.35, 0.0, 1.0), 2.0);
+        let min_r = select(0.18, 0.04, pos_idx == 4);
+        let falloff = exp(-1.55 * dist_n) * smoothstep(0.0, min_r, dist_n);
+        let source_glow = exp(-3.4 * dist_n) * 0.28;
+
+        let mote_uv = uv * 5.5 + vec2<f32>(-phase * 2.0, -phase * 2.0);
+        let cell = floor(mote_uv);
+        let cf = fract(mote_uv);
+        let h = cell_noise(cell);
+        var mote = 0.0;
+        if (h > 0.62) {
+            let ctr = vec2<f32>(0.25 + 0.5 * cell_noise(cell + vec2<f32>(1.7, 3.1)), 0.25 + 0.5 * cell_noise(cell + vec2<f32>(5.3, 2.9)));
+            let tw = 0.45 + 0.55 * sin(2.0 * q + h * tau * 3.0);
+            mote = (1.0 - smoothstep(0.03, 0.11, length(cf - ctr))) * tw * beam * falloff * 1.4;
+        }
+
+        let hue = 0.26 * sin(ang * 3.0 - q) - 0.08;
+        let base_rgb = turn_hue(in.color.rgb, hue);
+        let bright_rgb = mix(base_rgb, vec3<f32>(1.0, 1.0, 1.0), 0.62);
+        rgb = mix(base_rgb, bright_rgb, clamp(beam * 0.42 + source_glow + mote * 0.9, 0.0, 0.92));
+        a_field = clamp((beam * falloff * 0.30 + source_glow * 0.55 + mote * 0.35) * preview_boost, 0.0, 0.58);
+        rim_alpha = 0.30 + 0.50 * clamp(beam * falloff + source_glow, 0.0, 1.0);
+    } else if (mode == 16) {
+        // Contour: animated topographic elevation isolines (inspired by React Bits Topography).
+        let warp = vec2<f32>(
+            grad_noise3d(vec3<f32>(uv_s * 1.15 + orbit1 * 0.55, 0.55 * orbit1.y)),
+            grad_noise3d(vec3<f32>(uv_s * 1.15 + vec2<f32>(5.2, 1.3) - orbit1 * 0.55, 0.55 * orbit1.x)),
+        );
+        let p_rel = uv_s * 1.65 + warp * 0.45;
+        let relief = fbm3d(vec3<f32>(p_rel + orbit1 * 0.45, 0.65 * orbit1.y))
+            + 0.22 * grad_noise3d(vec3<f32>(p_rel * 2.3 + vec2<f32>(9.1, 4.3), 0.45 * orbit2.x));
+        let levels = 8.5;
+        let v = relief * levels;
+        let band = abs(fract(v + 0.5) - 0.5);
+        let major_band = abs(fract(v * 0.25 + 0.5) - 0.5);
+        let line_w = mix(0.11, 0.055, smoothstep(0.4, 1.0, scale));
+        let minor_line = 1.0 - smoothstep(line_w * 0.35, line_w, band);
+        let major_line = 1.0 - smoothstep(line_w * 0.20, line_w * 0.55, major_band);
+        let elev_wave = pow(0.5 + 0.5 * sin(relief * 6.0 - q), 3.0);
+        let line_val = clamp(minor_line * 0.58 + major_line * 0.62, 0.0, 1.0);
+
+        let hue = 0.30 * relief + 0.20 * sin(q);
+        let base_rgb = turn_hue(in.color.rgb, hue);
+        let hi_rgb = mix(base_rgb, vec3<f32>(1.0, 1.0, 1.0), 0.55);
+        rgb = mix(base_rgb, hi_rgb, clamp(major_line * 0.45 + elev_wave * 0.45, 0.0, 0.85));
+        a_field = clamp(
+            (line_val * (0.16 + 0.14 * elev_wave) + 0.025 * (0.5 + 0.5 * relief)) * preview_boost,
+            0.0,
+            0.55,
+        );
+        rim_alpha = 0.34 + 0.38 * elev_wave;
+    } else if (mode == 20) {
+        // Horizon: multi-layer atmospheric twilight glow + 3D mist + traveling specular horizon bar.
+        // Supports Bottom (0), Top (1), Left (2), Right (3), and Center band (4).
+        let nx = p.x / max(half_size.x, 1.0);
+        let ny = p.y / max(half_size.y, 1.0);
+        var edge_t = clamp((1.0 - ny) * 0.5, 0.0, 1.0);
+        var along = nx;
+        if (pos_idx == 1) {
+            edge_t = clamp((1.0 + ny) * 0.5, 0.0, 1.0);
+            along = nx;
+        } else if (pos_idx == 2) {
+            edge_t = clamp((1.0 + nx) * 0.5, 0.0, 1.0);
+            along = ny;
+        } else if (pos_idx == 3) {
+            edge_t = clamp((1.0 - nx) * 0.5, 0.0, 1.0);
+            along = ny;
+        } else if (pos_idx == 4) {
+            edge_t = abs(ny);
+            along = nx;
+        }
+        // Scale controls how deep the twilight atmosphere reaches into the pane.
+        let t_scaled = edge_t / user_scale;
+        let mist = fbm3d(vec3<f32>(along * 2.2 + orbit1.x * 0.75, t_scaled * 3.0 + orbit1.y * 0.55, 0.65 * orbit1.y));
+        let wave = 0.50 + 0.24 * sin(3.0 * along - q + 0.9 * mist)
+            + 0.16 * sin(5.6 * along + 2.0 * q + 1.1)
+            + 0.10 * sin(9.0 * along - 3.0 * q);
+        let dome = exp(-along * along * 0.72);
+        // Layer 1: Deep atmospheric twilight plume with drifting 3D FBM mist.
+        let plume = exp(-t_scaled * (4.0 - 1.5 * wave)) * (0.36 + 0.64 * dome) * (0.82 + 0.28 * mist);
+        // Layer 2: Rising crepuscular shimmer curtains near the horizon line.
+        let curtain = exp(-t_scaled * 11.5) * pow(clamp(wave, 0.0, 1.0), 2.0) * (0.45 + 0.55 * dome);
+        // Layer 3: Crisp luminous horizon line + traveling specular glint.
+        let glint_pos = 0.52 * sin(q);
+        let glint = exp(-pow((along - glint_pos) / 0.34, 2.0));
+        let line_k = select(54.0, 32.0, pos_idx == 4);
+        let bar = exp(-t_scaled * line_k) * (0.50 + 0.32 * wave + 0.35 * glint);
+
+        // Spectral twilight palette: warm/luminous horizon core -> agent accent -> cool twilight mist.
+        let hue = 0.32 * along * 0.55 + 0.24 * mist - 0.30 * clamp(t_scaled * 1.4, 0.0, 1.0);
+        let twilight_rgb = turn_hue(in.color.rgb, hue);
+        let core_rgb = mix(turn_hue(in.color.rgb, hue + 0.22), vec3<f32>(1.0, 1.0, 1.0), 0.72);
+        rgb = mix(twilight_rgb, core_rgb, clamp(bar * 0.85 + curtain * 0.45 + glint * bar * 0.45, 0.0, 0.95));
+
+        let boost = mix(1.42, 1.0, smoothstep(0.42, 0.85, scale));
+        a_field = clamp((plume * 0.28 + curtain * 0.34 + bar * 0.82) * boost, 0.0, 0.96);
+        rim_alpha = select(smoothstep(0.24, 0.0, t_scaled) * (0.45 + 0.50 * (wave * 0.6 + glint * 0.4)), 0.0, pos_idx == 4);
+    } else if (mode == 22) {
+        // Orb: floating breathing iridescent AI energy orb (anchorable to any corner or center).
+        var base_c = vec2<f32>(0.56, 0.44);
+        if (pos_idx == 1) {
+            base_c = vec2<f32>(0.56, -0.44);
+        } else if (pos_idx == 2) {
+            base_c = vec2<f32>(-0.56, 0.44);
+        } else if (pos_idx == 3) {
+            base_c = vec2<f32>(-0.56, -0.44);
+        } else if (pos_idx == 4) {
+            base_c = vec2<f32>(0.0, 0.0);
+        }
+        let center = vec2<f32>(
+            half_size.x * (base_c.x + 0.045 * cos(q)),
+            half_size.y * (base_c.y + 0.065 * sin(2.0 * q)),
+        );
+        let orb_r = clamp(min(half_size.x, half_size.y) * 0.44, 14.0, 130.0) * user_scale;
+        let rel = (p - center) / orb_r;
+        let r_len = length(rel);
+        let ang = atan2(rel.y, rel.x);
+        let n = fbm3d(vec3<f32>(rel * 2.1 + orbit1 * 0.65, 0.65 * orbit1.y));
+        let breath = 0.94 + 0.07 * sin(q);
+        let ring_r = 0.64 * breath + 0.09 * n;
+        let ring = exp(-pow((r_len - ring_r) / 0.14, 2.0));
+        let caustic_arc = exp(-pow((r_len - ring_r * 0.88) / 0.07, 2.0)) * pow(0.5 + 0.5 * sin(ang - q + 1.2), 3.0);
+        let core = exp(-r_len * r_len * 2.8) * (0.48 + 0.24 * n);
+        let aura = exp(-r_len * r_len * 0.72) * 0.34;
+        let swirl = 0.5 + 0.5 * sin(3.0 * ang - q + 2.8 * n);
+        let hue = 0.58 * sin(ang - q) + 0.25 * n;
+        let base_rgb = turn_hue(in.color.rgb, hue);
+        let bright_rgb = mix(turn_hue(in.color.rgb, hue + 0.45), vec3<f32>(1.0, 1.0, 1.0), 0.72);
+        rgb = mix(base_rgb, bright_rgb, clamp(ring * (0.45 + 0.45 * swirl) + caustic_arc * 0.85 + core * 0.35, 0.0, 0.95));
+        let energy = ring * (0.34 + 0.26 * swirl) + caustic_arc * 0.28 + core * 0.24 + aura * 0.22;
+        a_field = clamp(energy * mix(1.85, 0.92, smoothstep(0.42, 0.85, scale)), 0.0, 0.86);
+        rim_alpha = 0.0;
+    } else if (mode == 23) {
+        // Mesh: 4 orbiting luminous color anchors (adapted from paper-design/shaders mesh-gradient.ts).
+        var muv = (p / max(half_size, vec2<f32>(1.0, 1.0))) * 0.5 + vec2<f32>(0.5, 0.5);
+        let rad = smoothstep(0.0, 1.0, length(muv - vec2<f32>(0.5, 0.5)));
+        let ctr = 1.0 - rad;
+        muv.x = muv.x + 0.14 * user_scale * ctr * sin(q + 1.8 * muv.y) * cos(q + 2.4 * muv.y);
+        muv.y = muv.y + 0.14 * user_scale * ctr * cos(q + 2.0 * muv.x);
+
+        let a0 = vec2<f32>(0.28 + 0.22 * cos(q), 0.30 + 0.20 * sin(q));
+        let a1 = vec2<f32>(0.72 + 0.20 * sin(q + 1.2), 0.32 + 0.22 * cos(2.0 * q));
+        let a2 = vec2<f32>(0.32 + 0.24 * sin(2.0 * q + 2.1), 0.72 + 0.18 * cos(q + 0.6));
+        let a3 = vec2<f32>(0.70 + 0.20 * cos(q + 2.8), 0.68 + 0.22 * sin(q + 1.7));
+
+        let c0 = turn_hue(in.color.rgb, -0.55);
+        let c1 = in.color.rgb;
+        let c2 = turn_hue(in.color.rgb, 0.55);
+        let c3 = mix(turn_hue(in.color.rgb, 1.05), vec3<f32>(1.0, 1.0, 1.0), 0.22);
+
+        let w0 = 1.0 / (pow(length(muv - a0), 2.6) + 0.04);
+        let w1 = 1.0 / (pow(length(muv - a1), 2.6) + 0.04);
+        let w2 = 1.0 / (pow(length(muv - a2), 2.6) + 0.04);
+        let w3 = 1.0 / (pow(length(muv - a3), 2.6) + 0.04);
+        let wsum = w0 + w1 + w2 + w3;
+        rgb = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3) / wsum;
+        let peak = clamp(max(max(w0, w1), max(w2, w3)) / wsum, 0.0, 1.0);
+        a_field = clamp((0.06 + 0.14 * peak) * preview_boost, 0.0, 0.44);
+        rim_alpha = 0.36 + 0.34 * peak;
+    } else if (mode == 24) {
+        // Threads: 7 silky harmonic wave ribbons (anchorable to Bottom, Top, Left, Right, or Center).
+        let nx_raw = p.x / max(half_size.x, 1.0);
+        let ny_raw = p.y / max(half_size.y, 1.0);
+        let vertical = (pos_idx == 2 || pos_idx == 3);
+        let nx = select(nx_raw, ny_raw, vertical);
+        let ny = select(ny_raw, nx_raw, vertical);
+        var center_y = 0.32;
+        if (pos_idx == 1) {
+            center_y = -0.32;
+        } else if (pos_idx == 2) {
+            center_y = -0.36;
+        } else if (pos_idx == 3) {
+            center_y = 0.36;
+        } else if (pos_idx == 4) {
+            center_y = 0.0;
+        }
+        let env = smoothstep(1.05, 0.15, abs(nx));
+        var accum = 0.0;
+        var tint_sum = vec3<f32>(0.0, 0.0, 0.0);
+        let thickness = mix(0.065, 0.026, smoothstep(0.4, 1.0, scale)) * user_scale;
+        for (var i: i32 = 0; i < 7; i = i + 1) {
+            let fi = f32(i);
+            let frac = fi / 6.0;
+            let base_y = center_y + (frac - 0.5) * 0.42 * user_scale;
+            let wave = (0.22 * sin(2.4 * nx - q + fi * 0.65)
+                + 0.11 * sin(4.8 * nx + 2.0 * q - fi * 0.9)
+                + 0.06 * cos(7.5 * nx - 2.0 * q + fi * 1.4)) * env * user_scale;
+            let dist = abs(ny - (base_y + wave));
+            let core = exp(-pow(dist / thickness, 2.0));
+            let halo = exp(-pow(dist / (thickness * 3.8), 2.0)) * 0.25;
+            let strand = (core + halo) * (0.45 + 0.55 * (1.0 - abs(frac - 0.5) * 1.6));
+            let scol = turn_hue(in.color.rgb, (frac - 0.5) * 0.9 + 0.2 * sin(q));
+            tint_sum = tint_sum + mix(scol, vec3<f32>(1.0, 1.0, 1.0), core * 0.45) * strand;
+            accum = accum + strand;
+        }
+        rgb = select(in.color.rgb, tint_sum / max(accum, 0.001), accum > 0.001);
+        a_field = clamp(accum * 0.18 * preview_boost, 0.0, 0.68);
+        rim_alpha = 0.28 + 0.25 * clamp(accum, 0.0, 1.0);
+    } else if (mode == 25) {
+        // Scanner: laser scan beam over micro-grid (Down, Up, Right, Left, or Dual center-out).
+        let ny = (p.y + half_size.y) / max(half_size.y * 2.0, 1.0);
+        let nx = (p.x + half_size.x) / max(half_size.x * 2.0, 1.0);
+        var coord = ny;
+        if (pos_idx == 1) {
+            coord = 1.0 - ny;
+        } else if (pos_idx == 2) {
+            coord = nx;
+        } else if (pos_idx == 3) {
+            coord = 1.0 - nx;
+        } else if (pos_idx == 4) {
+            coord = abs(ny - 0.5) * 2.0;
+        }
+        let behind = fract(phase - coord);
+        let beam_w = 0.022 * user_scale;
+        let head = exp(-pow(min(behind, 1.0 - behind) / beam_w, 2.0));
+        let wake = exp(-behind * (6.5 / user_scale)) * smoothstep(0.0, 0.02, behind) * (1.0 - smoothstep(0.45, 0.65, behind));
+        let pitch = max(18.0 * scale * user_scale, 8.0);
+        let g = abs(fract(in.local_pos / pitch) - vec2<f32>(0.5, 0.5));
+        let grid_line = max(
+            1.0 - smoothstep(0.44, 0.49, g.x),
+            1.0 - smoothstep(0.44, 0.49, g.y),
+        );
+        let node = (1.0 - smoothstep(0.40, 0.48, g.x)) * (1.0 - smoothstep(0.40, 0.48, g.y));
+        let lit_grid = (grid_line * 0.22 + node * 0.55) * (0.14 + 0.86 * max(head, wake));
+
+        let base_rgb = turn_hue(in.color.rgb, 0.24 * sin(q) - 0.08);
+        let beam_rgb = mix(base_rgb, vec3<f32>(1.0, 1.0, 1.0), 0.72);
+        rgb = mix(base_rgb, beam_rgb, clamp(head * 0.85 + node * wake * 0.5, 0.0, 0.92));
+        a_field = clamp((head * 0.42 + wake * 0.14 + lit_grid * 0.26) * preview_boost, 0.0, 0.78);
+        rim_alpha = 0.30 + 0.55 * head;
+    } else {
+        // Ripple: expanding concentric interference rings across the pane (React Bits MagicRings).
+        let c0 = vec2<f32>(-0.38, -0.20);
+        let c1 = vec2<f32>(0.42, 0.24);
+        let c2 = vec2<f32>(0.05, -0.32);
+
+        let d0 = length(uv_s - c0);
+        let d1 = length(uv_s - c1);
+        let d2 = length(uv_s - c2);
+
+        let ring0 = pow(0.5 + 0.5 * cos(d0 * 14.0 - q * 2.0), 7.0) * exp(-d0 * 0.95);
+        let ring1 = pow(0.5 + 0.5 * cos(d1 * 12.0 - q * 2.0 + 2.1), 7.0) * exp(-d1 * 0.95);
+        let ring2 = pow(0.5 + 0.5 * cos(d2 * 16.0 - q * 2.0 + 4.2), 7.0) * exp(-d2 * 1.15);
+        let rings = ring0 + ring1 + ring2 * 0.8;
+        let cross_hi = smoothstep(0.75, 1.6, rings);
+
+        let hue = 0.36 * (d0 - d1) + 0.18 * sin(q);
+        let base_rgb = turn_hue(in.color.rgb, hue);
+        let hi_rgb = mix(turn_hue(in.color.rgb, hue + 0.35), vec3<f32>(1.0, 1.0, 1.0), 0.65);
+        rgb = mix(base_rgb, hi_rgb, clamp(cross_hi * 0.85, 0.0, 0.90));
+        a_field = clamp(rings * 0.22 * preview_boost, 0.0, 0.68);
+        rim_alpha = 0.30 + 0.40 * clamp(rings, 0.0, 1.0);
+    }
+
+    let final_a = clamp(max(edge * a_field, rim * rim_alpha) * intensity, 0.0, 1.0) * in.color.a;
+    if (final_a <= 0.002) {
+        discard;
+    }
+    return vec4<f32>(clamp(rgb, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0)), final_a);
+}
+
+fn outline_light(in: QuadOut, p: vec2<f32>, half_size: vec2<f32>, mode: i32) -> vec4<f32> {
+    if ((mode >= 13 && mode <= 16) || mode == 20 || mode >= 22) {
+        return full_pane_anim(in, p, half_size, mode);
+    }
+    let tau = 6.28318530718;
+    let stroke = in.style_params.y;
+    let phase = in.style_params.w;
+    let intensity = clamp(in.border_color.x, 0.3, 1.6);
+    let pos_idx = i32(in.border_color.y + 0.5);
+    let user_scale = clamp(in.border_color.z, 0.5, 1.6);
+    // Small outlines, like the previews in the settings, get a thinner light.
+    let base_scale = clamp(min(half_size.x, half_size.y) / 90.0, 0.4, 1.0);
+    let scale = base_scale * user_scale;
+    var reach = (stroke + 7.0) * user_scale;
+    if (mode == 8 || mode == 10 || mode == 12) {
         reach = 30.0 * scale;
-    } else if (mode == 9) {
-        reach = 24.0 * scale;
-    } else if (mode == 10) {
-        reach = 29.0 * scale;
-    } else if (mode == 11) {
-        reach = 20.0 * scale;
+    } else if (mode == 9 || mode == 18 || mode == 21) {
+        reach = 26.0 * scale;
+    } else if (mode == 11 || mode == 17) {
+        reach = 22.0 * scale;
+    } else if (mode == 19) {
+        reach = 14.0 * scale;
     }
     // The inside of a pane is most of the quad: leave before any of the outline math.
     let inset = half_size - abs(p);
@@ -309,7 +602,7 @@ fn outline_light(in: QuadOut, p: vec2<f32>, half_size: vec2<f32>, mode: i32) -> 
     let depth = -d;
     // The deep lights go around the corners in a curve, even square ones: they would break there.
     var bend = r;
-    if (mode == 8 || mode == 10) {
+    if (mode == 8 || mode == 10 || mode == 12 || mode == 17 || mode == 18 || mode == 21) {
         bend = clamp(max(r, reach), 0.0, min(half_size.x, half_size.y));
     }
     let straight = half_size - vec2<f32>(bend, bend);
@@ -357,65 +650,250 @@ fn outline_light(in: QuadOut, p: vec2<f32>, half_size: vec2<f32>, mode: i32) -> 
         col = vec4<f32>(turn_hue(in.color.rgb, -0.7 * (1.0 - light)), 1.0);
         col.a = edge * (1.0 - smoothstep(-0.5, 0.5, dot)) * glow * in.color.a;
     } else if (mode == 10) {
-        // Liquid: a rippling wetting film with coalescing, pinching droplets and 3D liquid-glass optics.
-        // Separate corner meniscus radius from `bend`: `u` needs `bend >= reach` so `outline_distance`
-        // stays valid across the full depth, while `r_meniscus` gives crisp capillary corner wetting.
-        let r_meniscus = clamp(max(r, 10.0 * scale), 0.0, min(half_size.x, half_size.y));
-        let wall_d = -sd_rounded_box(p, half_size, r_meniscus);
-        let f = liquid_field(u, wall_d, total, phase, scale, stroke);
-        let glow_reach = 4.0 * scale;
-        if (f > glow_reach) {
-            discard;
-        }
-        let body = 1.0 - smoothstep(-0.65, 0.55, f);
-        let outer_glow = edge * exp(-max(f, 0.0) / (1.8 * scale)) * 0.18 * (1.0 - body);
-
-        // 3D fluid surface normal from finite-difference SDF gradient in physical pixel units.
-        let eps = 0.65;
-        let fx = (liquid_field(u + eps / total, wall_d, total, phase, scale, stroke) - f) / eps;
-        let fy = (liquid_field(u, wall_d + eps, total, phase, scale, stroke) - f) / eps;
-        let n_in = rounded_box_inward_normal(p, half_size, bend);
-        let t_cw = vec2<f32>(n_in.y, -n_in.x);
-        let grad_xy = fx * t_cw + fy * n_in;
-
-        // Convex spherical-cap dome profile from Laplace surface curvature.
-        let thick = clamp(-f / (5.5 * scale), 0.0, 1.0);
-        let dome = sqrt(max(0.0001, 1.0 - (1.0 - thick) * (1.0 - thick)));
-        let edge_slope = smoothstep(5.0 * scale, 0.0, -f);
-        let normal = normalize(vec3<f32>(grad_xy * (1.65 * edge_slope + 0.25), 0.62 + 0.88 * dome));
-
-        // Top-left studio key light + opposite refracted internal caustic light.
-        let key_dir = normalize(vec3<f32>(-0.48, -0.68, 0.55));
-        let half_vec = normalize(key_dir + vec3<f32>(0.0, 0.0, 1.0));
-        let caustic_dir = normalize(vec3<f32>(0.48, 0.68, 0.44));
-
-        let fresnel = pow(clamp(1.0 - normal.z, 0.0, 1.0), 1.75);
-        let spec_sharp = pow(max(dot(normal, half_vec), 0.0), 44.0);
-        let spec_broad = pow(max(dot(normal, half_vec), 0.0), 10.0);
-        let caustic = pow(max(dot(normal, caustic_dir), 0.0), 2.5) * (0.30 + 0.70 * fresnel);
-
-        // Subtle chromatic dispersion along the fluid while staying faithful to the agent accent.
+        // Liquid Wave + Water Caustics: 3D noise-warped fluid wave carving inward from a clean
+        // frame floor, layered with shimmering curl-caustic filaments and chromatic meniscus light.
+        let a = tau * u;
         let q = tau * phase;
-        let hue_shift = 0.22 * sin(tau * u - q) + 0.10 * cos(2.0 * tau * u + q) - 0.10;
-        let base_rgb = turn_hue(in.color.rgb, hue_shift);
-        let caustic_rgb = turn_hue(in.color.rgb, hue_shift + 0.36);
-        let rim_rgb = mix(base_rgb, vec3<f32>(1.0, 1.0, 1.0), 0.28);
-        let highlight_rgb = mix(base_rgb, vec3<f32>(1.0, 1.0, 1.0), 0.90);
 
-        var rgb = mix(base_rgb, rim_rgb, fresnel * 0.72);
-        rgb = mix(rgb, caustic_rgb, caustic * 0.52);
-        rgb = mix(rgb, highlight_rgb, clamp(spec_broad * 0.26 + spec_sharp * 0.94, 0.0, 0.98));
+        // Aspect-preserving fluid coordinates with circular 3D time orbit for seamless looping.
+        let unit = max(min(half_size.x, half_size.y), 32.0);
+        let uv_fluid = p / unit;
+        let orbit1 = vec2<f32>(cos(q), sin(q));
+        let orbit2 = vec2<f32>(cos(2.0 * q + 1.2), sin(2.0 * q + 1.2));
+
+        let n1 = fbm3d(vec3<f32>(uv_fluid * 2.1 + orbit1 * 0.85, 0.75 * orbit1.y));
+        let n2 = grad_noise3d(vec3<f32>(
+            uv_fluid * 4.2 + vec2<f32>(11.7, 5.3) - orbit2 * 0.55,
+            0.65 * orbit1.x,
+        ));
+
+        // Organic traveling tide envelope so fluid surges and ebbs smoothly around the frame.
+        let tide = clamp(
+            0.46
+                + 0.34 * sin(2.0 * a - q + 1.15 * n1)
+                + 0.20 * sin(3.0 * a + 2.0 * q + 0.8),
+            0.12,
+            1.0,
+        );
+        let wave_val = max(n1 * 0.68 + n2 * 0.32 + 0.28, 0.0) * (0.45 + 0.75 * tide);
+
+        // Smooth inner corner distance removes the 45-degree miter crease on square panes while
+        // keeping the crisp outer frame border (`d`) flush with the pane edge.
+        let r_wave = clamp(max(r, 12.0 * scale), 0.0, min(half_size.x, half_size.y));
+        let d_smooth = sd_rounded_box(p, half_size, r_wave);
+        let depth_smooth = max(-d_smooth, 0.0);
+
+        // Warped SDF with a clean-ring floor (AuroraGlow technique): lapping liquid waves carve
+        // organically inward while the crisp outer border never breaks or starves at corners.
+        let wave_h = (2.0 + wave_val * 14.5) * scale;
+        let waterline = depth_smooth - (stroke * 0.8 + wave_h);
+        let in_wave = 1.0 - smoothstep(-1.4 * scale, 2.0 * scale, waterline);
+        let crest = exp(-abs(waterline) / (1.8 * scale))
+            * smoothstep(0.0, 2.4 * scale, depth_smooth)
+            * (0.45 + 0.55 * tide);
+
+        let d_warped = d_smooth + wave_h;
+        let abs_d = min(abs(d), abs(d_warped));
+        let core_ring = smoothstep(stroke + 0.8, max(stroke - 0.8, 0.0), abs(d));
+        let soft_bloom = smoothstep(reach * 0.92, 0.0, abs_d) * (0.16 + 0.16 * tide);
+
+        // Shimmering water caustics (paper-design/shaders water.ts curl-wave interference).
+        let caust_uv = uv_fluid * 4.5 + vec2<f32>(n1, -n2) * 0.55;
+        let caust_a = water_caustic(caust_uv, q);
+        let caust_b = water_caustic(caust_uv * 1.45 + vec2<f32>(3.1, -2.4), -q);
+        let caustics = clamp(caust_a * 0.62 + caust_b * 0.38, 0.0, 1.35);
+
+        // Luminous aquatic palette with chromatic dispersion across the wave and caustic crests.
+        let hue_flow = 0.34 * sin(a - q) + 0.20 * n1 - 0.12;
+        let base_rgb = turn_hue(in.color.rgb, hue_flow);
+        let refracted_rgb = turn_hue(in.color.rgb, hue_flow + 0.40);
+        let caustic_rgb = mix(refracted_rgb, vec3<f32>(1.0, 1.0, 1.0), 0.60);
+        let crest_rgb = mix(base_rgb, vec3<f32>(1.0, 1.0, 1.0), 0.44);
+
+        let caustic_mask = (in_wave * 0.90 + soft_bloom * 0.50) * fade;
+        let caustic_light = clamp(caustics * caustic_mask * 0.78, 0.0, 1.0);
+
+        var rgb = mix(base_rgb, refracted_rgb, clamp(0.32 + 0.55 * n2, 0.0, 1.0));
+        rgb = mix(rgb, crest_rgb, clamp(crest * 0.58, 0.0, 0.78));
+        rgb = mix(rgb, caustic_rgb, clamp(caustic_light * 0.88, 0.0, 0.94));
         rgb = clamp(rgb, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
 
-        // Translucent liquid lens core, luminous Fresnel meniscus rim, crisp wet specular glint.
-        let body_alpha = mix(0.24 + 0.16 * dome, 0.95, clamp(fresnel * 0.88 + caustic * 0.32, 0.0, 1.0));
-        let final_alpha = clamp(body_alpha + spec_sharp * 0.52 + spec_broad * 0.12, 0.0, 1.0);
-        let a_total = max(edge * body * final_alpha, outer_glow) * in.color.a;
-        col = vec4<f32>(mix(base_rgb, rgb, body), a_total);
+        // Translucent fluid body with crisp outer frame, glowing waterline crest & dancing caustics.
+        let preview_boost = mix(1.22, 1.0, smoothstep(0.4, 0.85, scale));
+        let wave_alpha = clamp(
+            (core_ring * (0.34 + 0.56 * tide * (0.55 + 0.45 * caustics))
+                + in_wave * (0.14 + 0.32 * caustics) * (0.50 + 0.50 * tide)
+                + crest * 0.44
+                + soft_bloom * 0.55)
+                * preview_boost,
+            0.0,
+            1.0,
+        );
+        col = vec4<f32>(rgb, edge * fade * wave_alpha * in.color.a);
+    } else if (mode == 12) {
+        // Mercury: hybrid of Liquid Metal chrome (paper-design/shaders liquid-metal.ts) and
+        // Liquid Wave + Water Caustics (AuroraGlow.metal + water.ts). Organic 3D-warped fluid
+        // waves filled with molten specular chrome bands, RGB dispersion, and caustic glints.
+        let a = tau * u;
+        let q = tau * phase;
+
+        let unit = max(min(half_size.x, half_size.y), 32.0);
+        let uv_fluid = p / unit;
+        let orbit1 = vec2<f32>(cos(q), sin(q));
+        let orbit2 = vec2<f32>(cos(2.0 * q + 1.2), sin(2.0 * q + 1.2));
+
+        let n1 = fbm3d(vec3<f32>(uv_fluid * 2.2 + orbit1 * 0.85, 0.75 * orbit1.y));
+        let n2 = grad_noise3d(vec3<f32>(
+            uv_fluid * 4.4 + vec2<f32>(11.7, 5.3) - orbit2 * 0.55,
+            0.65 * orbit1.x,
+        ));
+
+        let tide = clamp(
+            0.48
+                + 0.32 * sin(2.0 * a - q + 1.1 * n1)
+                + 0.20 * sin(3.0 * a + 2.0 * q + 0.6),
+            0.16,
+            1.0,
+        );
+        let wave_val = max(n1 * 0.66 + n2 * 0.34 + 0.30, 0.0) * (0.45 + 0.75 * tide);
+
+        let r_wave = clamp(max(r, 12.0 * scale), 0.0, min(half_size.x, half_size.y));
+        let d_smooth = sd_rounded_box(p, half_size, r_wave);
+        let depth_smooth = max(-d_smooth, 0.0);
+
+        let wave_h = (2.2 + wave_val * 13.5) * scale;
+        let waterline = depth_smooth - (stroke * 0.85 + wave_h);
+        let in_wave = 1.0 - smoothstep(-1.1 * scale, 1.5 * scale, waterline);
+        let crest = exp(-abs(waterline) / (1.6 * scale))
+            * smoothstep(0.0, 2.2 * scale, depth_smooth)
+            * (0.50 + 0.50 * tide);
+
+        let d_warped = d_smooth + wave_h;
+        let abs_d = min(abs(d), abs(d_warped));
+        let core_ring = smoothstep(stroke + 0.85, max(stroke - 0.75, 0.0), abs(d));
+        let soft_bloom = smoothstep(reach * 0.85, 0.0, abs_d) * (0.14 + 0.14 * tide);
+
+        // Water caustics glinting on the molten mercury surface.
+        let caust_uv = uv_fluid * 4.6 + vec2<f32>(n1, -n2) * 0.52;
+        let caustics = clamp(water_caustic(caust_uv, q) * 0.75, 0.0, 1.25);
+
+        // Liquid-metal reflection field bent along the fluid contour and warped by 3D FBM noise.
+        let contour_t = clamp(depth_smooth / max(wave_h, 2.0), 0.0, 1.0);
+        let bump = clamp(1.0 - contour_t * 0.75, 0.15, 1.0);
+        let diag = (uv_fluid.x - uv_fluid.y) * 0.65;
+        let dir = 2.6 * (diag + 0.55 * n1 + 0.28 * n2 - 0.42 * contour_t) + 0.35 * sin(a - q) - phase * 2.0;
+
+        // Chromatic RGB dispersion strongest along curved molten edges (liquid-metal.ts style).
+        let disp = (0.042 + 0.055 * (1.0 - bump) + 0.032 * crest) * (0.65 + 0.35 * tide);
+        let blur = 0.055 + 0.045 * (1.0 - in_wave);
+        let tint = mix(vec3<f32>(0.88, 0.90, 0.95), in.color.rgb, 0.68);
+        let cr = chrome_band(fract(dir + disp), blur, bump, tint.r);
+        let cg = chrome_band(fract(dir), blur, bump, tint.g);
+        let cb = chrome_band(fract(dir - disp * 1.15), blur, bump, tint.b);
+        let metal_rgb = vec3<f32>(cr, cg, cb);
+
+        // Layer crisp iridescent caustic specular glints and bright silver-tinted crest edge.
+        let caustic_hi = mix(in.color.rgb, vec3<f32>(1.0, 1.0, 1.0), 0.76);
+        let crest_hi = mix(in.color.rgb, vec3<f32>(0.96, 0.98, 1.0), 0.68);
+        var rgb = mix(metal_rgb, crest_hi, clamp(crest * 0.68, 0.0, 0.85));
+        rgb = mix(rgb, caustic_hi, clamp(caustics * in_wave * 0.48, 0.0, 0.75));
+        rgb = clamp(rgb, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
+
+        let preview_boost = mix(1.22, 1.0, smoothstep(0.4, 0.85, scale));
+        let wave_alpha = clamp(
+            (core_ring * (0.48 + 0.48 * tide)
+                + in_wave * (0.34 + 0.46 * max(cg, caustics * 0.65)) * (0.55 + 0.45 * tide)
+                + crest * 0.56
+                + soft_bloom * 0.48)
+                * preview_boost,
+            0.0,
+            1.0,
+        );
+        col = vec4<f32>(rgb, edge * fade * wave_alpha * in.color.a);
+    } else if (mode == 17) {
+        // Prism: twin smooth chromatic spectral beams splitting into RGB ribbons around the border.
+        let dr1 = fract(u - (phase - 0.014) + 0.5) - 0.5;
+        let dg1 = fract(u - phase + 0.5) - 0.5;
+        let db1 = fract(u - (phase + 0.014) + 0.5) - 0.5;
+        let dr2 = fract(u - (phase + 0.5 - 0.014) + 0.5) - 0.5;
+        let dg2 = fract(u - (phase + 0.5) + 0.5) - 0.5;
+        let db2 = fract(u - (phase + 0.5 + 0.014) + 0.5) - 0.5;
+
+        let w_tail = 0.095;
+        let beam_r = max(exp(-pow(dr1 / w_tail, 2.0)), exp(-pow(dr2 / w_tail, 2.0)));
+        let beam_g = max(exp(-pow(dg1 / w_tail, 2.0)), exp(-pow(dg2 / w_tail, 2.0)));
+        let beam_b = max(exp(-pow(db1 / w_tail, 2.0)), exp(-pow(db2 / w_tail, 2.0)));
+
+        let spectral = vec3<f32>(beam_r, beam_g, beam_b);
+        let energy = max(beam_r, max(beam_g, beam_b));
+        let glow_h = (4.0 + 14.0 * energy) * scale;
+        let halo = fade * exp(-2.2 * depth / glow_h) * energy * 0.58;
+        let prism_rgb = mix(spectral, in.color.rgb, 0.22);
+        let rgb = clamp(mix(in.color.rgb * 0.65, prism_rgb, 0.90), vec3<f32>(0.0), vec3<f32>(1.0));
+        col = vec4<f32>(rgb, max(line * (0.20 + 0.80 * energy), halo) * in.color.a);
+    } else if (mode == 18) {
+        // Electric: high-voltage plasma arcs crackling smoothly along the border.
+        let q = tau * phase;
+        let a = tau * u;
+        let orbit = vec2<f32>(cos(q), sin(q));
+        let da1 = fract(u - phase + 0.5) - 0.5;
+        let da2 = fract(u - (0.5 - phase) + 0.5) - 0.5;
+        let arc_env = max(exp(-pow(da1 / 0.14, 2.0)), exp(-pow(da2 / 0.13, 2.0)));
+        let n1 = fbm3d(vec3<f32>(cos(a) * 4.5 + orbit.x * 1.4, sin(a) * 4.5 + orbit.y * 1.4, 2.2 * sin(2.0 * q)));
+        let n2 = grad_noise3d(vec3<f32>(cos(a) * 11.0 - orbit.y * 2.0, sin(a) * 11.0 + orbit.x * 2.0, 2.5 * cos(3.0 * q)));
+        let jitter = (n1 * 0.65 + n2 * 0.45);
+        let bolt_y = (2.8 + abs(jitter) * 10.5 * arc_env) * scale;
+        let dist_bolt = abs(depth - bolt_y);
+        let filament = exp(-dist_bolt / (1.05 * scale)) * (0.28 + 0.72 * arc_env);
+        let corona = fade * exp(-dist_bolt / (6.8 * scale)) * (0.14 + 0.48 * arc_env);
+        let core_rgb = mix(in.color.rgb, vec3<f32>(1.0, 1.0, 1.0), clamp(filament * 0.92, 0.0, 0.95));
+        col = vec4<f32>(core_rgb, clamp(max(line * (0.20 + 0.55 * arc_env), max(filament, corona)), 0.0, 1.0) * in.color.a);
+    } else if (mode == 19) {
+        // Brackets: sleek glowing HUD corner brackets only (no full border clutter).
+        let q = tau * phase;
+        let arm = clamp(min(half_size.x, half_size.y) * 0.34, 14.0, 46.0);
+        let cdist = half_size - abs(p);
+        let near_corner = max(cdist.x, cdist.y);
+        let on_arm = 1.0 - smoothstep(arm - 1.5, arm + 0.5, near_corner);
+        let thick = max(stroke * 1.35, 2.0);
+        let bracket = edge * smoothstep(-0.65, 0.65, d + thick) * on_arm;
+        let inner_arm = 1.0 - smoothstep(arm * 0.46 - 1.0, arm * 0.46 + 0.5, near_corner);
+        let inner_bar = edge * exp(-pow((depth - 5.5 * scale) / (0.85 * scale), 2.0)) * inner_arm * 0.55;
+        let cid = select(0.0, 1.0, p.x > 0.0) + select(0.0, 2.0, p.y > 0.0);
+        let scan_pos = (0.5 + 0.5 * sin(q + cid * 1.5707963)) * arm;
+        let scan_glint = exp(-pow((near_corner - scan_pos) / (arm * 0.22), 2.0)) * on_arm;
+        let breath = 0.68 + 0.32 * sin(q * 2.0 + cid * 0.78);
+        let glow = fade * exp(-depth / (7.0 * scale)) * on_arm * (0.18 + 0.26 * scan_glint) * breath;
+        let rgb = mix(in.color.rgb, vec3<f32>(1.0, 1.0, 1.0), clamp(scan_glint * 0.65, 0.0, 0.80));
+        col = vec4<f32>(rgb, clamp(max(bracket * (0.65 + 0.35 * scan_glint) * breath, max(inner_bar * breath, glow)), 0.0, 1.0) * in.color.a);
+    } else if (mode == 21) {
+        // Dither: ordered 4x4 Bayer retro-dithered fluid waves along the border (Paper dithering.ts).
+        let q = tau * phase;
+        let a = tau * u;
+        let px = max(3.0 * scale, 2.0);
+        let block = floor(in.local_pos / px);
+        let wave = 0.52 + 0.24 * sin(2.0 * a - q) + 0.16 * sin(4.0 * a + 2.0 * q + 1.0)
+            + 0.08 * sin(7.0 * a - 3.0 * q);
+        let reach_w = (7.0 + 18.0 * wave) * scale;
+        let intensity = clamp(1.0 - depth / reach_w, 0.0, 1.0);
+        let thresh = bayer4(block);
+        let lit = step(thresh, intensity * (0.88 + 0.12 * wave));
+        let hue = 0.45 * sin(a - q) - 0.18;
+        let rgb = mix(turn_hue(in.color.rgb, hue), vec3<f32>(1.0, 1.0, 1.0), smoothstep(0.72, 1.0, intensity) * 0.32);
+        col = vec4<f32>(rgb, edge * max(line * 0.55, lit * (0.38 + 0.54 * intensity)) * in.color.a);
     } else if (mode == 11) {
-        // Pulse: two lights leave the middle of the top and burst where they meet.
-        let from_top = (fract(u - straight.x / total + 0.5) - 0.5) * total;
-        let v = abs(from_top) * 2.0 / total;
+        // Pulse: two lights leave the anchor edge (Top/Bottom/Left/Right) and burst opposite.
+        let top_mid = straight.x / total;
+        var origin_u = top_mid;
+        if (pos_idx == 0) {
+            origin_u = top_mid + 0.5;
+        } else if (pos_idx == 2) {
+            origin_u = top_mid + 0.75;
+        } else if (pos_idx == 3) {
+            origin_u = top_mid + 0.25;
+        }
+        let from_origin = (fract(u - origin_u + 0.5) - 0.5) * total;
+        let v = abs(from_origin) * 2.0 / total;
         let run = clamp(phase / 0.70, 0.0, 1.0);
         let head = 1.06 * run * run * (3.0 - 2.0 * run);
         let behind = head - v;
@@ -440,6 +918,7 @@ fn outline_light(in: QuadOut, p: vec2<f32>, half_size: vec2<f32>, mode: i32) -> 
         let halo = edge * pow(clamp(1.0 + (d + stroke) / 7.0, 0.0, 1.0), 2.0) * 0.20;
         col.a = max(line * mix(in.border_color.a, in.color.a, light), halo * light * in.color.a);
     }
+    col.a = clamp(col.a * intensity, 0.0, 1.0);
     if (col.a <= 0.002) {
         discard;
     }
