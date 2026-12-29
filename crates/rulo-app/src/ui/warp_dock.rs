@@ -1,10 +1,20 @@
 use super::*;
 use crate::warp_prompt::{
-    CompletionKind, DockPalette, PALETTE_VISIBLE_ROWS, PromptSpan, PromptTokenKind,
+    CommandRisk, CompletionKind, DockPalette, PALETTE_VISIBLE_ROWS, PromptSpan, PromptTokenKind,
     detect_command_risk, tokenize_shell_command,
 };
+use rulo_core::tr;
 use std::collections::HashSet;
 use std::path::Path;
+
+fn risk_label(r: CommandRisk) -> &'static str {
+    match r.label() {
+        "force push" => tr("force push", "push forzado"),
+        "disk write" => tr("disk write", "escritura en disco"),
+        "SQL drop" => tr("SQL drop", "borrado SQL"),
+        other => other,
+    }
+}
 
 /// Single source of truth for the Warp Command Dock's visual proportions.
 pub(super) struct WarpDockMetrics;
@@ -318,7 +328,7 @@ pub(super) fn draw_warp_command_dock(
     if !history_mode && !inp.prompt.is_empty() && dock_rect.w >= 240.0 {
         // Run action pill (Lucide `corner-down-left` SVG + optional `Run`)
         let compact = dock_rect.w < 380.0;
-        let run_label = "Run";
+        let run_label = tr("Run", "Ejecutar");
         let rw = if compact {
             24.0
         } else {
@@ -453,9 +463,9 @@ pub(super) fn draw_warp_command_dock(
     if dock_rect.w >= 260.0 {
         let show_key = dock_rect.w >= 300.0;
         let hlabel = if dock_rect.w >= 440.0 {
-            "History  ^R"
+            tr("History  ^R", "Historial  ^R")
         } else {
-            "History"
+            tr("History", "Historial")
         };
         let hw = if show_key {
             (atlas.measure_text(FontFace::UiTiny, hlabel) + 25.0).ceil()
@@ -580,7 +590,7 @@ pub(super) fn draw_warp_command_dock(
         });
     let git_icon_w = 11.5f32;
     let risk_reserve = risk
-        .map(|r| atlas.measure_text(FontFace::UiTiny, r.label()) + 28.0)
+        .map(|r| atlas.measure_text(FontFace::UiTiny, risk_label(r)) + 28.0)
         .unwrap_or(0.0);
     let branch_reserve = branch_info
         .map(|(b, a, d)| {
@@ -779,7 +789,7 @@ pub(super) fn draw_warp_command_dock(
     // Dynamic Risk Guard badge (Lucide `shield-alert` SVG)
     if let Some(r) = risk {
         let rc = risk_accent.unwrap_or(theme.status_waiting);
-        let label = r.label();
+        let label = risk_label(r);
         let rw = (atlas.measure_text(FontFace::UiTiny, label) + 25.0).ceil();
         if cur_x + rw <= right_limit {
             let guard_rect = Rect::new(cur_x, pill_y + 1.0, rw, pill_h - 2.0);
@@ -885,7 +895,7 @@ pub(super) fn draw_warp_command_dock(
             Some(dock_rect),
         );
 
-        let tag = "History";
+        let tag = tr("History", "Historial");
         let tag_w = (atlas.measure_text(FontFace::UiTiny, tag) + 12.0).ceil();
         let tag_rect = Rect::new(text_origin_x, (row_cy - 8.5).round(), tag_w, 17.0);
         dl.rounded_rect(
@@ -907,7 +917,7 @@ pub(super) fn draw_warp_command_dock(
 
         let qx = tag_rect.x + tag_rect.w + 9.0;
         let count_str = if h.has_more {
-            "Top 64".to_string()
+            tr("Top 64", "Máx. 64").to_string()
         } else {
             format!("{} / {}", h.matches.len(), h.total_entries)
         };
@@ -934,7 +944,10 @@ pub(super) fn draw_warp_command_dock(
                 atlas,
                 qx + 4.0,
                 row_cy,
-                "Type to fuzzy-search history…",
+                tr(
+                    "Type to fuzzy-search history…",
+                    "Escribe para buscar en el historial…",
+                ),
                 FontFace::UiSmall,
                 theme.text_dim,
                 Some(query_clip),
@@ -1015,9 +1028,12 @@ pub(super) fn draw_warp_command_dock(
 
     if inp.prompt.is_empty() {
         let placeholder = if dock_rect.w >= 460.0 {
-            "Type a command…   ^R history · Tab complete"
+            tr(
+                "Type a command…   ^R history · Tab complete",
+                "Escribe un comando…   ^R historial · Tab completar",
+            )
         } else {
-            "Type a command…"
+            tr("Type a command…", "Escribe un comando…")
         };
         dl.text_vcentered_truncated(
             atlas,
@@ -1220,34 +1236,43 @@ pub(super) fn draw_warp_palette_popover(
     let (title, count_text, hints_text) = match palette {
         DockPalette::HistorySearch(h) => (
             if card.w >= 400.0 {
-                "Command History"
+                tr("Command History", "Historial de comandos")
             } else {
-                "History"
+                tr("History", "Historial")
             },
             if h.has_more {
-                "Top 64".into()
+                tr("Top 64", "Máx. 64").into()
             } else {
                 h.matches.len().to_string()
             },
             if h.matches.get(h.selected).is_none() {
                 if h.total_entries == 0 {
-                    "Esc to return"
+                    tr("Esc to return", "Esc para volver")
                 } else if card.w >= 350.0 {
-                    "Ctrl+U to clear · Esc to return"
+                    tr(
+                        "Ctrl+U to clear · Esc to return",
+                        "Ctrl+U limpiar · Esc volver",
+                    )
                 } else {
-                    "^U Clear · Esc Back"
+                    tr("^U Clear · Esc Back", "^U Limpiar · Esc Volver")
                 }
             } else if card.w >= 430.0 {
-                "↑↓ Select · Tab to edit · Enter to run · Esc"
+                tr(
+                    "↑↓ Select · Tab to edit · Enter to run · Esc",
+                    "↑↓ Elegir · Tab editar · Enter ejecutar · Esc",
+                )
             } else {
-                "Tab Edit · Enter Run"
+                tr("Tab Edit · Enter Run", "Tab Editar · Enter Ejecutar")
             },
         ),
         DockPalette::Completions(c) => (
-            "Completions",
+            tr("Completions", "Sugerencias"),
             format!("{}", c.items.len()),
             if card.w >= 400.0 {
-                "↑↓ / Tab Cycle · Enter Accept · Esc"
+                tr(
+                    "↑↓ / Tab Cycle · Enter Accept · Esc",
+                    "↑↓ / Tab Cambiar · Enter Aceptar · Esc",
+                )
             } else {
                 "Tab · Enter · Esc"
             },
@@ -1329,9 +1354,9 @@ pub(super) fn draw_warp_palette_popover(
             card.x + 14.0,
             list_top + row_h * 0.5,
             if matches!(palette, DockPalette::HistorySearch(h) if h.total_entries == 0) {
-                "No commands yet"
+                tr("No commands yet", "Aún no hay comandos")
             } else {
-                "No matching commands"
+                tr("No matching commands", "No hay comandos coincidentes")
             },
             FontFace::UiSmall,
             theme.text_muted,
@@ -1467,7 +1492,10 @@ pub(super) fn draw_warp_palette_popover(
 
                 let row_cy = ry + row_h * 0.5;
                 let kind_col = completion_kind_color(item.kind, theme);
-                let badge = item.kind.badge();
+                let badge = match item.kind {
+                    CompletionKind::File => tr("FILE", "ARCH"),
+                    other => other.badge(),
+                };
                 let badge_w = 34.0f32;
                 let badge_r = Rect::new(row_rect.x + 10.0, (row_cy - 7.5).round(), badge_w, 15.0);
                 dl.rounded_rect(
@@ -1489,12 +1517,17 @@ pub(super) fn draw_warp_palette_popover(
 
                 let mut right_limit = row_rect.x + row_rect.w - 10.0;
                 if let Some(ref detail) = item.detail {
-                    let dw = atlas.measure_text(FontFace::UiTiny, detail);
+                    let detail_str = match detail.as_str() {
+                        "branch" => tr("branch", "rama"),
+                        "history" => tr("history", "historial"),
+                        other => other,
+                    };
+                    let dw = atlas.measure_text(FontFace::UiTiny, detail_str);
                     dl.text_vcentered(
                         atlas,
                         right_limit - dw,
                         row_cy,
-                        detail,
+                        detail_str,
                         FontFace::UiTiny,
                         theme.text_dim,
                         Some(row_rect),

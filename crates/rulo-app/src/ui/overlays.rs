@@ -497,7 +497,9 @@ fn draw_file_preview_popover(
         }
         PreviewBody::Pdf { image, page_count } => {
             let label = if *page_count <= 1 {
-                "Page 1".to_string()
+                rulo_core::tr("Page 1", "Página 1").to_string()
+            } else if rulo_core::is_es() {
+                format!("Página 1 de {page_count}")
             } else {
                 format!("Page 1 of {page_count}")
             };
@@ -534,8 +536,8 @@ fn draw_file_preview_popover(
 
     let mut actions: Vec<(IconId, &str, HitTarget, bool)> = Vec::with_capacity(4);
     let primary_label = match data.open_action {
-        PathOpenAction::Open => "Open",
-        PathOpenAction::Reveal => "Reveal",
+        PathOpenAction::Open => rulo_core::tr("Open", "Abrir"),
+        PathOpenAction::Reveal => rulo_core::tr("Reveal", "Mostrar"),
     };
     let primary_icon = match data.open_action {
         PathOpenAction::Open => IconId::OpenExternal,
@@ -550,14 +552,18 @@ fn draw_file_preview_popover(
     if !data.is_binary {
         actions.push((
             IconId::Copy,
-            if data.is_dir { "Copy list" } else { "Copy" },
+            if data.is_dir {
+                rulo_core::tr("Copy list", "Copiar lista")
+            } else {
+                rulo_core::tr("Copy", "Copiar")
+            },
             HitTarget::PreviewCopyContent,
             false,
         ));
     }
     actions.push((
         IconId::PathLink,
-        "Copy path",
+        rulo_core::tr("Copy path", "Copiar ruta"),
         HitTarget::PreviewCopyPath,
         false,
     ));
@@ -627,9 +633,9 @@ fn draw_file_preview_popover(
 
     // Subtle keycap badge on the right (`⌘ Click` / `Ctrl+Click`).
     let shortcut_hint = if cfg!(target_os = "macos") {
-        "⌘ Click"
+        rulo_core::tr("⌘ Click", "⌘ Clic")
     } else {
-        "Ctrl+Click"
+        rulo_core::tr("Ctrl+Click", "Ctrl+Clic")
     };
     let hint_w = atlas.measure_text(FontFace::UiTiny, shortcut_hint) + 12.0;
     let hint_x = card.x + card.w - hint_w - 12.0;
@@ -793,14 +799,27 @@ fn draw_preview_code_body(
 
     if has_more_below && ly + 12.0 <= code_rect.y + code_rect.h {
         let hint = if max_scroll > 0 {
-            format!(
-                "Scroll to browse ({}–{} of {})",
-                scroll + 1,
-                scroll + visible.len(),
-                total
-            )
+            if rulo_core::is_es() {
+                format!(
+                    "Desplaza para explorar ({}–{} de {})",
+                    scroll + 1,
+                    scroll + visible.len(),
+                    total
+                )
+            } else {
+                format!(
+                    "Scroll to browse ({}–{} of {})",
+                    scroll + 1,
+                    scroll + visible.len(),
+                    total
+                )
+            }
         } else {
-            "… more lines (click Open or Copy to inspect full file)".to_string()
+            rulo_core::tr(
+                "… more lines (click Open or Copy to inspect full file)",
+                "… más líneas (clic en Abrir o Copiar para inspeccionar todo)",
+            )
+            .to_string()
         };
         dl.text_vcentered(
             atlas,
@@ -858,7 +877,7 @@ fn draw_preview_directory_body(
             dl.preview_image(icon_r, 1.0, Some(banner));
             info_x = icon_r.x + icon_r.w + 12.0;
         }
-        let kind_label = "macOS Application";
+        let kind_label = rulo_core::tr("macOS Application", "Aplicación de macOS");
         let kw = atlas.measure_text(FontFace::UiTiny, kind_label);
         dl.text_vcentered(
             atlas,
@@ -870,8 +889,14 @@ fn draw_preview_directory_body(
             Some(banner),
         );
         let title_line = match meta.version.as_deref() {
-            Some(v) => format!("Version {v}"),
-            None => "Application Bundle".to_string(),
+            Some(v) => {
+                if rulo_core::is_es() {
+                    format!("Versión {v}")
+                } else {
+                    format!("Version {v}")
+                }
+            }
+            None => rulo_core::tr("Application Bundle", "Paquete de aplicación").to_string(),
         };
         dl.text_vcentered_truncated(
             atlas,
@@ -920,7 +945,7 @@ fn draw_preview_directory_body(
             atlas,
             list_rect.x + 16.0,
             list_rect.y + list_rect.h * 0.5,
-            "(empty folder)",
+            rulo_core::tr("(empty folder)", "(carpeta vacía)"),
             FontFace::UiSmall,
             theme.text_dim,
             Some(list_rect),
@@ -1027,14 +1052,27 @@ fn draw_preview_directory_body(
 
     if (max_scroll > 0 || truncated) && ry + 12.0 <= list_rect.y + list_rect.h {
         let hint = if max_scroll > 0 {
-            format!(
-                "Scroll to browse ({}–{} of {})",
-                scroll + 1,
-                scroll + visible.len(),
-                total
-            )
+            if rulo_core::is_es() {
+                format!(
+                    "Desplaza para explorar ({}–{} de {})",
+                    scroll + 1,
+                    scroll + visible.len(),
+                    total
+                )
+            } else {
+                format!(
+                    "Scroll to browse ({}–{} of {})",
+                    scroll + 1,
+                    scroll + visible.len(),
+                    total
+                )
+            }
         } else {
-            "… more items (open in Finder to view all)".to_string()
+            rulo_core::tr(
+                "… more items (open in Finder to view all)",
+                "… más elementos (abre en Finder para ver todos)",
+            )
+            .to_string()
         };
         dl.text_vcentered(
             atlas,

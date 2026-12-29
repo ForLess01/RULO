@@ -4,6 +4,8 @@ use super::sidebar::{
 };
 use super::*;
 use rulo_core::checks::Level;
+use rulo_core::{is_es, tr, translate_status_text};
+use std::borrow::Cow;
 
 struct ExpandedState {
     list_rect: Rect,
@@ -85,7 +87,10 @@ fn draw_sidebar_search(f: &mut Frame<'_>, st: &mut ExpandedState) {
             theme.text_primary,
         )
     } else {
-        ("Type to filter...".to_string(), theme.text_muted)
+        (
+            tr("Type to filter...", "Escribe para filtrar...").to_string(),
+            theme.text_muted,
+        )
     };
     dl.text_vcentered_truncated(
         atlas,
@@ -205,8 +210,15 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
             IconId::FilterAll,
             all_n,
             theme.text_primary,
-            format!("All sessions · {all_n}"),
-            "Show every active session, shells included",
+            if is_es() {
+                format!("Todas las sesiones · {all_n}")
+            } else {
+                format!("All sessions · {all_n}")
+            },
+            tr(
+                "Show every active session, shells included",
+                "Todas las sesiones activas y terminales",
+            ),
         ),
         (
             rect_wait,
@@ -219,8 +231,15 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
             } else {
                 theme.text_secondary
             },
-            format!("Waiting for input · {waiting_n}"),
-            "Blocked, failed or rate limited",
+            if is_es() {
+                format!("Esperando entrada · {waiting_n}")
+            } else {
+                format!("Waiting for input · {waiting_n}")
+            },
+            tr(
+                "Blocked, failed or rate limited",
+                "Bloqueadas, fallidas o en límite",
+            ),
         ),
         (
             rect_work,
@@ -233,8 +252,15 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
             } else {
                 theme.text_secondary
             },
-            format!("Working right now · {working_n}"),
-            "Chats currently streaming or running tools",
+            if is_es() {
+                format!("Trabajando ahora · {working_n}")
+            } else {
+                format!("Working right now · {working_n}")
+            },
+            tr(
+                "Chats currently streaming or running tools",
+                "Chats respondiendo o usando herramientas",
+            ),
         ),
     ];
 
@@ -329,7 +355,7 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
         if hover {
             let w1 = atlas.measure_text(FontFace::UiSmall, &tip_l1);
             let w2 = atlas.measure_text(FontFace::UiTiny, tip_l2);
-            let tw = (w1.max(w2) + 22.0).clamp(160.0, 240.0);
+            let tw = (w1.max(w2) + 22.0).clamp(160.0, 280.0);
             let tip_x = (rect.x + rect.w * 0.5 - tw * 0.5).clamp(8.0, (width - tw - 8.0).max(8.0));
             deferred_tooltip = Some((
                 Rect::new(tip_x, track_rect.y + track_rect.h + 6.0, tw, 42.0),
@@ -376,15 +402,15 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
 
 /// Status text of a session row. An idle shell reports its own name as the status, which only
 /// repeats the row's title, so it reads "Idle" instead.
-fn row_status_label<'a>(session: &'a SessionView, shown_title: &str) -> &'a str {
+fn row_status_label<'a>(session: &'a SessionView, shown_title: &str) -> Cow<'a, str> {
     if session.status.is_waiting() {
-        return review_reason(session);
+        return Cow::Borrowed(review_reason(session));
     }
     let detail = session.display_status_detail();
     if session.status == AgentStatus::Idle && detail.eq_ignore_ascii_case(shown_title) {
-        "Idle"
+        Cow::Borrowed(tr("Idle", "Inactivo"))
     } else {
-        detail
+        translate_status_text(detail)
     }
 }
 
@@ -392,7 +418,7 @@ fn row_status_label<'a>(session: &'a SessionView, shown_title: &str) -> &'a str 
 #[derive(Debug, Default)]
 struct HiddenDetails<'a> {
     title: Option<&'a str>,
-    status: Option<&'a str>,
+    status: Option<Cow<'a, str>>,
     background: bool,
     branch: Option<&'a str>,
 }
@@ -401,7 +427,7 @@ struct HiddenDetails<'a> {
 /// second line is empty when one is enough.
 fn session_details(s: &SessionView, hidden: &HiddenDetails<'_>) -> (String, String) {
     let mut facts: Vec<String> = Vec::new();
-    facts.extend(hidden.status.map(str::to_owned));
+    facts.extend(hidden.status.as_deref().map(str::to_owned));
     if hidden.background {
         facts.push(background_label(s));
     }
@@ -425,17 +451,64 @@ fn session_details(s: &SessionView, hidden: &HiddenDetails<'_>) -> (String, Stri
 /// Background work in whole words: the daemon sends `1 sub · 2 bg` to fit the row.
 pub(super) fn background_label(s: &SessionView) -> String {
     if s.background_detail.is_empty() {
-        return counted(s.background_tasks.into(), "background task");
+        let n: usize = s.background_tasks.into();
+        return if is_es() {
+            if n == 1 {
+                "1 tarea en segundo plano".to_owned()
+            } else {
+                format!("{n} tareas en segundo plano")
+            }
+        } else {
+            counted(n, "background task")
+        };
     }
     let whole = |part: &str| {
-        let (n, noun) = part.split_once(' ')?;
+        let (n_str, noun) = part.split_once(' ')?;
+        let n: usize = n_str.parse().ok()?;
+        if is_es() {
+            let label = match noun.trim_end_matches('s') {
+                "sub" | "subagent" => {
+                    if n == 1 {
+                        "1 subagente".to_owned()
+                    } else {
+                        format!("{n} subagentes")
+                    }
+                }
+                "bg" | "bg task" => {
+                    if n == 1 {
+                        "1 tarea en segundo plano".to_owned()
+                    } else {
+                        format!("{n} tareas en segundo plano")
+                    }
+                }
+                "bg proc" => {
+                    if n == 1 {
+                        "1 proceso en segundo plano".to_owned()
+                    } else {
+                        format!("{n} procesos en segundo plano")
+                    }
+                }
+                "bg shell" => {
+                    if n == 1 {
+                        "1 terminal en segundo plano".to_owned()
+                    } else {
+                        format!("{n} terminales en segundo plano")
+                    }
+                }
+                other => {
+                    let rest = other.strip_prefix("bg ")?;
+                    format!("{n} {rest} en segundo plano")
+                }
+            };
+            return Some(label);
+        }
         let noun = match noun.trim_end_matches('s') {
             "sub" | "subagent" => "subagent".to_owned(),
             "bg" => "background task".to_owned(),
             "bg proc" => "background process".to_owned(),
             noun => format!("background {}", noun.strip_prefix("bg ")?),
         };
-        Some(counted(n.parse().ok()?, &noun))
+        Some(counted(n, &noun))
     };
     s.background_detail
         .split(" · ")
@@ -533,7 +606,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 atlas,
                 pad + 4.0,
                 sy + 10.0,
-                "Projects",
+                tr("Projects", "Proyectos"),
                 FontFace::UiSmall,
                 theme.text_secondary,
                 Some(list_rect),
@@ -572,30 +645,56 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
     if project_groups.is_empty() && sy + 36.0 > list_rect.y && sy < list_rect.y + list_rect.h {
         let (empty_title, empty_sub) = if chrome.archived_expanded {
             (
-                "No archived sessions".to_string(),
-                "Option-click a row to archive",
+                tr("No archived sessions", "No hay sesiones archivadas").to_string(),
+                tr(
+                    "Option-click a row to archive",
+                    "Opción+clic en una fila para archivar",
+                ),
             )
         } else if !chrome.search_query.trim().is_empty() {
             (
-                format!(
-                    "No sessions match \u{201c}{}\u{201d}",
-                    chrome.search_query.trim()
+                if is_es() {
+                    format!(
+                        "Ninguna sesión coincide con \u{201c}{}\u{201d}",
+                        chrome.search_query.trim()
+                    )
+                } else {
+                    format!(
+                        "No sessions match \u{201c}{}\u{201d}",
+                        chrome.search_query.trim()
+                    )
+                },
+                tr(
+                    "Clear the search to see every session",
+                    "Borra la búsqueda para ver todas las sesiones",
                 ),
-                "Clear the search to see every session",
             )
         } else if view.sessions.iter().all(|s| s.archived) {
             (
-                "No sessions yet".to_string(),
+                tr("No sessions yet", "Aún no hay sesiones").to_string(),
                 if cfg!(target_os = "macos") {
-                    "Press \u{2318}T, or click an agent below"
+                    tr(
+                        "Press \u{2318}T, or click an agent below",
+                        "Pulsa \u{2318}T o haz clic en un agente abajo",
+                    )
                 } else {
-                    "Press Ctrl+Shift+T, or click an agent below"
+                    tr(
+                        "Press Ctrl+Shift+T, or click an agent below",
+                        "Pulsa Ctrl+Shift+T o haz clic en un agente abajo",
+                    )
                 },
             )
         } else {
             (
-                "No sessions in this filter".to_string(),
-                "Pick All to see every session",
+                tr(
+                    "No sessions in this filter",
+                    "No hay sesiones con este filtro",
+                )
+                .to_string(),
+                tr(
+                    "Pick All to see every session",
+                    "Elige Todas para ver todas las sesiones",
+                ),
             )
         };
         let filtered = !chrome.search_query.is_empty()
@@ -618,7 +717,7 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             dl.text_centered_in(
                 atlas,
                 clear,
-                "Clear filter",
+                tr("Clear filter", "Limpiar filtro"),
                 FontFace::UiSmall,
                 theme.text_primary,
                 Some(list_rect),
@@ -849,7 +948,11 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
             );
 
             if badge_hover {
-                let verb = if is_collapsed { "Expand" } else { "Collapse" };
+                let verb = if is_collapsed {
+                    tr("Expand", "Expandir")
+                } else {
+                    tr("Collapse", "Contraer")
+                };
                 let l1 = format!("{verb} {}", group.project);
                 let l2 = String::new();
                 let (tw, th) = tooltip_size(atlas, &l1, &l2);
@@ -865,9 +968,27 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 let sessions = group.pane_ids.len();
                 // Splits make the tabs differ from the sessions.
                 if tabs > 0 && tabs != sessions {
-                    usage = format!("{}  ·  {usage}", counted(tabs, "tab"));
+                    let tabs_label = if is_es() {
+                        if tabs == 1 {
+                            "1 pestaña".to_owned()
+                        } else {
+                            format!("{tabs} pestañas")
+                        }
+                    } else {
+                        counted(tabs, "tab")
+                    };
+                    usage = format!("{tabs_label}  ·  {usage}");
                 }
-                usage = format!("{}  ·  {usage}", counted(sessions, "session"));
+                let sessions_label = if is_es() {
+                    if sessions == 1 {
+                        "1 sesión".to_owned()
+                    } else {
+                        format!("{sessions} sesiones")
+                    }
+                } else {
+                    counted(sessions, "session")
+                };
+                usage = format!("{sessions_label}  ·  {usage}");
                 let (l1, l2) = if name_cut {
                     (group.project.clone(), usage)
                 } else {
@@ -1048,9 +1169,18 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                             Some(list_rect),
                         );
                         let (l1, l2) = if chrome.archived_expanded {
-                            ("Restore session", "Move back to active sessions")
+                            (
+                                tr("Restore session", "Restaurar sesión"),
+                                tr("Move back to active sessions", "Volver a sesiones activas"),
+                            )
                         } else {
-                            ("Archive session", "Hide from active list (reversible)")
+                            (
+                                tr("Archive session", "Archivar sesión"),
+                                tr(
+                                    "Hide from active list (reversible)",
+                                    "Ocultar de activas (reversible)",
+                                ),
+                            )
                         };
                         let tw = (atlas
                             .measure_text(FontFace::UiSmall, l1)
@@ -1196,24 +1326,28 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     }
 
                     let finished = news && s.status == AgentStatus::Done;
-                    let status_label = if finished {
-                        "Finished"
+                    let status_label: Cow<'_, str> = if finished {
+                        Cow::Borrowed(tr("Finished", "Finalizado"))
                     } else {
                         row_status_label(s, &display_title)
                     };
-                    let status_full_w = atlas.measure_text(face, status_label);
+                    let status_full_w = atlas.measure_text(face, &status_label);
                     let status_w = status_full_w.min((row_right - x).max(20.0));
                     // The row names the reason; the question itself is only in the details.
                     let detail = s.display_status_detail();
-                    if status_w < status_full_w || adds_to_reason(detail, status_label) {
-                        hidden.status = Some(detail);
+                    let translated_detail = translate_status_text(detail);
+                    if status_w < status_full_w
+                        || (adds_to_reason(detail, &status_label)
+                            && !translated_detail.eq_ignore_ascii_case(&status_label))
+                    {
+                        hidden.status = Some(translated_detail);
                     }
                     dl.text_vcentered_truncated(
                         atlas,
                         x,
                         bot_line_cy,
                         status_w + 0.5,
-                        status_label,
+                        &status_label,
                         face,
                         if finished {
                             theme.status_done
@@ -1237,8 +1371,20 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     }
 
                     if s.background_tasks > 0 && s.status != AgentStatus::Working {
-                        let short = format!("  ·  {} bg", s.background_tasks);
-                        let full = format!("  ·  {}", s.background_detail);
+                        let short = if is_es() {
+                            if s.background_tasks == 1 {
+                                "  ·  1 tarea".to_owned()
+                            } else {
+                                format!("  ·  {} tareas", s.background_tasks)
+                            }
+                        } else {
+                            format!("  ·  {} bg", s.background_tasks)
+                        };
+                        let full = if is_es() {
+                            format!("  ·  {}", background_label(s))
+                        } else {
+                            format!("  ·  {}", s.background_detail)
+                        };
                         let full_w = atlas.measure_text(face, &full);
                         let label = if s.background_detail.is_empty() || full_w > row_right - x {
                             short
@@ -1456,7 +1602,7 @@ fn draw_sidebar_footer(f: &mut Frame<'_>, st: &mut ExpandedState) {
         pad + 22.0,
         bar_cy,
         (arch_rect.x + arch_rect.w - pad - 28.0).max(0.0),
-        &format!("Archived  {archived_n}"),
+        &format!("{}  {archived_n}", tr("Archived", "Archivadas")),
         FontFace::UiSmall,
         ink,
         Some(arch_rect),
@@ -1527,16 +1673,24 @@ fn verified_label(theme: &Theme, s: &SessionView) -> Option<(&'static str, Rgba)
         return None;
     }
     if work.checking.is_some() {
-        return Some(("Checking…", theme.accent_orange));
+        return Some((tr("Checking…", "Verificando…"), theme.accent_orange));
     }
     let level = work.verified?;
-    let color = match level {
-        Level::Verified => theme.status_done,
-        Level::Failed => theme.status_failed,
+    let (label, color) = match level {
+        Level::Verified => (tr("Verified", "Verificado"), theme.status_done),
+        Level::Failed => (tr("Checks failed", "Pruebas fallidas"), theme.status_failed),
+        Level::Unverified => (tr("Unverified", "Sin verificar"), theme.status_waiting),
+        Level::Outdated => (
+            tr("Outdated checks", "Pruebas desactualizadas"),
+            theme.status_waiting,
+        ),
+        Level::ReviewNeeded => (
+            tr("Review needed", "Requiere revisión"),
+            theme.status_waiting,
+        ),
         Level::Unknown => return None,
-        _ => theme.status_waiting,
     };
-    Some((level.label(), color))
+    Some((label, color))
 }
 
 /// Colour of a session's status text and glyph.
@@ -1564,7 +1718,7 @@ pub(super) fn status_text_color(theme: &Theme, status: AgentStatus) -> Rgba {
 pub(super) fn short_elapsed(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
     match s {
-        0 => "now".to_string(),
+        0 => tr("now", "ahora").to_string(),
         1..60 => format!("{s}s"),
         60..3600 => format!("{}m", s / 60),
         3600..86_400 => format!("{}h", s / 3600),

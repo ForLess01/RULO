@@ -23,7 +23,11 @@ impl RuloApp {
                     // The daemon refuses mismatched clients and closes the connection, so
                     // keep the actionable message on screen instead of a brief toast.
                     let msg = self.client.protocol_error().unwrap_or_else(|| {
-                        "Daemon outdated — restart RULO daemon to apply updates".to_string()
+                        rulo_core::tr(
+                            "Daemon outdated — restart RULO daemon to apply updates",
+                            "Daemon desactualizado — reinicia el daemon de RULO para aplicar actualizaciones",
+                        )
+                        .to_string()
                     });
                     self.toast = Some((msg, Instant::now() + Duration::from_secs(15)));
                     self.request_redraw();
@@ -74,11 +78,18 @@ impl RuloApp {
                 self.chrome.project_changed(&self.view, &view);
                 if view.left_behind > self.view.left_behind && self.view.supervision > 0 {
                     let n = view.left_behind as usize;
-                    let still = if n == 1 { "runs" } else { "run" };
-                    let what = crate::panel::counted(n, "process");
-                    self.show_toast(format!(
-                        "{what} still {still} after its session. See Supervisor"
-                    ));
+                    let msg = if rulo_core::is_es() {
+                        if n == 1 {
+                            "1 proceso sigue activo tras su sesión. Ver Supervisor".to_string()
+                        } else {
+                            format!("{n} procesos siguen activos tras su sesión. Ver Supervisor")
+                        }
+                    } else {
+                        let still = if n == 1 { "runs" } else { "run" };
+                        let what = crate::panel::counted(n, "process");
+                        format!("{what} still {still} after its session. See Supervisor")
+                    };
+                    self.show_toast(msg);
                 }
                 let before = std::mem::replace(&mut self.view, view);
                 self.sync_attention();
@@ -88,7 +99,7 @@ impl RuloApp {
             }
             DaemonMessage::Selection { text } => {
                 if !text.trim().is_empty() && copy_to_clipboard(&text) {
-                    self.show_toast("Copied");
+                    self.show_toast(rulo_core::tr("Copied", "Copiado"));
                 }
             }
             DaemonMessage::Notify(mut event) => {
@@ -143,20 +154,31 @@ impl RuloApp {
                 if let Some(ref w) = self.window {
                     w.focus_window();
                 }
-                self.show_toast("Test notification clicked");
+                self.show_toast(rulo_core::tr(
+                    "Test notification clicked",
+                    "Notificación de prueba pulsada",
+                ));
             }
             NotifyCallbackEvent::ExecuteAction {
                 pane_id, action, ..
             } if pane_id == TEST_NOTIFICATION_PANE_ID => {
                 self.notifier.dismiss_pane(&pane_id);
-                self.show_toast(format!("Test action received: {}", action.label));
+                self.show_toast(if rulo_core::is_es() {
+                    format!("Acción de prueba recibida: {}", action.label)
+                } else {
+                    format!("Test action received: {}", action.label)
+                });
             }
             NotifyCallbackEvent::QuickReply { pane_id, text, .. }
                 if pane_id == TEST_NOTIFICATION_PANE_ID =>
             {
                 self.notifier.dismiss_pane(&pane_id);
                 let preview: String = text.trim().chars().take(36).collect();
-                self.show_toast(format!("Test reply received: {preview}"));
+                self.show_toast(if rulo_core::is_es() {
+                    format!("Respuesta de prueba recibida: {preview}")
+                } else {
+                    format!("Test reply received: {preview}")
+                });
             }
             NotifyCallbackEvent::FocusPane { pane_id } => {
                 self.chrome.review = None;
@@ -192,7 +214,10 @@ impl RuloApp {
                         .is_some_and(|s| s.status == AgentStatus::Working)
                 {
                     self.notifier.dismiss_pane(&pane_id);
-                    self.show_toast("The agent already stopped");
+                    self.show_toast(rulo_core::tr(
+                        "The agent already stopped",
+                        "El agente ya se detuvo",
+                    ));
                     return;
                 }
                 match action.mode {
@@ -208,7 +233,10 @@ impl RuloApp {
                             self.client.send(ClientRequest::FocusPane {
                                 pane_id: pane_id.clone(),
                             });
-                            self.show_toast("Review this choice in the terminal");
+                            self.show_toast(rulo_core::tr(
+                                "Review this choice in the terminal",
+                                "Revisa esta opción en la terminal",
+                            ));
                             activate_app();
                         } else {
                             self.client.send(ClientRequest::SendNamedKeys {
@@ -276,33 +304,42 @@ impl RuloApp {
     /// Words the banner from the live session, so it reads the same whatever build the running
     /// daemon is.
     fn enrich_notification_from_view(&self, event: &mut AgentNotificationEvent) {
-        let Some(session) = self.view.session(&event.pane_id) else {
-            return;
-        };
-        (event.title, event.subtitle) = compose_banner(&BannerContext {
-            transition: event.transition,
-            agent: event.agent,
-            project: &session.project,
-            chat: &session.title,
-            still_working: session.background_tasks > 0,
-            needs_approval: event.plan.kind.needs_approval(),
-            body: &event.body,
-        });
+        if let Some(session) = self.view.session(&event.pane_id) {
+            (event.title, event.subtitle) = compose_banner_localized(&BannerContext {
+                transition: event.transition,
+                agent: event.agent,
+                project: &session.project,
+                chat: &session.title,
+                still_working: session.background_tasks > 0,
+                needs_approval: event.plan.kind.needs_approval(),
+                body: &event.body,
+            });
+        }
+        localize_prompt_plan(&mut event.plan);
     }
 
     pub(crate) fn send_test_notification(&mut self) {
         self.notifier.refresh_authorization_status();
         match self.notifier.auth_status() {
             NotificationAuthStatus::Unbundled => {
-                self.show_toast("Sound only — launch dist/RULO.app for macOS banners");
+                self.show_toast(rulo_core::tr(
+                    "Sound only — launch dist/RULO.app for macOS banners",
+                    "Solo sonido — abre dist/RULO.app para banners de macOS",
+                ));
             }
             NotificationAuthStatus::Denied => {
                 open_notification_settings();
-                self.show_toast("Enable RULO in System Settings → Notifications");
+                self.show_toast(rulo_core::tr(
+                    "Enable RULO in System Settings → Notifications",
+                    "Activa RULO en Ajustes del Sistema → Notificaciones",
+                ));
             }
             NotificationAuthStatus::BannersDisabled => {
                 open_notification_settings();
-                self.show_toast("Set RULO alert style to Banners in System Settings");
+                self.show_toast(rulo_core::tr(
+                    "Set RULO alert style to Banners in System Settings",
+                    "Cambia el estilo de alerta de RULO a Tiras en Ajustes del Sistema",
+                ));
             }
             NotificationAuthStatus::NotDetermined => {
                 self.notifier.request_authorization();
@@ -323,7 +360,7 @@ impl RuloApp {
             .unwrap_or((AgentKind::Claude, "RULO".to_string()));
 
         // Looks like a real approval, the banner with the most to show.
-        let (title, _) = compose_banner(&BannerContext {
+        let (title, _) = compose_banner_localized(&BannerContext {
             transition: NotificationTransition::Blocked,
             agent,
             project: &project,
@@ -340,7 +377,7 @@ impl RuloApp {
             agent,
             transition: NotificationTransition::Test,
             title,
-            subtitle: "Test notification".to_string(),
+            subtitle: rulo_core::tr("Test notification", "Notificación de prueba").to_string(),
             body: "cargo test --workspace".to_string(),
             plan: PromptPlan {
                 kind: PromptPlanKind::TuiMenu,
@@ -348,7 +385,7 @@ impl RuloApp {
                     NotificationAction {
                         id: "opt_1".to_string(),
                         menu: None,
-                        label: "Yes".to_string(),
+                        label: rulo_core::tr("Yes", "Sí").to_string(),
                         mode: ActionMode::Keys,
                         keys: vec!["enter".to_string()],
                         text: String::new(),
@@ -356,7 +393,7 @@ impl RuloApp {
                     NotificationAction {
                         id: "opt_2".to_string(),
                         menu: None,
-                        label: "Yes + auto mode".to_string(),
+                        label: rulo_core::tr("Yes + auto mode", "Sí + modo automático").to_string(),
                         mode: ActionMode::Keys,
                         keys: vec!["enter".to_string()],
                         text: String::new(),
@@ -364,13 +401,16 @@ impl RuloApp {
                     NotificationAction {
                         id: "opt_3".to_string(),
                         menu: None,
-                        label: "No".to_string(),
+                        label: rulo_core::tr("No", "No").to_string(),
                         mode: ActionMode::Keys,
                         keys: vec!["down".to_string(), "enter".to_string()],
                         text: String::new(),
                     },
                 ],
-                reply_placeholder: Some("Type a test reply...".to_string()),
+                reply_placeholder: Some(
+                    rulo_core::tr("Type a test reply...", "Escribe una respuesta de prueba…")
+                        .to_string(),
+                ),
                 reply_prefix_keys: Vec::new(),
                 timeout_secs: 180,
             },
@@ -385,6 +425,71 @@ impl RuloApp {
             self.config.sound_repeat,
             Some(&custom_sound),
         );
+    }
+}
+
+fn compose_banner_localized(ctx: &BannerContext) -> (String, String) {
+    if !rulo_core::is_es() {
+        return compose_banner(ctx);
+    }
+    let agent = ctx.agent.display_name();
+    let project = ctx.project.trim();
+    let who = if matches!(project, "" | "~") {
+        agent
+    } else {
+        project
+    };
+    let title = match ctx.transition {
+        NotificationTransition::Complete
+            if ctx.body.lines().last().is_some_and(|l| l.ends_with('?')) =>
+        {
+            format!("{who} tiene una pregunta")
+        }
+        NotificationTransition::Complete => format!("{who} terminó"),
+        NotificationTransition::Blocked if ctx.needs_approval => {
+            format!("{who} necesita tu aprobación")
+        }
+        NotificationTransition::Blocked => format!("{who} te está esperando"),
+        NotificationTransition::Failed => format!("{who} falló"),
+        NotificationTransition::RateLimited => format!("{who} alcanzó su límite de uso"),
+        NotificationTransition::Stalled => format!("{who} no muestra progreso"),
+        NotificationTransition::Test => "Notificación de prueba".to_string(),
+    };
+    let chat = ctx.chat.trim();
+    let repeats = [who, agent, ctx.agent.id()]
+        .iter()
+        .any(|known| chat.eq_ignore_ascii_case(known));
+    let subtitle = if ctx.still_working && ctx.transition == NotificationTransition::Complete {
+        "El trabajo en segundo plano sigue en curso"
+    } else if repeats {
+        ""
+    } else {
+        chat
+    };
+    (title, subtitle.to_string())
+}
+
+fn localize_prompt_plan(plan: &mut PromptPlan) {
+    if !rulo_core::is_es() {
+        return;
+    }
+    for action in &mut plan.actions {
+        action.label = match action.label.as_str() {
+            "Keep Waiting" => "Seguir esperando".to_string(),
+            "Interrupt" => "Interrumpir".to_string(),
+            "Yes" => "Sí".to_string(),
+            "No" => "No".to_string(),
+            _ => continue,
+        };
+    }
+    if let Some(placeholder) = &mut plan.reply_placeholder {
+        match placeholder.as_str() {
+            "Type your reply..." => *placeholder = "Escribe tu respuesta…".to_string(),
+            "Type your next instruction..." => {
+                *placeholder = "Escribe tu siguiente instrucción…".to_string()
+            }
+            _ => {}
+        }
     }
 }
 

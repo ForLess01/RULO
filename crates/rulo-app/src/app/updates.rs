@@ -30,7 +30,10 @@ impl RuloApp {
             return;
         }
         if asked {
-            self.show_toast("Checking for updates…");
+            self.show_toast(rulo_core::tr(
+                "Checking for updates…",
+                "Buscando actualizaciones…",
+            ));
         }
         let proxy = self.proxy.clone();
         let spawned = thread::Builder::new()
@@ -54,7 +57,10 @@ impl RuloApp {
             Err(err) => {
                 tracing::warn!("update check failed: {err}");
                 if asked {
-                    self.show_toast("Could not check for updates");
+                    self.show_toast(rulo_core::tr(
+                        "Could not check for updates",
+                        "No se pudieron buscar actualizaciones",
+                    ));
                 }
                 return;
             }
@@ -65,10 +71,16 @@ impl RuloApp {
         }
         let show = version_to_show(found, &self.config.skipped_update, asked);
         let message = match &show {
-            Some(version) if asked || self.chrome.update != show => {
-                Some(format!("RULO {version} is available"))
-            }
-            None if asked => Some(format!("RULO {} is the latest version", update::CURRENT)),
+            Some(version) if asked || self.chrome.update != show => Some(if rulo_core::is_es() {
+                format!("RULO {version} está disponible")
+            } else {
+                format!("RULO {version} is available")
+            }),
+            None if asked => Some(if rulo_core::is_es() {
+                format!("RULO {} es la última versión", update::CURRENT)
+            } else {
+                format!("RULO {} is the latest version", update::CURRENT)
+            }),
             _ => None,
         };
         self.chrome.update = show;

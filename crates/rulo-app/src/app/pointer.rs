@@ -504,6 +504,13 @@ impl RuloApp {
                     self.notifier.refresh_authorization_status();
                 }
             }
+            HitTarget::SettingsLanguage(lang) => {
+                self.config.language = lang;
+                rulo_core::i18n::set_lang(lang);
+                self.apply_config_and_save();
+                self.rebuild_panel();
+                return;
+            }
             HitTarget::SettingsCycleFont => {
                 self.config.cycle_font_family();
                 self.apply_config_and_save();
@@ -629,7 +636,10 @@ impl RuloApp {
             }
             HitTarget::SettingsOpenMacNotifications => {
                 if open_notification_settings() {
-                    self.show_toast("Enable RULO in System Settings → Notifications");
+                    self.show_toast(rulo_core::tr(
+                        "Enable RULO in System Settings → Notifications",
+                        "Activa RULO en Ajustes del Sistema → Notificaciones",
+                    ));
                 }
                 return;
             }
@@ -690,7 +700,10 @@ impl RuloApp {
                 self.capturing_shortcut = None;
                 self.config.keybinds = rulo_core::config::default_keybinds();
                 self.apply_config_and_save();
-                self.show_toast("Shortcuts reset to defaults");
+                self.show_toast(rulo_core::tr(
+                    "Shortcuts reset to defaults",
+                    "Atajos restablecidos",
+                ));
                 return;
             }
             HitTarget::SettingsToggleComplete => {
@@ -876,7 +889,10 @@ impl RuloApp {
                 }) {
                     self.client.send(ClientRequest::FocusPane { pane_id });
                 } else {
-                    self.show_toast("Activity no longer available");
+                    self.show_toast(rulo_core::tr(
+                        "Activity no longer available",
+                        "La actividad ya no está disponible",
+                    ));
                 }
             }
             HitTarget::SidebarToggle if self.chrome.activity_open() => {
@@ -1010,7 +1026,10 @@ impl RuloApp {
             HitTarget::UseMySize => self.client.send(ClientRequest::UseMySize),
             HitTarget::RemoteOpenUrl(url) => {
                 if !crate::platform::open_url(&url) {
-                    self.show_toast("Could not open the browser");
+                    self.show_toast(rulo_core::tr(
+                        "Could not open the browser",
+                        "No se pudo abrir el navegador",
+                    ));
                 }
             }
             HitTarget::RemoteConsoleToggle => {
@@ -1027,9 +1046,9 @@ impl RuloApp {
                     self.notifier.request_authorization();
                 }
                 self.show_toast(if self.config.notifications_enabled {
-                    "Notifications enabled"
+                    rulo_core::tr("Notifications enabled", "Notificaciones activadas")
                 } else {
-                    "Notifications muted"
+                    rulo_core::tr("Notifications muted", "Notificaciones silenciadas")
                 });
                 return;
             }
@@ -1068,8 +1087,16 @@ impl RuloApp {
                         self.active_preview = None;
                         let label = path
                             .file_name()
-                            .map(|n| format!("Opened {}", n.to_string_lossy()))
-                            .unwrap_or_else(|| "Opened path".to_string());
+                            .map(|n| {
+                                if rulo_core::is_es() {
+                                    format!("Abierto {}", n.to_string_lossy())
+                                } else {
+                                    format!("Opened {}", n.to_string_lossy())
+                                }
+                            })
+                            .unwrap_or_else(|| {
+                                rulo_core::tr("Opened path", "Ruta abierta").to_string()
+                            });
                         self.show_toast(label);
                     }
                 }
@@ -1081,7 +1108,9 @@ impl RuloApp {
                     .map(|p| (p.detected.resolved_path.clone(), p.detected.is_dir))
                 {
                     let proxy = self.proxy.clone();
+                    let lang = self.config.language;
                     thread::spawn(move || {
+                        rulo_core::i18n::set_lang(lang);
                         let result = read_file_for_copy(&path);
                         let _ = proxy.send_event(AppEvent::PreviewCopyFinished { is_dir, result });
                     });
@@ -1094,7 +1123,7 @@ impl RuloApp {
                     .map(|p| p.detected.resolved_path.display().to_string())
                 {
                     if copy_to_clipboard(&path_str) {
-                        self.show_toast("Copied path");
+                        self.show_toast(rulo_core::tr("Copied path", "Ruta copiada"));
                     }
                 }
             }
@@ -1106,7 +1135,7 @@ impl RuloApp {
                 {
                     if reveal_in_finder(&path) {
                         self.active_preview = None;
-                        self.show_toast("Revealed in Finder");
+                        self.show_toast(rulo_core::tr("Revealed in Finder", "Mostrado en Finder"));
                     }
                 }
             }
@@ -1125,7 +1154,7 @@ impl RuloApp {
                         if let Some(snap) = self.view.visible_panes.get(&pane_id) {
                             if let Some(detected_url) = detect_url_at(&pane_id, snap, row, col) {
                                 if open_target(&detected_url.url) {
-                                    self.show_toast("Opened URL");
+                                    self.show_toast(rulo_core::tr("Opened URL", "URL abierta"));
                                 }
                                 return;
                             }
@@ -1137,8 +1166,17 @@ impl RuloApp {
                                         let label = detected_path
                                             .resolved_path
                                             .file_name()
-                                            .map(|n| format!("Opened {}", n.to_string_lossy()))
-                                            .unwrap_or_else(|| "Opened path".to_string());
+                                            .map(|n| {
+                                                if rulo_core::is_es() {
+                                                    format!("Abierto {}", n.to_string_lossy())
+                                                } else {
+                                                    format!("Opened {}", n.to_string_lossy())
+                                                }
+                                            })
+                                            .unwrap_or_else(|| {
+                                                rulo_core::tr("Opened path", "Ruta abierta")
+                                                    .to_string()
+                                            });
                                         self.show_toast(label);
                                     }
                                     return;
@@ -1290,12 +1328,15 @@ impl RuloApp {
                 if let Some(cwd) = self.view.session(&pane_id).map(|s| s.cwd.clone()) {
                     if self.link_modifier_held() {
                         if reveal_in_finder(&cwd) {
-                            self.show_toast("Revealed folder in Finder");
+                            self.show_toast(rulo_core::tr(
+                                "Revealed folder in Finder",
+                                "Carpeta mostrada en Finder",
+                            ));
                         }
                     } else {
                         let path_str = cwd.display().to_string();
                         if copy_to_clipboard(&path_str) {
-                            self.show_toast("Copied path");
+                            self.show_toast(rulo_core::tr("Copied path", "Ruta copiada"));
                         }
                     }
                 }
@@ -1311,7 +1352,11 @@ impl RuloApp {
                     prompt.set_text("git status");
                 } else if let Some(b) = branch {
                     if copy_to_clipboard(&b) {
-                        self.show_toast(format!("Copied branch {b}"));
+                        self.show_toast(if rulo_core::is_es() {
+                            format!("Rama copiada: {b}")
+                        } else {
+                            format!("Copied branch {b}")
+                        });
                     }
                 }
             }
@@ -1366,7 +1411,10 @@ impl RuloApp {
                 ) {
                     let text = crate::warp_blocks::extract_block_output(snap, &block);
                     if !text.trim().is_empty() && copy_to_clipboard(&text) {
-                        self.show_toast("Copied block output");
+                        self.show_toast(rulo_core::tr(
+                            "Copied block output",
+                            "Salida del bloque copiada",
+                        ));
                     }
                 }
             }

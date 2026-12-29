@@ -48,10 +48,12 @@ impl RuloApp {
                     self.config.rebind_action(&action, &trigger);
                     self.capturing_shortcut = None;
                     self.apply_config_and_save();
-                    self.show_toast(&format!(
-                        "Shortcut updated: {}",
-                        crate::input::format_trigger_display(&trigger)
-                    ));
+                    let trigger_display = crate::input::format_trigger_display(&trigger);
+                    self.show_toast(if rulo_core::is_es() {
+                        format!("Atajo actualizado: {trigger_display}")
+                    } else {
+                        format!("Shortcut updated: {trigger_display}")
+                    });
                 }
                 return;
             }
@@ -132,7 +134,7 @@ impl RuloApp {
                         if s.eq_ignore_ascii_case("x") {
                             if let Some(cut) = self.warp_prompts.get_mut(&pid).cut_selection() {
                                 if copy_to_clipboard(&cut) {
-                                    self.show_toast("Cut");
+                                    self.show_toast(rulo_core::tr("Cut", "Cortado"));
                                 }
                                 self.request_redraw();
                             }
@@ -150,7 +152,10 @@ impl RuloApp {
                         {
                             let out = crate::warp_blocks::extract_block_output(snap, &block);
                             if !out.trim().is_empty() && copy_to_clipboard(&out) {
-                                self.show_toast("Copied block output");
+                                self.show_toast(rulo_core::tr(
+                                    "Copied block output",
+                                    "Salida del bloque copiada",
+                                ));
                             }
                             return;
                         }

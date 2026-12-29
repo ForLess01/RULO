@@ -44,11 +44,17 @@ pub(super) fn draw_review(f: &mut Frame<'_>, pointer: (f32, f32)) {
         Rect::new(layout.card.x, layout.footer.y, layout.card.w, 1.0),
     );
 
-    let message = match &state.content {
-        ReviewContent::Loading => Some("Reading the changes…"),
-        ReviewContent::Failed(err) => Some(err.as_str()),
+    let message: Option<std::borrow::Cow<'_, str>> = match &state.content {
+        ReviewContent::Loading => Some(std::borrow::Cow::Borrowed(rulo_core::tr(
+            "Reading the changes…",
+            "Leyendo los cambios…",
+        ))),
+        ReviewContent::Failed(err) => Some(translate_review_error(err)),
         ReviewContent::Ready(review) if review.files.is_empty() => {
-            Some("No changes since the last commit")
+            Some(std::borrow::Cow::Borrowed(rulo_core::tr(
+                "No changes since the last commit",
+                "Sin cambios desde el último commit",
+            )))
         }
         ReviewContent::Ready(_) => None,
     };
@@ -57,7 +63,7 @@ pub(super) fn draw_review(f: &mut Frame<'_>, pointer: (f32, f32)) {
         dl.text_centered_in(
             atlas,
             body,
-            message,
+            &message,
             FontFace::UiRegular,
             theme.text_secondary,
             Some(body),
@@ -135,7 +141,12 @@ fn draw_header(
             x += atlas.measure_text(face, text) + gap;
         }
     };
-    say("Changes", FontFace::UiMedium, theme.text_primary, 10.0);
+    say(
+        rulo_core::tr("Changes", "Cambios"),
+        FontFace::UiMedium,
+        theme.text_primary,
+        10.0,
+    );
     if let Some(review) = state.review() {
         let (added, removed) = review.totals();
         let done = theme.status_done;
@@ -252,7 +263,7 @@ fn draw_file_header(
     let cy = bar.y + bar.h * 0.5;
     let mut right = bar.x + bar.w - 14.0;
     if state.agent.is_ai_agent() {
-        let label = "Mention in Prompt";
+        let label = rulo_core::tr("Mention in Prompt", "Mencionar en prompt");
         let w = atlas.measure_text(FontFace::UiSmall, label) + 20.0;
         let rect = Rect::new(right - w, cy - 11.0, w, 22.0);
         let fill = if rect.contains(mx, my) {
@@ -310,7 +321,7 @@ fn draw_code(
         dl.text_centered_in(
             atlas,
             area,
-            note,
+            translate_file_note(note),
             FontFace::UiRegular,
             theme.text_secondary,
             Some(area),
@@ -391,9 +402,10 @@ fn draw_hunk(
     area: Rect,
 ) {
     dl.rect(row, theme.overlay(0.05), Some(area));
+    let line_word = rulo_core::tr("Line", "Línea");
     let text = match line.new {
-        Some(at) if line.text.is_empty() => format!("Line {at}"),
-        Some(at) => format!("Line {at}  ·  {}", line.text),
+        Some(at) if line.text.is_empty() => format!("{line_word} {at}"),
+        Some(at) => format!("{line_word} {at}  ·  {}", line.text),
         None => line.text.clone(),
     };
     dl.text_vcentered_truncated(
@@ -418,9 +430,15 @@ fn draw_footer(
     let bar = layout.footer;
     let truncated = state.review().is_some_and(|r| r.truncated);
     let text = if truncated {
-        "Too many changes: some are not shown"
+        rulo_core::tr(
+            "Too many changes: some are not shown",
+            "Demasiados cambios: algunos no se muestran",
+        )
     } else {
-        "↑↓ file   ·   Space / Page Up scroll   ·   Enter mention   ·   R refresh   ·   Esc close"
+        rulo_core::tr(
+            "↑↓ file   ·   Space / Page Up scroll   ·   Enter mention   ·   R refresh   ·   Esc close",
+            "↑↓ archivo   ·   Espacio / Re Pág desplazar   ·   Enter mencionar   ·   R actualizar   ·   Esc cerrar",
+        )
     };
     dl.text_vcentered_truncated(
         atlas,
@@ -436,4 +454,35 @@ fn draw_footer(
         },
         Some(bar),
     );
+}
+
+fn translate_file_note(note: &'static str) -> &'static str {
+    if !rulo_core::is_es() {
+        return note;
+    }
+    match note {
+        "Too many changes to show" => "Demasiados cambios para mostrar",
+        "Not a regular file" => "No es un archivo regular",
+        "Too large to show" => "Demasiado grande para mostrar",
+        "Binary file" => "Archivo binario",
+        "Empty file" => "Archivo vacío",
+        "Could not be read" => "No se pudo leer",
+        "Only its permissions changed" => "Solo cambiaron sus permisos",
+        "It was empty" => "Estaba vacío",
+        "Only its name changed" => "Solo cambió su nombre",
+        other => other,
+    }
+}
+
+fn translate_review_error(err: &str) -> std::borrow::Cow<'_, str> {
+    if !rulo_core::is_es() {
+        return std::borrow::Cow::Borrowed(err);
+    }
+    if err == "This folder is not a Git repository" {
+        return std::borrow::Cow::Borrowed("Esta carpeta no es un repositorio Git");
+    }
+    if let Some(rest) = err.strip_prefix("Git could not compare the changes: ") {
+        return std::borrow::Cow::Owned(format!("Git no pudo comparar los cambios: {rest}"));
+    }
+    std::borrow::Cow::Borrowed(err)
 }

@@ -40,7 +40,17 @@ impl RuloApp {
         }
     }
 
+    pub(crate) fn sync_notifier_language(&self) {
+        self.notifier.set_action_labels(
+            rulo_core::tr("Reply", "Responder"),
+            rulo_core::tr("Send", "Enviar"),
+            rulo_core::tr("Focus", "Enfocar"),
+        );
+    }
+
     pub(crate) fn apply_config_and_save(&mut self) {
+        rulo_core::i18n::set_lang(self.config.language);
+        self.sync_notifier_language();
         self.apply_option_as_alt();
         self.config.clamp();
         self.chrome.sidebar_width = self.config.sidebar_width;
@@ -68,12 +78,17 @@ impl RuloApp {
         }
     }
 
-    /// (Re)builds the native menu so its key equivalents follow the effective keybind table.
+    /// (Re)builds the native menu so its labels and key equivalents follow the active config.
     pub(crate) fn rebuild_menu_if_needed(&mut self) {
-        if self.window.is_none() || self.menu_keybinds == self.config.keybinds {
+        if self.window.is_none()
+            || (self.menu_keybinds == self.config.keybinds
+                && self.menu_language == self.config.language)
+        {
             return;
         }
+        rulo_core::i18n::set_lang(self.config.language);
         self.menu_keybinds = self.config.keybinds.clone();
+        self.menu_language = self.config.language;
         let menu_proxy = self.proxy.clone();
         self._menu_bar = NativeMenuBar::install(
             Arc::new(move |act| {
@@ -85,6 +100,8 @@ impl RuloApp {
 
     pub(crate) fn reload_config(&mut self) {
         self.config = AppConfig::load();
+        rulo_core::i18n::set_lang(self.config.language);
+        self.sync_notifier_language();
         if !self.config.check_for_updates {
             self.chrome.update = None;
         }
@@ -98,7 +115,8 @@ impl RuloApp {
         self.apply_option_as_alt();
         self.apply_app_icon();
         self.rebuild_menu_if_needed();
-        self.show_toast("Config reloaded");
+        self.rebuild_panel();
+        self.show_toast(rulo_core::tr("Config reloaded", "Configuración recargada"));
         self.request_redraw();
     }
 }

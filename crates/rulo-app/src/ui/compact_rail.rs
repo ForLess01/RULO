@@ -3,6 +3,7 @@ use super::sidebar::{
     side_tooltip,
 };
 use super::*;
+use rulo_core::{is_es, tr, translate_status_text};
 
 const RAIL_W: f32 = SIDEBAR_COMPACT_W - 1.0;
 const RAIL_CX: f32 = RAIL_W * 0.5;
@@ -98,11 +99,34 @@ fn draw_rail_filter(f: &mut Frame<'_>, y: f32) {
     if hover {
         hover_fill(f.inp.dl, theme, rect, None);
         let line1 = match filter {
-            SessionFilter::All => format!("All AI chats · {n}"),
-            SessionFilter::Waiting => format!("Waiting for input · {n}"),
-            SessionFilter::Working => format!("Working right now · {n}"),
+            SessionFilter::All => {
+                if is_es() {
+                    format!("Todos los chats de IA · {n}")
+                } else {
+                    format!("All AI chats · {n}")
+                }
+            }
+            SessionFilter::Waiting => {
+                if is_es() {
+                    format!("Esperando entrada · {n}")
+                } else {
+                    format!("Waiting for input · {n}")
+                }
+            }
+            SessionFilter::Working => {
+                if is_es() {
+                    format!("Trabajando ahora · {n}")
+                } else {
+                    format!("Working right now · {n}")
+                }
+            }
         };
-        side_tooltip(f, rect, line1, "Click to cycle filter".to_string());
+        side_tooltip(
+            f,
+            rect,
+            line1,
+            tr("Click to cycle filter", "Haz clic para cambiar el filtro").to_string(),
+        );
     }
     let dl = &mut *f.inp.dl;
     let atlas = &mut *f.inp.atlas;
@@ -214,13 +238,25 @@ fn draw_rail_project(
     };
     if hover {
         let tabs = p.tab_indices.len();
-        let mut line1 = format!(
-            "{}  ·  {tabs} {}",
-            p.name,
-            if tabs == 1 { "tab" } else { "tabs" }
-        );
+        let mut line1 = if is_es() {
+            format!(
+                "{}  ·  {tabs} {}",
+                p.name,
+                if tabs == 1 { "pestaña" } else { "pestañas" }
+            )
+        } else {
+            format!(
+                "{}  ·  {tabs} {}",
+                p.name,
+                if tabs == 1 { "tab" } else { "tabs" }
+            )
+        };
         if p.ai_chat_count > 0 {
-            line1.push_str(&format!("  ·  {} AI", p.ai_chat_count));
+            if is_es() {
+                line1.push_str(&format!("  ·  {} IA", p.ai_chat_count));
+            } else {
+                line1.push_str(&format!("  ·  {} AI", p.ai_chat_count));
+            }
         }
         let line2 = format!(
             "{NF_CPU} {}   {NF_RAM} {}",
@@ -337,7 +373,7 @@ fn draw_rail_session(
             "" => s.agent.display_name().to_string(),
             title => title.to_string(),
         };
-        let mut line2 = s.display_status_detail().to_string();
+        let mut line2 = translate_status_text(s.display_status_detail()).into_owned();
         if s.elapsed_secs >= 1.0 {
             let age = expanded_sidebar::short_elapsed(s.elapsed_secs);
             line2.push_str(&format!("  ·  {age}"));

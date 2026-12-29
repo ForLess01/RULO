@@ -240,7 +240,9 @@ impl RuloApp {
                                     request_id,
                                     left_at: None,
                                 });
+                                let lang = self.config.language;
                                 thread::spawn(move || {
+                                    rulo_core::i18n::set_lang(lang);
                                     let data = build_file_preview(&path, line_number, end_line);
                                     let _ = proxy.send_event(AppEvent::PathPreviewLoaded {
                                         request_id,

@@ -1,4 +1,5 @@
 use super::*;
+use rulo_core::{is_es, tr};
 
 pub(super) fn draw_sidebar(f: &mut Frame<'_>) {
     if f.inp.chrome.activity_open() {
@@ -37,7 +38,7 @@ fn draw_activity(f: &mut Frame<'_>) {
     dl.text_centered_in(
         atlas,
         back,
-        "Return to workspace",
+        tr("Return to workspace", "Volver al espacio de trabajo"),
         FontFace::UiSmall,
         theme.text_primary,
         Some(back),
@@ -51,8 +52,16 @@ fn draw_activity(f: &mut Frame<'_>) {
     let mut y = clip.y - scroll;
     let view = f.inp.view;
     for (pending, label, empty) in [
-        (true, "Needs review", "Nothing needs review"),
-        (false, "Recently finished", "No finished sessions"),
+        (
+            true,
+            tr("Needs review", "Requiere revisión"),
+            tr("Nothing needs review", "Nada requiere revisión"),
+        ),
+        (
+            false,
+            tr("Recently finished", "Recién finalizadas"),
+            tr("No finished sessions", "No hay sesiones finalizadas"),
+        ),
     ] {
         let mut rows: Vec<_> = view
             .sessions
@@ -244,10 +253,21 @@ pub(super) fn draw_supervisor_button(f: &mut Frame<'_>, rect: Rect) {
     }
     if hover {
         let state = match n {
-            0 => "No conflicts between agents".to_owned(),
+            0 => tr(
+                "No conflicts between agents",
+                "Sin conflictos entre agentes",
+            )
+            .to_owned(),
+            n if is_es() => {
+                if n == 1 {
+                    "1 conflicto entre agentes".to_owned()
+                } else {
+                    format!("{n} conflictos entre agentes")
+                }
+            }
             n => format!("{} between agents", counted(n, "conflict")),
         };
-        side_tooltip(f, rect, "Supervisor".to_owned(), state);
+        side_tooltip(f, rect, tr("Supervisor", "Supervisor").to_owned(), state);
     }
     f.hits.push(HitRegion {
         rect,

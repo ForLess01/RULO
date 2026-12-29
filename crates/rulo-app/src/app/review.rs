@@ -68,7 +68,11 @@ impl RuloApp {
         let Some(s) = self.view.session(pane_id) else {
             return;
         };
-        let title = format!("Since a checkpoint  ·  {}", s.display_title());
+        let title = if rulo_core::is_es() {
+            format!("Desde un punto de control  ·  {}", s.display_title())
+        } else {
+            format!("Since a checkpoint  ·  {}", s.display_title())
+        };
         let (cwd, counts) = (s.cwd.clone(), (s.git_added, s.git_deleted));
         let mut review = ReviewState::new(pane_id.to_owned(), title, cwd.clone(), s.agent, counts);
         review.fixed = true;
@@ -224,12 +228,18 @@ impl RuloApp {
             .session(&pane_id)
             .filter(|s| s.agent.is_ai_agent())
         else {
-            self.show_toast("There is no agent in this session");
+            self.show_toast(rulo_core::tr(
+                "There is no agent in this session",
+                "No hay ningún agente en esta sesión",
+            ));
             return;
         };
         // An open question would take the text as its answer.
         if s.status == AgentStatus::Blocked {
-            self.show_toast("Answer the agent's question first");
+            self.show_toast(rulo_core::tr(
+                "Answer the agent's question first",
+                "Responde primero a la pregunta del agente",
+            ));
             return;
         }
         self.chrome.review = None;

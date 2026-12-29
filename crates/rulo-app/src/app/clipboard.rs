@@ -50,8 +50,18 @@ impl RuloApp {
                 let label = if paths.len() == 1 {
                     paths[0]
                         .file_name()
-                        .map(|n| format!("Pasted {}", n.to_string_lossy()))
-                        .unwrap_or_else(|| "Pasted file".to_string())
+                        .map(|n| {
+                            if rulo_core::is_es() {
+                                format!("Pegado {}", n.to_string_lossy())
+                            } else {
+                                format!("Pasted {}", n.to_string_lossy())
+                            }
+                        })
+                        .unwrap_or_else(|| {
+                            rulo_core::tr("Pasted file", "Archivo pegado").to_string()
+                        })
+                } else if rulo_core::is_es() {
+                    format!("Pegados {} archivos", paths.len())
                 } else {
                     format!("Pasted {} files", paths.len())
                 };
@@ -92,14 +102,17 @@ impl RuloApp {
                     });
                 }
                 self.show_toast(if ext == "pdf" {
-                    "Pasted PDF"
+                    rulo_core::tr("Pasted PDF", "PDF pegado")
                 } else {
-                    "Pasted image"
+                    rulo_core::tr("Pasted image", "Imagen pegada")
                 });
             }
             Err(err) => {
                 tracing::warn!("failed to save clipboard media: {}", err);
-                self.show_toast("Could not paste image");
+                self.show_toast(rulo_core::tr(
+                    "Could not paste image",
+                    "No se pudo pegar la imagen",
+                ));
             }
         }
     }
@@ -114,7 +127,7 @@ impl RuloApp {
         match selection.copied(snap) {
             Copied::Text(text) => {
                 if !text.trim().is_empty() && copy_to_clipboard(&text) {
-                    self.show_toast("Copied");
+                    self.show_toast(rulo_core::tr("Copied", "Copiado"));
                 }
             }
             Copied::Ask(start, end) => self.client.send(ClientRequest::ExtractLines {

@@ -35,7 +35,7 @@ impl RuloApp {
         let Some(cwd) = self.view.session(pane_id).map(|s| s.cwd.clone()) else {
             return;
         };
-        self.show_toast("Creating a worktree…");
+        self.show_toast(rulo_core::tr("Creating a worktree…", "Creando worktree…"));
         let pane_id = pane_id.to_owned();
         self.in_background(move || AppEvent::WorktreeCreated {
             pane_id,
@@ -55,9 +55,17 @@ impl RuloApp {
                     cols: 100,
                     rows: 32,
                 });
-                self.show_toast(format!("{} is on branch {}", tree.name(), tree.branch));
+                self.show_toast(if rulo_core::is_es() {
+                    format!("{} está en la rama {}", tree.name(), tree.branch)
+                } else {
+                    format!("{} is on branch {}", tree.name(), tree.branch)
+                });
             }
-            Err(err) => self.show_toast(format!("No worktree: {err}")),
+            Err(err) => self.show_toast(if rulo_core::is_es() {
+                format!("Sin worktree: {err}")
+            } else {
+                format!("No worktree: {err}")
+            }),
         }
     }
 
@@ -87,11 +95,18 @@ impl RuloApp {
 
     pub(crate) fn close_and_remove_worktree(&mut self, root: PathBuf, result: Result<(), String>) {
         if let Err(err) = result {
-            self.show_toast(format!("Not removed: {err}"));
+            self.show_toast(if rulo_core::is_es() {
+                format!("No se eliminó: {err}")
+            } else {
+                format!("Not removed: {err}")
+            });
             return;
         }
         if self.busy_in(&root) {
-            self.show_toast("Not removed: something is still running in it");
+            self.show_toast(rulo_core::tr(
+                "Not removed: something is still running in it",
+                "No se eliminó: aún hay algo ejecutándose ahí",
+            ));
             return;
         }
         // RULO quits with its last tab, before the folder is gone.
@@ -125,8 +140,20 @@ impl RuloApp {
     pub(crate) fn finish_removing_worktree(&mut self, root: &Path, result: Result<(), String>) {
         let name = root.file_name().unwrap_or_default().to_string_lossy();
         self.show_toast(match result {
-            Ok(()) => format!("Removed {name}. Its branch is still there"),
-            Err(err) => format!("Not removed: {err}"),
+            Ok(()) => {
+                if rulo_core::is_es() {
+                    format!("Se eliminó {name}. Su rama sigue ahí")
+                } else {
+                    format!("Removed {name}. Its branch is still there")
+                }
+            }
+            Err(err) => {
+                if rulo_core::is_es() {
+                    format!("No se eliminó: {err}")
+                } else {
+                    format!("Not removed: {err}")
+                }
+            }
         });
     }
 }

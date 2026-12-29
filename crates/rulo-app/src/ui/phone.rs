@@ -58,7 +58,7 @@ pub(super) fn draw_phone_setup(f: &mut Frame<'_>, pointer: (f32, f32)) {
         atlas,
         card.x + PAD + 26.0,
         header_cy,
-        "Connect phone",
+        rulo_core::tr("Connect phone", "Conectar teléfono"),
         FontFace::UiMedium,
         theme.text_primary,
         clip,
@@ -92,7 +92,7 @@ pub(super) fn draw_phone_setup(f: &mut Frame<'_>, pointer: (f32, f32)) {
 
     let Some(checks) = &setup.checks else {
         let body = Rect::new(card.x, body_y, card.w, h - HEADER_H);
-        let text = "Checking this computer…";
+        let text = rulo_core::tr("Checking this computer…", "Comprobando este equipo…");
         dl.text_centered_in(atlas, body, text, FontFace::UiSmall, theme.text_muted, clip);
         return;
     };
@@ -149,7 +149,11 @@ pub(super) fn draw_phone_setup(f: &mut Frame<'_>, pointer: (f32, f32)) {
     let command = Rect::new(left, y + 2.0, right - left, COMMAND_H);
     dl.rounded_rect(command, 8.0, theme.well(0.28), theme.border, 1.0, clip);
     let cy = command.y + COMMAND_H * 0.5;
-    let label = if setup.copied { "Copied" } else { "Copy" };
+    let label = if setup.copied {
+        rulo_core::tr("Copied", "Copiado")
+    } else {
+        rulo_core::tr("Copy", "Copiar")
+    };
     let copy = HitTarget::Phone(crate::phone_setup::PhoneAction::CopyCommand);
     let copy_x = button(dl, atlas, command.x + command.w - 5.0, cy, label, copy);
     dl.text_vcentered_truncated(
@@ -164,11 +168,21 @@ pub(super) fn draw_phone_setup(f: &mut Frame<'_>, pointer: (f32, f32)) {
     );
 
     let cy = card.y + card.h - FOOTER_H * 0.5;
-    let again = button(dl, atlas, right, cy, "Check again", HitTarget::PhoneRecheck);
+    let again = button(
+        dl,
+        atlas,
+        right,
+        cy,
+        rulo_core::tr("Check again", "Comprobar de nuevo"),
+        HitTarget::PhoneRecheck,
+    );
     let (note, color) = match &setup.error {
         Some(err) => (err.as_str(), theme.status_failed),
         None => (
-            "Notifications on the phone: rulo push setup",
+            rulo_core::tr(
+                "Notifications on the phone: rulo push setup",
+                "Notificaciones en el teléfono: rulo push setup",
+            ),
             theme.text_dim,
         ),
     };

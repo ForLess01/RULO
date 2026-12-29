@@ -1014,10 +1014,21 @@ fn render_ui_gallery() {
     let gpu = OffscreenRenderer::new(&icons).expect("Metal device");
     icons.release_cpu_pixels();
 
+    let gallery_lang = std::env::var("RULO_GALLERY_LANG")
+        .ok()
+        .and_then(|lang| rulo_core::Language::parse(&lang));
+    if let Some(parsed) = gallery_lang {
+        rulo_core::i18n::set_lang(parsed);
+    }
     let mut scenes = scenes();
     // Only these, as `Context,while-away`, when there is no need to look at all of them.
     if let Ok(only) = std::env::var("RULO_GALLERY_ONLY") {
         scenes.retain(|(name, _)| only.split(',').any(|o| o == *name));
+    }
+    if let Some(parsed) = gallery_lang {
+        for (_, scene) in &mut scenes {
+            scene.config.language = parsed;
+        }
     }
     std::thread::scope(|scope| {
         for chunk in scenes.chunks(scenes.len().div_ceil(4).max(1)) {
@@ -2126,6 +2137,21 @@ fn general_settings_fit_the_smallest_window() {
     let mut s = scene(false);
     s.settings = Some(SettingsTab::General);
     s.size = (720.0, 480.0);
+    let top = frame(&s).1;
+    assert_eq!(
+        hits_of(&top, |t| *t
+            == HitTarget::SettingsLanguage(rulo_core::Language::En))
+        .len(),
+        1
+    );
+    assert_eq!(
+        hits_of(&top, |t| *t
+            == HitTarget::SettingsLanguage(rulo_core::Language::Es))
+        .len(),
+        1
+    );
+    let auth = rulo_notify::NotificationAuthStatus::default();
+    s.scroll = crate::ui::settings_max_scroll(SettingsTab::General, 480.0, auth);
     let out = frame(&s).1;
     let footer = hits_of(&out, |t| *t == HitTarget::SettingsCheckUpdates)[0];
     assert_eq!(
@@ -2136,6 +2162,45 @@ fn general_settings_fit_the_smallest_window() {
         // The hint line goes between the chips and the footer.
         assert!(chip.y + chip.h + 22.0 <= footer.y, "{chip:?} {footer:?}");
     }
+}
+
+#[test]
+fn spanish_ui_builds_every_settings_tab_and_main_surfaces() {
+    for tab in [
+        SettingsTab::General,
+        SettingsTab::Appearance,
+        SettingsTab::Panes,
+        SettingsTab::Notifications,
+        SettingsTab::Shortcuts,
+    ] {
+        let mut s = scene(false);
+        s.config.language = rulo_core::Language::Es;
+        s.settings = Some(tab);
+        let (dl, out, _) = frame(&s);
+        assert!(!dl.glyphs.is_empty(), "empty Spanish glyphs for {tab:?}");
+        assert!(
+            hits_of(&out, |t| *t == HitTarget::SettingsClose).len() == 2,
+            "close + done buttons missing for {tab:?}"
+        );
+    }
+    let mut s = scene(false);
+    s.config.language = rulo_core::Language::Es;
+    s.settings = Some(SettingsTab::General);
+    let out = frame(&s).1;
+    assert_eq!(
+        hits_of(&out, |t| *t
+            == HitTarget::SettingsLanguage(rulo_core::Language::En))
+        .len(),
+        1
+    );
+    assert_eq!(
+        hits_of(&out, |t| *t
+            == HitTarget::SettingsLanguage(rulo_core::Language::Es))
+        .len(),
+        1
+    );
+    // Restore English on this thread in case any helper reads thread-local directly.
+    rulo_core::i18n::set_lang(rulo_core::Language::En);
 }
 
 #[test]

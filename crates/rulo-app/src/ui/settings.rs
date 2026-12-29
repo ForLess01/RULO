@@ -1,5 +1,6 @@
 use super::*;
 use crate::icons::LineIcon;
+use rulo_core::{is_es, tr};
 
 pub(super) fn glass_available() -> bool {
     #[cfg(all(target_os = "macos", not(feature = "wgpu-backend")))]
@@ -66,16 +67,17 @@ pub(super) fn draw_settings_modal(
         theme.accent_orange,
         Some(card),
     );
+    let settings_title = tr("Settings", "Configuración");
     dl.text_vcentered(
         atlas,
         card.x + 39.0,
         header_cy,
-        "Settings",
+        settings_title,
         FontFace::UiMedium,
         theme.text_primary,
         Some(card),
     );
-    let title_w = atlas.measure_text(FontFace::UiMedium, "Settings");
+    let title_w = atlas.measure_text(FontFace::UiMedium, settings_title);
     dl.text_vcentered(
         atlas,
         card.x + 47.0 + title_w,
@@ -118,11 +120,27 @@ pub(super) fn draw_settings_modal(
     dl.rounded_rect(tab_bar, 7.0, theme.input_bg, theme.border, 1.0, None);
 
     let tabs = [
-        (SettingsTab::General, LineIcon::Gear, "General"),
-        (SettingsTab::Appearance, LineIcon::Palette, "Appearance"),
-        (SettingsTab::Panes, LineIcon::Panes, "Panes"),
-        (SettingsTab::Notifications, LineIcon::Bell, "Notifications"),
-        (SettingsTab::Shortcuts, LineIcon::Keyboard, "Shortcuts"),
+        (
+            SettingsTab::General,
+            LineIcon::Gear,
+            tr("General", "General"),
+        ),
+        (
+            SettingsTab::Appearance,
+            LineIcon::Palette,
+            tr("Appearance", "Apariencia"),
+        ),
+        (SettingsTab::Panes, LineIcon::Panes, tr("Panes", "Paneles")),
+        (
+            SettingsTab::Notifications,
+            LineIcon::Bell,
+            tr("Notifications", "Notificaciones"),
+        ),
+        (
+            SettingsTab::Shortcuts,
+            LineIcon::Keyboard,
+            tr("Shortcuts", "Atajos"),
+        ),
     ];
     let seg_w = (tab_bar.w - 6.0) / tabs.len() as f32;
     for (i, (st, icon, label)) in tabs.iter().enumerate() {
@@ -196,7 +214,82 @@ pub(super) fn draw_settings_modal(
 
     match tab {
         SettingsTab::General => {
-            y -= SETTINGS_ROWS_LEAD;
+            y -= SETTINGS_ROWS_LEAD + scroll;
+            let im_w = if is_es() { 248.0 } else { 196.0 };
+
+            // Language: English | Español
+            let lang_seg = Rect::new(right_edge - im_w, y, im_w, 28.0);
+            let lang_cy = lang_seg.y + lang_seg.h * 0.5;
+            draw_settings_row_label(
+                dl,
+                atlas,
+                icons,
+                theme,
+                body_clip,
+                left_x,
+                lang_cy,
+                LineIcon::Gear,
+                tr("Language", "Idioma"),
+            );
+            if intersect_rect(lang_seg, body_clip).is_some() {
+                dl.rounded_rect(
+                    lang_seg,
+                    6.0,
+                    theme.input_bg,
+                    theme.border,
+                    1.0,
+                    Some(body_clip),
+                );
+                let seg_w = (im_w - 4.0) / Language::ALL.len() as f32;
+                for (i, lang) in Language::ALL.into_iter().enumerate() {
+                    let r = Rect::new(
+                        lang_seg.x + 2.0 + i as f32 * seg_w,
+                        lang_seg.y + 2.0,
+                        seg_w,
+                        24.0,
+                    );
+                    let Some(vis) = intersect_rect(r, body_clip) else {
+                        continue;
+                    };
+                    let active = config.language == lang;
+                    if active {
+                        dl.rounded_rect(
+                            r,
+                            5.0,
+                            theme.pill_active_bg,
+                            theme.control_active_border,
+                            1.0,
+                            Some(body_clip),
+                        );
+                    } else if vis.contains(mx, my) {
+                        dl.rounded_rect(
+                            r,
+                            5.0,
+                            theme.pill_hover_bg,
+                            Rgba::TRANSPARENT,
+                            0.0,
+                            Some(body_clip),
+                        );
+                    }
+                    dl.text_centered_in(
+                        atlas,
+                        r,
+                        lang.native_name(),
+                        FontFace::UiSmall,
+                        if active {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        },
+                        Some(vis),
+                    );
+                    hits.push(HitRegion {
+                        rect: vis,
+                        target: HitTarget::SettingsLanguage(lang),
+                    });
+                }
+            }
+            y += GENERAL_ROW_H;
 
             let font_btn = Rect::new(right_edge - 172.0, y, 172.0, 28.0);
             let row_cy = font_btn.y + font_btn.h * 0.5;
@@ -209,32 +302,34 @@ pub(super) fn draw_settings_modal(
                 left_x,
                 row_cy,
                 LineIcon::Font,
-                "Font Family",
+                tr("Font Family", "Familia de fuente"),
             );
-            dl.rounded_rect(
-                font_btn,
-                6.0,
-                if font_btn.contains(mx, my) {
-                    theme.pill_active_bg
-                } else {
-                    theme.pill_bg
-                },
-                theme.control_active_border,
-                1.0,
-                None,
-            );
-            dl.text_centered_in(
-                atlas,
-                font_btn,
-                &config.font_family,
-                FontFace::UiSmall,
-                theme.text_primary,
-                Some(font_btn),
-            );
-            hits.push(HitRegion {
-                rect: font_btn,
-                target: HitTarget::SettingsCycleFont,
-            });
+            if let Some(vis) = intersect_rect(font_btn, body_clip) {
+                dl.rounded_rect(
+                    font_btn,
+                    6.0,
+                    if vis.contains(mx, my) {
+                        theme.pill_active_bg
+                    } else {
+                        theme.pill_bg
+                    },
+                    theme.control_active_border,
+                    1.0,
+                    Some(body_clip),
+                );
+                dl.text_centered_in(
+                    atlas,
+                    font_btn,
+                    &config.font_family,
+                    FontFace::UiSmall,
+                    theme.text_primary,
+                    Some(vis),
+                );
+                hits.push(HitRegion {
+                    rect: vis,
+                    target: HitTarget::SettingsCycleFont,
+                });
+            }
             y += GENERAL_ROW_H;
 
             draw_stepper_row(
@@ -248,7 +343,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::FontSize,
-                "Font Size",
+                tr("Font Size", "Tamaño de fuente"),
                 &format!("{:.1} pt", config.font_size),
                 HitTarget::SettingsFontDec,
                 HitTarget::SettingsFontInc,
@@ -267,7 +362,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Sidebar,
-                "Sidebar Width",
+                tr("Sidebar Width", "Ancho de barra lateral"),
                 &format!("{:.0} px", config.sidebar_width),
                 HitTarget::SettingsSidebarDec,
                 HitTarget::SettingsSidebarInc,
@@ -276,7 +371,6 @@ pub(super) fn draw_settings_modal(
             y += GENERAL_ROW_H;
 
             // Terminal Input Mode: Classic direct PTY vs pinned bottom Command Bar
-            let im_w = 196.0;
             let im_seg = Rect::new(right_edge - im_w, y, im_w, 28.0);
             let im_cy = im_seg.y + im_seg.h * 0.5;
             draw_settings_row_label(
@@ -288,53 +382,65 @@ pub(super) fn draw_settings_modal(
                 left_x,
                 im_cy,
                 LineIcon::TerminalWindow,
-                "Input Mode",
+                tr("Input Mode", "Modo de entrada"),
             );
-            dl.rounded_rect(im_seg, 6.0, theme.input_bg, theme.border, 1.0, None);
-            let classic_r = Rect::new(im_seg.x + 2.0, im_seg.y + 2.0, im_w * 0.5 - 3.0, 24.0);
-            let warp_r = Rect::new(
-                im_seg.x + im_w * 0.5 + 1.0,
-                im_seg.y + 2.0,
-                im_w * 0.5 - 3.0,
-                24.0,
-            );
-            for (r, label, active, target) in [
-                (
-                    classic_r,
-                    "Classic",
-                    config.input_mode == TerminalInputMode::Classic,
-                    HitTarget::SettingsInputClassic,
-                ),
-                (
-                    warp_r,
-                    "Command Bar",
-                    config.input_mode == TerminalInputMode::Warp,
-                    HitTarget::SettingsInputWarp,
-                ),
-            ] {
-                if active {
-                    dl.rounded_rect(
-                        r,
-                        5.0,
-                        theme.pill_active_bg,
-                        theme.control_active_border,
-                        1.0,
-                        None,
-                    );
-                }
-                dl.text_centered_in(
-                    atlas,
-                    r,
-                    label,
-                    FontFace::UiSmall,
-                    if active {
-                        theme.text_primary
-                    } else {
-                        theme.text_secondary
-                    },
-                    Some(r),
+            if intersect_rect(im_seg, body_clip).is_some() {
+                dl.rounded_rect(
+                    im_seg,
+                    6.0,
+                    theme.input_bg,
+                    theme.border,
+                    1.0,
+                    Some(body_clip),
                 );
-                hits.push(HitRegion { rect: r, target });
+                let classic_r = Rect::new(im_seg.x + 2.0, im_seg.y + 2.0, im_w * 0.5 - 3.0, 24.0);
+                let warp_r = Rect::new(
+                    im_seg.x + im_w * 0.5 + 1.0,
+                    im_seg.y + 2.0,
+                    im_w * 0.5 - 3.0,
+                    24.0,
+                );
+                for (r, label, active, target) in [
+                    (
+                        classic_r,
+                        tr("Classic", "Clásico"),
+                        config.input_mode == TerminalInputMode::Classic,
+                        HitTarget::SettingsInputClassic,
+                    ),
+                    (
+                        warp_r,
+                        tr("Command Bar", "Barra de comandos"),
+                        config.input_mode == TerminalInputMode::Warp,
+                        HitTarget::SettingsInputWarp,
+                    ),
+                ] {
+                    let Some(vis) = intersect_rect(r, body_clip) else {
+                        continue;
+                    };
+                    if active {
+                        dl.rounded_rect(
+                            r,
+                            5.0,
+                            theme.pill_active_bg,
+                            theme.control_active_border,
+                            1.0,
+                            Some(body_clip),
+                        );
+                    }
+                    dl.text_centered_in(
+                        atlas,
+                        r,
+                        label,
+                        FontFace::UiSmall,
+                        if active {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        },
+                        Some(vis),
+                    );
+                    hits.push(HitRegion { rect: vis, target });
+                }
             }
             y += GENERAL_ROW_H;
 
@@ -350,53 +456,65 @@ pub(super) fn draw_settings_modal(
                 left_x,
                 ds_cy,
                 LineIcon::PanelBottom,
-                "Command Bar Style",
+                tr("Command Bar Style", "Estilo de barra de comandos"),
             );
-            dl.rounded_rect(ds_seg, 6.0, theme.input_bg, theme.border, 1.0, None);
-            let docked_r = Rect::new(ds_seg.x + 2.0, ds_seg.y + 2.0, im_w * 0.5 - 3.0, 24.0);
-            let float_r = Rect::new(
-                ds_seg.x + im_w * 0.5 + 1.0,
-                ds_seg.y + 2.0,
-                im_w * 0.5 - 3.0,
-                24.0,
-            );
-            for (r, label, active, target) in [
-                (
-                    docked_r,
-                    "Docked",
-                    config.warp_dock_style == WarpDockStyle::Docked,
-                    HitTarget::SettingsDockDocked,
-                ),
-                (
-                    float_r,
-                    "Floating",
-                    config.warp_dock_style == WarpDockStyle::Floating,
-                    HitTarget::SettingsDockFloating,
-                ),
-            ] {
-                if active {
-                    dl.rounded_rect(
-                        r,
-                        5.0,
-                        theme.pill_active_bg,
-                        theme.control_active_border,
-                        1.0,
-                        None,
-                    );
-                }
-                dl.text_centered_in(
-                    atlas,
-                    r,
-                    label,
-                    FontFace::UiSmall,
-                    if active {
-                        theme.text_primary
-                    } else {
-                        theme.text_secondary
-                    },
-                    Some(r),
+            if intersect_rect(ds_seg, body_clip).is_some() {
+                dl.rounded_rect(
+                    ds_seg,
+                    6.0,
+                    theme.input_bg,
+                    theme.border,
+                    1.0,
+                    Some(body_clip),
                 );
-                hits.push(HitRegion { rect: r, target });
+                let docked_r = Rect::new(ds_seg.x + 2.0, ds_seg.y + 2.0, im_w * 0.5 - 3.0, 24.0);
+                let float_r = Rect::new(
+                    ds_seg.x + im_w * 0.5 + 1.0,
+                    ds_seg.y + 2.0,
+                    im_w * 0.5 - 3.0,
+                    24.0,
+                );
+                for (r, label, active, target) in [
+                    (
+                        docked_r,
+                        tr("Docked", "Acoplada"),
+                        config.warp_dock_style == WarpDockStyle::Docked,
+                        HitTarget::SettingsDockDocked,
+                    ),
+                    (
+                        float_r,
+                        tr("Floating", "Flotante"),
+                        config.warp_dock_style == WarpDockStyle::Floating,
+                        HitTarget::SettingsDockFloating,
+                    ),
+                ] {
+                    let Some(vis) = intersect_rect(r, body_clip) else {
+                        continue;
+                    };
+                    if active {
+                        dl.rounded_rect(
+                            r,
+                            5.0,
+                            theme.pill_active_bg,
+                            theme.control_active_border,
+                            1.0,
+                            Some(body_clip),
+                        );
+                    }
+                    dl.text_centered_in(
+                        atlas,
+                        r,
+                        label,
+                        FontFace::UiSmall,
+                        if active {
+                            theme.text_primary
+                        } else {
+                            theme.text_secondary
+                        },
+                        Some(vis),
+                    );
+                    hits.push(HitRegion { rect: vis, target });
+                }
             }
             y += GENERAL_ROW_H;
 
@@ -411,7 +529,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Download,
-                "Look for Updates",
+                tr("Look for Updates", "Buscar actualizaciones"),
                 config.check_for_updates,
                 HitTarget::SettingsToggleUpdates,
                 mouse_pos,
@@ -425,7 +543,7 @@ pub(super) fn draw_settings_modal(
                 body_clip,
                 left_x,
                 y,
-                "Quotas in the sidebar",
+                tr("Quotas in the sidebar", "Cuotas en la barra lateral"),
             );
             y += 14.0;
             let agents = rulo_core::config::QUOTA_AGENTS;
@@ -434,11 +552,14 @@ pub(super) fn draw_settings_modal(
             let chip_w = (right_edge - left_x - gap * (count - 1.0)) / count;
             for (i, agent) in agents.into_iter().enumerate() {
                 let r = Rect::new(left_x + i as f32 * (chip_w + gap), y, chip_w, 28.0);
+                let Some(vis) = intersect_rect(r, body_clip) else {
+                    continue;
+                };
                 let on = config.sidebar_quotas.contains(&agent);
                 dl.rounded_rect(
                     r,
                     6.0,
-                    if r.contains(mx, my) {
+                    if vis.contains(mx, my) {
                         theme.pill_hover_bg
                     } else if on {
                         theme.pill_active_bg
@@ -451,14 +572,14 @@ pub(super) fn draw_settings_modal(
                         theme.border
                     },
                     1.0,
-                    None,
+                    Some(body_clip),
                 );
                 let name = agent_short_name(agent);
                 let name_w = atlas.measure_text(FontFace::UiSmall, name);
                 let x = r.x + (r.w - name_w - 19.0) * 0.5;
                 let cy = r.y + r.h * 0.5;
                 let icon_alpha = if on { 1.0 } else { 0.45 };
-                dl.agent_icon(icons, x + 6.5, cy, 13.0, agent, icon_alpha, Some(r));
+                dl.agent_icon(icons, x + 6.5, cy, 13.0, agent, icon_alpha, Some(vis));
                 dl.text_vcentered(
                     atlas,
                     x + 19.0,
@@ -470,10 +591,10 @@ pub(super) fn draw_settings_modal(
                     } else {
                         theme.text_muted
                     },
-                    Some(r),
+                    Some(vis),
                 );
                 hits.push(HitRegion {
-                    rect: r,
+                    rect: vis,
                     target: HitTarget::SettingsToggleQuota(agent),
                 });
             }
@@ -482,7 +603,10 @@ pub(super) fn draw_settings_modal(
                 atlas,
                 left_x,
                 y,
-                "RULO only looks up the quotas shown here. OpenCode needs its browser cookie.",
+                tr(
+                    "RULO only looks up the quotas shown here. OpenCode needs its browser cookie.",
+                    "RULO solo consulta las cuotas mostradas. OpenCode requiere su cookie del navegador.",
+                ),
                 FontFace::UiTiny,
                 theme.text_muted,
                 Some(body_clip),
@@ -571,12 +695,16 @@ pub(super) fn draw_settings_modal(
             use rulo_core::config::GlassConfig;
             let choice = HitTarget::SettingsGlass;
             row(
-                "Theme preset",
+                tr("Theme preset", "Estilo de tema"),
                 true,
                 &[
-                    ("Light", light, HitTarget::SettingsTheme("daylight".into())),
                     (
-                        "Dark",
+                        tr("Light", "Claro"),
+                        light,
+                        HitTarget::SettingsTheme("daylight".into()),
+                    ),
+                    (
+                        tr("Dark", "Oscuro"),
                         !light,
                         HitTarget::SettingsTheme(rulo_core::themes::DEFAULT_THEME.into()),
                     ),
@@ -587,7 +715,7 @@ pub(super) fn draw_settings_modal(
                 supported,
                 &[
                     (
-                        "Off",
+                        tr("Off", "Desactivado"),
                         !glass.enabled || !supported,
                         choice(GlassConfig {
                             enabled: false,
@@ -595,7 +723,7 @@ pub(super) fn draw_settings_modal(
                         }),
                     ),
                     (
-                        "On",
+                        tr("On", "Activado"),
                         glass.enabled && supported,
                         choice(GlassConfig {
                             enabled: true,
@@ -606,11 +734,11 @@ pub(super) fn draw_settings_modal(
             );
             let enabled = supported && glass.enabled;
             row(
-                "Material",
+                tr("Material", "Material"),
                 enabled,
                 &[
                     (
-                        "Regular",
+                        tr("Regular", "Regular"),
                         !glass.clear,
                         choice(GlassConfig {
                             clear: false,
@@ -618,7 +746,7 @@ pub(super) fn draw_settings_modal(
                         }),
                     ),
                     (
-                        "Clear",
+                        tr("Clear", "Transparente"),
                         glass.clear,
                         choice(GlassConfig {
                             clear: true,
@@ -628,32 +756,32 @@ pub(super) fn draw_settings_modal(
                 ],
             );
             row(
-                "Glass strength",
+                tr("Glass strength", "Intensidad del cristal"),
                 enabled,
                 &[
                     (
-                        "Low",
+                        tr("Low", "Baja"),
                         glass.level == 1,
                         choice(GlassConfig { level: 1, ..glass }),
                     ),
                     (
-                        "Medium",
+                        tr("Medium", "Media"),
                         glass.level == 2,
                         choice(GlassConfig { level: 2, ..glass }),
                     ),
                     (
-                        "High",
+                        tr("High", "Alta"),
                         glass.level == 3,
                         choice(GlassConfig { level: 3, ..glass }),
                     ),
                 ],
             );
             row(
-                "Glass tone",
+                tr("Glass tone", "Tono del cristal"),
                 enabled,
                 &[
                     (
-                        "Theme",
+                        tr("Theme", "Tema"),
                         glass.light.is_none(),
                         choice(GlassConfig {
                             light: None,
@@ -661,7 +789,7 @@ pub(super) fn draw_settings_modal(
                         }),
                     ),
                     (
-                        "Light",
+                        tr("Light", "Claro"),
                         glass.light == Some(true),
                         choice(GlassConfig {
                             light: Some(true),
@@ -669,7 +797,7 @@ pub(super) fn draw_settings_modal(
                         }),
                     ),
                     (
-                        "Dark",
+                        tr("Dark", "Oscuro"),
                         glass.light == Some(false),
                         choice(GlassConfig {
                             light: Some(false),
@@ -679,9 +807,15 @@ pub(super) fn draw_settings_modal(
                 ],
             );
             let note = if supported {
-                "Liquid Glass may increase GPU and battery use."
+                tr(
+                    "Liquid Glass may increase GPU and battery use.",
+                    "Liquid Glass puede aumentar el uso de GPU y batería.",
+                )
             } else {
-                "Liquid Glass requires macOS 26 or later and the Metal renderer."
+                tr(
+                    "Liquid Glass requires macOS 26 or later and the Metal renderer.",
+                    "Liquid Glass requiere macOS 26 o posterior y el renderizador Metal.",
+                )
             };
             dl.text_vcentered_truncated(
                 atlas,
@@ -694,7 +828,15 @@ pub(super) fn draw_settings_modal(
                 Some(body_clip),
             );
             y += 32.0;
-            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, "Theme");
+            draw_settings_section_header(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                y,
+                tr("Theme", "Tema"),
+            );
             y += 20.0;
 
             // Theme grid: two columns of cards with name + colour swatches.
@@ -735,7 +877,7 @@ pub(super) fn draw_settings_modal(
                     atlas,
                     r.x + 12.0,
                     r.y + r.h * 0.5,
-                    info.label,
+                    theme_display_label(info.name, info.label),
                     FontFace::UiSmall,
                     if active {
                         theme.text_primary
@@ -779,7 +921,15 @@ pub(super) fn draw_settings_modal(
             let rows = rulo_core::themes::theme_infos().len().div_ceil(2) as f32;
             y += rows * (THEME_CARD_H + THEME_CARD_GAP) + 16.0;
 
-            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, "Accent color");
+            draw_settings_section_header(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                y,
+                tr("Accent color", "Color de acento"),
+            );
             y += 22.0;
             let defaults = AppConfig::default();
             let follows_theme = config.accent_color.is_empty()
@@ -807,7 +957,7 @@ pub(super) fn draw_settings_modal(
                 dl.text_centered_in(
                     atlas,
                     theme_pill,
-                    "Theme",
+                    tr("Theme", "Tema"),
                     FontFace::UiSmall,
                     theme.text_primary,
                     Some(vis),
@@ -853,7 +1003,7 @@ pub(super) fn draw_settings_modal(
                     right_edge,
                     y,
                     LineIcon::Droplet,
-                    "Terminal Background Tint",
+                    tr("Terminal Background Tint", "Tinte de fondo de la terminal"),
                     &format!("{:.0}%", config.terminal_bg_tint * 100.0),
                     HitTarget::SettingsTintDec,
                     HitTarget::SettingsTintInc,
@@ -862,7 +1012,15 @@ pub(super) fn draw_settings_modal(
             }
             y += 48.0;
 
-            draw_settings_section_header(dl, atlas, theme, body_clip, left_x, y, "App icon");
+            draw_settings_section_header(
+                dl,
+                atlas,
+                theme,
+                body_clip,
+                left_x,
+                y,
+                tr("App icon", "Icono de la app"),
+            );
             y += 22.0;
             for (i, v) in crate::app_icon::VARIANTS.iter().enumerate() {
                 let r = Rect::new(
@@ -903,7 +1061,7 @@ pub(super) fn draw_settings_modal(
                 dl.text_centered_in(
                     atlas,
                     Rect::new(r.x, r.y + 54.0, r.w, 18.0),
-                    v.label,
+                    app_icon_display_label(v.name, v.label),
                     FontFace::UiTiny,
                     if active {
                         theme.text_primary
@@ -923,7 +1081,10 @@ pub(super) fn draw_settings_modal(
                 atlas,
                 left_x,
                 y,
-                "Changes the Dock icon while RULO runs; the Finder icon stays Classic.",
+                tr(
+                    "Changes the Dock icon while RULO runs; the Finder icon stays Classic.",
+                    "Cambia el icono del Dock con RULO abierto; el de Finder queda Clásico.",
+                ),
                 FontFace::UiTiny,
                 theme.text_muted,
                 Some(body_clip),
@@ -943,7 +1104,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Activity,
-                "Animate Working Agents",
+                tr("Animate Working Agents", "Animar agentes en ejecución"),
                 config.working_animation,
                 HitTarget::SettingsToggleWorking,
                 mouse_pos,
@@ -1070,7 +1231,7 @@ pub(super) fn draw_settings_modal(
                 left_x,
                 pos_seg.y + 14.0,
                 LineIcon::ActivePane,
-                "Animation Position",
+                tr("Animation Position", "Posición de animación"),
             );
             if intersect_rect(pos_seg, body_clip).is_some() {
                 dl.rounded_rect(
@@ -1135,7 +1296,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Contrast,
-                "Animation Intensity",
+                tr("Animation Intensity", "Intensidad de animación"),
                 &format!("{:.0}%", config.working_animation_intensity * 100.0),
                 HitTarget::SettingsWorkingIntensityDec,
                 HitTarget::SettingsWorkingIntensityInc,
@@ -1154,7 +1315,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Activity,
-                "Animation Speed",
+                tr("Animation Speed", "Velocidad de animación"),
                 &format!("{:.1}×", config.working_animation_speed),
                 HitTarget::SettingsWorkingSpeedDec,
                 HitTarget::SettingsWorkingSpeedInc,
@@ -1173,7 +1334,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Padding,
-                "Animation Scale",
+                tr("Animation Scale", "Escala de animación"),
                 &format!("{:.0}%", config.working_animation_scale * 100.0),
                 HitTarget::SettingsWorkingScaleDec,
                 HitTarget::SettingsWorkingScaleInc,
@@ -1192,7 +1353,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Contrast,
-                "Unfocused Pane Dimming",
+                tr("Unfocused Pane Dimming", "Atenuación de paneles inactivos"),
                 &format!("{:.0}%", config.unfocused_split_dim * 100.0),
                 HitTarget::SettingsDimDec,
                 HitTarget::SettingsDimInc,
@@ -1211,7 +1372,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Pointer,
-                "Focus Follows Mouse Hover",
+                tr("Focus Follows Mouse Hover", "El foco sigue al cursor"),
                 config.focus_follows_mouse,
                 HitTarget::SettingsToggleFocusMouse,
                 mouse_pos,
@@ -1229,7 +1390,10 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Copy,
-                "Copy Selection to Clipboard",
+                tr(
+                    "Copy Selection to Clipboard",
+                    "Copiar selección al portapapeles",
+                ),
                 config.copy_on_select,
                 HitTarget::SettingsToggleCopySelect,
                 mouse_pos,
@@ -1247,7 +1411,10 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::ActivePane,
-                "Active Split Accent Indicator",
+                tr(
+                    "Active Split Accent Indicator",
+                    "Indicador de acento en panel activo",
+                ),
                 config.active_pane_border,
                 HitTarget::SettingsToggleActiveBorder,
                 mouse_pos,
@@ -1265,7 +1432,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Padding,
-                "Pane Inner Padding",
+                tr("Pane Inner Padding", "Relleno interno del panel"),
                 &format!("{:.0} px", config.pane_padding),
                 HitTarget::SettingsPaddingDec,
                 HitTarget::SettingsPaddingInc,
@@ -1285,7 +1452,7 @@ pub(super) fn draw_settings_modal(
                 left_x,
                 rc_seg.y + 14.0,
                 LineIcon::Mouse,
-                "Right-Click Action",
+                tr("Right-Click Action", "Acción de clic derecho"),
             );
             if intersect_rect(rc_seg, body_clip).is_some() {
                 dl.rounded_rect(
@@ -1298,9 +1465,9 @@ pub(super) fn draw_settings_modal(
                 );
                 let seg_w = (rc_w - 4.0) / 3.0;
                 for (i, (label, action)) in [
-                    ("Menu", RightClickAction::Menu),
-                    ("Paste", RightClickAction::Paste),
-                    ("Select Word", RightClickAction::Select),
+                    (tr("Menu", "Menú"), RightClickAction::Menu),
+                    (tr("Paste", "Pegar"), RightClickAction::Paste),
+                    (tr("Select Word", "Sel. palabra"), RightClickAction::Select),
                 ]
                 .into_iter()
                 .enumerate()
@@ -1356,7 +1523,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Repeat,
-                "Restore Tabs and Chats",
+                tr("Restore Tabs and Chats", "Restaurar pestañas y chats"),
                 config.restore_sessions,
                 HitTarget::SettingsToggleRestore,
                 mouse_pos,
@@ -1374,7 +1541,10 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Timer,
-                "Continue When a Limit Resets",
+                tr(
+                    "Continue When a Limit Resets",
+                    "Continuar al restablecerse un límite",
+                ),
                 config.continue_after_limit,
                 HitTarget::SettingsToggleContinue,
                 mouse_pos,
@@ -1392,7 +1562,10 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Copy,
-                "Checkpoints Around Each Turn",
+                tr(
+                    "Checkpoints Around Each Turn",
+                    "Puntos de control en cada turno",
+                ),
                 config.checkpoints,
                 HitTarget::SettingsToggleCheckpoints,
                 mouse_pos,
@@ -1410,7 +1583,10 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Timer,
-                "Tell What Happened While You Were Away",
+                tr(
+                    "Tell What Happened While You Were Away",
+                    "Resumir lo ocurrido en tu ausencia",
+                ),
                 config.briefing,
                 HitTarget::SettingsToggleBriefing,
                 mouse_pos,
@@ -1421,7 +1597,10 @@ pub(super) fn draw_settings_modal(
                 atlas,
                 left_x,
                 y,
-                "Tip: Drag split dividers to resize, or double-click a divider to equalize.",
+                tr(
+                    "Tip: Drag split dividers to resize, or double-click a divider to equalize.",
+                    "Consejo: arrastra los divisores para ajustar o haz doble clic para igualar.",
+                ),
                 FontFace::UiTiny,
                 theme.text_muted,
                 Some(body_clip),
@@ -1446,15 +1625,27 @@ pub(super) fn draw_settings_modal(
                     );
                     let (headline, hint) = match notification_auth {
                         rulo_notify::NotificationAuthStatus::BannersDisabled => (
-                            "macOS banner style is set to None",
-                            "Switch RULO to Banners or Alerts in System Settings",
+                            tr(
+                                "macOS banner style is set to None",
+                                "El estilo de tiras de macOS está en Ninguno",
+                            ),
+                            tr(
+                                "Switch RULO to Banners or Alerts in System Settings",
+                                "Cambia RULO a Tiras o Alertas en Configuración del Sistema",
+                            ),
                         ),
                         _ => (
-                            "macOS is blocking RULO notifications",
-                            "Enable Allow Notifications for RULO in System Settings",
+                            tr(
+                                "macOS is blocking RULO notifications",
+                                "macOS está bloqueando las notificaciones de RULO",
+                            ),
+                            tr(
+                                "Enable Allow Notifications for RULO in System Settings",
+                                "Activa Permitir notificaciones para RULO en Configuración del Sistema",
+                            ),
                         ),
                     };
-                    let btn_label = "Open Settings";
+                    let btn_label = tr("Open Settings", "Abrir ajustes");
                     let btn_w = (atlas.measure_text(FontFace::UiTiny, btn_label) + 18.0).max(90.0);
                     let btn_h = 24.0;
                     let btn_rect = Rect::new(
@@ -1529,11 +1720,11 @@ pub(super) fn draw_settings_modal(
                 y,
                 LineIcon::Bell,
                 if cfg!(target_os = "macos") {
-                    "macOS Notifications"
+                    tr("macOS Notifications", "Notificaciones de macOS")
                 } else if cfg!(target_os = "windows") {
-                    "Windows Notifications"
+                    tr("Windows Notifications", "Notificaciones de Windows")
                 } else {
-                    "Desktop Notifications"
+                    tr("Desktop Notifications", "Notificaciones de escritorio")
                 },
                 config.notifications_enabled,
                 HitTarget::SettingsToggleNotify,
@@ -1551,31 +1742,31 @@ pub(super) fn draw_settings_modal(
             let events = [
                 (
                     LineIcon::CheckCircle,
-                    "Finished",
+                    tr("Finished", "Finalizado"),
                     config.notify_on_complete,
                     HitTarget::SettingsToggleComplete,
                 ),
                 (
                     LineIcon::Hand,
-                    "Needs you",
+                    tr("Needs you", "Te necesita"),
                     config.notify_on_blocked,
                     HitTarget::SettingsToggleBlocked,
                 ),
                 (
                     LineIcon::TriangleAlert,
-                    "Failed",
+                    tr("Failed", "Falló"),
                     config.notify_on_failed,
                     HitTarget::SettingsToggleFailed,
                 ),
                 (
                     LineIcon::Gauge,
-                    "Rate limit",
+                    tr("Rate limit", "Límite de uso"),
                     config.notify_on_rate_limit,
                     HitTarget::SettingsToggleRateLimit,
                 ),
                 (
                     LineIcon::Timer,
-                    "No progress",
+                    tr("No progress", "Sin progreso"),
                     config.notify_on_stalled,
                     HitTarget::SettingsToggleStalled,
                 ),
@@ -1617,7 +1808,10 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::AppWindow,
-                "Show approval menus in the focused pane",
+                tr(
+                    "Show approval menus in the focused pane",
+                    "Mostrar menús de aprobación en el panel activo",
+                ),
                 config.notify_focused_approvals,
                 HitTarget::SettingsToggleFocusedApprovals,
                 mouse_pos,
@@ -1635,7 +1829,10 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Message,
-                "Answer Balloons in the Sidebar",
+                tr(
+                    "Answer Balloons in the Sidebar",
+                    "Globos de respuesta en la barra lateral",
+                ),
                 config.answer_balloons,
                 HitTarget::SettingsToggleBalloons,
                 mouse_pos,
@@ -1656,7 +1853,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Timer,
-                "Time on Screen",
+                tr("Time on Screen", "Tiempo en pantalla"),
                 &format!("{} s", config.answer_balloon_secs),
                 HitTarget::SettingsBalloonDec,
                 HitTarget::SettingsBalloonInc,
@@ -1675,7 +1872,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Music,
-                "Sounds",
+                tr("Sounds", "Sonidos"),
                 config.sound_enabled,
                 HitTarget::SettingsToggleSound,
                 mouse_pos,
@@ -1699,7 +1896,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Volume,
-                "Volume",
+                tr("Volume", "Volumen"),
                 &format!("{:.0}%", config.sound_volume * 100.0),
                 HitTarget::SettingsVolDec,
                 HitTarget::SettingsVolInc,
@@ -1718,7 +1915,7 @@ pub(super) fn draw_settings_modal(
                 right_edge,
                 y,
                 LineIcon::Repeat,
-                "Repeat",
+                tr("Repeat", "Repetir"),
                 &format!("{}\u{d7}", config.sound_repeat),
                 HitTarget::SettingsRepeatDec,
                 HitTarget::SettingsRepeatInc,
@@ -1733,7 +1930,10 @@ pub(super) fn draw_settings_modal(
                 body_clip,
                 left_x,
                 y,
-                "Finish sound per agent",
+                tr(
+                    "Finish sound per agent",
+                    "Sonido de finalización por agente",
+                ),
             );
             y += 18.0;
 
@@ -1859,7 +2059,10 @@ pub(super) fn draw_settings_modal(
                 atlas,
                 left_x,
                 y,
-                "Alerts that need you keep their own sound unless the agent is Muted.",
+                tr(
+                    "Alerts that need you keep their own sound unless the agent is Muted.",
+                    "Las alertas que te necesitan mantienen su sonido salvo si está Silenciado.",
+                ),
                 FontFace::UiTiny,
                 theme.text_muted,
                 Some(body_clip),
@@ -1870,7 +2073,10 @@ pub(super) fn draw_settings_modal(
                     atlas,
                     left_x,
                     y,
-                    "Unbundled mode: sounds play, but macOS banners require dist/RULO.app.",
+                    tr(
+                        "Unbundled mode: sounds play, but macOS banners require dist/RULO.app.",
+                        "Modo sin paquete: los sonidos suenan, pero las tiras requieren dist/RULO.app.",
+                    ),
                     FontFace::UiTiny,
                     theme.accent_orange.with_alpha(0.85),
                     Some(body_clip),
@@ -1885,10 +2091,14 @@ pub(super) fn draw_settings_modal(
                 body_clip,
                 left_x,
                 y,
-                "Click a shortcut to change it",
+                tr(
+                    "Click a shortcut to change it",
+                    "Haz clic en un atajo para cambiarlo",
+                ),
             );
 
             // Reset Defaults button
+            let reset_label = tr("Reset Defaults", "Restablecer");
             let reset_r = Rect::new(right_edge - 112.0, y - 10.0, 112.0, 22.0);
             let reset_hover = reset_r.contains(mx, my);
             dl.rounded_rect(
@@ -1904,7 +2114,7 @@ pub(super) fn draw_settings_modal(
                 Some(body_clip),
             );
             let rgw = 12.0;
-            let rlw = atlas.measure_text(FontFace::UiTiny, "Reset Defaults");
+            let rlw = atlas.measure_text(FontFace::UiTiny, reset_label);
             let rsx = reset_r.x + (reset_r.w - (rgw + 4.0 + rlw)) * 0.5;
             let rcy = reset_r.y + reset_r.h * 0.5;
             dl.icon_tinted(
@@ -1924,7 +2134,7 @@ pub(super) fn draw_settings_modal(
                 atlas,
                 rsx + rgw + 4.0,
                 rcy,
-                "Reset Defaults",
+                reset_label,
                 FontFace::UiTiny,
                 if reset_hover {
                     theme.text_primary
@@ -1949,22 +2159,30 @@ pub(super) fn draw_settings_modal(
             let row_h = SHORTCUT_ROW_H;
             let mut sy = list_top - scroll;
 
-            for (icon, desc, action) in EDITABLE_SHORTCUTS {
+            for (icon, desc_en, desc_es, action) in EDITABLE_SHORTCUTS {
                 let row_r = Rect::new(left_x, sy, right_edge - left_x, row_h);
                 if row_r.y + row_r.h >= list_clip.y && row_r.y <= list_clip.y + list_clip.h {
                     let is_capturing = capturing_shortcut == Some(action);
                     let row_cy = row_r.y + row_r.h * 0.5;
                     draw_settings_row_label(
-                        dl, atlas, icons, theme, list_clip, left_x, row_cy, icon, desc,
+                        dl,
+                        atlas,
+                        icons,
+                        theme,
+                        list_clip,
+                        left_x,
+                        row_cy,
+                        icon,
+                        tr(desc_en, desc_es),
                     );
 
                     let current_display = if is_capturing {
-                        "Press keys… (Esc)".to_string()
+                        tr("Press keys… (Esc)", "Pulsa teclas… (Esc)").to_string()
                     } else {
                         config
                             .trigger_for_action(action)
                             .map(|t| crate::input::format_trigger_display(&t))
-                            .unwrap_or_else(|| "Unbound".to_string())
+                            .unwrap_or_else(|| tr("Unbound", "Sin asignar").to_string())
                     };
                     let kw = atlas.measure_text(FontFace::UiTiny, &current_display);
                     let pill_w = (kw + 20.0).clamp(58.0, 146.0);
@@ -2040,19 +2258,27 @@ pub(super) fn draw_settings_modal(
     let action = match tab {
         SettingsTab::General => Some((
             LineIcon::Refresh,
-            "Check for Updates",
+            tr("Check for Updates", "Buscar actualizaciones"),
             HitTarget::SettingsCheckUpdates,
         )),
         SettingsTab::Notifications => Some((
             LineIcon::Bell,
-            "Test Notification",
+            tr("Test Notification", "Probar notificación"),
             HitTarget::NotifyTestBtn,
         )),
         _ => None,
     };
-    let path_x = left_x + if action.is_some() { 164.0 } else { 0.0 };
+    let action_btn_w = action.as_ref().map_or(0.0, |(_, label, _)| {
+        (atlas.measure_text(FontFace::UiSmall, label) + 14.0 + 5.0 + 20.0).max(152.0)
+    });
+    let path_x = left_x
+        + if action.is_some() {
+            action_btn_w + 12.0
+        } else {
+            0.0
+        };
     if let Some((icon, label, target)) = action {
-        let action_btn = Rect::new(left_x, footer_cy - 14.0, 152.0, 28.0);
+        let action_btn = Rect::new(left_x, footer_cy - 14.0, action_btn_w, 28.0);
         dl.rounded_rect(
             action_btn,
             6.5,
@@ -2097,11 +2323,20 @@ pub(super) fn draw_settings_modal(
         path_x,
         footer_cy,
         if cfg!(target_os = "macos") {
-            "~/.config/rulo/config  ·  ⇧⌘, to reload"
+            tr(
+                "~/.config/rulo/config  ·  ⇧⌘, to reload",
+                "~/.config/rulo/config  ·  ⇧⌘, recargar",
+            )
         } else if cfg!(target_os = "windows") {
-            "%APPDATA%\\RULO\\config  ·  Ctrl+Shift+, to reload"
+            tr(
+                "%APPDATA%\\RULO\\config  ·  Ctrl+Shift+, to reload",
+                "%APPDATA%\\RULO\\config  ·  Ctrl+Shift+, recargar",
+            )
         } else {
-            "~/.config/rulo/config  ·  Ctrl+Shift+, to reload"
+            tr(
+                "~/.config/rulo/config  ·  Ctrl+Shift+, to reload",
+                "~/.config/rulo/config  ·  Ctrl+Shift+, recargar",
+            )
         },
         FontFace::UiTiny,
         theme.text_dim,
@@ -2124,7 +2359,7 @@ pub(super) fn draw_settings_modal(
     dl.text_centered_in(
         atlas,
         done_btn,
-        "Done",
+        tr("Done", "Listo"),
         FontFace::UiMedium,
         theme.text_on_accent,
         Some(done_btn),
@@ -2163,56 +2398,137 @@ const SETTINGS_GROUP_GAP: f32 = 12.0;
 const EVENT_ROW_H: f32 = 30.0;
 const AGENT_SOUND_ROW_H: f32 = 30.0;
 
-/// Shortcuts the user can rebind: icon, label, action.
-const EDITABLE_SHORTCUTS: [(LineIcon, &str, &str); 24] = [
-    (LineIcon::SquarePlus, "New Tab", "new_tab"),
-    (LineIcon::SquareX, "Close Active Pane", "close_pane"),
-    (LineIcon::XCircle, "Close Tab", "close_tab"),
-    (LineIcon::Reset, "Reopen Closed", "reopen_closed"),
+/// Shortcuts the user can rebind: icon, English label, Spanish label, action.
+const EDITABLE_SHORTCUTS: [(LineIcon, &str, &str, &str); 24] = [
+    (LineIcon::SquarePlus, "New Tab", "Nueva pestaña", "new_tab"),
+    (
+        LineIcon::SquareX,
+        "Close Active Pane",
+        "Cerrar panel activo",
+        "close_pane",
+    ),
+    (
+        LineIcon::XCircle,
+        "Close Tab",
+        "Cerrar pestaña",
+        "close_tab",
+    ),
+    (
+        LineIcon::Reset,
+        "Reopen Closed",
+        "Reabrir cerrada",
+        "reopen_closed",
+    ),
     (
         LineIcon::SplitRight,
         "Split Right (Vertical)",
+        "Dividir a la derecha (vertical)",
         "split_vertical",
     ),
     (
         LineIcon::SplitDown,
         "Split Down (Horizontal)",
+        "Dividir hacia abajo (horizontal)",
         "split_horizontal",
     ),
-    (LineIcon::Maximize, "Toggle Pane Zoom", "toggle_zoom"),
-    (LineIcon::Target, "Toggle Focus", "toggle_focus"),
+    (
+        LineIcon::Maximize,
+        "Toggle Pane Zoom",
+        "Ampliar / restaurar panel",
+        "toggle_zoom",
+    ),
+    (
+        LineIcon::Target,
+        "Toggle Focus",
+        "Alternar modo enfoque",
+        "toggle_focus",
+    ),
     (
         LineIcon::Activity,
         "Activity / Return to workspace",
+        "Actividad / volver al espacio",
         "toggle_activity",
     ),
     (
         LineIcon::Message,
         "Answers, Hidden Tabs and Quotas",
+        "Respuestas, pestañas ocultas y cuotas",
         "focus_controls",
     ),
-    (LineIcon::CheckCircle, "Review Changes", "review_changes"),
-    (LineIcon::Gauge, "Supervisor", "supervisor"),
-    (LineIcon::Columns, "Equalize Split Sizes", "equalize_splits"),
-    (LineIcon::ArrowRight, "Cycle Split Next", "cycle_pane_next"),
+    (
+        LineIcon::CheckCircle,
+        "Review Changes",
+        "Revisar cambios",
+        "review_changes",
+    ),
+    (LineIcon::Gauge, "Supervisor", "Supervisor", "supervisor"),
+    (
+        LineIcon::Columns,
+        "Equalize Split Sizes",
+        "Igualar tamaños de paneles",
+        "equalize_splits",
+    ),
+    (
+        LineIcon::ArrowRight,
+        "Cycle Split Next",
+        "Siguiente panel dividido",
+        "cycle_pane_next",
+    ),
     (
         LineIcon::ArrowLeft,
         "Cycle Split Previous",
+        "Panel dividido anterior",
         "cycle_pane_prev",
     ),
-    (LineIcon::ToStart, "Previous Tab", "prev_tab"),
-    (LineIcon::ToEnd, "Next Tab", "next_tab"),
-    (LineIcon::Sidebar, "Toggle Left Sidebar", "toggle_sidebar"),
+    (
+        LineIcon::ToStart,
+        "Previous Tab",
+        "Pestaña anterior",
+        "prev_tab",
+    ),
+    (LineIcon::ToEnd, "Next Tab", "Siguiente pestaña", "next_tab"),
+    (
+        LineIcon::Sidebar,
+        "Toggle Left Sidebar",
+        "Mostrar/ocultar barra lateral",
+        "toggle_sidebar",
+    ),
     (
         LineIcon::Zap,
         "Jump to Waiting AI Agent",
+        "Ir al agente de IA en espera",
         "jump_waiting_agent",
     ),
-    (LineIcon::FolderPlus, "New Project / Space", "new_project"),
-    (LineIcon::Search, "Focus Sidebar Search", "focus_search"),
-    (LineIcon::Eraser, "Clear Terminal", "clear_terminal"),
-    (LineIcon::Gear, "Open Settings", "open_settings"),
-    (LineIcon::Refresh, "Reload Config", "reload_config"),
+    (
+        LineIcon::FolderPlus,
+        "New Project / Space",
+        "Nuevo proyecto / espacio",
+        "new_project",
+    ),
+    (
+        LineIcon::Search,
+        "Focus Sidebar Search",
+        "Enfocar búsqueda lateral",
+        "focus_search",
+    ),
+    (
+        LineIcon::Eraser,
+        "Clear Terminal",
+        "Limpiar terminal",
+        "clear_terminal",
+    ),
+    (
+        LineIcon::Gear,
+        "Open Settings",
+        "Abrir configuración",
+        "open_settings",
+    ),
+    (
+        LineIcon::Refresh,
+        "Reload Config",
+        "Recargar configuración",
+        "reload_config",
+    ),
 ];
 const SHORTCUT_ROW_H: f32 = 28.0;
 const SHORTCUT_ROW_GAP: f32 = 4.0;
@@ -2280,9 +2596,42 @@ pub(crate) fn settings_max_scroll(
                 rows as f32 * WORKING_CARD_H + rows.saturating_sub(1) as f32 * WORKING_GRID_GAP;
             PANE_ROWS * GENERAL_ROW_H + grid_h + 12.0 + 24.0 - SETTINGS_ROWS_LEAD
         }
-        SettingsTab::General => 0.0,
+        SettingsTab::General => 7.0 * GENERAL_ROW_H + 9.0 + 14.0 + 42.0 + 24.0 - SETTINGS_ROWS_LEAD,
     };
     (content_h - visible_h).max(0.0)
+}
+
+fn theme_display_label(name: &str, default_label: &'static str) -> &'static str {
+    match name {
+        "rulo-dark" => tr("RULO Dark", "RULO Oscuro"),
+        "midnight" => tr("Midnight", "Medianoche"),
+        "arctic" => tr("Arctic", "Ártico"),
+        "solar-dark" => tr("Solar Dark", "Solar Oscuro"),
+        "ember" => tr("Ember", "Brasa"),
+        "vampire" => tr("Vampire", "Vampiro"),
+        "neon-city" => tr("Neon City", "Ciudad Neón"),
+        "mocha" => tr("Mocha", "Moka"),
+        "graphite" => tr("Graphite", "Grafito"),
+        "rosewood" => tr("Rosewood", "Palo de Rosa"),
+        "daylight" => tr("Daylight", "Luz del Día"),
+        "paper" => tr("Paper", "Papel"),
+        _ => default_label,
+    }
+}
+
+fn app_icon_display_label(name: &str, default_label: &'static str) -> &'static str {
+    match name {
+        "classic" => tr("Classic", "Clásico"),
+        "ocean" => tr("Ocean", "Océano"),
+        "sunset" => tr("Sunset", "Atardecer"),
+        "forest" => tr("Forest", "Bosque"),
+        "rose" => tr("Rose", "Rosa"),
+        "flat" => tr("Flat", "Plano"),
+        "line" => tr("Line", "Línea"),
+        "paper" => tr("Paper", "Papel"),
+        "neon" => tr("Neon", "Neón"),
+        _ => default_label,
+    }
 }
 
 fn agent_short_name(agent: AgentKind) -> &'static str {
@@ -2292,7 +2641,7 @@ fn agent_short_name(agent: AgentKind) -> &'static str {
         AgentKind::Codex => "Codex",
         AgentKind::OpenCode => "OpenCode",
         AgentKind::Gemini => "Gemini",
-        AgentKind::Shell => "Shell",
+        AgentKind::Shell => tr("Shell", "Terminal"),
     }
 }
 

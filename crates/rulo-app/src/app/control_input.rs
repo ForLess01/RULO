@@ -56,7 +56,10 @@ impl RuloApp {
         }
         self.chrome.step_control_focus(&self.controls, true);
         if self.chrome.control_focus.is_none() {
-            self.show_toast("Nothing to answer, no hidden tabs and no quotas");
+            self.show_toast(rulo_core::tr(
+                "Nothing to answer, no hidden tabs and no quotas",
+                "Nada que responder, sin pestañas ocultas ni cuotas",
+            ));
         }
         self.request_redraw();
     }

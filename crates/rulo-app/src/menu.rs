@@ -53,6 +53,7 @@ pub enum MenuAction {
 #[cfg(target_os = "macos")]
 mod macos_menu {
     use super::*;
+    use rulo_core::tr;
 
     fn menu_callback_slot() -> &'static Mutex<Option<Arc<dyn Fn(MenuAction) + Send + Sync>>> {
         static SLOT: OnceLock<Mutex<Option<Arc<dyn Fn(MenuAction) + Send + Sync>>>> =
@@ -262,7 +263,7 @@ mod macos_menu {
                 mtm,
                 &app_menu,
                 &target,
-                "Check for Updates…",
+                tr("Check for Updates…", "Buscar actualizaciones…"),
                 sel!(checkForUpdates:),
                 "",
                 NSEventModifierFlags::empty(),
@@ -271,7 +272,7 @@ mod macos_menu {
                 mtm,
                 &app_menu,
                 &target,
-                "Settings…",
+                tr("Settings…", "Configuración…"),
                 sel!(openSettings:),
                 Command::OpenSettings,
                 keybinds,
@@ -280,7 +281,7 @@ mod macos_menu {
                 mtm,
                 &app_menu,
                 &target,
-                "Reload Configuration",
+                tr("Reload Configuration", "Recargar configuración"),
                 sel!(reloadConfig:),
                 Command::ReloadConfig,
                 keybinds,
@@ -289,7 +290,7 @@ mod macos_menu {
                 mtm,
                 &app_menu,
                 &target,
-                "Send Test Notification",
+                tr("Send Test Notification", "Enviar notificación de prueba"),
                 sel!(testNotification:),
                 Command::TestNotification,
                 keybinds,
@@ -299,7 +300,7 @@ mod macos_menu {
             let hide_item = unsafe {
                 NSMenuItem::initWithTitle_action_keyEquivalent(
                     mtm.alloc(),
-                    &NSString::from_str("Hide RULO"),
+                    &NSString::from_str(tr("Hide RULO", "Ocultar RULO")),
                     Some(sel!(hide:)),
                     &NSString::from_str("h"),
                 )
@@ -310,7 +311,7 @@ mod macos_menu {
             let quit_item = unsafe {
                 NSMenuItem::initWithTitle_action_keyEquivalent(
                     mtm.alloc(),
-                    &NSString::from_str("Quit RULO"),
+                    &NSString::from_str(tr("Quit RULO", "Salir de RULO")),
                     Some(sel!(terminate:)),
                     &NSString::from_str("q"),
                 )
@@ -320,12 +321,13 @@ mod macos_menu {
             attach_submenu(mtm, &main_menu, "RULO", &app_menu);
 
             // 2. Panes & Sessions Menu (Ghostty / Warp style)
-            let session_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("Panes"));
+            let panes_title = tr("Panes", "Paneles");
+            let session_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str(panes_title));
             add_bound(
                 mtm,
                 &session_menu,
                 &target,
-                "New Session Tab",
+                tr("New Session Tab", "Nueva pestaña de sesión"),
                 sel!(newSession:),
                 Command::NewSession,
                 keybinds,
@@ -334,7 +336,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Split Right (Vertical)",
+                tr("Split Right (Vertical)", "Dividir a la derecha (vertical)"),
                 sel!(splitVertical:),
                 Command::SplitVertical,
                 keybinds,
@@ -343,7 +345,10 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Split Down (Horizontal)",
+                tr(
+                    "Split Down (Horizontal)",
+                    "Dividir hacia abajo (horizontal)",
+                ),
                 sel!(splitHorizontal:),
                 Command::SplitHorizontal,
                 keybinds,
@@ -353,7 +358,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Zoom / Unzoom Pane",
+                tr("Zoom / Unzoom Pane", "Ampliar / restaurar panel"),
                 sel!(toggleZoomPane:),
                 Command::ToggleZoomPane,
                 keybinds,
@@ -362,7 +367,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Equalize Splits",
+                tr("Equalize Splits", "Igualar divisiones"),
                 sel!(equalizeSplits:),
                 Command::EqualizeSplits,
                 keybinds,
@@ -371,7 +376,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Previous Split Pane",
+                tr("Previous Split Pane", "Panel dividido anterior"),
                 sel!(cyclePanePrev:),
                 Command::CyclePanePrev,
                 keybinds,
@@ -380,7 +385,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Next Split Pane",
+                tr("Next Split Pane", "Siguiente panel dividido"),
                 sel!(cyclePaneNext:),
                 Command::CyclePaneNext,
                 keybinds,
@@ -389,7 +394,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Previous Tab",
+                tr("Previous Tab", "Pestaña anterior"),
                 sel!(prevTab:),
                 Command::PrevTab,
                 keybinds,
@@ -398,7 +403,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Next Tab",
+                tr("Next Tab", "Siguiente pestaña"),
                 sel!(nextTab:),
                 Command::NextTab,
                 keybinds,
@@ -408,7 +413,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Jump to Waiting Agent",
+                tr("Jump to Waiting Agent", "Ir al agente en espera"),
                 sel!(jumpWaitingAgent:),
                 Command::JumpWaitingAgent,
                 keybinds,
@@ -417,7 +422,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Launch Claude Code",
+                tr("Launch Claude Code", "Iniciar Claude Code"),
                 sel!(launchClaude:),
                 "",
                 NSEventModifierFlags::empty(),
@@ -426,7 +431,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Launch Codex",
+                tr("Launch Codex", "Iniciar Codex"),
                 sel!(launchCodex:),
                 "",
                 NSEventModifierFlags::empty(),
@@ -435,7 +440,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Launch Antigravity",
+                tr("Launch Antigravity", "Iniciar Antigravity"),
                 sel!(launchAntigravity:),
                 "",
                 NSEventModifierFlags::empty(),
@@ -444,7 +449,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Launch OpenCode",
+                tr("Launch OpenCode", "Iniciar OpenCode"),
                 sel!(launchOpenCode:),
                 "",
                 NSEventModifierFlags::empty(),
@@ -454,7 +459,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Close Pane",
+                tr("Close Pane", "Cerrar panel"),
                 sel!(closePane:),
                 Command::ClosePane,
                 keybinds,
@@ -463,7 +468,7 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Close Tab",
+                tr("Close Tab", "Cerrar pestaña"),
                 sel!(closeTab:),
                 Command::CloseTab,
                 keybinds,
@@ -472,20 +477,21 @@ mod macos_menu {
                 mtm,
                 &session_menu,
                 &target,
-                "Reopen Closed",
+                tr("Reopen Closed", "Reabrir cerrada"),
                 sel!(reopenClosed:),
                 Command::ReopenClosed,
                 keybinds,
             );
-            attach_submenu(mtm, &main_menu, "Panes", &session_menu);
+            attach_submenu(mtm, &main_menu, panes_title, &session_menu);
 
             // 3. Edit Menu
-            let edit_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("Edit"));
+            let edit_title = tr("Edit", "Edición");
+            let edit_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str(edit_title));
             add_bound(
                 mtm,
                 &edit_menu,
                 &target,
-                "Copy",
+                tr("Copy", "Copiar"),
                 sel!(copySelection:),
                 Command::CopySelection,
                 keybinds,
@@ -494,7 +500,7 @@ mod macos_menu {
                 mtm,
                 &edit_menu,
                 &target,
-                "Paste",
+                tr("Paste", "Pegar"),
                 sel!(pasteClipboard:),
                 Command::PasteClipboard,
                 keybinds,
@@ -503,7 +509,7 @@ mod macos_menu {
                 mtm,
                 &edit_menu,
                 &target,
-                "Find Agents",
+                tr("Find Agents", "Buscar agentes"),
                 sel!(focusSearch:),
                 Command::FocusSearch,
                 keybinds,
@@ -512,20 +518,21 @@ mod macos_menu {
                 mtm,
                 &edit_menu,
                 &target,
-                "Clear Terminal",
+                tr("Clear Terminal", "Limpiar terminal"),
                 sel!(clearTerminal:),
                 Command::ClearTerminal,
                 keybinds,
             );
-            attach_submenu(mtm, &main_menu, "Edit", &edit_menu);
+            attach_submenu(mtm, &main_menu, edit_title, &edit_menu);
 
             // 4. View Menu
-            let view_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str("View"));
+            let view_title = tr("View", "Ver");
+            let view_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str(view_title));
             add_bound(
                 mtm,
                 &view_menu,
                 &target,
-                "Toggle Sidebar",
+                tr("Toggle Sidebar", "Mostrar/ocultar barra lateral"),
                 sel!(toggleSidebar:),
                 Command::ToggleSidebar,
                 keybinds,
@@ -534,7 +541,7 @@ mod macos_menu {
                 mtm,
                 &view_menu,
                 &target,
-                "Supervisor",
+                tr("Supervisor", "Supervisor"),
                 sel!(toggleSupervisor:),
                 Command::ToggleSupervisor,
                 keybinds,
@@ -543,7 +550,7 @@ mod macos_menu {
                 mtm,
                 &view_menu,
                 &target,
-                "Toggle Fullscreen",
+                tr("Toggle Fullscreen", "Pantalla completa"),
                 sel!(toggleFullscreen:),
                 Command::ToggleFullscreen,
                 keybinds,
@@ -553,7 +560,7 @@ mod macos_menu {
                 mtm,
                 &view_menu,
                 &target,
-                "Increase Font Size",
+                tr("Increase Font Size", "Aumentar tamaño de fuente"),
                 sel!(fontSizeUp:),
                 Command::FontSizeIncrease,
                 keybinds,
@@ -562,7 +569,7 @@ mod macos_menu {
                 mtm,
                 &view_menu,
                 &target,
-                "Decrease Font Size",
+                tr("Decrease Font Size", "Reducir tamaño de fuente"),
                 sel!(fontSizeDown:),
                 Command::FontSizeDecrease,
                 keybinds,
@@ -571,12 +578,12 @@ mod macos_menu {
                 mtm,
                 &view_menu,
                 &target,
-                "Reset Font Size",
+                tr("Reset Font Size", "Restablecer tamaño de fuente"),
                 sel!(fontSizeReset:),
                 Command::FontSizeReset,
                 keybinds,
             );
-            attach_submenu(mtm, &main_menu, "View", &view_menu);
+            attach_submenu(mtm, &main_menu, view_title, &view_menu);
 
             app.setMainMenu(Some(&main_menu));
             Some(Self { _target: target })

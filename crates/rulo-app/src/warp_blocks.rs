@@ -750,7 +750,7 @@ pub fn draw_warp_blocks_overlay(
 
             if has_cmd {
                 // Re-run button (native RULO circular arrow SVG + optional "Run")
-                let rlabel = "Run";
+                let rlabel = rulo_core::tr("Run", "Ejecutar");
                 let rw = if compact_btns {
                     24.0
                 } else {
@@ -815,7 +815,7 @@ pub fn draw_warp_blocks_overlay(
                 right_x = rrect.x - 4.0;
 
                 // Load into Dock (`Edit` button with bespoke pencil SVG)
-                let elabel = "Edit";
+                let elabel = rulo_core::tr("Edit", "Editar");
                 let ew = if compact_btns {
                     24.0
                 } else {
@@ -881,7 +881,7 @@ pub fn draw_warp_blocks_overlay(
             }
 
             // Copy Output button (native RULO Copy SVG)
-            let clabel = "Copy";
+            let clabel = rulo_core::tr("Copy", "Copiar");
             let cw = if compact_btns {
                 24.0
             } else {
@@ -950,7 +950,7 @@ pub fn draw_warp_blocks_overlay(
         if block.running {
             let dur_label = match block.duration_ms {
                 Some(ms) if ms >= 500 => format_block_duration(ms),
-                _ => "Running".to_string(),
+                _ => rulo_core::tr("Running", "Ejecutando").to_string(),
             };
             let tw = atlas.measure_text(FontFace::UiTiny, &dur_label);
             let sw = (14.0 + 14.0 + tw).ceil();

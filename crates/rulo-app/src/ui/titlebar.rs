@@ -1,4 +1,5 @@
 use super::*;
+use rulo_core::{is_es, tr};
 
 /// Top y of the vertical seam between sidebar and terminal canvas. On macOS a collapsed rail
 /// sits inside the traffic-light zone (0..82 pt), so the seam begins below the topbar.
@@ -159,7 +160,7 @@ pub(super) fn draw_base_surfaces(f: &mut Frame<'_>) {
 /// Room for the button that leaves Focus; the bar has no other view switches.
 fn restore_width(chrome: &UiChromeState) -> f32 {
     if chrome.focus.is_some() && !chrome.activity_open() {
-        68.0
+        if is_es() { 82.0 } else { 68.0 }
     } else {
         0.0
     }
@@ -190,10 +191,12 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
             (toggle_rect.x + 34.0, sidebar_w - 12.0)
         };
         let project = if chrome.activity_open() {
-            "Activity"
+            tr("Activity", "Actividad")
         } else {
             view.focused_session()
-                .map_or("Workspace", |s| s.project.as_str())
+                .map_or(tr("Workspace", "Espacio de trabajo"), |s| {
+                    s.project.as_str()
+                })
         };
         if right - left >= 48.0 {
             dl.text_vcentered_truncated(
@@ -392,14 +395,25 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
                     format_cpu_detail(gpu_pct),
                 )
             };
-            let l2 = format!(
-                "GUI {} · Daemon {} · VRAM {} · Tabs {} ({})",
-                format_mem_compact(app_metrics.gui_rss_bytes),
-                format_mem_compact(view.daemon_rss_bytes),
-                format_mem_compact(app_metrics.gpu_vram_bytes),
-                format_mem_compact(sessions_rss),
-                format_cpu_detail(sessions_cpu),
-            );
+            let l2 = if is_es() {
+                format!(
+                    "GUI {} · Servicio {} · VRAM {} · Pestañas {} ({})",
+                    format_mem_compact(app_metrics.gui_rss_bytes),
+                    format_mem_compact(view.daemon_rss_bytes),
+                    format_mem_compact(app_metrics.gpu_vram_bytes),
+                    format_mem_compact(sessions_rss),
+                    format_cpu_detail(sessions_cpu),
+                )
+            } else {
+                format!(
+                    "GUI {} · Daemon {} · VRAM {} · Tabs {} ({})",
+                    format_mem_compact(app_metrics.gui_rss_bytes),
+                    format_mem_compact(view.daemon_rss_bytes),
+                    format_mem_compact(app_metrics.gpu_vram_bytes),
+                    format_mem_compact(sessions_rss),
+                    format_cpu_detail(sessions_cpu),
+                )
+            };
             let w1 = atlas.measure_text(FontFace::UiSmall, &l1);
             let w2 = atlas.measure_text(FontFace::UiTiny, &l2);
             let tw = (w1.max(w2) + 22.0).clamp(240.0, 380.0);
@@ -719,12 +733,21 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             let pane_count = tab.root.pane_ids().len();
             let l1 = tab_tooltip_title(&title, git_branch.as_deref(), git_added, git_deleted);
             let l2 = if pane_count > 1 {
-                format!(
-                    "{NF_CPU} {}   {NF_RAM} {}   ·  {} panes",
-                    format_cpu_detail(tab_cpu),
-                    format_mem_detail(tab_rss),
-                    pane_count
-                )
+                if is_es() {
+                    format!(
+                        "{NF_CPU} {}   {NF_RAM} {}   ·  {} paneles",
+                        format_cpu_detail(tab_cpu),
+                        format_mem_detail(tab_rss),
+                        pane_count
+                    )
+                } else {
+                    format!(
+                        "{NF_CPU} {}   {NF_RAM} {}   ·  {} panes",
+                        format_cpu_detail(tab_cpu),
+                        format_mem_detail(tab_rss),
+                        pane_count
+                    )
+                }
             } else {
                 format!(
                     "{NF_CPU} {}   {NF_RAM} {}",
@@ -827,12 +850,21 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             let pane_count = tab.root.pane_ids().len();
             let l1 = tab_tooltip_title(&title, git_branch.as_deref(), git_added, git_deleted);
             let l2 = if pane_count > 1 {
-                format!(
-                    "{NF_CPU} {}   {NF_RAM} {}   ·  {} panes",
-                    format_cpu_detail(tab_cpu),
-                    format_mem_detail(tab_rss),
-                    pane_count
-                )
+                if is_es() {
+                    format!(
+                        "{NF_CPU} {}   {NF_RAM} {}   ·  {} paneles",
+                        format_cpu_detail(tab_cpu),
+                        format_mem_detail(tab_rss),
+                        pane_count
+                    )
+                } else {
+                    format!(
+                        "{NF_CPU} {}   {NF_RAM} {}   ·  {} panes",
+                        format_cpu_detail(tab_cpu),
+                        format_mem_detail(tab_rss),
+                        pane_count
+                    )
+                }
             } else {
                 format!(
                     "{NF_CPU} {}   {NF_RAM} {}",
@@ -899,19 +931,33 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
                     hidden_after
                 };
                 let hint = if focused {
-                    "Enter to switch"
+                    tr("Enter to switch", "Enter para cambiar")
                 } else {
-                    "Switch tab"
+                    tr("Switch tab", "Cambiar de pestaña")
                 };
+                let sub = if is_es() {
+                    if n == 1 {
+                        format!("1 oculta · {hint}")
+                    } else {
+                        format!("{n} ocultas · {hint}")
+                    }
+                } else {
+                    format!("{n} hidden · {hint}")
+                };
+                let tw = (atlas
+                    .measure_text(FontFace::UiSmall, &name)
+                    .max(atlas.measure_text(FontFace::UiTiny, &sub))
+                    + 22.0)
+                    .clamp(232.0, 320.0);
                 deferred_tooltip = Some((
                     Rect::new(
-                        rect.x.min((width - 240.0).max(8.0)),
+                        rect.x.min((width - tw - 8.0).max(8.0)),
                         TOPBAR_H + 6.0,
-                        232.0,
+                        tw,
                         44.0,
                     ),
                     name,
-                    format!("{n} hidden · {hint}"),
+                    sub,
                 ));
             }
         }
@@ -970,13 +1016,17 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
         dl.text_centered_in(
             atlas,
             rect,
-            "Restore",
+            tr("Restore", "Restaurar"),
             FontFace::UiSmall,
             theme.text_primary,
             Some(rect),
         );
         if hover {
-            let line = "Leave Focus and show every pane".to_string();
+            let line = tr(
+                "Leave Focus and show every pane",
+                "Salir de Enfoque y mostrar todos los paneles",
+            )
+            .to_string();
             let (w, h) = tooltip_size(atlas, &line, "");
             let x = (rect.x + (rect.w - w) * 0.5).min(width - w - 8.0).max(8.0);
             deferred_tooltip = Some((Rect::new(x, TOPBAR_H + 6.0, w, h), line, String::new()));
@@ -1043,12 +1093,19 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             dl.circle(dx, dy, 2.7, theme.status_waiting, None);
             if hover {
                 let l1 = match notification_auth {
-                    rulo_notify::NotificationAuthStatus::BannersDisabled => {
-                        "macOS banner style is set to None"
-                    }
-                    _ => "macOS is blocking RULO notifications",
+                    rulo_notify::NotificationAuthStatus::BannersDisabled => tr(
+                        "macOS banner style is set to None",
+                        "El estilo de avisos de macOS está en Ninguno",
+                    ),
+                    _ => tr(
+                        "macOS is blocking RULO notifications",
+                        "macOS está bloqueando las notificaciones de RULO",
+                    ),
                 };
-                let l2 = "Open Settings → Notifications to allow banners";
+                let l2 = tr(
+                    "Open Settings → Notifications to allow banners",
+                    "Abre Configuración → Notificaciones para permitir avisos",
+                );
                 let tw = atlas
                     .measure_text(FontFace::UiSmall, l1)
                     .max(atlas.measure_text(FontFace::UiTiny, l2))

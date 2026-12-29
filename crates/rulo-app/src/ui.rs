@@ -10,8 +10,8 @@ use crate::renderer::{DrawList, truncated_text};
 use crate::warp_prompt::{CommandHistory, WarpPromptState, WarpPromptStore};
 use rulo_agents::{AgentKind, AgentStatus};
 use rulo_core::{
-    AppConfig, CompactPaneSnapshot, Rect, Rgba, RightClickAction, SessionFilter, SessionView,
-    SplitDirection, TerminalInputMode, Theme, WarpDockStyle, WorkingAnimation,
+    AppConfig, CompactPaneSnapshot, Language, Rect, Rgba, RightClickAction, SessionFilter,
+    SessionView, SplitDirection, TerminalInputMode, Theme, WarpDockStyle, WorkingAnimation,
     WorkingAnimationPosition, WorkspaceView,
 };
 use std::collections::HashSet;
@@ -332,6 +332,7 @@ pub enum HitTarget {
     SettingsCard,
     SettingsClose,
     SettingsTabSelect(SettingsTab),
+    SettingsLanguage(Language),
     SettingsCycleFont,
     SettingsFontDec,
     SettingsFontInc,
@@ -535,13 +536,13 @@ fn review_reason(session: &SessionView) -> &'static str {
                 || detail.starts_with("do you want to allow")
                 || detail.starts_with("do you want to run")
             {
-                "Approval needed"
+                rulo_core::tr("Approval needed", "Aprobación requerida")
             } else if detail.contains("reply") || detail.contains("response") {
-                "Reply needed"
+                rulo_core::tr("Reply needed", "Requiere respuesta")
             } else if detail.starts_with("waiting for sign-in") {
-                "Sign-in needed"
+                rulo_core::tr("Sign-in needed", "Inicio de sesión")
             } else {
-                "Needs input"
+                rulo_core::tr("Needs input", "Requiere entrada")
             }
         }
         AgentStatus::Failed
@@ -550,9 +551,13 @@ fn review_reason(session: &SessionView) -> &'static str {
                 .to_ascii_lowercase()
                 .contains("tests failed") =>
         {
-            "Tests failed"
+            rulo_core::tr("Tests failed", "Pruebas fallidas")
         }
-        status => status.label(),
+        AgentStatus::Idle => rulo_core::tr("Idle", "Inactivo"),
+        AgentStatus::Working => rulo_core::tr("Working", "Trabajando"),
+        AgentStatus::Done => rulo_core::tr("Ready", "Listo"),
+        AgentStatus::Failed => rulo_core::tr("Failed", "Falló"),
+        AgentStatus::RateLimited => rulo_core::tr("Rate limited", "Límite alcanzado"),
     }
 }
 
@@ -806,6 +811,7 @@ struct Frame<'a> {
 }
 
 pub fn build_ui_frame(mut input: UiFrameInput<'_>) -> UiFrameOutput {
+    rulo_core::i18n::set_lang(input.config.language);
     let pointer = input.mouse_pos;
     if input.context_menu.is_some()
         || input.chrome.review.is_some()
@@ -917,12 +923,19 @@ fn notice(inp: &UiFrameInput<'_>) -> Option<Notice> {
         let more = urgent.count() - 1;
         let mut text = crate::panel::conflict_title(first);
         if more > 0 {
-            text = format!("{text} and {more} more");
+            text = if rulo_core::is_es() {
+                format!("{text} y {more} más")
+            } else {
+                format!("{text} and {more} more")
+            };
         }
         return Some(Notice {
             icon: LineIcon::TriangleAlert,
             text,
-            hint: "Click to see who is involved",
+            hint: rulo_core::tr(
+                "Click to see who is involved",
+                "Haz clic para ver quién participa",
+            ),
             color: inp.theme.status_waiting,
             target: HitTarget::SupervisorNotice(crate::panel::Page::Conflicts, None),
         });
@@ -943,20 +956,49 @@ fn notice(inp: &UiFrameInput<'_>) -> Option<Notice> {
     if let Some(s) = sessions.clone().find(|s| {
         s.status == AgentStatus::RateLimited && crate::panel::can_hand_off(inp.view, s.agent)
     }) {
-        let text = format!("{} is at its limit", s.agent.display_name());
-        return Some(about(s, text, "Click to continue in another agent"));
+        let text = if rulo_core::is_es() {
+            format!("{} alcanzó su límite", s.agent.display_name())
+        } else {
+            format!("{} is at its limit", s.agent.display_name())
+        };
+        return Some(about(
+            s,
+            text,
+            rulo_core::tr(
+                "Click to continue in another agent",
+                "Haz clic para continuar en otro agente",
+            ),
+        ));
     }
     if let Some(s) = sessions.find(|s| s.work.as_ref().is_some_and(|w| w.at_risk.is_some())) {
-        let text = format!("{} compacted its chat", s.agent.display_name());
-        return Some(about(s, text, "Click to remind it of what you told it"));
+        let text = if rulo_core::is_es() {
+            format!("{} compactó su chat", s.agent.display_name())
+        } else {
+            format!("{} compacted its chat", s.agent.display_name())
+        };
+        return Some(about(
+            s,
+            text,
+            rulo_core::tr(
+                "Click to remind it of what you told it",
+                "Haz clic para recordarle lo que le dijiste",
+            ),
+        ));
     }
     let quotas = inp.view.quotas.iter();
     let mut unusual = quotas.filter_map(|(a, q)| Some((a, q.pace.as_ref()?.sudden?)));
     if let Some((agent, (points, minutes))) = unusual.next() {
         return Some(Notice {
             icon: LineIcon::TriangleAlert,
-            text: format!("Unusual use of {}", agent.display_name()),
-            hint: "Click to see where it goes",
+            text: if rulo_core::is_es() {
+                format!("Uso inusual de {}", agent.display_name())
+            } else {
+                format!("Unusual use of {}", agent.display_name())
+            },
+            hint: rulo_core::tr(
+                "Click to see where it goes",
+                "Haz clic para ver dónde se usa",
+            ),
             color: inp.theme.status_waiting,
             target: HitTarget::SupervisorNotice(crate::panel::Page::Usage, None),
         })
@@ -965,8 +1007,12 @@ fn notice(inp: &UiFrameInput<'_>) -> Option<Notice> {
     let version = inp.chrome.update.as_ref()?;
     Some(Notice {
         icon: LineIcon::Download,
-        text: format!("RULO {version} is available"),
-        hint: "Click for options",
+        text: if rulo_core::is_es() {
+            format!("RULO {version} está disponible")
+        } else {
+            format!("RULO {version} is available")
+        },
+        hint: rulo_core::tr("Click for options", "Haz clic para ver opciones"),
         color: inp.theme.accent_orange,
         target: HitTarget::UpdateNotice,
     })
@@ -1001,9 +1047,9 @@ fn tooltip_size(atlas: &mut GlyphAtlas, line1: &str, line2: &str) -> (f32, f32) 
 
 fn filter_label(filter: SessionFilter) -> &'static str {
     match filter {
-        SessionFilter::All => "All",
-        SessionFilter::Waiting => "Waiting",
-        SessionFilter::Working => "Working",
+        SessionFilter::All => rulo_core::tr("All", "Todas"),
+        SessionFilter::Waiting => rulo_core::tr("Waiting", "Espera"),
+        SessionFilter::Working => rulo_core::tr("Working", "En curso"),
     }
 }
 

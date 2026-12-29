@@ -244,7 +244,7 @@ impl RuloApp {
                 if self.view.reopens {
                     self.client.send(ClientRequest::ReopenClosed);
                 } else {
-                    self.show_toast("Nothing to reopen");
+                    self.show_toast(rulo_core::tr("Nothing to reopen", "Nada que reabrir"));
                 }
             }
             Command::PrevTab => {
@@ -285,7 +285,7 @@ impl RuloApp {
                     if self.view.session(&pane_id).is_some_and(|s| !s.archived) {
                         self.client.send(ClientRequest::FocusPane { pane_id });
                     } else {
-                        self.show_toast("Session closed");
+                        self.show_toast(rulo_core::tr("Session closed", "Sesión cerrada"));
                     }
                 }
             }
@@ -374,7 +374,7 @@ impl RuloApp {
                             .map(str::to_string)
                         {
                             if !sel.is_empty() && copy_to_clipboard(&sel) {
-                                self.show_toast("Copied");
+                                self.show_toast(rulo_core::tr("Copied", "Copiado"));
                             }
                             self.request_redraw();
                             return;
@@ -444,15 +444,23 @@ impl RuloApp {
             }
             Command::OpenTarget(url) => {
                 if open_target(&url) {
-                    self.show_toast("Opened URL");
+                    self.show_toast(rulo_core::tr("Opened URL", "URL abierta"));
                 }
             }
             Command::OpenPath(path) => {
                 if open_path(&path) {
                     let label = path
                         .file_name()
-                        .map(|n| format!("Opened {}", n.to_string_lossy()))
-                        .unwrap_or_else(|| "Opened path".to_string());
+                        .map(|n| {
+                            if rulo_core::is_es() {
+                                format!("Abierto {}", n.to_string_lossy())
+                            } else {
+                                format!("Opened {}", n.to_string_lossy())
+                            }
+                        })
+                        .unwrap_or_else(|| {
+                            rulo_core::tr("Opened path", "Ruta abierta").to_string()
+                        });
                     self.show_toast(label);
                 }
             }
@@ -501,9 +509,16 @@ impl RuloApp {
                 self.client
                     .send(ClientRequest::KillProjectProcesses { space_id });
                 if let Some(name) = project_name {
-                    self.show_toast(format!("Killed all processes in {name}"));
+                    self.show_toast(if rulo_core::is_es() {
+                        format!("Se detuvieron los procesos en {name}")
+                    } else {
+                        format!("Killed all processes in {name}")
+                    });
                 } else {
-                    self.show_toast("Killed all project processes");
+                    self.show_toast(rulo_core::tr(
+                        "Killed all project processes",
+                        "Se detuvieron los procesos del proyecto",
+                    ));
                 }
             }
             Command::CloseProject(space_id) => {

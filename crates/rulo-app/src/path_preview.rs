@@ -1433,20 +1433,40 @@ fn extract_url_candidate(raw: &str) -> Option<(String, usize, usize)> {
 
 /// Reads a file (or directory listing) safely for the popover's Copy button.
 pub fn read_file_for_copy(path: &Path) -> Result<String, String> {
-    let meta = fs::metadata(path).map_err(|e| format!("Cannot read: {e}"))?;
+    let meta = fs::metadata(path).map_err(|e| {
+        if rulo_core::is_es() {
+            format!("No se puede leer: {e}")
+        } else {
+            format!("Cannot read: {e}")
+        }
+    })?;
     if meta.is_dir() {
         let entries = sorted_dir_entries(path, 200);
         return Ok(entries.join("\n"));
     }
     if meta.len() as usize > COPY_MAX_BYTES {
-        return Err(format!(
-            "File too large ({}) to copy",
-            format_bytes(meta.len())
-        ));
+        return Err(if rulo_core::is_es() {
+            format!(
+                "Archivo demasiado grande ({}) para copiar",
+                format_bytes(meta.len())
+            )
+        } else {
+            format!("File too large ({}) to copy", format_bytes(meta.len()))
+        });
     }
-    let bytes = fs::read(path).map_err(|e| format!("Read failed: {e}"))?;
+    let bytes = fs::read(path).map_err(|e| {
+        if rulo_core::is_es() {
+            format!("Error de lectura: {e}")
+        } else {
+            format!("Read failed: {e}")
+        }
+    })?;
     if bytes.iter().take(2048).any(|&b| b == 0) {
-        return Err("Binary file cannot be copied as text".to_string());
+        return Err(rulo_core::tr(
+            "Binary file cannot be copied as text",
+            "No se puede copiar un archivo binario como texto",
+        )
+        .to_string());
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -1470,12 +1490,16 @@ pub fn build_file_preview(
             short_path,
             badge: "ERR".to_string(),
             line_badge: None,
-            meta_summary: "Unavailable".to_string(),
+            meta_summary: rulo_core::tr("Unavailable", "No disponible").to_string(),
             open_action: PathOpenAction::Reveal,
             is_dir: false,
             is_binary: false,
             body: PreviewBody::Message {
-                text: "Could not read file metadata.".to_string(),
+                text: rulo_core::tr(
+                    "Could not read file metadata.",
+                    "No se pudieron leer los metadatos del archivo.",
+                )
+                .to_string(),
             },
             initial_scroll: 0,
             truncated: false,
@@ -1574,7 +1598,13 @@ pub fn build_file_preview(
     if is_pdf_extension(&ext_lower)
         && let Some((image, page_count)) = load_pdf_preview(path, PREVIEW_MEDIA_MAX_DIM)
     {
-        let pages_label = if page_count == 1 {
+        let pages_label = if rulo_core::is_es() {
+            if page_count == 1 {
+                "1 página".to_string()
+            } else {
+                format!("{page_count} páginas")
+            }
+        } else if page_count == 1 {
             "1 page".to_string()
         } else {
             format!("{page_count} pages")
@@ -1611,7 +1641,11 @@ pub fn build_file_preview(
             is_dir: false,
             is_binary: false,
             body: PreviewBody::Message {
-                text: "Permission denied or unreadable file.".to_string(),
+                text: rulo_core::tr(
+                    "Permission denied or unreadable file.",
+                    "Permiso denegado o archivo ilegible.",
+                )
+                .to_string(),
             },
             initial_scroll: 0,
             truncated: false,
@@ -1629,15 +1663,26 @@ pub fn build_file_preview(
                 badge
             },
             line_badge: None,
-            meta_summary: format!("Binary · {}", format_bytes(size_bytes)),
+            meta_summary: if rulo_core::is_es() {
+                format!("Binario · {}", format_bytes(size_bytes))
+            } else {
+                format!("Binary · {}", format_bytes(size_bytes))
+            },
             open_action,
             is_dir: false,
             is_binary: true,
             body: PreviewBody::Message {
-                text: format!(
-                    "Binary file ({}) — reveal in Finder or copy its path.",
-                    format_bytes(size_bytes)
-                ),
+                text: if rulo_core::is_es() {
+                    format!(
+                        "Archivo binario ({}) — muéstralo en Finder o copia su ruta.",
+                        format_bytes(size_bytes)
+                    )
+                } else {
+                    format!(
+                        "Binary file ({}) — reveal in Finder or copy its path.",
+                        format_bytes(size_bytes)
+                    )
+                },
             },
             initial_scroll: 0,
             truncated: false,
@@ -1693,7 +1738,7 @@ pub fn build_file_preview(
     if lines.is_empty() {
         lines.push(FilePreviewLine {
             number: None,
-            text: "(empty file)".to_string(),
+            text: rulo_core::tr("(empty file)", "(archivo vacío)").to_string(),
             tokens: Vec::new(),
             highlighted: false,
         });
@@ -1708,7 +1753,17 @@ pub fn build_file_preview(
     };
 
     let truncated = buf_end < total_lines || !fully_loaded;
-    let lines_label = if fully_loaded {
+    let lines_label = if rulo_core::is_es() {
+        if fully_loaded {
+            if total_lines == 1 {
+                "1 línea".to_string()
+            } else {
+                format!("{total_lines} líneas")
+            }
+        } else {
+            format!("{total_lines}+ líneas")
+        }
+    } else if fully_loaded {
         format!("{total_lines} lines")
     } else {
         format!("{total_lines}+ lines")
@@ -1740,6 +1795,21 @@ pub fn build_file_preview(
 }
 
 fn format_dir_counts(folders: usize, files: usize, is_bundle: bool) -> String {
+    if rulo_core::is_es() {
+        let prefix = if is_bundle { "Contenido · " } else { "" };
+        return match (folders, files) {
+            (0, 0) => format!("{prefix}Vacío"),
+            (1, 0) => format!("{prefix}1 carpeta"),
+            (f, 0) => format!("{prefix}{f} carpetas"),
+            (0, 1) => format!("{prefix}1 archivo"),
+            (0, n) => format!("{prefix}{n} archivos"),
+            (f, n) => {
+                let fl = if f == 1 { "carpeta" } else { "carpetas" };
+                let nl = if n == 1 { "archivo" } else { "archivos" };
+                format!("{prefix}{f} {fl} · {n} {nl}")
+            }
+        };
+    }
     let prefix = if is_bundle { "Contents · " } else { "" };
     match (folders, files) {
         (0, 0) => format!("{prefix}Empty"),
@@ -1861,7 +1931,15 @@ fn collect_rich_dir_entries(path: &Path, limit: usize) -> (Vec<DirEntryPreview>,
                 fs::read_dir(&ep)
                     .map(|sub| {
                         let count = sub.flatten().take(100).count();
-                        if count >= 100 {
+                        if rulo_core::is_es() {
+                            if count >= 100 {
+                                "99+ elementos".to_string()
+                            } else if count == 1 {
+                                "1 elemento".to_string()
+                            } else {
+                                format!("{count} elementos")
+                            }
+                        } else if count >= 100 {
                             "99+ items".to_string()
                         } else if count == 1 {
                             "1 item".to_string()
@@ -1869,9 +1947,9 @@ fn collect_rich_dir_entries(path: &Path, limit: usize) -> (Vec<DirEntryPreview>,
                             format!("{count} items")
                         }
                     })
-                    .unwrap_or_else(|_| "folder".to_string())
+                    .unwrap_or_else(|_| rulo_core::tr("folder", "carpeta").to_string())
             } else {
-                "folder".to_string()
+                rulo_core::tr("folder", "carpeta").to_string()
             };
             dirs.push(DirEntryPreview {
                 name: format!("{name}/"),

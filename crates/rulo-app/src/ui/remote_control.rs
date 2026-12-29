@@ -87,10 +87,10 @@ pub(super) fn tone_of(state: Option<&RemoteControlState>) -> Tone {
 
 pub(super) fn state_label(state: Option<&RemoteControlState>) -> String {
     match state {
-        None => "Off".into(),
-        Some(RemoteControlState::Connecting) => "Connecting".into(),
-        Some(RemoteControlState::Connected) => "Connected".into(),
-        Some(RemoteControlState::Running) => "Running".into(),
+        None => rulo_core::tr("Off", "Inactivo").into(),
+        Some(RemoteControlState::Connecting) => rulo_core::tr("Connecting", "Conectando").into(),
+        Some(RemoteControlState::Connected) => rulo_core::tr("Connected", "Conectado").into(),
+        Some(RemoteControlState::Running) => rulo_core::tr("Running", "Ejecutando").into(),
         Some(RemoteControlState::Error(msg)) => format!("Error: {msg}"),
     }
 }
@@ -282,7 +282,13 @@ pub(super) fn popover_rows(
         },
     ];
     let Some(view) = view else {
-        rows.push(Row::Hint("Click the phone icon to turn it on".into()));
+        rows.push(Row::Hint(
+            rulo_core::tr(
+                "Click the phone icon to turn it on",
+                "Haz clic en el icono del teléfono para activarlo",
+            )
+            .into(),
+        ));
         return rows;
     };
     if let Some((used, total)) = view.capacity {
@@ -298,7 +304,7 @@ pub(super) fn popover_rows(
         let skip = view.console_tail.len().saturating_sub(CONSOLE_LINES);
         let mut lines: Vec<String> = view.console_tail[skip..].to_vec();
         if lines.is_empty() {
-            lines.push(NO_OUTPUT.into());
+            lines.push(rulo_core::tr(NO_OUTPUT, "(sin salida todavía)").into());
         }
         rows.push(Row::Console(lines));
     }
@@ -355,7 +361,15 @@ pub(super) fn mirror_rows(view: &WorkspaceView, now: u64) -> Vec<MirrorRow> {
         return vec![MirrorRow {
             id: None,
             name: "Mirror / Moshi".into(),
-            detail: format!("{} connected", view.mirror_clients),
+            detail: if rulo_core::is_es() {
+                if view.mirror_clients == 1 {
+                    "1 conectado".into()
+                } else {
+                    format!("{} conectados", view.mirror_clients)
+                }
+            } else {
+                format!("{} connected", view.mirror_clients)
+            },
         }];
     }
     view.mirrors
@@ -374,7 +388,7 @@ pub(super) fn mirror_rows(view: &WorkspaceView, now: u64) -> Vec<MirrorRow> {
 
 fn connected_for(secs: u64) -> String {
     match secs / 60 {
-        0 => "just now".into(),
+        0 => rulo_core::tr("just now", "ahora").into(),
         m @ 1..60 => format!("{m} min"),
         m @ 60..1440 => format!("{} h", m / 60),
         m => format!("{} d", m / 1440),
@@ -488,7 +502,7 @@ pub(super) fn draw_popover(
                     atlas,
                     x0,
                     cy,
-                    "Capacity",
+                    rulo_core::tr("Capacity", "Capacidad"),
                     FontFace::UiTiny,
                     theme.text_secondary,
                     clip,
@@ -528,7 +542,7 @@ pub(super) fn draw_popover(
                     atlas,
                     x0,
                     cy,
-                    "Open in claude.ai",
+                    rulo_core::tr("Open in claude.ai", "Abrir en claude.ai"),
                     FontFace::UiSmall,
                     if hover {
                         theme.text_primary
@@ -553,9 +567,9 @@ pub(super) fn draw_popover(
                     x0,
                     cy,
                     if *expanded {
-                        "Hide console"
+                        rulo_core::tr("Hide console", "Ocultar consola")
                     } else {
-                        "Show console"
+                        rulo_core::tr("Show console", "Mostrar consola")
                     },
                     FontFace::UiSmall,
                     if hover {
@@ -676,7 +690,7 @@ pub(super) fn draw_global_popover(
         atlas,
         x0,
         rect.y + 16.5,
-        "Remote Control",
+        rulo_core::tr("Remote Control", "Control remoto"),
         FontFace::UiMedium,
         theme.text_primary,
         clip,
@@ -692,9 +706,9 @@ pub(super) fn draw_global_popover(
             Tone::Red
         };
         let badge_txt = match header_tone {
-            Tone::Green => "Live",
-            Tone::Amber => "Syncing",
-            _ => "Issue",
+            Tone::Green => rulo_core::tr("Live", "Activo"),
+            Tone::Amber => rulo_core::tr("Syncing", "Sincronizando"),
+            _ => rulo_core::tr("Issue", "Problema"),
         };
         let badge_col = tone_color(theme, header_tone);
         let bw = atlas.measure_text(FontFace::UiTiny, badge_txt);
@@ -732,7 +746,7 @@ pub(super) fn draw_global_popover(
         let hover = clickable(dl, hits, theme, mouse, button, rect, HitTarget::PhoneOpen);
         let fill = theme.overlay(if hover { 0.14 } else { 0.07 });
         dl.rounded_rect(button, 7.0, fill, Rgba::TRANSPARENT, 0.0, clip);
-        let label = "Connect phone…";
+        let label = rulo_core::tr("Connect phone…", "Conectar teléfono…");
         dl.text_centered_in(
             atlas,
             button,
@@ -749,7 +763,10 @@ pub(super) fn draw_global_popover(
             atlas,
             x0,
             y + 10.0,
-            "No active mirror or services",
+            rulo_core::tr(
+                "No active mirror or services",
+                "Sin mirror ni servicios activos",
+            ),
             FontFace::UiSmall,
             theme.text_secondary,
             clip,
@@ -758,7 +775,10 @@ pub(super) fn draw_global_popover(
             atlas,
             x0,
             y + 26.0,
-            "See these sessions on your phone",
+            rulo_core::tr(
+                "See these sessions on your phone",
+                "Mira estas sesiones en tu teléfono",
+            ),
             FontFace::UiTiny,
             theme.text_dim,
             clip,
@@ -791,7 +811,7 @@ pub(super) fn draw_global_popover(
                     mouse,
                     rect,
                     cy,
-                    "Disconnect",
+                    rulo_core::tr("Disconnect", "Desconectar"),
                     target,
                 );
                 button.x - 8.0
@@ -832,7 +852,17 @@ pub(super) fn draw_global_popover(
     for (idx, row) in rows.iter().enumerate() {
         let cy = y + GLOBAL_ROW_H * 0.5;
         let target = HitTarget::RemoteToggle(row.root.clone());
-        let off = row_button(dl, atlas, theme, hits, mouse, rect, cy, "Off", target);
+        let off = row_button(
+            dl,
+            atlas,
+            theme,
+            hits,
+            mouse,
+            rect,
+            cy,
+            rulo_core::tr("Off", "Apagar"),
+            target,
+        );
         if draw_row_signal_indicator(
             dl,
             x0 + 6.0,

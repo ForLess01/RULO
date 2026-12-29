@@ -33,11 +33,31 @@ pub(super) fn draw_briefing(
         lines.push((label.to_owned(), theme.text_muted, 7.0));
         lines.extend(texts.into_iter().map(|t| (t.clone(), color, 0.0)));
     };
-    let attention: Vec<String> = told.attention.iter().cloned().collect();
-    block("Needs you", &attention, theme.status_waiting);
-    block("Objective", &[told.objective.clone()], theme.text_primary);
-    block("Done", &told.done, theme.text_primary);
-    block("Pending", &told.pending, theme.text_secondary);
+    let attention: Vec<String> = told
+        .attention
+        .iter()
+        .map(|t| rulo_core::translate_status_text(t).into_owned())
+        .collect();
+    block(
+        rulo_core::tr("Needs you", "Te necesita"),
+        &attention,
+        theme.status_waiting,
+    );
+    block(
+        rulo_core::tr("Objective", "Objetivo"),
+        &[told.objective.clone()],
+        theme.text_primary,
+    );
+    block(
+        rulo_core::tr("Done", "Listo"),
+        &told.done,
+        theme.text_primary,
+    );
+    block(
+        rulo_core::tr("Pending", "Pendiente"),
+        &told.pending,
+        theme.text_secondary,
+    );
 
     let head = 34.0;
     let foot = 38.0;
@@ -59,7 +79,11 @@ pub(super) fn draw_briefing(
 
     let cy = card.y + 19.0;
     let away = orbital::format_remaining(told.away_secs);
-    let title = format!("While you were away  ·  {away}");
+    let title = if rulo_core::is_es() {
+        format!("Mientras no estabas  ·  {away}")
+    } else {
+        format!("While you were away  ·  {away}")
+    };
     let room = w - PAD * 2.0 - 24.0;
     let (x, face_title) = (card.x + PAD, FontFace::UiMedium);
     dl.text_vcentered_truncated(
@@ -97,8 +121,14 @@ pub(super) fn draw_briefing(
     let row = Rect::new(card.x, card.y + h - foot + 2.0, w, foot - 4.0);
     let mut right = card.x + w - PAD;
     for (label, target) in [
-        ("Details", HitTarget::BriefingDetails(pane())),
-        ("See Changes", HitTarget::BriefingChanges(pane())),
+        (
+            rulo_core::tr("Details", "Detalles"),
+            HitTarget::BriefingDetails(pane()),
+        ),
+        (
+            rulo_core::tr("See Changes", "Ver cambios"),
+            HitTarget::BriefingChanges(pane()),
+        ),
     ] {
         // Only its label is used; the pointer finds the target.
         let button = Button::new(label, Do::TakeCheckpoint);

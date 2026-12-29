@@ -74,18 +74,18 @@ impl SyntaxLang {
             Self::Python => "Python",
             Self::Go => "Go",
             Self::Swift => "Swift",
-            Self::CLike => "Code",
+            Self::CLike => rulo_core::tr("Code", "Código"),
             Self::Json => "JSON",
             Self::Toml => "TOML",
             Self::Yaml => "YAML",
             Self::Markdown => "Markdown",
             Self::Shell => "Shell",
-            Self::Html => "Markup",
+            Self::Html => rulo_core::tr("Markup", "Marcado"),
             Self::Css => "CSS",
             Self::Sql => "SQL",
             Self::Diff => "Diff",
             Self::Shader => "Shader",
-            Self::Plain => "Text",
+            Self::Plain => rulo_core::tr("Text", "Texto"),
         }
     }
 

@@ -180,8 +180,18 @@ impl RuloApp {
                 let label = if paths.len() == 1 {
                     paths[0]
                         .file_name()
-                        .map(|n| format!("Attached {}", n.to_string_lossy()))
-                        .unwrap_or_else(|| "Attached file".to_string())
+                        .map(|n| {
+                            if rulo_core::is_es() {
+                                format!("Adjuntado {}", n.to_string_lossy())
+                            } else {
+                                format!("Attached {}", n.to_string_lossy())
+                            }
+                        })
+                        .unwrap_or_else(|| {
+                            rulo_core::tr("Attached file", "Archivo adjuntado").to_string()
+                        })
+                } else if rulo_core::is_es() {
+                    format!("{} archivos adjuntados", paths.len())
                 } else {
                     format!("Attached {} files", paths.len())
                 };

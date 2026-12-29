@@ -664,7 +664,7 @@ pub(super) fn draw_balloon(f: &mut Frame<'_>) {
     }
     if cut {
         let row = Rect::new(left, y, inner, LINE_H);
-        let line = "See the rest in the chat";
+        let line = rulo_core::tr("See the rest in the chat", "Ver el resto en el chat");
         let ink = theme.link_blue;
         dl.text_vcentered(
             atlas,

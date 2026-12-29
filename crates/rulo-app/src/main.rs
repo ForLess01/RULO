@@ -175,6 +175,7 @@ struct RuloApp {
     draw_list: DrawList,
     _menu_bar: Option<NativeMenuBar>,
     menu_keybinds: Vec<String>,
+    menu_language: rulo_core::Language,
     config_dirty: bool,
     last_config_save: Option<Instant>,
     client: DaemonClient,
@@ -257,6 +258,12 @@ impl RuloApp {
         }));
 
         let config = AppConfig::load();
+        rulo_core::i18n::set_lang(config.language);
+        notifier.set_action_labels(
+            rulo_core::tr("Reply", "Responder"),
+            rulo_core::tr("Send", "Enviar"),
+            rulo_core::tr("Focus", "Enfocar"),
+        );
         let keybinds = KeybindTable::from_config(&config.keybinds);
         let chrome = UiChromeState::new(config.sidebar_width);
         let theme = theme_from_config(&config);
@@ -269,6 +276,7 @@ impl RuloApp {
             draw_list: DrawList::new(),
             _menu_bar: None,
             menu_keybinds: Vec::new(),
+            menu_language: rulo_core::Language::default(),
             config_dirty: false,
             last_config_save: None,
             client,
@@ -421,7 +429,9 @@ impl ApplicationHandler<AppEvent> for RuloApp {
         crate::platform::set_window_appearance(&window, self.theme.is_light());
 
         self.apply_app_icon();
+        rulo_core::i18n::set_lang(self.config.language);
         self.menu_keybinds = self.config.keybinds.clone();
+        self.menu_language = self.config.language;
         let menu_proxy = self.proxy.clone();
         self._menu_bar = NativeMenuBar::install(
             Arc::new(move |act| {
@@ -472,9 +482,9 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                 Ok(content) => {
                     if copy_to_clipboard(&content) {
                         self.show_toast(if is_dir {
-                            "Copied folder list"
+                            rulo_core::tr("Copied folder list", "Lista de carpeta copiada")
                         } else {
-                            "Copied file content"
+                            rulo_core::tr("Copied file content", "Contenido del archivo copiado")
                         });
                     }
                 }
@@ -651,7 +661,7 @@ impl ApplicationHandler<AppEvent> for RuloApp {
                             .map(str::to_string)
                         {
                             if !sel.is_empty() && copy_to_clipboard(&sel) {
-                                self.show_toast("Copied");
+                                self.show_toast(rulo_core::tr("Copied", "Copiado"));
                             }
                         }
                     }

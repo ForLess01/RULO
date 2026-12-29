@@ -504,7 +504,9 @@ pub fn format_remaining(secs: u64) -> String {
 
 pub fn format_age(secs: u64) -> String {
     if secs < 60 {
-        "just now".to_string()
+        rulo_core::tr("just now", "ahora").to_string()
+    } else if rulo_core::is_es() {
+        format!("hace {}", format_remaining(secs))
     } else {
         format!("{} ago", format_remaining(secs))
     }
@@ -514,10 +516,18 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-/// `Dec 13, 22:00` from local-time components.
+const MONTHS_ES: [&str; 12] = [
+    "Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic",
+];
+
+/// `Dec 13, 22:00` (or `13 Dic, 22:00` in Spanish) from local-time components.
 pub fn format_local(month: u32, day: u32, hour: u32, min: u32) -> String {
-    let m = MONTHS[(month.clamp(1, 12) - 1) as usize];
-    format!("{m} {day}, {hour:02}:{min:02}")
+    let idx = (month.clamp(1, 12) - 1) as usize;
+    if rulo_core::is_es() {
+        format!("{day} {}, {hour:02}:{min:02}", MONTHS_ES[idx])
+    } else {
+        format!("{} {day}, {hour:02}:{min:02}", MONTHS[idx])
+    }
 }
 
 #[cfg(unix)]
@@ -581,7 +591,10 @@ fn window_row(
 ) -> PopoverRow {
     let (resets_in, resets_at) = match w.resets_at {
         Some(at) if at > now_epoch => (Some(format_remaining(at - now_epoch)), Some(local(at))),
-        Some(at) => (Some("resetting".to_string()), Some(local(at))),
+        Some(at) => (
+            Some(rulo_core::tr("resetting", "reiniciando").to_string()),
+            Some(local(at)),
+        ),
         None => (w.resets_in.clone(), None),
     };
     PopoverRow::Window {
@@ -605,11 +618,21 @@ pub fn popover_rows(
     }];
     let mut has_window = false;
     if let Some(w) = &q.five_hour {
-        rows.push(window_row("5-hour", w, now_epoch, local));
+        rows.push(window_row(
+            rulo_core::tr("5-hour", "5 horas"),
+            w,
+            now_epoch,
+            local,
+        ));
         has_window = true;
     }
     if let Some(w) = &q.weekly {
-        rows.push(window_row("Weekly", w, now_epoch, local));
+        rows.push(window_row(
+            rulo_core::tr("Weekly", "Semanal"),
+            w,
+            now_epoch,
+            local,
+        ));
         has_window = true;
     }
     for e in &q.extra {
@@ -625,11 +648,14 @@ pub fn popover_rows(
         let label = q
             .window_label
             .clone()
-            .unwrap_or_else(|| "Quota".to_string());
+            .unwrap_or_else(|| rulo_core::tr("Quota", "Cuota").to_string());
         rows.push(window_row(&label, &w, now_epoch, local));
     }
     if let Some(c) = &q.cost {
-        let period = c.period.clone().unwrap_or_else(|| "Cost cap".to_string());
+        let period = c
+            .period
+            .clone()
+            .unwrap_or_else(|| rulo_core::tr("Cost cap", "Límite de coste").to_string());
         rows.push(PopoverRow::Line {
             label: period,
             value: format!("{:.0} / {:.0} {}", c.used, c.limit, c.currency),
@@ -637,14 +663,14 @@ pub fn popover_rows(
     }
     if let Some(cr) = q.credits {
         rows.push(PopoverRow::Line {
-            label: "Credits".to_string(),
+            label: rulo_core::tr("Credits", "Créditos").to_string(),
             value: format!("{cr:.2}"),
         });
     }
     let status = match q.age_secs {
-        None => "No live quota yet",
-        Some(a) if a > STALE_AFTER_SECS => "Stale",
-        Some(_) => "Connected",
+        None => rulo_core::tr("No live quota yet", "Sin cuota en vivo aún"),
+        Some(a) if a > STALE_AFTER_SECS => rulo_core::tr("Stale", "Desactualizado"),
+        Some(_) => rulo_core::tr("Connected", "Conectado"),
     };
     rows.push(PopoverRow::Footer {
         updated: q.age_secs.map(format_age),
@@ -661,19 +687,51 @@ pub fn add_pace(rows: &mut Vec<PopoverRow>, q: &QuotaView, active: usize) {
         rows.insert(at, PopoverRow::Line { label, value });
     };
     if let Some(pace) = &q.pace {
-        line("Recent use", format!("{:.0} points/h", pace.per_hour));
+        line(
+            rulo_core::tr("Recent use", "Uso reciente"),
+            if rulo_core::is_es() {
+                format!("{:.0} puntos/h", pace.per_hour)
+            } else {
+                format!("{:.0} points/h", pace.per_hour)
+            },
+        );
         if let Some(left) = pace.left {
-            line("Lasts, estimated", format_remaining(left));
+            line(
+                rulo_core::tr("Lasts, estimated", "Duración estimada"),
+                format_remaining(left),
+            );
         }
         if let Some(risk) = pace.risk {
-            line("Risk of running out", risk.label().to_owned());
+            let risk_text = if rulo_core::is_es() {
+                match risk {
+                    rulo_core::usage::Risk::Low => "Bajo",
+                    rulo_core::usage::Risk::Medium => "Medio",
+                    rulo_core::usage::Risk::High => "Alto",
+                }
+            } else {
+                risk.label()
+            };
+            line(
+                rulo_core::tr("Risk of running out", "Riesgo de agotarse"),
+                risk_text.to_owned(),
+            );
         }
         if let Some((points, minutes)) = pace.sudden {
-            line("Unusual use", format!("{points} points in {minutes}m"));
+            line(
+                rulo_core::tr("Unusual use", "Uso inusual"),
+                if rulo_core::is_es() {
+                    format!("{points} puntos en {minutes}m")
+                } else {
+                    format!("{points} points in {minutes}m")
+                },
+            );
         }
     }
     if active > 0 {
-        line("Working now", active.to_string());
+        line(
+            rulo_core::tr("Working now", "Trabajando ahora"),
+            active.to_string(),
+        );
     }
 }
 
@@ -707,7 +765,7 @@ pub fn popover_height(rows: &[PopoverRow]) -> f32 {
 }
 
 pub fn popover_width() -> f32 {
-    POP_W
+    if rulo_core::is_es() { 260.0 } else { POP_W }
 }
 
 /// Draws the popover into `rect` (size from `popover_width` / `popover_height`).
@@ -771,7 +829,11 @@ pub fn draw_quota_popover(
                     theme.text_secondary,
                     clip,
                 );
-                let pct = format!("{remaining}% available");
+                let pct = if rulo_core::is_es() {
+                    format!("{remaining}% disponible")
+                } else {
+                    format!("{remaining}% available")
+                };
                 let pw = atlas.measure_text(FontFace::UiTiny, &pct);
                 let state = classify(Some(*remaining), false, false, false);
                 dl.text_vcentered(
@@ -807,7 +869,15 @@ pub fn draw_quota_popover(
                 if resets_in.is_some() || resets_at.is_some() {
                     let mut t = String::new();
                     if let Some(i) = resets_in {
-                        t.push_str(&format!("Resets in {i}"));
+                        if rulo_core::is_es() {
+                            if i == "reiniciando" {
+                                t.push_str("Reiniciando");
+                            } else {
+                                t.push_str(&format!("Se restablece en {i}"));
+                            }
+                        } else {
+                            t.push_str(&format!("Resets in {i}"));
+                        }
                     }
                     if let Some(a) = resets_at {
                         if !t.is_empty() {
@@ -853,6 +923,7 @@ pub fn draw_quota_popover(
                 let cy = y + h * 0.5 + 2.0;
                 dl.rect(Rect::new(x0, y, inner_w, 1.0), theme.border, clip);
                 let left = match updated {
+                    Some(u) if rulo_core::is_es() => format!("Actualizado {u}"),
                     Some(u) => format!("Updated {u}"),
                     None => String::new(),
                 };

@@ -2,6 +2,7 @@ use super::*;
 use crate::renderer::{GlyphInstance, QuadInstance};
 use crate::selection::{columns_in, rows_in};
 use rulo_core::ipc::CompactCell;
+use rulo_core::tr;
 use std::collections::{HashMap, HashSet};
 
 /// Per-pane geometry key: when every field matches the previous frame, the terminal cell grid
@@ -844,7 +845,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                     }
 
                     if compact.display_offset > 0 {
-                        let label = "Jump to bottom (click) ↓";
+                        let label = tr("Jump to bottom (click) ↓", "Ir al final (clic) ↓");
                         let lw = atlas.measure_text(FontFace::UiSmall, label);
                         let pw = lw + 24.0;
                         let ph = 26.0;
@@ -995,7 +996,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
         dl.text_centered_in(
             atlas,
             r,
-            "Start a session",
+            tr("Start a session", "Inicia una sesión"),
             FontFace::UiMedium,
             theme.text_primary,
             Some(main_rect),
@@ -1020,7 +1021,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
         dl.text_centered_in(
             atlas,
             r,
-            &format!("New terminal  {key}"),
+            &format!("{}  {key}", tr("New terminal", "Nueva terminal")),
             FontFace::UiSmall,
             theme.text_primary,
             Some(r),
@@ -1033,7 +1034,7 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
         dl.text_centered_in(
             atlas,
             r,
-            "Start an agent",
+            tr("Start an agent", "Iniciar un agente"),
             FontFace::UiSmall,
             theme.text_secondary,
             Some(r),
@@ -1092,11 +1093,11 @@ fn draw_mirror_size_notice(
     bottom: f32,
     mouse: Option<(f32, f32)>,
 ) {
-    const LABEL: &str = "Sized for phone";
-    const ACTION: &str = "Use this size";
+    let label = tr("Sized for phone", "Ajustado al teléfono");
+    let action = tr("Use this size", "Usar este tamaño");
     const PAD: f32 = 12.0;
-    let label_w = atlas.measure_text(FontFace::UiSmall, LABEL);
-    let action_w = atlas.measure_text(FontFace::UiSmall, ACTION) + PAD * 2.0;
+    let label_w = atlas.measure_text(FontFace::UiSmall, label);
+    let action_w = atlas.measure_text(FontFace::UiSmall, action) + PAD * 2.0;
     let (w, h) = (PAD + label_w + PAD + action_w + 4.0, 30.0);
     let card = Rect::new(pane.x + (pane.w - w) * 0.5, bottom - h, w, h);
     let clip = Some(pane);
@@ -1113,7 +1114,7 @@ fn draw_mirror_size_notice(
         atlas,
         card.x + PAD,
         card.y + h * 0.5,
-        LABEL,
+        label,
         FontFace::UiSmall,
         theme.text_secondary,
         clip,
@@ -1129,7 +1130,7 @@ fn draw_mirror_size_notice(
     dl.text_centered_in(
         atlas,
         button,
-        ACTION,
+        action,
         FontFace::UiSmall,
         theme.text_primary,
         clip,
@@ -1246,7 +1247,7 @@ fn draw_pane_header(
     session: Option<&SessionView>,
     is_focused: bool,
 ) {
-    let (agent, title) = session.map_or((AgentKind::Shell, "Shell"), |s| {
+    let (agent, title) = session.map_or((AgentKind::Shell, tr("Shell", "Terminal")), |s| {
         (s.agent, s.display_title())
     });
     let cy = header.y + header.h * 0.5 + 0.5;
@@ -1281,7 +1282,7 @@ fn draw_pane_header(
         let label = if agent.is_ai_agent() {
             super::review_reason(s)
         } else {
-            "Shell"
+            tr("Shell", "Terminal")
         };
         let w = atlas.measure_text(FontFace::UiSmall, label);
         if w < header.w * 0.52 {

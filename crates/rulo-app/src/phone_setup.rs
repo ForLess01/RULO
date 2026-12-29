@@ -102,46 +102,92 @@ impl Checks {
         let mac = cfg!(target_os = "macos");
         [
             Step {
-                title: "Allow SSH",
+                title: rulo_core::tr("Allow SSH", "Permitir SSH"),
                 detail: match (self.ssh, mac) {
-                    (true, _) => "This computer accepts SSH connections".into(),
-                    (false, true) => "Turn on Remote Login, only for your user".into(),
-                    (false, false) => "Start the SSH server (sshd)".into(),
+                    (true, _) => rulo_core::tr(
+                        "This computer accepts SSH connections",
+                        "Este equipo acepta conexiones SSH",
+                    )
+                    .into(),
+                    (false, true) => rulo_core::tr(
+                        "Turn on Remote Login, only for your user",
+                        "Activa Inicio de sesión remoto, solo para tu usuario",
+                    )
+                    .into(),
+                    (false, false) => rulo_core::tr(
+                        "Start the SSH server (sshd)",
+                        "Inicia el servidor SSH (sshd)",
+                    )
+                    .into(),
                 },
                 state: done(self.ssh),
-                action: (!self.ssh && mac).then_some(("Open Settings", PhoneAction::OpenSharing)),
+                action: (!self.ssh && mac).then_some((
+                    rulo_core::tr("Open Settings", "Abrir Ajustes"),
+                    PhoneAction::OpenSharing,
+                )),
             },
             Step {
-                title: "Make it reachable",
+                title: rulo_core::tr("Make it reachable", "Hacerlo accesible"),
                 detail: match self.tailscale {
-                    Some(ip) => format!("From anywhere, with Tailscale: {ip}"),
-                    None => format!("Only from this network: {}", self.local_name),
+                    Some(ip) => {
+                        if rulo_core::is_es() {
+                            format!("Desde cualquier lugar, con Tailscale: {ip}")
+                        } else {
+                            format!("From anywhere, with Tailscale: {ip}")
+                        }
+                    }
+                    None => {
+                        if rulo_core::is_es() {
+                            format!("Solo desde esta red: {}", self.local_name)
+                        } else {
+                            format!("Only from this network: {}", self.local_name)
+                        }
+                    }
                 },
                 state: match self.tailscale {
                     Some(_) => StepState::Done,
                     None => StepState::Limited,
                 },
-                action: self
-                    .tailscale
-                    .is_none()
-                    .then_some(("Get Tailscale", PhoneAction::GetTailscale)),
+                action: self.tailscale.is_none().then_some((
+                    rulo_core::tr("Get Tailscale", "Obtener Tailscale"),
+                    PhoneAction::GetTailscale,
+                )),
             },
             Step {
-                title: "Put rulo where SSH finds it",
+                title: rulo_core::tr(
+                    "Put rulo where SSH finds it",
+                    "Colocar rulo donde SSH lo encuentre",
+                ),
                 detail: if self.link {
                     REMOTE_RULO.into()
+                } else if rulo_core::is_es() {
+                    format!("Un enlace a esta app en {REMOTE_RULO}")
                 } else {
                     format!("A link to this app at {REMOTE_RULO}")
                 },
                 state: done(self.link),
-                action: (!self.link).then_some(("Create link", PhoneAction::CreateLink)),
+                action: (!self.link).then_some((
+                    rulo_core::tr("Create link", "Crear enlace"),
+                    PhoneAction::CreateLink,
+                )),
             },
             Step {
-                title: "Authorize the phone's key",
+                title: rulo_core::tr(
+                    "Authorize the phone's key",
+                    "Autorizar la clave del teléfono",
+                ),
                 detail: if self.key {
-                    "~/.ssh/authorized_keys has keys; the phone's must be one".into()
+                    rulo_core::tr(
+                        "~/.ssh/authorized_keys has keys; the phone's must be one",
+                        "~/.ssh/authorized_keys tiene claves; la del teléfono debe estar ahí",
+                    )
+                    .into()
                 } else {
-                    "Add its public key to ~/.ssh/authorized_keys".into()
+                    rulo_core::tr(
+                        "Add its public key to ~/.ssh/authorized_keys",
+                        "Agrega su clave pública a ~/.ssh/authorized_keys",
+                    )
+                    .into()
                 },
                 // Whose keys they are is only known once a device gets in.
                 state: match (self.key, mirrors.is_empty()) {
@@ -152,14 +198,30 @@ impl Checks {
                 action: None,
             },
             Step {
-                title: "Connect",
+                title: rulo_core::tr("Connect", "Conectar"),
                 detail: match mirrors.iter().rfind(|m| !m.name.is_empty()) {
-                    Some(m) => format!("{} is connected", m.name),
-                    None => format!(
-                        "Host {}, user {}, then run the command below",
-                        self.host(),
-                        self.user
-                    ),
+                    Some(m) => {
+                        if rulo_core::is_es() {
+                            format!("{} está conectado", m.name)
+                        } else {
+                            format!("{} is connected", m.name)
+                        }
+                    }
+                    None => {
+                        if rulo_core::is_es() {
+                            format!(
+                                "Host {}, usuario {}, luego ejecuta el comando de abajo",
+                                self.host(),
+                                self.user
+                            )
+                        } else {
+                            format!(
+                                "Host {}, user {}, then run the command below",
+                                self.host(),
+                                self.user
+                            )
+                        }
+                    }
                 },
                 state: done(!mirrors.is_empty()),
                 action: None,
@@ -178,7 +240,11 @@ pub fn create_link(home: &Path, exe: &Path) -> Result<(), String> {
         .components()
         .any(|c| c.as_os_str() == "AppTranslocation")
     {
-        return Err("Move RULO to Applications and open it again".into());
+        return Err(rulo_core::tr(
+            "Move RULO to Applications and open it again",
+            "Mueve RULO a Aplicaciones y ábrelo de nuevo",
+        )
+        .into());
     }
     let link = link_path(home);
     if link.exists() {
@@ -196,7 +262,13 @@ pub fn create_link(home: &Path, exe: &Path) -> Result<(), String> {
         #[cfg(not(unix))]
         return Err(std::io::Error::other(format!("no mirror for {exe:?} here")));
     };
-    create().map_err(|e| format!("Could not create the link: {e}"))
+    create().map_err(|e| {
+        if rulo_core::is_es() {
+            format!("No se pudo crear el enlace: {e}")
+        } else {
+            format!("Could not create the link: {e}")
+        }
+    })
 }
 
 /// Address of this computer in its Tailscale network. Asks the system which address it would

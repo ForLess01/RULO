@@ -6,7 +6,7 @@ use crate::icons::{IconId, LineIcon};
 use crate::input::KeybindTable;
 use crate::panel::Page;
 use rulo_agents::AgentKind;
-use rulo_core::{Rect, RightClickAction, SplitDirection};
+use rulo_core::{Rect, RightClickAction, SplitDirection, is_es, tr};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -95,9 +95,9 @@ fn copy_text(label: &str, text: String, toast: &'static str) -> ContextEntry {
 /// What to do about a new version of RULO. A Homebrew installation updates through `brew`.
 pub fn update_menu_entries(version: &str, homebrew: bool) -> Vec<ContextEntry> {
     let label = if homebrew {
-        "What's New"
+        tr("What's New", "Novedades")
     } else {
-        "Open Download Page"
+        tr("Open Download Page", "Abrir página de descarga")
     };
     let mut v = vec![item(
         label,
@@ -106,14 +106,17 @@ pub fn update_menu_entries(version: &str, homebrew: bool) -> Vec<ContextEntry> {
     )];
     if homebrew {
         v.push(copy_text(
-            "Copy Homebrew Command",
+            tr("Copy Homebrew Command", "Copiar comando de Homebrew"),
             crate::update::BREW_COMMAND.to_string(),
-            "Copied. Run it, then reopen RULO",
+            tr(
+                "Copied. Run it, then reopen RULO",
+                "Copiado. Ejecútalo y vuelve a abrir RULO",
+            ),
         ));
     }
     v.push(ContextEntry::Separator);
     v.push(item(
-        "Skip This Version",
+        tr("Skip This Version", "Omitir esta versión"),
         IconId::Close,
         Command::SkipUpdate,
     ));
@@ -126,49 +129,69 @@ pub fn pane_menu_entries(link: Option<&ContextLink>, has_selection: bool) -> Vec
     match link {
         Some(ContextLink::Url(url)) => {
             v.push(item(
-                "Open Link",
+                tr("Open Link", "Abrir enlace"),
                 IconId::OpenExternal,
                 Command::OpenTarget(url.clone()),
             ));
-            v.push(copy_text("Copy Link", url.clone(), "Copied link"));
+            v.push(copy_text(
+                tr("Copy Link", "Copiar enlace"),
+                url.clone(),
+                tr("Copied link", "Enlace copiado"),
+            ));
             v.push(ContextEntry::Separator);
         }
         Some(ContextLink::Path(path)) => {
             v.push(item(
-                "Open Path",
+                tr("Open Path", "Abrir ruta"),
                 IconId::OpenExternal,
                 Command::OpenPath(path.clone()),
             ));
             v.push(copy_text(
-                "Copy Path",
+                tr("Copy Path", "Copiar ruta"),
                 path.display().to_string(),
-                "Copied path",
+                tr("Copied path", "Ruta copiada"),
             ));
             v.push(ContextEntry::Separator);
         }
         None => {}
     }
-    let mut copy = item("Copy", IconId::Copy, Command::CopySelection);
+    let mut copy = item(tr("Copy", "Copiar"), IconId::Copy, Command::CopySelection);
     if let ContextEntry::Item { enabled, .. } = &mut copy {
         *enabled = has_selection;
     }
     v.push(copy);
-    v.push(item("Paste", IconId::Paste, Command::PasteClipboard));
-    v.push(item("Select All", IconId::SelectAll, Command::SelectAll));
-    v.push(item("Clear", IconId::Eraser, Command::ClearTerminal));
+    v.push(item(
+        tr("Paste", "Pegar"),
+        IconId::Paste,
+        Command::PasteClipboard,
+    ));
+    v.push(item(
+        tr("Select All", "Seleccionar todo"),
+        IconId::SelectAll,
+        Command::SelectAll,
+    ));
+    v.push(item(
+        tr("Clear", "Limpiar"),
+        IconId::Eraser,
+        Command::ClearTerminal,
+    ));
     v.push(ContextEntry::Separator);
     v.push(item(
-        "Split Right",
+        tr("Split Right", "Dividir a la derecha"),
         IconId::SplitVert,
         Command::SplitVertical,
     ));
     v.push(item(
-        "Split Down",
+        tr("Split Down", "Dividir hacia abajo"),
         IconId::SplitHoriz,
         Command::SplitHorizontal,
     ));
     v.push(ContextEntry::Separator);
-    v.push(danger("Close Pane", IconId::Close, Command::ClosePane));
+    v.push(danger(
+        tr("Close Pane", "Cerrar panel"),
+        IconId::Close,
+        Command::ClosePane,
+    ));
     v
 }
 
@@ -182,23 +205,23 @@ pub fn session_menu_entries(
     continues: Option<bool>,
 ) -> Vec<ContextEntry> {
     let archive_label = if archived {
-        "Unarchive Session"
+        tr("Unarchive Session", "Desarchivar sesión")
     } else {
-        "Archive Session"
+        tr("Archive Session", "Archivar sesión")
     };
     let mut v = vec![
         item(
-            "Focus Session",
+            tr("Focus Session", "Enfocar sesión"),
             IconId::PromptChevron,
             Command::FocusSession(pane_id.to_string()),
         ),
         item(
-            "Review Changes",
+            tr("Review Changes", "Revisar cambios"),
             IconId::Line(LineIcon::CheckCircle),
             Command::ReviewSession(pane_id.to_string()),
         ),
         item(
-            "Supervise",
+            tr("Supervise", "Supervisar"),
             IconId::Line(LineIcon::Gauge),
             Command::Supervise {
                 page: Page::Session,
@@ -212,16 +235,22 @@ pub fn session_menu_entries(
         ),
         ContextEntry::Separator,
         danger(
-            "Close Session",
+            tr("Close Session", "Cerrar sesión"),
             IconId::Close,
             Command::CloseSession(pane_id.to_string()),
         ),
     ];
     if let Some(continues) = continues {
         let label = if continues {
-            "Do Not Continue at the Reset"
+            tr(
+                "Do Not Continue at the Reset",
+                "No continuar al restablecerse",
+            )
         } else {
-            "Continue When the Limit Resets"
+            tr(
+                "Continue When the Limit Resets",
+                "Continuar al restablecerse el límite",
+            )
         };
         v.insert(
             1,
@@ -244,18 +273,18 @@ pub fn session_menu_entries(
 pub fn project_menu_entries(space_id: &str, repo: Option<RepoPlace<'_>>) -> Vec<ContextEntry> {
     let mut v = vec![
         item(
-            "New Tab",
+            tr("New Tab", "Nueva pestaña"),
             IconId::NewSession,
             Command::NewTabInProject(space_id.to_string()),
         ),
         ContextEntry::Separator,
         danger(
-            "Kill All Processes",
+            tr("Kill All Processes", "Detener todos los procesos"),
             IconId::Power,
             Command::KillProjectProcesses(space_id.to_string()),
         ),
         danger(
-            "Close Project",
+            tr("Close Project", "Cerrar proyecto"),
             IconId::Close,
             Command::CloseProject(space_id.to_string()),
         ),
@@ -279,14 +308,14 @@ impl RepoPlace<'_> {
         entries.insert(
             1,
             item(
-                "New Worktree Tab",
+                tr("New Worktree Tab", "Nueva pestaña de worktree"),
                 IconId::GitBranch,
                 Command::NewWorktree(self.pane_id.to_string()),
             ),
         );
         if let Some(root) = self.worktree {
             entries.push(danger(
-                "Remove Worktree…",
+                tr("Remove Worktree…", "Eliminar worktree…"),
                 IconId::Line(LineIcon::Eraser),
                 Command::AskRemoveWorktree(root),
             ));
@@ -297,12 +326,21 @@ impl RepoPlace<'_> {
 /// Asked before a worktree goes away, because the files git ignores in it cannot come back.
 pub fn remove_worktree_entries(root: &Path) -> Vec<ContextEntry> {
     let name = root.file_name().unwrap_or_default().to_string_lossy();
+    let delete_label = if is_es() {
+        format!("Cerrar sus pestañas y eliminar {name}, incluidos archivos ignorados")
+    } else {
+        format!("Close Its Tabs and Delete {name}, Ignored Files Too")
+    };
     vec![
         // This one is under the pointer, so that a double click does not delete anything.
-        copy_text("Copy Path", root.display().to_string(), "Copied path"),
+        copy_text(
+            tr("Copy Path", "Copiar ruta"),
+            root.display().to_string(),
+            tr("Copied path", "Ruta copiada"),
+        ),
         ContextEntry::Separator,
         danger(
-            &format!("Close Its Tabs and Delete {name}, Ignored Files Too"),
+            &delete_label,
             IconId::Line(LineIcon::Eraser),
             Command::RemoveWorktree(root.to_owned()),
         ),
@@ -318,25 +356,25 @@ pub fn tab_menu_entries(
     repo: Option<RepoPlace<'_>>,
 ) -> Vec<ContextEntry> {
     let mut v = vec![item(
-        "New Tab",
+        tr("New Tab", "Nueva pestaña"),
         IconId::NewSession,
         Command::NewTabInProject(space_id.to_string()),
     )];
     v.push(item(
-        "Review Changes",
+        tr("Review Changes", "Revisar cambios"),
         IconId::Line(LineIcon::CheckCircle),
         Command::ReviewSession(pane_id.to_string()),
     ));
     if let Some(cwd) = cwd {
         v.push(copy_text(
-            "Copy Path",
+            tr("Copy Path", "Copiar ruta"),
             cwd.display().to_string(),
-            "Copied path",
+            tr("Copied path", "Ruta copiada"),
         ));
     }
     v.push(ContextEntry::Separator);
     v.push(danger(
-        "Close Tab",
+        tr("Close Tab", "Cerrar pestaña"),
         IconId::Close,
         Command::CloseTabById(tab_id.to_string()),
     ));
@@ -352,20 +390,25 @@ pub fn agent_menu_entries(agent: AgentKind) -> Vec<ContextEntry> {
         direction,
         agent: Some(agent),
     };
+    let new_tab_label = if is_es() {
+        format!("Nueva pestaña de {}", agent.display_name())
+    } else {
+        format!("New {} Tab", agent.display_name())
+    };
     vec![
         item(
-            format!("New {} Tab", agent.display_name()),
+            new_tab_label,
             IconId::from_agent(agent),
             Command::SpawnTab { agent: Some(agent) },
         ),
         ContextEntry::Separator,
         item(
-            "Split Right",
+            tr("Split Right", "Dividir a la derecha"),
             IconId::SplitVert,
             split(SplitDirection::Vertical),
         ),
         item(
-            "Split Down",
+            tr("Split Down", "Dividir hacia abajo"),
             IconId::SplitHoriz,
             split(SplitDirection::Horizontal),
         ),
@@ -376,9 +419,9 @@ pub fn agent_menu_entries(agent: AgentKind) -> Vec<ContextEntry> {
 pub fn sound_label(preset: &str) -> &str {
     let is = |name: &str| preset.eq_ignore_ascii_case(name);
     if is("default") {
-        "Default"
+        tr("Default", "Por defecto")
     } else if is("none") {
-        "Muted"
+        tr("Muted", "Silenciado")
     } else if is("RULO-Agy") {
         AgentKind::Agy.display_name()
     } else {
