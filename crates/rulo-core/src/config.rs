@@ -176,27 +176,28 @@ impl WorkingAnimation {
     }
 
     pub fn label(self) -> &'static str {
+        use crate::i18n::tr;
         match self {
-            Self::Aurora => "Aurora",
-            Self::Liquid => "Liquid",
-            Self::Pixels => "Pixels",
-            Self::Pulse => "Pulse",
-            Self::Comet => "Comet",
-            Self::Mercury => "Mercury",
-            Self::Silk => "Silk",
-            Self::Neuro => "Neuro",
-            Self::Rays => "Rays",
-            Self::Contour => "Contour",
-            Self::Prism => "Prism",
-            Self::Electric => "Electric",
-            Self::Brackets => "Brackets",
-            Self::Horizon => "Horizon",
-            Self::Dither => "Dither",
-            Self::Orb => "Orb",
-            Self::Mesh => "Mesh",
-            Self::Threads => "Threads",
-            Self::Scanner => "Scanner",
-            Self::Ripple => "Ripple",
+            Self::Aurora => tr("Aurora", "Aurora"),
+            Self::Liquid => tr("Liquid", "Líquido"),
+            Self::Pixels => tr("Pixels", "Píxeles"),
+            Self::Pulse => tr("Pulse", "Pulso"),
+            Self::Comet => tr("Comet", "Cometa"),
+            Self::Mercury => tr("Mercury", "Mercurio"),
+            Self::Silk => tr("Silk", "Seda"),
+            Self::Neuro => tr("Neuro", "Neuronal"),
+            Self::Rays => tr("Rays", "Rayos"),
+            Self::Contour => tr("Contour", "Contorno"),
+            Self::Prism => tr("Prism", "Prisma"),
+            Self::Electric => tr("Electric", "Eléctrico"),
+            Self::Brackets => tr("Brackets", "Esquinas"),
+            Self::Horizon => tr("Horizon", "Horizonte"),
+            Self::Dither => tr("Dither", "Tramado"),
+            Self::Orb => tr("Orb", "Orbe"),
+            Self::Mesh => tr("Mesh", "Malla"),
+            Self::Threads => tr("Threads", "Hilos"),
+            Self::Scanner => tr("Scanner", "Escáner"),
+            Self::Ripple => tr("Ripple", "Ondas"),
         }
     }
 }
@@ -243,35 +244,36 @@ impl WorkingAnimationPosition {
     }
 
     /// Context-aware short label for the Settings › Panes segmented selector.
-    pub const fn label_for(self, style: WorkingAnimation) -> &'static str {
+    pub fn label_for(self, style: WorkingAnimation) -> &'static str {
+        use crate::i18n::tr;
         match style {
             WorkingAnimation::Orb => match self {
-                Self::Bottom => "Bot-R",
-                Self::Top => "Top-R",
-                Self::Left => "Bot-L",
-                Self::Right => "Top-L",
-                Self::Center => "Center",
+                Self::Bottom => tr("Bot-R", "Inf-D"),
+                Self::Top => tr("Top-R", "Sup-D"),
+                Self::Left => tr("Bot-L", "Inf-I"),
+                Self::Right => tr("Top-L", "Sup-I"),
+                Self::Center => tr("Center", "Centro"),
             },
             WorkingAnimation::Rays => match self {
-                Self::Bottom => "Top-L",
-                Self::Top => "Top-R",
-                Self::Left => "Bot-L",
-                Self::Right => "Bot-R",
-                Self::Center => "Center",
+                Self::Bottom => tr("Top-L", "Sup-I"),
+                Self::Top => tr("Top-R", "Sup-D"),
+                Self::Left => tr("Bot-L", "Inf-I"),
+                Self::Right => tr("Bot-R", "Inf-D"),
+                Self::Center => tr("Center", "Centro"),
             },
             WorkingAnimation::Scanner => match self {
-                Self::Bottom => "Down",
-                Self::Top => "Up",
-                Self::Left => "Right",
-                Self::Right => "Left",
-                Self::Center => "Dual",
+                Self::Bottom => tr("Down", "Abajo"),
+                Self::Top => tr("Up", "Arriba"),
+                Self::Left => tr("Right", "Der."),
+                Self::Right => tr("Left", "Izq."),
+                Self::Center => tr("Dual", "Doble"),
             },
             _ => match self {
-                Self::Bottom => "Bottom",
-                Self::Top => "Top",
-                Self::Left => "Left",
-                Self::Right => "Right",
-                Self::Center => "Center",
+                Self::Bottom => tr("Bottom", "Abajo"),
+                Self::Top => tr("Top", "Arriba"),
+                Self::Left => tr("Left", "Izq."),
+                Self::Right => tr("Right", "Der."),
+                Self::Center => tr("Center", "Centro"),
             },
         }
     }
@@ -360,6 +362,8 @@ impl GlassConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    /// Interface language (`language = en | es`).
+    pub language: crate::i18n::Language,
     // Appearance & Terminal
     pub font_family: String,
     pub font_size: f32,
@@ -463,6 +467,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            language: crate::i18n::Language::default(),
             font_family: "Cascadia Code".to_string(),
             font_size: 13.5,
             sidebar_width: 260.0,
@@ -815,6 +820,11 @@ impl AppConfig {
             let val = strip_quotes(v_raw.trim());
 
             match key.as_str() {
+                "language" => {
+                    if let Some(lang) = crate::i18n::Language::parse(val) {
+                        cfg.language = lang;
+                    }
+                }
                 "font-family" => {
                     if !val.is_empty() {
                         cfg.font_family = val.to_string();
@@ -1174,6 +1184,10 @@ impl AppConfig {
         out.push_str(
             "# --- Font & Colors ----------------------------------------------------------\n",
         );
+        out.push_str(&format!(
+            "# Interface language: en | es.\nlanguage = {}\n",
+            self.language.as_str()
+        ));
         out.push_str(&format!("font-family = \"{}\"\n", self.font_family));
         out.push_str(&format!("font-size = {:.1}\n", self.font_size));
         out.push_str(&format!("sidebar-width = {:.0}\n", self.sidebar_width));
@@ -2084,6 +2098,16 @@ keybind = super+alt+digit_2=select_agent:2
         assert!((round.working_animation_intensity - 1.45).abs() < 0.01);
         assert!((round.working_animation_speed - 1.8).abs() < 0.01);
         assert!((round.working_animation_scale - 1.3).abs() < 0.01);
+    }
+
+    #[test]
+    fn language_defaults_to_en_and_round_trips() {
+        let def = AppConfig::parse_ghostty_config("font-size = 13\n");
+        assert_eq!(def.language, crate::i18n::Language::En);
+        let es = AppConfig::parse_ghostty_config("language = es\n");
+        assert_eq!(es.language, crate::i18n::Language::Es);
+        let round = AppConfig::parse_ghostty_config(&es.to_ghostty_config());
+        assert_eq!(round.language, crate::i18n::Language::Es);
     }
 
     #[test]

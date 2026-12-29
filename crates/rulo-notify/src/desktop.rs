@@ -76,6 +76,7 @@ pub struct RuloNotifier {
     active_ids: Arc<Mutex<HashMap<String, u64>>>,
     next_gen: Arc<Mutex<u64>>,
     active_waiters: Arc<AtomicUsize>,
+    focus_label: Arc<Mutex<String>>,
 }
 
 impl RuloNotifier {
@@ -85,7 +86,14 @@ impl RuloNotifier {
             active_ids: Arc::new(Mutex::new(HashMap::new())),
             next_gen: Arc::new(Mutex::new(1)),
             active_waiters: Arc::new(AtomicUsize::new(0)),
+            focus_label: Arc::new(Mutex::new("Focus".to_string())),
         }
+    }
+
+    pub fn set_action_labels(&self, _reply: &str, _send: &str, focus: &str) {
+        let mut label = self.focus_label.lock();
+        label.clear();
+        label.push_str(focus);
     }
 
     pub fn request_authorization(&self) {}
@@ -165,6 +173,8 @@ impl RuloNotifier {
         let callback = Arc::clone(&self.callback);
         let active_ids = Arc::clone(&self.active_ids);
         let active_waiters = Arc::clone(&self.active_waiters);
+        #[cfg(target_os = "linux")]
+        let focus_label = self.focus_label.lock().clone();
         let prev_waiters = active_waiters.fetch_add(1, Ordering::AcqRel);
         if prev_waiters >= MAX_ACTIVE_WAITERS {
             active_waiters.fetch_sub(1, Ordering::AcqRel);
@@ -191,7 +201,7 @@ impl RuloNotifier {
 
                 #[cfg(target_os = "linux")]
                 {
-                    notif.action("default", "Focus");
+                    notif.action("default", &focus_label);
                 }
                 for (id, act) in &actions {
                     notif.action(id, &act.label);

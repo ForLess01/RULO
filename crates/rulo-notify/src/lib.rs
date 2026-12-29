@@ -148,16 +148,20 @@ impl<P: Clone> PlanStore<P> {
     }
 }
 
-/// Stable category id for an action signature (action ids + labels + reply placeholder).
+/// Stable category id for an action signature (action ids + labels + reply labels + placeholder).
 #[allow(dead_code)]
 pub(crate) fn category_signature(
     actions: &[(&str, &str)],
     reply_placeholder: Option<&str>,
+    reply_labels: (&str, &str),
 ) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     actions.hash(&mut h);
     reply_placeholder.hash(&mut h);
+    if reply_placeholder.is_some() {
+        reply_labels.hash(&mut h);
+    }
     format!("rulo.cat.{:016x}", h.finish())
 }
 
@@ -258,11 +262,23 @@ mod tests {
     fn category_signature_dedupes_identical_actions_only() {
         let a = [("opt_1", "Yes"), ("opt_2", "No")];
         let b = [("opt_1", "Yes"), ("opt_3", "No")];
-        assert_eq!(category_signature(&a, None), category_signature(&a, None));
-        assert_ne!(category_signature(&a, None), category_signature(&b, None));
+        let en = ("Reply", "Send");
+        let es = ("Responder", "Enviar");
+        assert_eq!(
+            category_signature(&a, None, en),
+            category_signature(&a, None, en)
+        );
         assert_ne!(
-            category_signature(&a, None),
-            category_signature(&a, Some("Reply"))
+            category_signature(&a, None, en),
+            category_signature(&b, None, en)
+        );
+        assert_ne!(
+            category_signature(&a, None, en),
+            category_signature(&a, Some("Reply"), en)
+        );
+        assert_ne!(
+            category_signature(&a, Some("Reply"), en),
+            category_signature(&a, Some("Reply"), es)
         );
     }
 

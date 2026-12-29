@@ -9,6 +9,7 @@ pub mod context;
 pub mod daemon;
 mod env_sanitize;
 pub mod git;
+pub mod i18n;
 pub mod ipc;
 pub mod journal;
 pub mod limit_wait;
@@ -65,6 +66,7 @@ pub use config::{
     canonical_app_icon, parse_hex_color,
 };
 pub use git::{GitRepoStats, GitStatsCache};
+pub use i18n::{Language, current_lang, is_es, set_lang, tr, tr_lang, translate_status_text};
 pub use ipc::{
     AgentChatGroup, CELL_COLOR_CURSOR, CELL_COLOR_DEFAULT_BG, CELL_COLOR_DEFAULT_FG,
     CELL_FLAG_WRAPLINE, ClientRequest, CompactCell, CompactCommandBlock, CompactHyperlinkSpan,

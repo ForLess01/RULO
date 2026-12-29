@@ -243,6 +243,7 @@ pub struct RuloNotifier {
     bundled: bool,
     _delegate: Option<Retained<RuloNotificationDelegate>>,
     categories: Mutex<CategoryRegistry>,
+    reply_labels: Mutex<(String, String)>,
 }
 
 #[derive(Default)]
@@ -267,6 +268,7 @@ impl RuloNotifier {
                 bundled: false,
                 _delegate: None,
                 categories: Mutex::new(CategoryRegistry::default()),
+                reply_labels: Mutex::new(("Reply".to_string(), "Send".to_string())),
             };
         }
 
@@ -282,7 +284,16 @@ impl RuloNotifier {
             bundled: true,
             _delegate: Some(delegate),
             categories: Mutex::new(CategoryRegistry::default()),
+            reply_labels: Mutex::new(("Reply".to_string(), "Send".to_string())),
         }
+    }
+
+    pub fn set_action_labels(&self, reply: &str, send: &str, _focus: &str) {
+        let mut labels = self.reply_labels.lock();
+        labels.0.clear();
+        labels.0.push_str(reply);
+        labels.1.clear();
+        labels.1.push_str(send);
     }
 
     /// Queries macOS notification settings and prompts for authorization only when the status is
@@ -492,7 +503,15 @@ impl RuloNotifier {
             .take(4)
             .map(|a| (a.id.as_str(), a.label.as_str()))
             .collect();
-        let cat_id = category_signature(&shown, plan.reply_placeholder.as_deref());
+        let (reply_title, send_title) = {
+            let labels = self.reply_labels.lock();
+            (labels.0.clone(), labels.1.clone())
+        };
+        let cat_id = category_signature(
+            &shown,
+            plan.reply_placeholder.as_deref(),
+            (&reply_title, &send_title),
+        );
         // One category per identical action signature: banners already on screen keep their buttons.
         if self.categories.lock().by_id.contains_key(&cat_id) {
             return Some(cat_id);
@@ -511,9 +530,9 @@ impl RuloNotifier {
         if let Some(ref placeholder) = plan.reply_placeholder {
             let reply_act = UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
                 &NSString::from_str(REPLY_ACTION_ID),
-                &NSString::from_str("Reply"),
+                &NSString::from_str(&reply_title),
                 UNNotificationActionOptions::empty(),
-                &NSString::from_str("Send"),
+                &NSString::from_str(&send_title),
                 &NSString::from_str(placeholder),
             );
             // Upcast UNTextInputNotificationAction -> UNNotificationAction
