@@ -983,6 +983,7 @@ fn build_wgpu_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer::{GlyphInstance, QuadInstance};
 
     #[test]
     fn wgsl_shader_compiles_cleanly_on_gpu_or_validates_syntax() {
