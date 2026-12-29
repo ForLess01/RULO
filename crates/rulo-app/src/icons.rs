@@ -96,8 +96,6 @@ pub enum IconId {
     OpenExternal,
     Rerun,
     BlockEdit,
-    BlockSuccess,
-    BlockError,
     GitBranch,
     History,
     ReturnKey,
@@ -137,8 +135,6 @@ impl IconId {
                 | Self::Antigravity
                 | Self::Gemini
                 | Self::Bell
-                | Self::BlockSuccess
-                | Self::BlockError
                 | Self::ShieldAlert
                 | Self::Hourglass0
                 | Self::Hourglass1
@@ -242,14 +238,6 @@ impl IconId {
             (
                 IconId::BlockEdit,
                 include_bytes!("../assets/icons/block-edit.svg"),
-            ),
-            (
-                IconId::BlockSuccess,
-                include_bytes!("../assets/icons/check-circle.svg"),
-            ),
-            (
-                IconId::BlockError,
-                include_bytes!("../assets/icons/x-circle.svg"),
             ),
             (
                 IconId::GitBranch,

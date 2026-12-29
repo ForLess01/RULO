@@ -22,6 +22,9 @@ The release workflow publishes the section of each version as its release notes.
 - Supervisor rows are quieter: only a status that needs action stands out in color, values line up at the
   right, and yes-or-no choices are switches. *Go to Session*, *Dismiss*, *Hide* and *End Process* name the
   same action on every page.
+- Session rows, notices, command blocks and the Supervisor say their status in words, without check marks or
+  crosses. A session shows one status: *Unverified* or *Checks failed* takes the place of *Done*. Lists of
+  facts no longer hang from dots.
 - Tabs, splits and folders come back after an update, a crash or a restart of the Mac, and Claude Code,
   Codex, OpenCode and Antigravity open the chat they had. Settings › Panes turns it off.
 - Claude Code, Codex, OpenCode and Antigravity tell RULO whether they work, wait for you or finished (OSC 7501),

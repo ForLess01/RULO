@@ -106,8 +106,8 @@ fn device_name(var: impl Fn(&str) -> Option<String>) -> String {
         .and_then(|c| c.split_whitespace().next().map(str::to_string))
         .map(|ip| ip.split('%').next().unwrap_or_default().to_string());
     match address {
-        Some(ip) => format!("{} · {ip}", app.as_deref().unwrap_or("SSH")),
-        None => format!("{} · this computer", app.as_deref().unwrap_or("Terminal")),
+        Some(ip) => format!("{} ({ip})", app.as_deref().unwrap_or("SSH")),
+        None => format!("{} (this computer)", app.as_deref().unwrap_or("Terminal")),
     }
 }
 
@@ -1171,21 +1171,21 @@ mod tests {
             device_name(get)
         };
         let ssh = ("SSH_CONNECTION", "100.64.0.3 51234 100.64.0.1 22");
-        assert_eq!(name(&[ssh, ("MOSHI_CLIENT", "1")]), "Moshi · 100.64.0.3");
-        assert_eq!(name(&[ssh, ("MOSHI_CLIENT", "")]), "SSH · 100.64.0.3");
+        assert_eq!(name(&[ssh, ("MOSHI_CLIENT", "1")]), "Moshi (100.64.0.3)");
+        assert_eq!(name(&[ssh, ("MOSHI_CLIENT", "")]), "SSH (100.64.0.3)");
         assert_eq!(
             name(&[ssh, ("LC_TERMINAL", "iTerm2")]),
-            "iTerm2 · 100.64.0.3"
+            "iTerm2 (100.64.0.3)"
         );
         assert_eq!(
             name(&[("SSH_CONNECTION", "fe80::1%en0 1 fe80::2%en0 22")]),
-            "SSH · fe80::1"
+            "SSH (fe80::1)"
         );
         assert_eq!(
             name(&[("TERM_PROGRAM", "ghostty")]),
-            "ghostty · this computer"
+            "ghostty (this computer)"
         );
-        assert_eq!(name(&[]), "Terminal · this computer");
+        assert_eq!(name(&[]), "Terminal (this computer)");
     }
 
     #[test]

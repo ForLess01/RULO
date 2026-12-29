@@ -367,13 +367,13 @@ pub mod tests {
         assert!(steps[1].detail.contains("studio.local"));
 
         let phone = MirrorView {
-            name: "Moshi · 100.64.0.3".into(),
+            name: "Moshi (100.64.0.3)".into(),
             ..Default::default()
         };
         let steps = ready().steps(&[phone]);
         assert!(steps.iter().all(|s| s.state == Done));
         let connected = &steps[4];
-        assert_eq!(connected.detail, "Moshi · 100.64.0.3 is connected");
+        assert_eq!(connected.detail, "Moshi (100.64.0.3) is connected");
     }
 
     #[test]

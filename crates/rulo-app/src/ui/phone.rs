@@ -203,20 +203,19 @@ fn draw_step_mark(
     card: Rect,
 ) {
     let (icon, color) = match step.state {
-        StepState::Done => (LineIcon::CheckCircle, theme.status_done),
         StepState::Limited => (LineIcon::TriangleAlert, theme.status_waiting),
-        StepState::Missing => {
+        StepState::Done | StepState::Missing => {
+            // A step keeps its number; the green one is done.
+            let (fill, border, color) = if step.state == StepState::Done {
+                let fill = theme.card_bg.mix(theme.status_done, 0.16);
+                let ink = theme.status_done.readable_on(fill, theme.text_primary);
+                (fill, Rgba::TRANSPARENT, ink)
+            } else {
+                (theme.overlay(0.08), theme.border, theme.text_secondary)
+            };
             let circle = Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0);
-            dl.rounded_rect(
-                circle,
-                9.0,
-                theme.overlay(0.08),
-                theme.border,
-                1.0,
-                Some(card),
-            );
+            dl.rounded_rect(circle, 9.0, fill, border, 1.0, Some(card));
             let number = number.to_string();
-            let color = theme.text_secondary;
             dl.text_centered_in(atlas, circle, &number, FontFace::UiTiny, color, Some(card));
             return;
         }

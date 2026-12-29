@@ -1159,7 +1159,7 @@ mod tests {
             (counted[0].id, counted[0].detail.as_str()),
             (None, "2 connected")
         );
-        ws.mirrors = ["Moshi · 100.64.0.3", ""]
+        ws.mirrors = ["Moshi (100.64.0.3)", ""]
             .into_iter()
             .zip(7..)
             .map(|(name, id)| MirrorView {
@@ -1170,7 +1170,7 @@ mod tests {
             })
             .collect();
         let named = mirror_rows(&ws, 1_000 + 12 * 60);
-        assert_eq!(named[0].name, "Moshi · 100.64.0.3");
+        assert_eq!(named[0].name, "Moshi (100.64.0.3)");
         assert_eq!((named[0].id, named[0].detail.as_str()), (Some(7), "12 min"));
         assert_eq!(named[1].name, "Mirror");
         assert!(global_size(&rows, &named).1 > global_size(&rows, &[]).1);

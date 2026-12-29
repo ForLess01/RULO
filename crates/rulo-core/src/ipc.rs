@@ -938,7 +938,7 @@ pub struct WorkspaceView {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirrorView {
     pub id: u64,
-    /// What it says about itself, such as "Moshi · 100.64.0.3". Empty when it said nothing.
+    /// What it says about itself, such as "Moshi (100.64.0.3)". Empty when it said nothing.
     pub name: String,
     /// When it connected, in seconds since the Unix epoch.
     pub since: u64,

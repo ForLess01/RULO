@@ -624,7 +624,7 @@ mod tests {
                 DaemonClient::connect_remote_at(
                     sock,
                     std::env::temp_dir(),
-                    Some("Moshi · 100.64.0.3".into()),
+                    Some("Moshi (100.64.0.3)".into()),
                     Arc::clone(&on_msg),
                 )
             } else {
@@ -706,7 +706,7 @@ mod tests {
         let (phone, phone_rx) = connect_with_channel(&sock, true);
         let view = state(&gui_rx, 1);
         let mirror = &view.mirrors[0];
-        assert_eq!(mirror.name, "Moshi · 100.64.0.3");
+        assert_eq!(mirror.name, "Moshi (100.64.0.3)");
         assert!(mirror.sizes_panes, "it arrived last");
         assert!(mirror.since > 1_700_000_000);
 

@@ -445,7 +445,7 @@ pub(super) fn draw_warp_command_dock(
         });
         right_x = tab_rect.x - 5.0;
     } else if !history_mode && lines.len() > 1 && dock_rect.w >= 340.0 {
-        let label = format!("{}L · ⇧⏎", lines.len());
+        let label = format!("{} {}   ⇧⏎", lines.len(), tr("lines", "líneas"));
         let lw = atlas.measure_text(FontFace::UiTiny, &label);
         dl.text_vcentered(
             atlas,
@@ -675,16 +675,7 @@ pub(super) fn draw_warp_command_dock(
     // Interactive Git branch (Lucide `git-branch` SVG) + inline diff counters
     if let Some((branch, added, deleted)) = branch_info {
         if cur_x + 36.0 < right_limit {
-            dl.text_vcentered(
-                atlas,
-                cur_x,
-                header_cy,
-                "·",
-                FontFace::UiTiny,
-                theme.text_dim,
-                Some(dock_rect),
-            );
-            cur_x += 9.0;
+            cur_x += 6.0;
 
             let bw = atlas.measure_text(FontFace::UiSmall, branch);
             let add_str = (added > 0).then(|| format!("+{added}"));
@@ -1029,11 +1020,11 @@ pub(super) fn draw_warp_command_dock(
     if inp.prompt.is_empty() {
         let placeholder = if dock_rect.w >= 460.0 {
             tr(
-                "Type a command…   ^R history · Tab complete",
-                "Escribe un comando…   ^R historial · Tab completar",
+                "Type a command, Tab to complete",
+                "Escribe un comando, Tab para completar",
             )
         } else {
-            tr("Type a command…", "Escribe un comando…")
+            tr("Type a command", "Escribe un comando")
         };
         dl.text_vcentered_truncated(
             atlas,
@@ -1249,20 +1240,17 @@ pub(super) fn draw_warp_palette_popover(
                 if h.total_entries == 0 {
                     tr("Esc to return", "Esc para volver")
                 } else if card.w >= 350.0 {
-                    tr(
-                        "Ctrl+U to clear · Esc to return",
-                        "Ctrl+U limpiar · Esc volver",
-                    )
+                    tr("Ctrl+U Clear   Esc Back", "Ctrl+U Limpiar   Esc Volver")
                 } else {
-                    tr("^U Clear · Esc Back", "^U Limpiar · Esc Volver")
+                    tr("^U Clear   Esc Back", "^U Limpiar   Esc Volver")
                 }
             } else if card.w >= 430.0 {
                 tr(
-                    "↑↓ Select · Tab to edit · Enter to run · Esc",
-                    "↑↓ Elegir · Tab editar · Enter ejecutar · Esc",
+                    "↑↓ Select   Tab Edit   Enter Run   Esc Back",
+                    "↑↓ Elegir   Tab Editar   Enter Ejecutar   Esc Volver",
                 )
             } else {
-                tr("Tab Edit · Enter Run", "Tab Editar · Enter Ejecutar")
+                tr("Tab Edit   Enter Run", "Tab Editar   Enter Ejecutar")
             },
         ),
         DockPalette::Completions(c) => (
@@ -1270,11 +1258,11 @@ pub(super) fn draw_warp_palette_popover(
             format!("{}", c.items.len()),
             if card.w >= 400.0 {
                 tr(
-                    "↑↓ / Tab Cycle · Enter Accept · Esc",
-                    "↑↓ / Tab Cambiar · Enter Aceptar · Esc",
+                    "↑↓ Select   Enter Accept   Esc Back",
+                    "↑↓ Elegir   Enter Aceptar   Esc Volver",
                 )
             } else {
-                "Tab · Enter · Esc"
+                tr("Enter Accept", "Enter Aceptar")
             },
         ),
     };

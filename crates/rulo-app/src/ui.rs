@@ -34,7 +34,6 @@ const NF_TEMP: char = '\u{f2c9}';
 const NF_GIT_BRANCH: char = '\u{f418}';
 
 // Settings panel Nerd Font icons
-const NF_CHECK: char = '\u{f00c}';
 
 #[derive(Debug, Clone)]
 struct WorkspaceOrigin {

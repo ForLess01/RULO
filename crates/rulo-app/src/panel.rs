@@ -2417,7 +2417,6 @@ fn checkpoint_rows(pane_id: &str, known: &Known, now: At) -> Vec<Row> {
     for c in &kept.list {
         let tone = match c.kind {
             Kind::After => Tone::Good,
-            Kind::Safety => Tone::Warn,
             _ => Tone::Secondary,
         };
         let mut note = vec![ago(c.at, now)];
@@ -2481,17 +2480,23 @@ fn checkpoint_rows(pane_id: &str, known: &Known, now: At) -> Vec<Row> {
             }
             Some(files) => {
                 for file in files.iter().take(CHANGES_SHOWN) {
-                    let (tone, label) = match (file.new, file.deleted) {
-                        (true, _) => (Tone::Secondary, tr("Remove File", "Eliminar archivo")),
-                        (_, true) => (Tone::Bad, tr("Bring Back", "Recuperar")),
-                        _ => (Tone::Secondary, tr("Restore File", "Restaurar archivo")),
+                    let (what, label) = match (file.new, file.deleted) {
+                        (true, _) => (
+                            tr("new, ", "nuevo, "),
+                            tr("Remove File", "Eliminar archivo"),
+                        ),
+                        (_, true) => (
+                            tr("deleted, ", "eliminado, "),
+                            tr("Bring Back", "Recuperar"),
+                        ),
+                        _ => ("", tr("Restore File", "Restaurar archivo")),
                     };
                     let act = Do::Restore {
                         id: c.id,
                         path: Some(file.path.clone()),
                     };
-                    let row = Row::item(tone, &file.path).indented(1);
-                    let row = row.side(format!("+{} -{}", file.added, file.removed));
+                    let row = Row::item(Tone::Secondary, &file.path).indented(1);
+                    let row = row.side(format!("{what}+{} -{}", file.added, file.removed));
                     rows.push(row.button(Button::danger(label, act)));
                 }
                 if files.len() > CHANGES_SHOWN {

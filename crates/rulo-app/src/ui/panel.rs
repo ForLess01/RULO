@@ -92,13 +92,12 @@ fn page_icon(page: Page) -> LineIcon {
     }
 }
 
-fn status_icon(tone: Tone) -> LineIcon {
+/// Only what works or needs the user has a picture; the rest is told by its words.
+fn status_icon(tone: Tone) -> Option<LineIcon> {
     match tone {
-        Tone::Good => LineIcon::CheckCircle,
-        Tone::Warn => LineIcon::TriangleAlert,
-        Tone::Bad => LineIcon::XCircle,
-        Tone::Busy => LineIcon::Activity,
-        _ => LineIcon::Timer,
+        Tone::Warn | Tone::Bad => Some(LineIcon::TriangleAlert),
+        Tone::Busy => Some(LineIcon::Activity),
+        _ => None,
     }
 }
 
@@ -256,15 +255,13 @@ fn navigation(
         }
         let mut room = rect.w - 38.0;
         if let Some(tone) = status {
-            dl.icon_tinted(
-                icons,
-                rect.x + rect.w - 14.0,
-                cy,
-                13.0,
-                IconId::Line(status_icon(tone)),
-                ink(theme, tone),
-                Some(nav),
-            );
+            let (x, color) = (rect.x + rect.w - 14.0, ink(theme, tone));
+            if let Some(icon) = status_icon(tone) {
+                dl.icon_tinted(icons, x, cy, 13.0, IconId::Line(icon), color, Some(nav));
+            } else if tone == Tone::Good {
+                // The same dot as in the compact rail.
+                dl.circle(x, cy, 3.0, color, Some(nav));
+            }
             room -= 19.0;
         } else if let Some(n) = count.filter(|n| *n > 0 && nav.w >= 165.0) {
             let end = Rect::new(rect.x, rect.y, rect.w - 6.0, rect.h);
@@ -704,15 +701,11 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
                 }
                 if let Some(Do::HandOff(agent)) = action {
                     dl.agent_icon(icons, mark_x, mid, 18.0, *agent, 1.0, Some(body));
-                } else if reminder
-                    || summary
-                    || matches!(tone, Tone::Good | Tone::Warn | Tone::Busy | Tone::Bad)
-                {
-                    let icon = if summary {
-                        LineIcon::Copy
-                    } else {
-                        status_icon(tone)
-                    };
+                } else if let Some(icon) = if summary {
+                    Some(LineIcon::Copy)
+                } else {
+                    status_icon(tone)
+                } {
                     dl.icon_tinted(
                         icons,
                         mark_x,
@@ -722,22 +715,12 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
                         if summary { accent } else { color },
                         Some(body),
                     );
-                } else if let Some(Do::KeepPoint { keep, .. }) = buttons.last().map(|b| &b.act) {
-                    let (icon, tint) = if *keep {
-                        (LineIcon::XCircle, theme.text_dim)
-                    } else {
-                        (LineIcon::CheckCircle, accent)
-                    };
-                    dl.icon_tinted(
-                        icons,
-                        mark_x,
-                        first,
-                        14.0,
-                        IconId::Line(icon),
-                        tint,
-                        Some(body),
-                    );
                 } else if mark.is_some() {
+                    let color = if tone == Tone::Good {
+                        theme.text_secondary
+                    } else {
+                        color
+                    };
                     dl.circle(mark_x, first, 2.0, color, Some(body));
                 }
                 if !side.is_empty() {
@@ -833,7 +816,7 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
     scrollbar(dl, theme, body, max, scroll);
 
     let bar = layout.footer;
-    let mut x = bar.x + PAD;
+    let x = bar.x + PAD;
     let keys: Vec<(&str, &str)> = if let Some(tour) = panel.tour {
         if tour.is_last() {
             vec![
@@ -867,7 +850,37 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
             ("Esc", rulo_core::tr("Close", "Cerrar")),
         ]
     };
-    for &(key, label) in &keys {
+    draw_keys(dl, atlas, theme, x, bar, &keys);
+    if let Some(tour) = panel.tour {
+        draw_tour(
+            dl,
+            atlas,
+            icons,
+            f.inp.theme,
+            theme,
+            layout,
+            guide,
+            &nav_anchors,
+            tour,
+            (mx, my),
+            &mut hit,
+        );
+    }
+    if let Some(message) = f.inp.toast {
+        overlays::draw_toast(dl, layout.card, message, theme, atlas);
+    }
+}
+
+/// The keys of a sheet and what they do, along its footer, as many as fit.
+pub(super) fn draw_keys(
+    dl: &mut DrawList,
+    atlas: &mut GlyphAtlas,
+    theme: &Theme,
+    mut x: f32,
+    bar: Rect,
+    keys: &[(&str, &str)],
+) {
+    for &(key, label) in keys {
         let face = FontFace::UiTiny;
         let w = atlas.measure_text(face, key) + 14.0;
         let text = atlas.measure_text(face, label);
@@ -893,24 +906,6 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
             Some(bar),
         );
         x += w + text + 24.0;
-    }
-    if let Some(tour) = panel.tour {
-        draw_tour(
-            dl,
-            atlas,
-            icons,
-            f.inp.theme,
-            theme,
-            layout,
-            guide,
-            &nav_anchors,
-            tour,
-            (mx, my),
-            &mut hit,
-        );
-    }
-    if let Some(message) = f.inp.toast {
-        overlays::draw_toast(dl, layout.card, message, theme, atlas);
     }
 }
 

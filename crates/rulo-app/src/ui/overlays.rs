@@ -1281,9 +1281,7 @@ pub(super) fn draw_toast(
     atlas: &mut GlyphAtlas,
 ) {
     let tw = atlas.measure_text(FontFace::UiSmall, msg);
-    let check = "\u{f00c}";
-    let text_x = 12.0 + atlas.measure_text(FontFace::UiTiny, check) + 6.0;
-    let pw = (text_x + tw + 14.0).min(280.0);
+    let pw = (tw + 28.0).min(280.0);
     let ph = 28.0;
     let rect = Rect::new(
         (main_rect.x + main_rect.w - pw - 16.0).max(main_rect.x + 12.0),
@@ -1293,20 +1291,11 @@ pub(super) fn draw_toast(
     );
     let cy = rect.y + rect.h * 0.5;
     let theme = &popover_surface(dl, theme, rect, SURFACE_RADIUS);
-    dl.text_vcentered(
-        atlas,
-        rect.x + 12.0,
-        cy,
-        check,
-        FontFace::UiTiny,
-        theme.status_done,
-        Some(rect),
-    );
     dl.text_vcentered_truncated(
         atlas,
-        rect.x + text_x,
+        rect.x + 14.0,
         cy,
-        rect.w - text_x - 12.0,
+        rect.w - 27.0,
         msg,
         FontFace::UiSmall,
         theme.text_primary,

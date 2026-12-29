@@ -127,14 +127,7 @@ pub(super) fn draw_context_menu(f: &mut Frame<'_>, menu: &ContextMenu) {
                 dl.icon_centered(icons, icon_x, cy, 14.0, *icon, alpha, Some(card));
             }
             None if *checked => {
-                dl.glyph_centered_in(
-                    atlas,
-                    Rect::new(icon_x - 8.0, cy - 8.0, 16.0, 16.0),
-                    NF_CHECK,
-                    FontFace::UiTiny,
-                    theme.accent_orange,
-                    Some(card),
-                );
+                dl.circle(icon_x, cy, 3.0, theme.accent_orange, Some(card));
             }
             None => {}
         }

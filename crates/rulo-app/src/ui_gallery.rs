@@ -8,8 +8,8 @@
 
 use crate::app::config::theme_from_config;
 use crate::context_menu::{self, ContextMenu};
-use crate::glyphs::GlyphAtlas;
-use crate::icons::IconAtlas;
+use crate::glyphs::{FontFace, GlyphAtlas};
+use crate::icons::{IconAtlas, IconId, LineIcon};
 use crate::input::KeybindTable;
 use crate::orbital::ArcAnimator;
 use crate::panel::{Page, Panel};
@@ -34,7 +34,9 @@ use rulo_core::ipc::{CELL_COLOR_DEFAULT_BG, CELL_COLOR_DEFAULT_FG, TabView, pack
 use rulo_core::review::{ChangeKind, DiffLine, FileChange, LineKind, Review};
 use rulo_core::supervise::WorkBrief;
 use rulo_core::workspace::{SplitDirection, SplitNode};
-use rulo_core::{AppConfig, CompactCell, CompactPaneSnapshot, Rect, WorkspaceView};
+use rulo_core::{
+    AppConfig, CompactCell, CompactCommandBlock, CompactPaneSnapshot, Rect, WorkspaceView,
+};
 use rulo_core::{Rgba, WorkingAnimation};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -89,6 +91,51 @@ fn snapshot(lines: &[(&str, u32)], cols: usize, rows: usize) -> CompactPaneSnaps
         top_line: None,
         spare_skip: 0,
     }
+}
+
+/// Three finished commands: one that went well, one that failed and one without a time.
+fn blocks_screen() -> CompactPaneSnapshot {
+    let fg = CELL_COLOR_DEFAULT_FG;
+    let mut snap = snapshot(
+        &[
+            ("❯ cargo build", fg),
+            ("Finished `dev` profile in 2.41s", pack_ansi_color(2)),
+            ("", fg),
+            ("❯ cargo test -p session", fg),
+            (
+                "test result: FAILED. 41 passed; 1 failed",
+                pack_ansi_color(1),
+            ),
+            ("", fg),
+            ("❯ git status --short", fg),
+            (" M src/session/store.rs", pack_ansi_color(1)),
+            ("", fg),
+            ("❯ ", fg),
+        ],
+        120,
+        50,
+    );
+    let ended = [
+        ("cargo build", 0, Some(2_410)),
+        ("cargo test -p session", 101, Some(12_300)),
+        ("git status --short", 0, None),
+    ];
+    for (i, (command, code, duration_ms)) in ended.into_iter().enumerate() {
+        snap.blocks.push(CompactCommandBlock {
+            id: i as u64 + 1,
+            row_start: i * 3,
+            row_end: i * 3 + 1,
+            output_row_start: Some(i * 3 + 1),
+            top_clipped: false,
+            bottom_clipped: false,
+            command: command.into(),
+            cwd: "/Users/dev/gateway-api".into(),
+            exit_code: Some(code),
+            running: false,
+            duration_ms,
+        });
+    }
+    snap
 }
 
 fn agent_screen() -> CompactPaneSnapshot {
@@ -209,8 +256,8 @@ fn mirrors() -> Vec<MirrorView> {
         sizes_panes: id == 7,
     };
     vec![
-        mirror(7, "Moshi · 100.64.0.3", 12),
-        mirror(9, "iTerm2 · 192.168.1.20", 185),
+        mirror(7, "Moshi (100.64.0.3)", 12),
+        mirror(9, "iTerm2 (192.168.1.20)", 185),
     ]
 }
 
@@ -438,6 +485,17 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.view.visible_panes.insert("p3".into(), shell_screen());
     s.toast = Some("Copied");
     out.push(("warp", s));
+    for (name, light) in [("blocks", false), ("light-blocks", true)] {
+        let mut s = scene(false);
+        s.config.input_mode = TerminalInputMode::Warp;
+        if light {
+            s.config.theme = "daylight".into();
+        }
+        s.view.active_tab = 2;
+        s.view.visible_panes.clear();
+        s.view.visible_panes.insert("p3".into(), blocks_screen());
+        out.push((name, s));
+    }
     for (name, query) in [
         ("history-empty", ""),
         ("history-found", "git"),
@@ -1698,6 +1756,91 @@ fn reduced_motion_keeps_working_agents_still() {
             .all(|q| q.ring_params[0] < loading_border_mode(WorkingAnimation::Comet))
     );
     assert_eq!(ambient_interval(&s), None);
+}
+
+/// Every scene, in both languages, with the atlas its text was drawn from.
+fn each_scene(mut look: impl FnMut(&str, &Scene, &DrawList, &mut GlyphAtlas, &IconAtlas)) {
+    let icons = IconAtlas::build();
+    for lang in [rulo_core::Language::Es, rulo_core::Language::En] {
+        rulo_core::i18n::set_lang(lang);
+        for (name, mut s) in scenes() {
+            s.config.language = lang;
+            let mut atlas = GlyphAtlas::new(SCALE, &s.config.font_family, s.config.font_size);
+            let mut dl = DrawList::new();
+            build(&s, &mut dl, &mut atlas, &icons, 1.0);
+            look(&format!("{name} ({lang:?})"), &s, &dl, &mut atlas, &icons);
+        }
+    }
+}
+
+#[test]
+fn no_screen_marks_its_text_with_checks_crosses_or_dots() {
+    let mut found = std::collections::BTreeMap::<String, Vec<String>>::new();
+    each_scene(|name, _, dl, atlas, _| {
+        for (what, ch) in [
+            ("separator", '·'),
+            ("check", '\u{f00c}'),
+            ("cross", '\u{f00d}'),
+            ("warning", '\u{f071}'),
+            ("clock", '\u{f017}'),
+        ] {
+            // The terminal has faces of its own: what an agent prints is not ours.
+            let drawn = [FontFace::UiTiny, FontFace::UiSmall, FontFace::UiMedium]
+                .map(|face| atlas.get_or_rasterize(face, ch))
+                .iter()
+                .map(|g| [g.uv_x, g.uv_y, g.uv_w, g.uv_h])
+                .any(|uv| dl.glyphs.iter().any(|d| d.uv == uv));
+            if drawn {
+                found.entry(what.into()).or_default().push(name.into());
+            }
+        }
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn a_status_is_never_a_check_or_a_cross() {
+    let mut found = Vec::new();
+    each_scene(|name, s, dl, _, icons| {
+        let accent = theme_from_config(&s.config).accent_orange;
+        for icon in [LineIcon::CheckCircle, LineIcon::XCircle] {
+            let uv = icons.uv(IconId::Line(icon));
+            let uv = [uv.u, uv.v, uv.w, uv.h];
+            // As the picture of a page, a setting or a menu entry it keeps the ink of its text,
+            // and the accent on the page that is open.
+            let colored = |c: [f32; 4]| {
+                let most = c[0].max(c[1]).max(c[2]);
+                most - c[0].min(c[1]).min(c[2]) > 0.25 && c[..3] != [accent.r, accent.g, accent.b]
+            };
+            if dl.icons.iter().any(|i| i.uv == uv && colored(i.color)) {
+                found.push(format!("{icon:?} in {name}"));
+            }
+        }
+    });
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn a_settled_status_starts_under_its_title() {
+    let s = scene(false);
+    let (dl, out, _) = frame(&s);
+    let left = |pane: &str, line: usize| {
+        let row = row_of(&out, pane);
+        let half = Rect::new(
+            row.x + 24.0,
+            row.y + row.h * 0.5 * line as f32,
+            row.w - 24.0,
+            row.h * 0.5,
+        );
+        let xs = dl.glyphs.iter().map(|g| g.rect);
+        xs.filter(|r| half.contains(r[0], r[1] + r[3] * 0.5))
+            .map(|r| r[0])
+            .fold(f32::MAX, f32::min)
+    };
+    for pane in ["p2", "p4", "p5"] {
+        let (title, status) = (left(pane, 0), left(pane, 1));
+        assert!((title - status).abs() < 2.5, "{pane}: {title} and {status}");
+    }
 }
 
 /// The page of the Supervisor, right of its navigation and between its header and footer.

@@ -80,9 +80,9 @@ pub(super) fn draw_briefing(
     let cy = card.y + 19.0;
     let away = orbital::format_remaining(told.away_secs);
     let title = if rulo_core::is_es() {
-        format!("Mientras no estabas  ·  {away}")
+        format!("Mientras no estabas ({away})")
     } else {
-        format!("While you were away  ·  {away}")
+        format!("While you were away ({away})")
     };
     let room = w - PAD * 2.0 - 24.0;
     let (x, face_title) = (card.x + PAD, FontFace::UiMedium);

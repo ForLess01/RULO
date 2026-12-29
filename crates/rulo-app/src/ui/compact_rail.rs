@@ -101,23 +101,23 @@ fn draw_rail_filter(f: &mut Frame<'_>, y: f32) {
         let line1 = match filter {
             SessionFilter::All => {
                 if is_es() {
-                    format!("Todos los chats de IA · {n}")
+                    format!("Todos los chats de IA: {n}")
                 } else {
-                    format!("All AI chats · {n}")
+                    format!("All AI chats: {n}")
                 }
             }
             SessionFilter::Waiting => {
                 if is_es() {
-                    format!("Esperando entrada · {n}")
+                    format!("Esperando entrada: {n}")
                 } else {
-                    format!("Waiting for input · {n}")
+                    format!("Waiting for input: {n}")
                 }
             }
             SessionFilter::Working => {
                 if is_es() {
-                    format!("Trabajando ahora · {n}")
+                    format!("Trabajando ahora: {n}")
                 } else {
-                    format!("Working right now · {n}")
+                    format!("Working right now: {n}")
                 }
             }
         };
@@ -241,22 +241,22 @@ fn draw_rail_project(
         let tabs = p.tab_indices.len();
         let mut line1 = if is_es() {
             format!(
-                "{}  ·  {tabs} {}",
+                "{}: {tabs} {}",
                 p.name,
                 if tabs == 1 { "pestaña" } else { "pestañas" }
             )
         } else {
             format!(
-                "{}  ·  {tabs} {}",
+                "{}: {tabs} {}",
                 p.name,
                 if tabs == 1 { "tab" } else { "tabs" }
             )
         };
         if p.ai_chat_count > 0 {
             if is_es() {
-                line1.push_str(&format!("  ·  {} IA", p.ai_chat_count));
+                line1.push_str(&format!(", {} IA", p.ai_chat_count));
             } else {
-                line1.push_str(&format!("  ·  {} AI", p.ai_chat_count));
+                line1.push_str(&format!(", {} AI", p.ai_chat_count));
             }
         }
         let line2 = format!(
@@ -377,17 +377,17 @@ fn draw_rail_session(
         let mut line2 = translate_status_text(s.display_status_detail()).into_owned();
         if s.elapsed_secs >= 1.0 {
             let age = expanded_sidebar::short_elapsed(s.elapsed_secs);
-            line2.push_str(&format!("  ·  {age}"));
+            line2.push_str(&format!(", {age}"));
         }
         if let Some(tokens) = &s.turn_tokens {
-            line2.push_str(&format!("  ·  {tokens} tokens"));
+            line2.push_str(&format!(", {tokens} tokens"));
         }
         if s.background_tasks > 0 {
             let work = expanded_sidebar::background_label(s);
-            line2.push_str(&format!("  ·  {work}"));
+            line2.push_str(&format!(", {work}"));
         }
         let usage = usage_label(s.cpu_percent, s.rss_bytes);
-        line2.push_str(&format!("  ·  {usage}"));
+        line2.push_str(&format!("   {usage}"));
         side_tooltip(f, tile, line1, line2);
     }
     f.hits.push(HitRegion {

@@ -397,7 +397,7 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
             };
             let l2 = if is_es() {
                 format!(
-                    "GUI {} · Servicio {} · VRAM {} · Pestañas {} ({})",
+                    "GUI {}   Servicio {}   VRAM {}   Pestañas {} ({})",
                     format_mem_compact(app_metrics.gui_rss_bytes),
                     format_mem_compact(view.daemon_rss_bytes),
                     format_mem_compact(app_metrics.gpu_vram_bytes),
@@ -406,7 +406,7 @@ pub(super) fn draw_resource_telemetry(f: &mut Frame<'_>) {
                 )
             } else {
                 format!(
-                    "GUI {} · Daemon {} · VRAM {} · Tabs {} ({})",
+                    "GUI {}   Daemon {}   VRAM {}   Tabs {} ({})",
                     format_mem_compact(app_metrics.gui_rss_bytes),
                     format_mem_compact(view.daemon_rss_bytes),
                     format_mem_compact(app_metrics.gpu_vram_bytes),
@@ -519,7 +519,7 @@ pub(super) fn tab_tooltip_title(
 ) -> String {
     let mut line = title.to_owned();
     if let Some(branch) = git_branch.filter(|b| !b.is_empty()) {
-        line.push_str(&format!("  ·  {NF_GIT_BRANCH} {branch}"));
+        line.push_str(&format!("   {NF_GIT_BRANCH} {branch}"));
         if git_added > 0 || git_deleted > 0 {
             line.push_str(&format!("  +{git_added} -{git_deleted}"));
         }
@@ -735,14 +735,14 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             let l2 = if pane_count > 1 {
                 if is_es() {
                     format!(
-                        "{NF_CPU} {}   {NF_RAM} {}   ·  {} paneles",
+                        "{NF_CPU} {}   {NF_RAM} {}   {} paneles",
                         format_cpu_detail(tab_cpu),
                         format_mem_detail(tab_rss),
                         pane_count
                     )
                 } else {
                     format!(
-                        "{NF_CPU} {}   {NF_RAM} {}   ·  {} panes",
+                        "{NF_CPU} {}   {NF_RAM} {}   {} panes",
                         format_cpu_detail(tab_cpu),
                         format_mem_detail(tab_rss),
                         pane_count
@@ -852,14 +852,14 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
             let l2 = if pane_count > 1 {
                 if is_es() {
                     format!(
-                        "{NF_CPU} {}   {NF_RAM} {}   ·  {} paneles",
+                        "{NF_CPU} {}   {NF_RAM} {}   {} paneles",
                         format_cpu_detail(tab_cpu),
                         format_mem_detail(tab_rss),
                         pane_count
                     )
                 } else {
                     format!(
-                        "{NF_CPU} {}   {NF_RAM} {}   ·  {} panes",
+                        "{NF_CPU} {}   {NF_RAM} {}   {} panes",
                         format_cpu_detail(tab_cpu),
                         format_mem_detail(tab_rss),
                         pane_count
@@ -937,12 +937,12 @@ pub(super) fn draw_tabs(f: &mut Frame<'_>) {
                 };
                 let sub = if is_es() {
                     if n == 1 {
-                        format!("1 oculta · {hint}")
+                        format!("1 oculta. {hint}")
                     } else {
-                        format!("{n} ocultas · {hint}")
+                        format!("{n} ocultas. {hint}")
                     }
                 } else {
-                    format!("{n} hidden · {hint}")
+                    format!("{n} hidden. {hint}")
                 };
                 let tw = (atlas
                     .measure_text(FontFace::UiSmall, &name)
@@ -1228,7 +1228,7 @@ mod tests {
     fn tab_tooltip_carries_exact_branch_and_diff() {
         assert_eq!(
             tab_tooltip_title("Fix bug", Some("main"), 3, 1),
-            format!("Fix bug  ·  {NF_GIT_BRANCH} main  +3 -1")
+            format!("Fix bug   {NF_GIT_BRANCH} main  +3 -1")
         );
     }
 
@@ -1236,7 +1236,7 @@ mod tests {
     fn tab_tooltip_omits_empty_diff_and_missing_branch() {
         assert_eq!(
             tab_tooltip_title("Zsh", Some("main"), 0, 0),
-            format!("Zsh  ·  {NF_GIT_BRANCH} main")
+            format!("Zsh   {NF_GIT_BRANCH} main")
         );
         assert_eq!(tab_tooltip_title("Zsh", None, 0, 0), "Zsh");
         assert_eq!(tab_tooltip_title("Chat", Some(""), 2, 0), "Chat");

@@ -2333,18 +2333,18 @@ pub(super) fn draw_settings_modal(
         footer_cy,
         if cfg!(target_os = "macos") {
             tr(
-                "~/.config/rulo/config  ·  ⇧⌘, to reload",
-                "~/.config/rulo/config  ·  ⇧⌘, recargar",
+                "~/.config/rulo/config   ⇧⌘, to reload",
+                "~/.config/rulo/config   ⇧⌘, para recargar",
             )
         } else if cfg!(target_os = "windows") {
             tr(
-                "%APPDATA%\\RULO\\config  ·  Ctrl+Shift+, to reload",
-                "%APPDATA%\\RULO\\config  ·  Ctrl+Shift+, recargar",
+                "%APPDATA%\\RULO\\config   Ctrl+Shift+, to reload",
+                "%APPDATA%\\RULO\\config   Ctrl+Shift+, para recargar",
             )
         } else {
             tr(
-                "~/.config/rulo/config  ·  Ctrl+Shift+, to reload",
-                "~/.config/rulo/config  ·  Ctrl+Shift+, recargar",
+                "~/.config/rulo/config   Ctrl+Shift+, to reload",
+                "~/.config/rulo/config   Ctrl+Shift+, para recargar",
             )
         },
         FontFace::UiTiny,

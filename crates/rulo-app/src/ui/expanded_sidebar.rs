@@ -211,9 +211,9 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
             all_n,
             theme.text_primary,
             if is_es() {
-                format!("Todas las sesiones · {all_n}")
+                format!("Todas las sesiones: {all_n}")
             } else {
-                format!("All sessions · {all_n}")
+                format!("All sessions: {all_n}")
             },
             tr(
                 "Show every active session, shells included",
@@ -232,9 +232,9 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 theme.text_secondary
             },
             if is_es() {
-                format!("Esperando entrada · {waiting_n}")
+                format!("Esperando entrada: {waiting_n}")
             } else {
-                format!("Waiting for input · {waiting_n}")
+                format!("Waiting for input: {waiting_n}")
             },
             tr(
                 "Blocked, failed or rate limited",
@@ -253,9 +253,9 @@ fn draw_sidebar_filters(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 theme.text_secondary
             },
             if is_es() {
-                format!("Trabajando ahora · {working_n}")
+                format!("Trabajando ahora: {working_n}")
             } else {
-                format!("Working right now · {working_n}")
+                format!("Working right now: {working_n}")
             },
             tr(
                 "Chats currently streaming or running tools",
@@ -435,16 +435,13 @@ fn session_details(s: &SessionView, hidden: &HiddenDetails<'_>) -> (String, Stri
     let mut usage = usage_label(s.cpu_percent, s.rss_bytes);
     // The archive button takes the place of the elapsed time while the pointer is on the row.
     if s.elapsed_secs >= 1.0 {
-        usage.push_str(&format!("  ·  {}", short_elapsed(s.elapsed_secs)));
+        usage.push_str(&format!("   {}", short_elapsed(s.elapsed_secs)));
     }
     match (hidden.title, facts.is_empty()) {
         (Some(title), true) => (title.to_owned(), usage),
-        (Some(title), false) => (
-            title.to_owned(),
-            format!("{}  ·  {usage}", facts.join("  ·  ")),
-        ),
+        (Some(title), false) => (title.to_owned(), format!("{}   {usage}", facts.join(", "))),
         (None, true) => (usage, String::new()),
-        (None, false) => (facts.join("  ·  "), usage),
+        (None, false) => (facts.join(", "), usage),
     }
 }
 
@@ -514,7 +511,7 @@ pub(super) fn background_label(s: &SessionView) -> String {
         .split(" · ")
         .map(|part| whole(part.trim()).unwrap_or_else(|| part.to_owned()))
         .collect::<Vec<_>>()
-        .join("  ·  ")
+        .join(", ")
 }
 
 /// Whether the agent's own words say more than the row's label: `Waiting for approval` only
@@ -962,11 +959,21 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                 deferred_tooltip = Some((Rect::new(sidebar_w + 8.0, ty, tw, th), l1, l2));
             } else if hdr_hover && !remote_active {
                 let tabs = proj.map_or(0, |p| p.tab_indices.len());
-                let mut usage = usage_label(
+                let usage = usage_label(
                     proj.map_or(group_cpu, |p| p.cpu_percent),
                     proj.map_or(group_rss, |p| p.rss_bytes),
                 );
                 let sessions = group.pane_ids.len();
+                let sessions_label = if is_es() {
+                    if sessions == 1 {
+                        "1 sesión".to_owned()
+                    } else {
+                        format!("{sessions} sesiones")
+                    }
+                } else {
+                    counted(sessions, "session")
+                };
+                let mut holds = sessions_label;
                 // Splits make the tabs differ from the sessions.
                 if tabs > 0 && tabs != sessions {
                     let tabs_label = if is_es() {
@@ -978,18 +985,9 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     } else {
                         counted(tabs, "tab")
                     };
-                    usage = format!("{tabs_label}  ·  {usage}");
+                    holds.push_str(&format!(", {tabs_label}"));
                 }
-                let sessions_label = if is_es() {
-                    if sessions == 1 {
-                        "1 sesión".to_owned()
-                    } else {
-                        format!("{sessions} sesiones")
-                    }
-                } else {
-                    counted(sessions, "session")
-                };
-                usage = format!("{sessions_label}  ·  {usage}");
+                let usage = format!("{holds}   {usage}");
                 let (l1, l2) = if name_cut {
                     (group.project.clone(), usage)
                 } else {
@@ -1281,35 +1279,31 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         }
                     }
                 } else {
-                    // Line 2: status, then background tasks, with the branch on the right when
-                    // there is room left for it.
-                    const TUI_SPINNER: [char; 10] =
-                        ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-                    let status_glyph: char = match s.status {
-                        AgentStatus::Working if f.inp.reduce_motion => '⠿',
-                        AgentStatus::Working => {
-                            filter_anim_interval_ms =
-                                Some(filter_anim_interval_ms.map_or(85, |cur| cur.min(85)));
-                            let frame = (anim_time_secs * 11.5) as usize % TUI_SPINNER.len();
-                            TUI_SPINNER[frame]
-                        }
-                        AgentStatus::Blocked => '\u{f071}', // Nerd Font warning/approval
-                        AgentStatus::Done => '\u{f00c}',    // Nerd Font check
-                        AgentStatus::Failed => '\u{f00d}',  // Nerd Font cross
-                        AgentStatus::RateLimited => '\u{f017}', // Nerd Font clock/limit
-                        AgentStatus::Idle => '◦',
-                    };
+                    // Line 2: one status in words. Its numbers and names are at the right.
                     let face = FontFace::UiTiny;
                     let mut row_right = row_rect.x + row_rect.w - 8.0;
-                    let mut x = text_left + STATUS_GLYPH_W + 3.0;
-                    dl.glyph_centered_in(
-                        atlas,
-                        Rect::new(text_left - 1.0, bot_line_cy - 7.0, STATUS_GLYPH_W, 14.0),
-                        status_glyph,
-                        face,
-                        status_color(theme, s.status),
-                        Some(list_rect),
-                    );
+                    let mut x = text_left;
+                    // Only what moves gets a mark; the words say the rest.
+                    if s.status == AgentStatus::Working {
+                        const SPINNER: [char; 10] =
+                            ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+                        let glyph = if f.inp.reduce_motion {
+                            '⠿'
+                        } else {
+                            filter_anim_interval_ms =
+                                Some(filter_anim_interval_ms.map_or(85, |cur| cur.min(85)));
+                            SPINNER[(anim_time_secs * 11.5) as usize % SPINNER.len()]
+                        };
+                        dl.glyph_centered_in(
+                            atlas,
+                            Rect::new(x - 1.0, bot_line_cy - 7.0, SPINNER_W, 14.0),
+                            glyph,
+                            face,
+                            status_color(theme, s.status),
+                            Some(list_rect),
+                        );
+                        x += SPINNER_W + 3.0;
+                    }
 
                     // The turn's tokens sit under the elapsed time, apart from the status.
                     if let Some(tokens) = &s.turn_tokens {
@@ -1326,22 +1320,18 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         row_right -= w + 8.0;
                     }
 
-                    let finished = news && s.status == AgentStatus::Done;
-                    let status_label: Cow<'_, str> = if finished {
-                        Cow::Borrowed(tr("Finished", "Finalizado"))
-                    } else {
-                        row_status_label(s, &display_title)
-                    };
+                    let (status_label, status_ink) = row_status(theme, s, &display_title, news);
                     let status_full_w = atlas.measure_text(face, &status_label);
                     let status_w = status_full_w.min((row_right - x).max(20.0));
                     // The row names the reason; the question itself is only in the details.
                     let detail = s.display_status_detail();
                     let translated_detail = translate_status_text(detail);
-                    if status_w < status_full_w
-                        || (adds_to_reason(detail, &status_label)
-                            && !translated_detail.eq_ignore_ascii_case(&status_label))
+                    if adds_to_reason(detail, &status_label)
+                        && !translated_detail.eq_ignore_ascii_case(&status_label)
                     {
                         hidden.status = Some(translated_detail);
+                    } else if status_w < status_full_w {
+                        hidden.status = Some(status_label.clone());
                     }
                     dl.text_vcentered_truncated(
                         atlas,
@@ -1350,66 +1340,39 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                         status_w + 0.5,
                         &status_label,
                         face,
-                        if finished {
-                            theme.status_done
-                        } else if s.is_quiet() {
-                            theme.status_waiting
-                        } else {
-                            status_text_color(theme, s.status)
-                        },
+                        status_ink,
                         Some(list_rect),
                     );
-                    x += status_w;
+                    x += status_w + 10.0;
 
-                    if let Some((label, color)) = verified_label(theme, s) {
-                        let label = format!("  ·  {label}");
-                        let w = atlas.measure_text(face, &label);
-                        if w <= row_right - x {
-                            let clip = Some(list_rect);
-                            dl.text_vcentered(atlas, x, bot_line_cy, &label, face, color, clip);
-                            x += w;
-                        }
-                    }
-
+                    let mut background = None;
                     if s.background_tasks > 0 && s.status != AgentStatus::Working {
                         let short = if is_es() {
-                            if s.background_tasks == 1 {
-                                "  ·  1 tarea".to_owned()
-                            } else {
-                                format!("  ·  {} tareas", s.background_tasks)
-                            }
+                            let n = s.background_tasks;
+                            format!("{n} {}", if n == 1 { "tarea" } else { "tareas" })
                         } else {
-                            format!("  ·  {} bg", s.background_tasks)
+                            format!("{} bg", s.background_tasks)
                         };
-                        let full = if is_es() {
-                            format!("  ·  {}", background_label(s))
+                        let full = if s.background_detail.is_empty() {
+                            short.clone()
+                        } else if is_es() {
+                            background_label(s)
                         } else {
-                            format!("  ·  {}", s.background_detail)
+                            s.background_detail.replace(" · ", ", ")
                         };
-                        let full_w = atlas.measure_text(face, &full);
-                        let label = if s.background_detail.is_empty() || full_w > row_right - x {
-                            short
-                        } else {
-                            full
-                        };
+                        let room = row_right - x;
+                        let fits = atlas.measure_text(face, &full) <= room;
+                        let label = if fits { full } else { short };
                         let w = atlas.measure_text(face, &label);
-                        if w <= row_right - x {
-                            dl.text_vcentered(
-                                atlas,
-                                x,
-                                bot_line_cy,
-                                &label,
-                                face,
-                                theme.link_blue.mix(theme.text_primary, 0.25),
-                                Some(list_rect),
-                            );
-                            x += w;
-                            hidden.background = s.background_detail.is_empty() || w < full_w;
+                        if w <= room {
+                            hidden.background = !fits || s.background_detail.is_empty();
+                            background = Some((label, w));
                         }
                     }
 
                     if let Some(branch) = branch {
-                        let room = row_right - x - 10.0;
+                        let taken = background.as_ref().map_or(0.0, |(_, w)| w + 12.0);
+                        let room = row_right - x - taken;
                         if room >= 44.0 {
                             let full = branch;
                             let branch = truncated_text(atlas, face, branch, room.min(84.0));
@@ -1424,7 +1387,19 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                                 theme.text_dim,
                                 Some(list_rect),
                             );
+                            row_right -= bw + 12.0;
                         }
+                    }
+                    if let Some((label, w)) = background {
+                        dl.text_vcentered(
+                            atlas,
+                            row_right - w,
+                            bot_line_cy,
+                            &label,
+                            face,
+                            theme.text_muted,
+                            Some(list_rect),
+                        );
                     }
                 }
 
@@ -1664,11 +1639,37 @@ fn draw_notice_row(f: &mut Frame<'_>, footer_top: f32) {
     });
 }
 
-/// Column the status glyph is centred in, so every row's status text starts at the same x.
-const STATUS_GLYPH_W: f32 = 12.0;
+/// Room of the spinner before the words of a session that works.
+const SPINNER_W: f32 = 12.0;
+
+/// The one status a row tells, and its colour. How far finished work was verified says more than
+/// that it is finished, so it takes its place.
+fn row_status<'a>(
+    theme: &Theme,
+    s: &'a SessionView,
+    shown_title: &str,
+    news: bool,
+) -> (Cow<'a, str>, Rgba) {
+    let news = news && s.status == AgentStatus::Done;
+    if let Some((label, ink)) = verified_label(theme, s, news) {
+        (Cow::Borrowed(label), ink)
+    } else if news {
+        (
+            Cow::Borrowed(tr("Finished", "Finalizado")),
+            theme.status_done,
+        )
+    } else if s.is_quiet() {
+        (row_status_label(s, shown_title), theme.status_waiting)
+    } else {
+        (
+            row_status_label(s, shown_title),
+            status_text_color(theme, s.status),
+        )
+    }
+}
 
 /// How far finished work was verified; nothing while the agent works or has nothing to show.
-fn verified_label(theme: &Theme, s: &SessionView) -> Option<(&'static str, Rgba)> {
+fn verified_label(theme: &Theme, s: &SessionView, news: bool) -> Option<(&'static str, Rgba)> {
     let work = s.work.as_ref()?;
     if !matches!(s.status, AgentStatus::Done | AgentStatus::Idle) {
         return None;
@@ -1678,7 +1679,8 @@ fn verified_label(theme: &Theme, s: &SessionView) -> Option<(&'static str, Rgba)
     }
     let level = work.verified?;
     let (label, color) = match level {
-        Level::Verified => (tr("Verified", "Verificado"), theme.status_done),
+        Level::Verified if news => (tr("Verified", "Verificado"), theme.status_done),
+        Level::Verified => (tr("Verified", "Verificado"), theme.text_dim),
         Level::Failed => (tr("Checks failed", "Pruebas fallidas"), theme.status_failed),
         Level::Unverified => (tr("Unverified", "Sin verificar"), theme.status_waiting),
         Level::Outdated => (
@@ -1694,7 +1696,7 @@ fn verified_label(theme: &Theme, s: &SessionView) -> Option<(&'static str, Rgba)
     Some((label, color))
 }
 
-/// Colour of a session's status text and glyph.
+/// Colour of a session's status.
 fn status_color(theme: &Theme, status: AgentStatus) -> Rgba {
     match status {
         AgentStatus::Done => theme.status_done,
@@ -1705,8 +1707,8 @@ fn status_color(theme: &Theme, status: AgentStatus) -> Rgba {
     }
 }
 
-/// Colour of a session's status words. A settled session stays quiet (its glyph keeps the status
-/// colour), so the coloured text left in the list is what works or needs the user.
+/// Colour of a session's status words. A settled session stays quiet, so the coloured text left
+/// in the list is what works or needs the user.
 pub(super) fn status_text_color(theme: &Theme, status: AgentStatus) -> Rgba {
     match status {
         AgentStatus::Done => theme.text_dim,
@@ -1789,16 +1791,48 @@ mod tests {
             background: true,
             ..Default::default()
         };
-        let work = "1 subagent  ·  1 background task";
-        let timed = format!("{usage}  ·  1m");
+        let work = "1 subagent, 1 background task";
+        let timed = format!("{usage}   1m");
         assert_eq!(session_details(&s, &hidden), (work.into(), timed.clone()));
         hidden.title = Some("Fork RawDoor and port its settings");
         let (first, second) = session_details(&s, &hidden);
         assert_eq!(first, "Fork RawDoor and port its settings");
-        assert_eq!(second, format!("{work}  ·  {timed}"));
+        assert_eq!(second, format!("{work}   {timed}"));
         for repeated in ["Claude", "Running command"] {
             assert!(!first.contains(repeated) && !second.contains(repeated));
         }
+    }
+
+    #[test]
+    fn a_row_tells_one_status_and_the_exception_wins() {
+        let theme = crate::app::config::theme_from_config(&rulo_core::AppConfig::default());
+        let mut s = working_session();
+        s.status = AgentStatus::Done;
+        s.status_detail = "Ready".into();
+        let shown = |s: &SessionView, news| {
+            let (label, ink) = row_status(&theme, s, "Fork RawDoor", news);
+            (label.into_owned(), ink)
+        };
+        assert_eq!(shown(&s, false), ("Ready".into(), theme.text_dim));
+        assert_eq!(shown(&s, true), ("Finished".into(), theme.status_done));
+        for (level, label, ink) in [
+            (Level::Verified, "Verified", theme.text_dim),
+            (Level::Outdated, "Outdated checks", theme.status_waiting),
+            (Level::Unverified, "Unverified", theme.status_waiting),
+            (Level::Failed, "Checks failed", theme.status_failed),
+        ] {
+            s.work = Some(rulo_core::supervise::WorkBrief {
+                verified: Some(level),
+                ..Default::default()
+            });
+            assert_eq!(shown(&s, false), (label.into(), ink));
+        }
+        // A problem is more important than that the work just ended.
+        assert_eq!(shown(&s, true).0, "Checks failed");
+        // While the agent works, what was checked before says nothing.
+        s.status = AgentStatus::Working;
+        s.status_detail = "Running command".into();
+        assert_eq!(shown(&s, false).0, "Running command");
     }
 
     #[test]

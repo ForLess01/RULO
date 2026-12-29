@@ -62,14 +62,14 @@ pub use sound::{
     resolve_sound_path_with_override,
 };
 
-/// `title · subtitle`, without a dangling separator when either side is blank.
+/// `title: subtitle`, without a dangling separator when either side is blank.
 #[allow(dead_code)]
 pub(crate) fn join_summary(title: &str, subtitle: &str) -> String {
     let (t, st) = (title.trim(), subtitle.trim());
     match (t.is_empty(), st.is_empty()) {
         (_, true) => t.to_string(),
         (true, false) => st.to_string(),
-        (false, false) => format!("{t} · {st}"),
+        (false, false) => format!("{t}: {st}"),
     }
 }
 
@@ -230,7 +230,7 @@ mod tests {
     fn summary_has_no_trailing_separator_for_empty_subtitle() {
         assert_eq!(join_summary("Claude", ""), "Claude");
         assert_eq!(join_summary("Claude", "  "), "Claude");
-        assert_eq!(join_summary("Claude", "Blocked"), "Claude · Blocked");
+        assert_eq!(join_summary("Claude", "Blocked"), "Claude: Blocked");
         assert_eq!(join_summary("", "Blocked"), "Blocked");
     }
 

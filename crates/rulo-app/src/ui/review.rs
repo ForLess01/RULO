@@ -406,7 +406,7 @@ fn draw_hunk(
     let line_word = rulo_core::tr("Line", "Línea");
     let text = match line.new {
         Some(at) if line.text.is_empty() => format!("{line_word} {at}"),
-        Some(at) => format!("{line_word} {at}  ·  {}", line.text),
+        Some(at) => format!("{line_word} {at}: {}", line.text),
         None => line.text.clone(),
     };
     dl.text_vcentered_truncated(
@@ -429,32 +429,33 @@ fn draw_footer(
     layout: &ReviewLayout,
 ) {
     let bar = layout.footer;
-    let truncated = state.review().is_some_and(|r| r.truncated);
-    let text = if truncated {
-        rulo_core::tr(
-            "Too many changes: some are not shown",
-            "Demasiados cambios: algunos no se muestran",
-        )
-    } else {
-        rulo_core::tr(
-            "↑↓ file   ·   Space / Page Up scroll   ·   Enter mention   ·   R refresh   ·   Esc close",
-            "↑↓ archivo   ·   Espacio / Re Pág desplazar   ·   Enter mencionar   ·   R actualizar   ·   Esc cerrar",
-        )
-    };
-    dl.text_vcentered_truncated(
-        atlas,
-        bar.x + 20.0,
-        bar.y + bar.h * 0.5,
-        bar.w - 40.0,
-        text,
-        FontFace::UiTiny,
-        if truncated {
-            theme.status_waiting
-        } else {
-            theme.text_muted
-        },
-        Some(bar),
-    );
+    if state.review().is_some_and(|r| r.truncated) {
+        dl.text_vcentered_truncated(
+            atlas,
+            bar.x + 20.0,
+            bar.y + bar.h * 0.5,
+            bar.w - 40.0,
+            rulo_core::tr(
+                "Too many changes: some are not shown",
+                "Demasiados cambios: algunos no se muestran",
+            ),
+            FontFace::UiTiny,
+            theme.status_waiting,
+            Some(bar),
+        );
+        return;
+    }
+    let keys = [
+        ("↑ ↓", rulo_core::tr("File", "Archivo")),
+        (
+            rulo_core::tr("Space", "Espacio"),
+            rulo_core::tr("Scroll", "Desplazar"),
+        ),
+        ("Enter", rulo_core::tr("Mention", "Mencionar")),
+        ("R", rulo_core::tr("Refresh", "Actualizar")),
+        ("Esc", rulo_core::tr("Close", "Cerrar")),
+    ];
+    super::panel::draw_keys(dl, atlas, theme, bar.x + 20.0, bar, &keys);
 }
 
 fn translate_file_note(note: &'static str) -> &'static str {

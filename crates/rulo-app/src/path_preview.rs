@@ -1585,7 +1585,7 @@ pub fn build_file_preview(
             .step_by(7)
             .any(|px| px[3] < 250);
         let meta_summary = format!(
-            "{}×{} · {}",
+            "{}×{}, {}",
             image.orig_width,
             image.orig_height,
             format_bytes(size_bytes)
@@ -1625,7 +1625,7 @@ pub fn build_file_preview(
             short_path,
             badge: "PDF".to_string(),
             line_badge: None,
-            meta_summary: format!("{pages_label} · {}", format_bytes(size_bytes)),
+            meta_summary: format!("{pages_label}, {}", format_bytes(size_bytes)),
             open_action,
             is_dir: false,
             is_binary: true,
@@ -1675,9 +1675,9 @@ pub fn build_file_preview(
             },
             line_badge: None,
             meta_summary: if rulo_core::is_es() {
-                format!("Binario · {}", format_bytes(size_bytes))
+                format!("Binario, {}", format_bytes(size_bytes))
             } else {
-                format!("Binary · {}", format_bytes(size_bytes))
+                format!("Binary, {}", format_bytes(size_bytes))
             },
             open_action,
             is_dir: false,
@@ -1785,7 +1785,7 @@ pub fn build_file_preview(
         (None, _) => None,
     };
     let meta_summary = format!(
-        "{} · {} · {lines_label}",
+        "{}, {}, {lines_label}",
         lang.display_name(),
         format_bytes(size_bytes)
     );
@@ -1807,7 +1807,7 @@ pub fn build_file_preview(
 
 fn format_dir_counts(folders: usize, files: usize, is_bundle: bool) -> String {
     if rulo_core::is_es() {
-        let prefix = if is_bundle { "Contenido · " } else { "" };
+        let prefix = if is_bundle { "Contenido: " } else { "" };
         return match (folders, files) {
             (0, 0) => format!("{prefix}Vacío"),
             (1, 0) => format!("{prefix}1 carpeta"),
@@ -1817,11 +1817,11 @@ fn format_dir_counts(folders: usize, files: usize, is_bundle: bool) -> String {
             (f, n) => {
                 let fl = if f == 1 { "carpeta" } else { "carpetas" };
                 let nl = if n == 1 { "archivo" } else { "archivos" };
-                format!("{prefix}{f} {fl} · {n} {nl}")
+                format!("{prefix}{f} {fl}, {n} {nl}")
             }
         };
     }
-    let prefix = if is_bundle { "Contents · " } else { "" };
+    let prefix = if is_bundle { "Contents: " } else { "" };
     match (folders, files) {
         (0, 0) => format!("{prefix}Empty"),
         (f, 0) if f == 1 => format!("{prefix}1 folder"),
@@ -1831,7 +1831,7 @@ fn format_dir_counts(folders: usize, files: usize, is_bundle: bool) -> String {
         (f, n) => {
             let fl = if f == 1 { "folder" } else { "folders" };
             let nl = if n == 1 { "file" } else { "files" };
-            format!("{prefix}{f} {fl} · {n} {nl}")
+            format!("{prefix}{f} {fl}, {n} {nl}")
         }
     }
 }

@@ -513,6 +513,21 @@ pub fn format_block_duration(ms: u64) -> String {
     }
 }
 
+/// How a finished command ended: its time, and its code when it failed.
+fn exit_label(code: Option<i32>, ms: Option<u64>) -> Option<String> {
+    let time = ms.map(format_block_duration);
+    match code? {
+        0 => time,
+        code => {
+            let failed = format!("{} {code}", rulo_core::tr("Exit", "Código"));
+            Some(match time {
+                Some(time) => format!("{failed}, {time}"),
+                None => failed,
+            })
+        }
+    }
+}
+
 fn block_card_rect(
     block: &CompactCommandBlock,
     output_rect: Rect,
@@ -986,69 +1001,47 @@ pub fn draw_warp_blocks_overlay(
                     target: HitTarget::BlockSelect(pane_id.to_string(), block.id),
                 });
             }
-        } else if let Some(code) = block.exit_code {
-            let icon_id = if code == 0 {
-                IconId::BlockSuccess
+        } else if let Some(label) = exit_label(block.exit_code, block.duration_ms) {
+            let failed = block.exit_code != Some(0);
+            let sw = (atlas.measure_text(FontFace::UiTiny, &label) + 16.0).ceil();
+            // Without a box, the time sits on the line of its command, over the divider.
+            let (y, h) = if failed {
+                (bar_y, pill_h)
             } else {
-                IconId::BlockError
+                let row_cy = origin_y + (block.row_start as f32 + 0.5) * cell_h;
+                (row_cy - 9.0, 18.0)
             };
-            let detail = match (code, block.duration_ms) {
-                (0, Some(ms)) => format_block_duration(ms),
-                (0, None) => String::new(),
-                (c, Some(ms)) => format!("{c} · {}", format_block_duration(ms)),
-                (c, None) => format!("{c}"),
-            };
-            let has_text = !detail.is_empty();
-            let sw = if has_text {
-                (atlas.measure_text(FontFace::UiTiny, &detail) + 25.0).ceil()
-            } else {
-                23.0
-            };
-            let srect = Rect::new(right_x - sw, bar_y, sw, pill_h);
+            let srect = Rect::new(right_x - sw, y, sw, h);
             if srect.x > card.x + 100.0 {
-                let sh = interactive && srect.contains(mx, my);
-                dl.rounded_rect(
-                    srect,
-                    6.0,
-                    if is_selected || sh {
-                        tone.with_alpha(0.18)
-                    } else {
-                        pill_surface
-                    },
-                    tone.with_alpha(if is_selected || sh { 0.56 } else { 0.30 }),
-                    1.0,
-                    Some(output_rect),
-                );
-                if has_text {
-                    dl.icon_centered(
-                        icons,
-                        srect.x + 10.5,
-                        bar_cy,
-                        11.5,
-                        icon_id,
-                        0.96,
-                        Some(srect),
-                    );
-                    dl.text_vcentered(
-                        atlas,
-                        srect.x + 19.5,
-                        bar_cy,
-                        &detail,
-                        FontFace::UiTiny,
-                        tone.mix(theme.text_primary, 0.25),
-                        Some(srect),
-                    );
-                } else {
-                    dl.icon_centered(
-                        icons,
-                        srect.x + srect.w * 0.5,
-                        bar_cy,
-                        12.0,
-                        icon_id,
-                        0.95,
-                        Some(srect),
+                let lit = is_selected || (interactive && srect.contains(mx, my));
+                // What went well is only its time; a box is for what failed.
+                if failed || lit {
+                    let edge = if lit { 0.56 } else { 0.30 };
+                    dl.rounded_rect(
+                        srect,
+                        6.0,
+                        if lit {
+                            tone.with_alpha(0.18)
+                        } else {
+                            pill_surface
+                        },
+                        tone.with_alpha(edge),
+                        1.0,
+                        Some(output_rect),
                     );
                 }
+                dl.text_centered_in(
+                    atlas,
+                    srect,
+                    &label,
+                    FontFace::UiTiny,
+                    if failed {
+                        tone.mix(theme.text_primary, 0.25)
+                    } else {
+                        theme.text_muted
+                    },
+                    Some(srect),
+                );
                 hits.push(HitRegion {
                     rect: srect,
                     target: HitTarget::BlockSelect(pane_id.to_string(), block.id),
@@ -1121,6 +1114,19 @@ mod tests {
             top_line: None,
             spare_skip: 0,
         }
+    }
+
+    #[test]
+    fn a_finished_command_says_its_time_and_the_code_that_failed() {
+        assert_eq!(exit_label(Some(0), Some(2_400)).as_deref(), Some("2.4s"));
+        assert_eq!(
+            exit_label(Some(1), Some(2_400)).as_deref(),
+            Some("Exit 1, 2.4s")
+        );
+        assert_eq!(exit_label(Some(127), None).as_deref(), Some("Exit 127"));
+        // Without a time, success has nothing to say.
+        assert_eq!(exit_label(Some(0), None), None);
+        assert_eq!(exit_label(None, Some(10)), None);
     }
 
     #[test]

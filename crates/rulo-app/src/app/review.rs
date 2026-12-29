@@ -69,9 +69,9 @@ impl RuloApp {
             return;
         };
         let title = if rulo_core::is_es() {
-            format!("Desde un punto de control  ·  {}", s.display_title())
+            format!("Desde un punto de control: {}", s.display_title())
         } else {
-            format!("Since a checkpoint  ·  {}", s.display_title())
+            format!("Since a checkpoint: {}", s.display_title())
         };
         let (cwd, counts) = (s.cwd.clone(), (s.git_added, s.git_deleted));
         let mut review = ReviewState::new(pane_id.to_owned(), title, cwd.clone(), s.agent, counts);
