@@ -342,13 +342,7 @@ fn draw_rail_session(
     };
     dl.agent_icon(icons, cx, cy, 16.5, s.agent, alpha, clip);
 
-    let dot = match s.status {
-        AgentStatus::Blocked => Some(theme.status_waiting),
-        AgentStatus::Done => Some(theme.status_done),
-        AgentStatus::Failed | AgentStatus::RateLimited => Some(theme.status_failed),
-        _ => None,
-    };
-    if let Some(color) = dot {
+    if let Some(color) = expanded_sidebar::status_dot(theme, s) {
         let (x, y) = (cx + 11.0, cy + 9.5);
         dl.circle(x, y, 3.0, color, clip);
     }

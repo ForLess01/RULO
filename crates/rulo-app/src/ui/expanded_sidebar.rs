@@ -419,6 +419,7 @@ fn row_status_label<'a>(session: &'a SessionView, shown_title: &str) -> Cow<'a, 
 struct HiddenDetails<'a> {
     title: Option<&'a str>,
     status: Option<Cow<'a, str>>,
+    checks: Option<&'static str>,
     background: bool,
     branch: Option<&'a str>,
 }
@@ -427,6 +428,7 @@ struct HiddenDetails<'a> {
 /// second line is empty when one is enough.
 fn session_details(s: &SessionView, hidden: &HiddenDetails<'_>) -> (String, String) {
     let mut facts: Vec<String> = Vec::new();
+    facts.extend(hidden.checks.map(str::to_owned));
     facts.extend(hidden.status.as_deref().map(str::to_owned));
     if hidden.background {
         facts.push(background_label(s));
@@ -1147,6 +1149,11 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     Some(list_rect),
                 );
 
+                if let Some(color) = status_dot(theme, s) {
+                    let (x, y) = (row_rect.x + 18.5, row_mid + 6.0);
+                    dl.circle(x, y, 3.0, color, Some(list_rect));
+                }
+
                 // Line 1 right: hover reveals quick Archive/Restore icon; rest shows quiet elapsed time
                 let archive_btn = Rect::new(
                     row_rect.x + row_rect.w - 24.0,
@@ -1326,7 +1333,11 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
                     // The row names the reason; the question itself is only in the details.
                     let detail = s.display_status_detail();
                     let translated_detail = translate_status_text(detail);
-                    if adds_to_reason(detail, &status_label)
+                    hidden.checks = checks_note(s);
+                    // `Ready` says nothing that the dot and the label do not.
+                    let ready = s.status == AgentStatus::Done && detail == "Ready";
+                    if !ready
+                        && adds_to_reason(detail, &status_label)
                         && !translated_detail.eq_ignore_ascii_case(&status_label)
                     {
                         hidden.status = Some(translated_detail);
@@ -1642,18 +1653,26 @@ fn draw_notice_row(f: &mut Frame<'_>, footer_top: f32) {
 /// Room of the spinner before the words of a session that works.
 const SPINNER_W: f32 = 12.0;
 
-/// The one status a row tells, and its colour. How far finished work was verified says more than
-/// that it is finished, so it takes its place.
+/// The one status a row tells, and its colour. A failed check is how the work ended; checks that
+/// nobody ran are not, so they are only in the details (`checks_note`).
 fn row_status<'a>(
     theme: &Theme,
     s: &'a SessionView,
     shown_title: &str,
     news: bool,
 ) -> (Cow<'a, str>, Rgba) {
-    let news = news && s.status == AgentStatus::Done;
-    if let Some((label, ink)) = verified_label(theme, s, news) {
-        (Cow::Borrowed(label), ink)
-    } else if news {
+    let settled = matches!(s.status, AgentStatus::Done | AgentStatus::Idle);
+    if settled && s.work.as_ref().is_some_and(|w| w.checking.is_some()) {
+        (
+            Cow::Borrowed(tr("Checking…", "Verificando…")),
+            theme.accent_orange,
+        )
+    } else if checks_failed(s) {
+        (
+            Cow::Borrowed(tr("Checks failed", "Pruebas fallidas")),
+            theme.status_failed,
+        )
+    } else if news && s.status == AgentStatus::Done {
         (
             Cow::Borrowed(tr("Finished", "Finalizado")),
             theme.status_done,
@@ -1668,32 +1687,40 @@ fn row_status<'a>(
     }
 }
 
-/// How far finished work was verified; nothing while the agent works or has nothing to show.
-fn verified_label(theme: &Theme, s: &SessionView, news: bool) -> Option<(&'static str, Rgba)> {
-    let work = s.work.as_ref()?;
-    if !matches!(s.status, AgentStatus::Done | AgentStatus::Idle) {
-        return None;
-    }
-    if work.checking.is_some() {
-        return Some((tr("Checking…", "Verificando…"), theme.accent_orange));
-    }
-    let level = work.verified?;
-    let (label, color) = match level {
-        Level::Verified if news => (tr("Verified", "Verificado"), theme.status_done),
-        Level::Verified => (tr("Verified", "Verificado"), theme.text_dim),
-        Level::Failed => (tr("Checks failed", "Pruebas fallidas"), theme.status_failed),
-        Level::Unverified => (tr("Unverified", "Sin verificar"), theme.status_waiting),
-        Level::Outdated => (
-            tr("Outdated checks", "Pruebas desactualizadas"),
-            theme.status_waiting,
+/// The level of the settled work of a session; nothing while its agent works.
+fn verified(s: &SessionView) -> Option<Level> {
+    let settled = matches!(s.status, AgentStatus::Done | AgentStatus::Idle);
+    s.work.as_ref().filter(|_| settled)?.verified
+}
+
+fn checks_failed(s: &SessionView) -> bool {
+    verified(s) == Some(Level::Failed)
+}
+
+/// What the checks of the project tell of finished work, unless the row says it.
+fn checks_note(s: &SessionView) -> Option<&'static str> {
+    Some(match verified(s)? {
+        Level::Verified => tr("All checks passed", "Todas las verificaciones pasaron"),
+        Level::Unverified => tr("Some checks have not run", "Faltan verificaciones"),
+        Level::Outdated => tr(
+            "Files changed after the checks",
+            "Hubo cambios después de las verificaciones",
         ),
-        Level::ReviewNeeded => (
-            tr("Review needed", "Requiere revisión"),
-            theme.status_waiting,
+        Level::ReviewNeeded => tr(
+            "No check can tell if it works",
+            "Ninguna verificación puede confirmarlo",
         ),
-        Level::Unknown => return None,
-    };
-    Some((label, color))
+        Level::Failed | Level::Unknown => return None,
+    })
+}
+
+/// The dot on the logo of a session that ended or waits, the same in both sidebars.
+pub(super) fn status_dot(theme: &Theme, s: &SessionView) -> Option<Rgba> {
+    match s.status {
+        _ if checks_failed(s) => Some(theme.status_failed),
+        AgentStatus::Working | AgentStatus::Idle => None,
+        status => Some(status_color(theme, status)),
+    }
 }
 
 /// Colour of a session's status.
@@ -1804,35 +1831,56 @@ mod tests {
     }
 
     #[test]
-    fn a_row_tells_one_status_and_the_exception_wins() {
+    fn a_row_tells_how_the_work_ended() {
         let theme = crate::app::config::theme_from_config(&rulo_core::AppConfig::default());
         let mut s = working_session();
-        s.status = AgentStatus::Done;
         s.status_detail = "Ready".into();
         let shown = |s: &SessionView, news| {
             let (label, ink) = row_status(&theme, s, "Fork RawDoor", news);
             (label.into_owned(), ink)
         };
+        // The dot tells an agent that ended its turn from one that was never asked anything. The
+        // word stays `Ready`: a turn also ends when the agent has a question.
+        s.status = AgentStatus::Idle;
+        assert_eq!(shown(&s, false), ("Ready".into(), theme.text_dim));
+        assert_eq!(status_dot(&theme, &s), None);
+        s.status = AgentStatus::Done;
         assert_eq!(shown(&s, false), ("Ready".into(), theme.text_dim));
         assert_eq!(shown(&s, true), ("Finished".into(), theme.status_done));
-        for (level, label, ink) in [
-            (Level::Verified, "Verified", theme.text_dim),
-            (Level::Outdated, "Outdated checks", theme.status_waiting),
-            (Level::Unverified, "Unverified", theme.status_waiting),
-            (Level::Failed, "Checks failed", theme.status_failed),
-        ] {
+        assert_eq!(status_dot(&theme, &s), Some(theme.status_done));
+
+        let judged = |s: &mut SessionView, level| {
             s.work = Some(rulo_core::supervise::WorkBrief {
                 verified: Some(level),
                 ..Default::default()
             });
-            assert_eq!(shown(&s, false), (label.into(), ink));
+        };
+        // Checks that nobody ran are not a way to end: they are only in the details.
+        for (level, note) in [
+            (Level::Verified, "All checks passed"),
+            (Level::Unverified, "Some checks have not run"),
+            (Level::Outdated, "Files changed after the checks"),
+            (Level::ReviewNeeded, "No check can tell if it works"),
+        ] {
+            judged(&mut s, level);
+            assert_eq!(shown(&s, false), ("Ready".into(), theme.text_dim));
+            assert_eq!(status_dot(&theme, &s), Some(theme.status_done));
+            assert_eq!(checks_note(&s), Some(note));
         }
-        // A problem is more important than that the work just ended.
-        assert_eq!(shown(&s, true).0, "Checks failed");
+        // One that failed is.
+        judged(&mut s, Level::Failed);
+        assert_eq!(
+            shown(&s, true),
+            ("Checks failed".into(), theme.status_failed)
+        );
+        assert_eq!(status_dot(&theme, &s), Some(theme.status_failed));
+        assert_eq!(checks_note(&s), None, "the row says it");
+
         // While the agent works, what was checked before says nothing.
         s.status = AgentStatus::Working;
         s.status_detail = "Running command".into();
         assert_eq!(shown(&s, false).0, "Running command");
+        assert_eq!((status_dot(&theme, &s), checks_note(&s)), (None, None));
     }
 
     #[test]

@@ -725,12 +725,17 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     s.chrome.panel = None;
     for (at, level) in [(3, Level::Unverified), (4, Level::Failed)] {
         s.view.sessions[at].status = AgentStatus::Done;
-        s.view.sessions[at].status_detail = "Done".into();
+        s.view.sessions[at].status_detail = "Ready".into();
         s.view.sessions[at].work = Some(WorkBrief {
             verified: Some(level),
             ..WorkBrief::default()
         });
     }
+    // One that was never asked anything, next to those that finished.
+    s.view.sessions[0].status = AgentStatus::Idle;
+    s.view.sessions[0].status_detail = "Ready".into();
+    s.view.sessions[0].turn_tokens = None;
+    s.mouse = (120.0, 302.0);
     out.push(("verified-sidebar", s));
     let mut s = supervising(Page::Session);
     s.config.theme = "daylight".into();
@@ -2306,15 +2311,46 @@ fn unusual_use_is_told_after_the_conflicts() {
 }
 
 #[test]
-fn finished_work_says_how_far_it_was_verified() {
-    let glyphs = |s: &Scene| frame(s).0.glyphs.len();
+fn a_dot_tells_which_sessions_finished() {
+    let dots = |s: &Scene, color: rulo_core::Rgba| {
+        let (dl, out, _) = frame(s);
+        let row = hits_of(&out, |t| *t == HitTarget::SessionRow("p4".into()))[0];
+        let dots = dl.quads.iter().filter(|q| q.rect[2] < 7.0);
+        dots.filter(|q| inside(row, q.rect) && q.color == color.to_array())
+            .count()
+    };
+    for expanded in [true, false] {
+        let mut s = scene(false);
+        s.chrome.sidebar_expanded = expanded;
+        let theme = theme_from_config(&s.config);
+        let at = s.view.sessions.iter().position(|s| s.pane_id == "p4");
+        let at = at.unwrap();
+        assert_eq!(dots(&s, theme.status_done), 1, "expanded {expanded}");
+        let brief = |verified| {
+            Some(WorkBrief {
+                verified,
+                ..WorkBrief::default()
+            })
+        };
+        s.view.sessions[at].work = brief(Some(Level::Unverified));
+        assert_eq!(dots(&s, theme.status_done), 1, "it finished all the same");
+        s.view.sessions[at].work = brief(Some(Level::Failed));
+        assert_eq!(dots(&s, theme.status_done), 0);
+        assert_eq!(dots(&s, theme.status_failed), 1);
+        s.view.sessions[at].work = None;
+        s.view.sessions[at].status = AgentStatus::Idle;
+        assert_eq!(dots(&s, theme.status_done), 0, "nothing was asked of it");
+    }
+}
+
+#[test]
+fn how_far_work_was_verified_is_in_its_details() {
     let mut s = scene(false);
-    let done = s
-        .view
-        .sessions
-        .iter()
-        .position(|s| s.status == AgentStatus::Done);
-    let done = done.unwrap();
+    let row = row_of(&frame(&s).1, "p4");
+    s.mouse = (row.x + 60.0, row.y + 10.0);
+    let glyphs = |s: &Scene| frame(s).0.glyphs.len();
+    let at = s.view.sessions.iter().position(|s| s.pane_id == "p4");
+    let at = at.unwrap();
     let silent = glyphs(&s);
     let brief = |verified| {
         Some(WorkBrief {
@@ -2322,15 +2358,14 @@ fn finished_work_says_how_far_it_was_verified() {
             ..WorkBrief::default()
         })
     };
-    s.view.sessions[done].work = brief(None);
+    s.view.sessions[at].work = brief(None);
     assert_eq!(glyphs(&s), silent, "it changed nothing");
-    s.view.sessions[done].work = brief(Some(Level::Unverified));
+    s.view.sessions[at].work = brief(Some(Level::Unverified));
     assert!(glyphs(&s) > silent);
-    // Work in progress is not judged.
-    s.view.sessions[done].status = AgentStatus::Working;
+    s.mouse = (-1.0, -1.0);
     let judged = glyphs(&s);
-    s.view.sessions[done].work = brief(None);
-    assert_eq!(glyphs(&s), judged);
+    s.view.sessions[at].work = brief(None);
+    assert_eq!(glyphs(&s), judged, "the row itself says nothing of it");
 }
 
 #[test]
