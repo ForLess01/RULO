@@ -576,7 +576,6 @@ pub fn draw_warp_blocks_underlay(
         let is_selected = selected_block == Some((pane_id, block.id));
         let is_hovered = !settings_open && card.contains(mx, my);
         let is_failed = block.exit_code.is_some_and(|c| c != 0);
-        let tone = block_status_tone(block, theme);
 
         let fill = if is_failed {
             theme.status_failed.with_alpha(if is_selected {
@@ -676,21 +675,6 @@ pub fn draw_warp_blocks_underlay(
                 );
             }
         }
-
-        // Crisp left status rail
-        let rail_h = (card.h - 10.0).max(8.0);
-        dl.rounded_rect(
-            Rect::new(card.x + 1.0, card.y + (card.h - rail_h) * 0.5, 2.5, rail_h),
-            1.25,
-            tone.with_alpha(if is_selected || is_hovered || is_failed || block.running {
-                0.85
-            } else {
-                0.48
-            }),
-            Rgba::TRANSPARENT,
-            0.0,
-            Some(output_rect),
-        );
     }
 
     animating

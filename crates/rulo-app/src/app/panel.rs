@@ -278,7 +278,10 @@ impl RuloApp {
             }
             Do::DismissConflict(id) => Supervise::DismissConflict { id },
             Do::CloseProcess { pid, started } => {
-                self.show_toast(rulo_core::tr("Closing it…", "Cerrando…"));
+                self.show_toast(rulo_core::tr(
+                    "Ending the process…",
+                    "Terminando el proceso…",
+                ));
                 Supervise::CloseProcess { pid, started }
             }
             Do::ShowPoint(id) => {

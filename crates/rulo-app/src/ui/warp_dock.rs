@@ -1387,14 +1387,6 @@ pub(super) fn draw_warp_palette_popover(
                 let is_hover = row_rect.contains(mx, my);
                 if is_sel {
                     dl.rounded_rect(row_rect, 7.0, sel_bg, Rgba::TRANSPARENT, 0.0, Some(card));
-                    dl.rounded_rect(
-                        Rect::new(row_rect.x + 2.0, row_rect.y + 5.0, 2.5, row_rect.h - 10.0),
-                        1.25,
-                        theme.accent_orange,
-                        Rgba::TRANSPARENT,
-                        0.0,
-                        Some(card),
-                    );
                 } else if is_hover {
                     dl.rounded_rect(row_rect, 7.0, hover_bg, Rgba::TRANSPARENT, 0.0, Some(card));
                 }
@@ -1478,14 +1470,6 @@ pub(super) fn draw_warp_palette_popover(
                 let is_hover = row_rect.contains(mx, my);
                 if is_sel {
                     dl.rounded_rect(row_rect, 7.0, sel_bg, Rgba::TRANSPARENT, 0.0, Some(card));
-                    dl.rounded_rect(
-                        Rect::new(row_rect.x + 2.0, row_rect.y + 5.0, 2.5, row_rect.h - 10.0),
-                        1.25,
-                        theme.accent_orange,
-                        Rgba::TRANSPARENT,
-                        0.0,
-                        Some(card),
-                    );
                 } else if is_hover {
                     dl.rounded_rect(row_rect, 7.0, hover_bg, Rgba::TRANSPARENT, 0.0, Some(card));
                 }

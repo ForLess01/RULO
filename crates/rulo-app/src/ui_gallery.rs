@@ -22,7 +22,9 @@ use crate::ui::{
     UiChromeState, UiFrameInput, UiFrameOutput, build_ui_frame,
 };
 use crate::warp_blocks::WarpBlockStore;
-use crate::warp_prompt::WarpPromptStore;
+use crate::warp_prompt::{
+    CompletionItem, CompletionKind, CompletionPalette, DockPalette, WarpPromptStore,
+};
 use rulo_agents::quota::QuotaWindow;
 use rulo_agents::{AgentKind, AgentStatus};
 use rulo_core::checks::Level;
@@ -42,6 +44,8 @@ const SCALE: f32 = 2.0;
 
 struct Scene {
     history_query: Option<&'static str>,
+    /// The command bar of `p3` offers two completions.
+    completing: bool,
     /// Text in the command bar of `p3`.
     typed: &'static str,
     view: WorkspaceView,
@@ -170,20 +174,7 @@ fn supervising(page: Page) -> Scene {
     s.view.supervision = 1;
     s.view.conflicts = crate::panel::tests::conflicts();
     let mut panel = Panel::new(page, "p1".into());
-    panel.known.journal = Some(("p1".into(), Some(Box::new(crate::panel::tests::journal()))));
-    panel.known.processes = Some(crate::panel::tests::processes());
-    panel.known.checkpoints = Some(crate::panel::tests::kept());
-    panel.known.usage = Some(crate::panel::tests::usage());
-    panel.known.tasks = Some(crate::panel::tests::queue());
-    panel.known.shown_task = Some(1);
-    panel.known.agents = Some((crate::panel::tests::agents(), String::new()));
-    panel.known.context = Some(crate::panel::tests::told());
-    panel.known.checks = Some((
-        "p1".into(),
-        "/Users/dev/gateway-api".into(),
-        crate::panel::tests::verification(),
-    ));
-    panel.known.files = Some((3, Some(crate::panel::tests::changed())));
+    panel.known = crate::panel::tests::known();
     panel.rebuild(&s.view, 5000);
     s.chrome.panel = Some(panel);
     s
@@ -192,6 +183,7 @@ fn supervising(page: Page) -> Scene {
 fn scene(split: bool) -> Scene {
     Scene {
         history_query: None,
+        completing: false,
         typed: "",
         view: workspace(split),
         chrome: UiChromeState::new(260.0),
@@ -263,6 +255,24 @@ fn build_cached(
         }
         prompts.get_mut("p3").insert_str(query);
         prompts.toggle_history_search("p3");
+    }
+    if scene.completing {
+        let item = |name: &str| CompletionItem {
+            insert_text: name.into(),
+            display: name.into(),
+            kind: CompletionKind::Subcommand,
+            detail: None,
+            replace_whole_line: false,
+        };
+        prompts.get_mut("p3").palette = Some(DockPalette::Completions(CompletionPalette {
+            token_start: 0,
+            token_end: 0,
+            original_text: String::new(),
+            original_cursor: 0,
+            selected: 0,
+            scroll: 0,
+            items: vec![item("stash"), item("status")],
+        }));
     }
     build_ui_frame(UiFrameInput {
         dl,
@@ -430,6 +440,8 @@ fn scenes() -> Vec<(&'static str, Scene)> {
     out.push(("warp", s));
     for (name, query) in [
         ("history-empty", ""),
+        ("history-found", "git"),
+        ("completions", ""),
         (
             "history-long",
             "a very long history search with spaces and wide characters: 東京 🐚",
@@ -440,7 +452,8 @@ fn scenes() -> Vec<(&'static str, Scene)> {
         s.view.active_tab = 2;
         s.view.visible_panes.clear();
         s.view.visible_panes.insert("p3".into(), shell_screen());
-        s.history_query = Some(query);
+        s.completing = name == "completions";
+        s.history_query = Some(query).filter(|_| !s.completing);
         s.size = (720.0, 480.0);
         out.push((name, s));
     }
@@ -1488,9 +1501,16 @@ fn appearance_has_both_presets_and_gates_material_controls() {
     let buttons =
         |out: &UiFrameOutput| hits_of(out, |t| matches!(t, HitTarget::SettingsGlass(_))).len();
     let supported = buttons(&out) > 0;
-    assert_eq!(buttons(&out), if supported { 2 } else { 0 });
+    // One switch turns the material on, and only then its eight choices can be used.
+    assert_eq!(buttons(&out), if supported { 1 } else { 0 });
     s.config.glass.enabled = true;
-    assert_eq!(buttons(&frame(&s).1), if supported { 10 } else { 0 });
+    let out = frame(&s).1;
+    assert_eq!(buttons(&out), if supported { 9 } else { 0 });
+    let turns_off = |t: &HitTarget| matches!(t, HitTarget::SettingsGlass(g) if !g.enabled);
+    assert_eq!(
+        hits_of(&out, turns_off).len(),
+        if supported { 1 } else { 0 }
+    );
 }
 
 #[test]
@@ -1678,6 +1698,101 @@ fn reduced_motion_keeps_working_agents_still() {
             .all(|q| q.ring_params[0] < loading_border_mode(WorkingAnimation::Comet))
     );
     assert_eq!(ambient_interval(&s), None);
+}
+
+/// The page of the Supervisor, right of its navigation and between its header and footer.
+fn supervisor_body(out: &UiFrameOutput) -> Rect {
+    let card = hits_of(out, |t| *t == HitTarget::PanelCard)[0];
+    let nav = hits_of(out, |t| matches!(t, HitTarget::PanelPage(_)))[0];
+    let x = nav.x + nav.w + 8.0;
+    Rect::new(x, card.y + 50.0, card.x + card.w - x, card.h - 86.0)
+}
+
+#[test]
+fn only_a_status_that_needs_action_gets_a_pill() {
+    for (page, pills) in [
+        (Page::Session, 0),
+        (Page::Checks, 0),
+        (Page::Processes, 0),
+        (Page::Conflicts, 0),
+        // High risk of running out.
+        (Page::Usage, 1),
+        // Partly.
+        (Page::Agents, 1),
+    ] {
+        let mut s = supervising(page);
+        s.size = (1280.0, 1400.0);
+        let (dl, out, _) = frame(&s);
+        let body = supervisor_body(&out);
+        let drawn = dl
+            .quads
+            .iter()
+            .filter(|q| inside(body, q.rect) && q.rect[3] == 20.0 && q.params[0] == 6.0)
+            .count();
+        assert_eq!(drawn, pills, "{page:?}");
+    }
+}
+
+#[test]
+fn every_mark_of_the_supervisor_sits_on_one_column() {
+    for page in [Page::Session, Page::Checks, Page::Agents, Page::Conflicts] {
+        let mut s = supervising(page);
+        s.size = (1280.0, 1400.0);
+        let (dl, out, _) = frame(&s);
+        let body = supervisor_body(&out);
+        let left = |r: [f32; 4]| inside(body, r) && r[0] < body.x + 60.0;
+        let dots = dl.quads.iter().map(|q| q.rect);
+        let dots = dots.filter(|r| left(*r) && r[2] == 4.0 && r[3] == 4.0);
+        let icons = dl.icons.iter().map(|i| i.rect);
+        let icons = icons.filter(|r| left(*r) && r[2] == 16.0);
+        let centers = |all: Vec<[f32; 4]>| -> Vec<f32> {
+            all.iter().map(|r| (r[0] + r[2] * 0.5).round()).collect()
+        };
+        let (dots, icons) = (centers(dots.collect()), centers(icons.collect()));
+        assert!(!dots.is_empty() && !icons.is_empty(), "{page:?}");
+        assert!(
+            dots.iter().chain(&icons).all(|x| *x == dots[0]),
+            "{page:?}: dots {dots:?}, icons {icons:?}"
+        );
+    }
+}
+
+#[test]
+fn a_yes_or_no_of_a_task_is_a_switch() {
+    let mut s = supervising(Page::Tasks);
+    s.size = (1280.0, 1400.0);
+    let (_, out, _) = frame(&s);
+    let switches = hits_of(&out, |t| matches!(t, HitTarget::PanelButton(..)))
+        .iter()
+        .filter(|r| r.w == 44.0 && r.h == 22.0)
+        .count();
+    // Whether it may start by itself, and the four tasks it can wait for.
+    assert_eq!(switches, 5);
+}
+
+#[test]
+fn command_blocks_and_palettes_have_no_side_stripe() {
+    for name in ["warp", "history-found", "completions"] {
+        let (_, s) = scenes().into_iter().find(|(n, _)| *n == name).unwrap();
+        let (dl, _, _) = frame(&s);
+        if name != "warp" {
+            // The fill of the selected row is what tells which one it is.
+            let accent = theme_from_config(&s.config).accent_orange.with_alpha(0.15);
+            assert!(
+                dl.quads
+                    .iter()
+                    .any(|q| q.params[0] == 7.0 && q.color == accent.to_array()),
+                "{name}: no row is selected"
+            );
+        }
+        let stripes = dl
+            .quads
+            .iter()
+            .filter(|q| q.rect[2] == 2.5 && q.params[0] == 1.25)
+            .filter(|q| q.rect[0] + 20.0 < s.size.0 && q.rect[3] > 12.0)
+            .count();
+        assert_eq!(stripes, 0, "{name}");
+    }
 }
 
 #[test]

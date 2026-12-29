@@ -543,7 +543,7 @@ pub(super) fn draw_settings_modal(
                 body_clip,
                 left_x,
                 y,
-                tr("Quotas in the sidebar", "Cuotas en la barra lateral"),
+                tr("Quotas in the Sidebar", "Cuotas en la barra lateral"),
             );
             y += 14.0;
             let agents = rulo_core::config::QUOTA_AGENTS;
@@ -617,8 +617,15 @@ pub(super) fn draw_settings_modal(
             let glass = config.glass;
             let supported = glass_available();
             let light = theme.is_light();
-            let mut row = |name: &str, enabled: bool, options: &[(&str, bool, HitTarget)]| {
-                let w = ((right_edge - left_x) * 0.60).min(288.0);
+            enum Control<'a> {
+                Switch(bool, HitTarget),
+                Choice(&'a [(&'a str, bool, HitTarget)]),
+            }
+            let mut row = |name: &str, enabled: bool, control: Control| {
+                let w = match control {
+                    Control::Switch(..) => 44.0,
+                    Control::Choice(_) => ((right_edge - left_x) * 0.60).min(288.0),
+                };
                 let x = right_edge - w;
                 let face = FontFace::UiSmall;
                 let ink = if enabled {
@@ -636,6 +643,19 @@ pub(super) fn draw_settings_modal(
                     ink,
                     Some(body_clip),
                 );
+                let options = match control {
+                    Control::Choice(options) => options,
+                    Control::Switch(on, target) => {
+                        let mouse = if enabled { (mx, my) } else { (-1.0, -1.0) };
+                        let pill =
+                            draw_switch(dl, theme, right_edge, y + 14.0, on, body_clip, mouse);
+                        if let Some(rect) = intersect_rect(pill, body_clip).filter(|_| enabled) {
+                            hits.push(HitRegion { rect, target });
+                        }
+                        y += 36.0;
+                        return;
+                    }
+                };
                 dl.rounded_rect(
                     Rect::new(x, y, w, 28.0),
                     7.0,
@@ -695,9 +715,9 @@ pub(super) fn draw_settings_modal(
             use rulo_core::config::GlassConfig;
             let choice = HitTarget::SettingsGlass;
             row(
-                tr("Theme preset", "Estilo de tema"),
+                tr("Theme Preset", "Estilo de tema"),
                 true,
-                &[
+                Control::Choice(&[
                     (
                         tr("Light", "Claro"),
                         light,
@@ -708,35 +728,24 @@ pub(super) fn draw_settings_modal(
                         !light,
                         HitTarget::SettingsTheme(rulo_core::themes::DEFAULT_THEME.into()),
                     ),
-                ],
+                ]),
             );
             row(
                 "Liquid Glass",
                 supported,
-                &[
-                    (
-                        tr("Off", "Desactivado"),
-                        !glass.enabled || !supported,
-                        choice(GlassConfig {
-                            enabled: false,
-                            ..glass
-                        }),
-                    ),
-                    (
-                        tr("On", "Activado"),
-                        glass.enabled && supported,
-                        choice(GlassConfig {
-                            enabled: true,
-                            ..glass
-                        }),
-                    ),
-                ],
+                Control::Switch(
+                    glass.enabled && supported,
+                    choice(GlassConfig {
+                        enabled: !glass.enabled,
+                        ..glass
+                    }),
+                ),
             );
             let enabled = supported && glass.enabled;
             row(
                 tr("Material", "Material"),
                 enabled,
-                &[
+                Control::Choice(&[
                     (
                         tr("Regular", "Regular"),
                         !glass.clear,
@@ -753,12 +762,12 @@ pub(super) fn draw_settings_modal(
                             ..glass
                         }),
                     ),
-                ],
+                ]),
             );
             row(
-                tr("Glass strength", "Intensidad del cristal"),
+                tr("Glass Strength", "Intensidad del cristal"),
                 enabled,
-                &[
+                Control::Choice(&[
                     (
                         tr("Low", "Baja"),
                         glass.level == 1,
@@ -774,12 +783,12 @@ pub(super) fn draw_settings_modal(
                         glass.level == 3,
                         choice(GlassConfig { level: 3, ..glass }),
                     ),
-                ],
+                ]),
             );
             row(
-                tr("Glass tone", "Tono del cristal"),
+                tr("Glass Tone", "Tono del cristal"),
                 enabled,
-                &[
+                Control::Choice(&[
                     (
                         tr("Theme", "Tema"),
                         glass.light.is_none(),
@@ -804,7 +813,7 @@ pub(super) fn draw_settings_modal(
                             ..glass
                         }),
                     ),
-                ],
+                ]),
             );
             let note = if supported {
                 tr(
@@ -928,7 +937,7 @@ pub(super) fn draw_settings_modal(
                 body_clip,
                 left_x,
                 y,
-                tr("Accent color", "Color de acento"),
+                tr("Accent Color", "Color de acento"),
             );
             y += 22.0;
             let defaults = AppConfig::default();
@@ -1019,7 +1028,7 @@ pub(super) fn draw_settings_modal(
                 body_clip,
                 left_x,
                 y,
-                tr("App icon", "Icono de la app"),
+                tr("App Icon", "Icono de la app"),
             );
             y += 22.0;
             for (i, v) in crate::app_icon::VARIANTS.iter().enumerate() {
@@ -1748,7 +1757,7 @@ pub(super) fn draw_settings_modal(
                 ),
                 (
                     LineIcon::Hand,
-                    tr("Needs you", "Te necesita"),
+                    tr("Needs You", "Te necesita"),
                     config.notify_on_blocked,
                     HitTarget::SettingsToggleBlocked,
                 ),
@@ -1760,13 +1769,13 @@ pub(super) fn draw_settings_modal(
                 ),
                 (
                     LineIcon::Gauge,
-                    tr("Rate limit", "Límite de uso"),
+                    tr("Rate Limit", "Límite de uso"),
                     config.notify_on_rate_limit,
                     HitTarget::SettingsToggleRateLimit,
                 ),
                 (
                     LineIcon::Timer,
-                    tr("No progress", "Sin progreso"),
+                    tr("No Progress", "Sin progreso"),
                     config.notify_on_stalled,
                     HitTarget::SettingsToggleStalled,
                 ),
@@ -1809,7 +1818,7 @@ pub(super) fn draw_settings_modal(
                 y,
                 LineIcon::AppWindow,
                 tr(
-                    "Show approval menus in the focused pane",
+                    "Show Approval Menus in the Focused Pane",
                     "Mostrar menús de aprobación en el panel activo",
                 ),
                 config.notify_focused_approvals,
@@ -1931,7 +1940,7 @@ pub(super) fn draw_settings_modal(
                 left_x,
                 y,
                 tr(
-                    "Finish sound per agent",
+                    "Finish Sound per Agent",
                     "Sonido de finalización por agente",
                 ),
             );
@@ -2445,7 +2454,7 @@ const EDITABLE_SHORTCUTS: [(LineIcon, &str, &str, &str); 24] = [
     ),
     (
         LineIcon::Activity,
-        "Activity / Return to workspace",
+        "Activity / Return to Workspace",
         "Actividad / volver al espacio",
         "toggle_activity",
     ),
@@ -2788,16 +2797,28 @@ fn draw_toggle_row(
     target: HitTarget,
     mouse_pos: (f32, f32),
 ) {
-    let (mx, my) = mouse_pos;
     let row_cy = y + 14.0;
     draw_settings_row_label(dl, atlas, icons, theme, clip, left_x, row_cy, icon, label);
-    let pill = Rect::new(right_edge - 44.0, row_cy - 11.0, 44.0, 22.0);
-    let Some(vis) = intersect_rect(pill, clip) else {
-        return;
-    };
-    let bg = if enabled {
+    let pill = draw_switch(dl, theme, right_edge, row_cy, enabled, clip, mouse_pos);
+    if let Some(rect) = intersect_rect(pill, clip) {
+        hits.push(HitRegion { rect, target });
+    }
+}
+
+/// The control of every setting that is on or off. Returns where it is.
+pub(super) fn draw_switch(
+    dl: &mut DrawList,
+    theme: &Theme,
+    right: f32,
+    cy: f32,
+    on: bool,
+    clip: Rect,
+    (mx, my): (f32, f32),
+) -> Rect {
+    let pill = Rect::new(right - 44.0, cy - 11.0, 44.0, 22.0);
+    let bg = if on {
         theme.accent_orange
-    } else if vis.contains(mx, my) {
+    } else if pill.contains(mx, my) && clip.contains(mx, my) {
         theme.pill_active_bg
     } else {
         theme.toggle_off_bg
@@ -2807,16 +2828,16 @@ fn draw_toggle_row(
         11.0,
         bg,
         theme.border,
-        if enabled { 0.0 } else { 1.0 },
+        if on { 0.0 } else { 1.0 },
         Some(clip),
     );
-    let knob_x = if enabled {
+    let knob_x = if on {
         pill.x + pill.w - 11.0
     } else {
         pill.x + 11.0
     };
-    dl.circle(knob_x, row_cy, 8.0, theme.toggle_knob, Some(clip));
-    hits.push(HitRegion { rect: vis, target });
+    dl.circle(knob_x, cy, 8.0, theme.toggle_knob, Some(clip));
+    pill
 }
 
 #[allow(clippy::too_many_arguments)]

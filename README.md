@@ -99,8 +99,8 @@ flowchart LR
 
 | Page | Purpose | Key Actions |
 | --- | --- | --- |
-| **Conflicts** | Detects two agents editing one file, external file edits, branch switches, port collisions, same-folder work, and overlapping worktrees. | *Compare Changes*, *Create Worktree*, *Continue* |
-| **Processes** | Lists child processes per session (CPU, RAM, ports), duplicate MCP servers, and orphans left by closed sessions. Protects shared services (`tmux`, Docker, DBs). | Two-click *Close* |
+| **Conflicts** | Detects two agents editing one file, external file edits, branch switches, port collisions, same-folder work, and overlapping worktrees. | *Compare Changes*, *Create Worktree*, *Dismiss* |
+| **Processes** | Lists child processes per session (CPU, RAM, ports), duplicate MCP servers, and orphans left by closed sessions. Protects shared services (`tmux`, Docker, DBs). | Two-click *End Process* |
 | **Usage** | 5-hour and weekly quota windows, hourly burn pace, anomaly alerts, and token breakdown by session, project, and model. | Identifies agents with spare quota |
 | **Tasks** | Queue work with target agent, model, priority, and dependencies. Never auto-starts unless explicitly enabled (`start-tasks`, max `tasks-at-once`, 1 per folder). | *Start*, *Let Them Start*, edit dependencies |
 | **Agents** | Installed CLI versions, version changes, and verified feature compatibility per agent. | *Copy Diagnostics*, *Copy Screen* (redacted) |

@@ -149,6 +149,8 @@ pub struct Button {
     pub act: Do,
     /// Asks for a second click.
     pub danger: bool,
+    /// Drawn as a switch that is on or off, and the label only names it.
+    pub switch: Option<bool>,
 }
 
 impl Button {
@@ -157,6 +159,14 @@ impl Button {
             label: label.into(),
             act,
             danger: false,
+            switch: None,
+        }
+    }
+
+    pub fn switch(label: impl Into<String>, on: bool, act: Do) -> Self {
+        Self {
+            switch: Some(on),
+            ..Self::new(label, act)
         }
     }
 
@@ -190,6 +200,8 @@ pub enum Row {
         note: String,
         /// At the right, before the buttons.
         side: String,
+        /// `side` is a status that needs action, not just a value.
+        alert: bool,
         indent: u16,
         buttons: Vec<Button>,
     },
@@ -203,6 +215,7 @@ impl Row {
             title: title.into(),
             note: String::new(),
             side: String::new(),
+            alert: false,
             indent: 0,
             buttons: Vec::new(),
         }
@@ -222,9 +235,22 @@ impl Row {
         self
     }
 
+    /// A value: a time, an amount or a size.
     pub fn side(mut self, text: impl Into<String>) -> Self {
         if let Self::Item { side, .. } = &mut self {
             *side = text.into();
+        }
+        self
+    }
+
+    /// What the mark means in words. It stands out only when it is a warning or a failure.
+    pub fn status(mut self, text: impl Into<String>) -> Self {
+        if let Self::Item {
+            mark, side, alert, ..
+        } = &mut self
+        {
+            *side = text.into();
+            *alert = matches!(mark, Some(Tone::Warn | Tone::Bad));
         }
         self
     }
@@ -931,6 +957,21 @@ fn translate_context_unknown(text: &str) -> String {
 }
 
 pub(crate) fn translate_outcome(text: &str) -> String {
+    // The button says "End Process", so its result uses the same verb.
+    if let Some(name) = text.strip_prefix("Closed ") {
+        return if is_es() {
+            format!("Proceso terminado: {name}")
+        } else {
+            format!("Ended {name}")
+        };
+    }
+    if let Some(err) = text.strip_prefix("Not closed: ") {
+        return if is_es() {
+            format!("No se pudo terminar el proceso: {err}")
+        } else {
+            format!("Could not end the process: {err}")
+        };
+    }
     if !is_es() {
         return text.to_owned();
     }
@@ -959,12 +1000,6 @@ pub(crate) fn translate_outcome(text: &str) -> String {
         _ => {
             if let Some(name) = text.strip_prefix("Created the branch ") {
                 return format!("Se creó la rama {name}");
-            }
-            if let Some(name) = text.strip_prefix("Closed ") {
-                return format!("Se cerró {name}");
-            }
-            if let Some(err) = text.strip_prefix("Not closed: ") {
-                return format!("No se cerró: {err}");
             }
             if let Some(agent) =
                 text.strip_suffix(" is working in this repository. Stop it before going back")
@@ -1061,13 +1096,13 @@ fn state_row(s: &SessionView) -> Row {
     if let Some(h) = s.health.filter(|h| h.state != HealthState::Active) {
         if h.command {
             note.push_str(tr(
-                "  ·  a command is running",
-                "  ·  hay un comando en ejecución",
+                ", a command is running",
+                ", hay un comando en ejecución",
             ));
         }
         if h.retries > 0 {
             note.push_str(&format!(
-                "  ·  {}",
+                ", {}",
                 counted_tr(
                     h.retries as usize,
                     "reconnection",
@@ -1174,23 +1209,22 @@ fn session_rows(pane_id: &str, known: &Known, view: &WorkspaceView, now: At) -> 
         let canonical_cwd = std::fs::canonicalize(&s.cwd).unwrap_or_else(|_| s.cwd.clone());
         let home = rulo_core::home_dir();
         for (path, f) in files.iter().take(FILES_SHOWN) {
-            let mark = if f.created {
-                Tone::Good
-            } else {
-                Tone::Secondary
-            };
             let note = if f.created {
-                tr("new  ·  ", "nuevo  ·  ")
+                tr("new, ", "nuevo, ")
             } else {
                 ""
             };
             let side = format!(
-                "{note}{}  ·  {}",
+                "{note}{}, {}",
                 counted_tr(f.edits as usize, "edit", "edición", "ediciones"),
                 ago(f.last, now)
             );
             rows.push(
-                Row::item(mark, short_with_canonical(path, &canonical_cwd, &home)).side(side),
+                Row::item(
+                    Tone::Secondary,
+                    short_with_canonical(path, &canonical_cwd, &home),
+                )
+                .side(side),
             );
         }
         if files.len() > FILES_SHOWN {
@@ -1242,21 +1276,21 @@ fn session_rows(pane_id: &str, known: &Known, view: &WorkspaceView, now: At) -> 
         let times = counted_tr(journal.compactions.len(), "time", "vez", "veces");
         let when = ago(*last, now);
         facts.push(if is_es() {
-            format!("compactado {times}, {when}")
+            format!("Compactado {times}, {when}")
         } else {
-            format!("compacted {times}, {when}")
+            format!("Compacted {times}, {when}")
         });
     }
     if journal.partial {
         facts.push(
             tr(
-                "some of the oldest parts are left out",
-                "se omiten algunas de las partes más antiguas",
+                "Some of the oldest parts are left out",
+                "Se omiten algunas de las partes más antiguas",
             )
             .into(),
         );
     }
-    rows.push(Row::Text(facts.join("  ·  "), Tone::Secondary));
+    rows.push(Row::Text(facts.join("\n"), Tone::Secondary));
     let mut outputs: Vec<_> = journal.outputs.iter().filter(|(_, n)| **n > 0).collect();
     outputs.sort_by_key(|(_, n)| std::cmp::Reverse(**n));
     if !outputs.is_empty() {
@@ -1392,18 +1426,15 @@ fn task_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
 fn task_row(one: &TaskView, open: bool, view: &WorkspaceView, now: At) -> Row {
     let task = &one.task;
     let id = task.id;
-    let mut about = Vec::new();
     let agent = task.taken_by.filter(|_| !task.is_waiting()).or(task.agent);
-    about.push(
-        agent
-            .map_or(tr("Any agent", "Cualquier agente"), |a| a.display_name())
-            .to_owned(),
-    );
-    about.extend(
-        task.folder
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned()),
-    );
+    let mut who = agent
+        .map_or(tr("Any agent", "Cualquier agente"), |a| a.display_name())
+        .to_owned();
+    if let Some(folder) = task.folder.file_name() {
+        who.push_str(tr(" in ", " en "));
+        who.push_str(&folder.to_string_lossy());
+    }
+    let mut about = Vec::new();
     let session = task.pane().and_then(|pane| view.session(pane));
     let mark = match (&task.stage, session) {
         (Stage::Running { .. }, Some(s)) if s.status.is_waiting() => {
@@ -1425,7 +1456,7 @@ fn task_row(one: &TaskView, open: bool, view: &WorkspaceView, now: At) -> Row {
                 format!("Ended {}", ago(task.changed, now))
             });
             if *checks_failed {
-                about.push(tr("Checks failed", "Pruebas fallidas").into());
+                about.push(tr("checks failed", "pruebas fallidas").into());
             }
             if *checks_failed {
                 Tone::Warn
@@ -1447,7 +1478,7 @@ fn task_row(one: &TaskView, open: bool, view: &WorkspaceView, now: At) -> Row {
             if ready { Tone::Good } else { Tone::Secondary }
         }
     };
-    let mut row = Row::item(mark, task.title.clone()).note(about.join("  ·  "));
+    let mut row = Row::item(mark, task.title.clone()).note(format!("{who}. {}", about.join(", ")));
     row = match task.priority {
         Priority::High => row.side(tr("High", "Alta")),
         Priority::Low => row.side(tr("Low", "Baja")),
@@ -1457,7 +1488,7 @@ fn task_row(one: &TaskView, open: bool, view: &WorkspaceView, now: At) -> Row {
     match &task.stage {
         Stage::Running { pane_id, .. } => {
             let go = Do::Run(Command::FocusSession(pane_id.clone()));
-            row = row.button(Button::new(tr("Go There", "Ir allí"), go));
+            row = row.button(Button::new(tr("Go to Session", "Ir a la sesión"), go));
         }
         Stage::Done { .. } => {
             row = row.button(Button::new(tr("Remove", "Eliminar"), edit(Change::Remove)));
@@ -1481,7 +1512,7 @@ fn task_row(one: &TaskView, open: bool, view: &WorkspaceView, now: At) -> Row {
     }
     if matches!(task.stage, Stage::Waiting | Stage::Stopped { .. }) {
         let label = if open {
-            tr("Close", "Cerrar")
+            tr("Hide", "Ocultar")
         } else {
             tr("Change", "Cambiar")
         };
@@ -1543,16 +1574,14 @@ fn task_choices(task: &Task, queue: &Queue, view: &WorkspaceView) -> Vec<Row> {
         Change::Priority { priority },
     ));
 
-    let held = !task.held;
-    let name = if task.held {
-        tr("No", "No")
-    } else {
-        tr("Yes", "Sí")
+    let switch = |title: &str, on: bool, change| {
+        let row = Row::item(Tone::Muted, title).indented(1);
+        row.button(Button::switch(title, on, Do::EditTask { id, change }))
     };
-    rows.push(choice(
+    rows.push(switch(
         tr("May start by itself", "Puede iniciar automáticamente"),
-        name.into(),
-        Change::Held { held },
+        !task.held,
+        Change::Held { held: !task.held },
     ));
 
     let others = queue.tasks.iter().map(|t| &t.task);
@@ -1561,18 +1590,13 @@ fn task_choices(task: &Task, queue: &Queue, view: &WorkspaceView) -> Vec<Row> {
         others.filter(|t| task.after.contains(&t.id) || !matches!(t.stage, Stage::Done { .. }));
     for other in others.take(OTHERS_SHOWN) {
         let wait = !task.after.contains(&other.id);
-        let name = if wait {
-            tr("No", "No")
-        } else {
-            tr("Yes", "Sí")
-        };
         let title = if is_es() {
             format!("Espera a «{}»", other.title)
         } else {
             format!("Waits for “{}”", other.title)
         };
         let change = Change::After { id: other.id, wait };
-        rows.push(choice(&title, name.into(), change));
+        rows.push(switch(&title, !wait, change));
     }
     let change = Change::Remove;
     let remove = Button::danger(tr("Remove", "Eliminar"), Do::EditTask { id, change });
@@ -1631,7 +1655,7 @@ fn agent_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
             };
             let row = Row::item(mark, ability_label(finding.ability))
                 .note(translate_compat_how(&finding.how));
-            rows.push(row.side(standing_label(finding.standing)));
+            rows.push(row.status(standing_label(finding.standing)));
         }
     }
     if !gone.is_empty() {
@@ -1713,29 +1737,25 @@ fn usage_rows(known: Option<&[AgentUsage]>, view: &WorkspaceView, now: At) -> Ve
                 l if l < 30.0 => Tone::Warn,
                 _ => Tone::Good,
             };
-            let title = if is_es() {
-                format!("{name}  ·  {left:.0}% restante")
-            } else {
-                format!("{name}  ·  {left:.0}% left")
-            };
-            let mut row = Row::item(mark, title);
-            if let Some(at) = window.resets_at.filter(|at| *at > now) {
-                row = row.side(if is_es() {
-                    format!("se restablece en {}", format_remaining(at - now))
+            let resets = window.resets_at.filter(|at| *at > now);
+            let resets = resets
+                .map(|at| format_remaining(at - now))
+                .or_else(|| window.resets_in.clone());
+            let mut row = Row::item(mark, name)
+                .side(if is_es() {
+                    format!("{left:.0}% restante")
                 } else {
-                    format!("resets in {}", format_remaining(at - now))
-                });
-            } else if let Some(text) = &window.resets_in {
-                row = row.side(if is_es() {
-                    format!("se restablece en {text}")
+                    format!("{left:.0}% left")
+                })
+                .quota(Some(left));
+            if let Some(time) = resets {
+                row = row.note(if is_es() {
+                    format!("Se restablece en {time}")
                 } else {
-                    format!("resets in {text}")
+                    format!("Resets in {time}")
                 });
             }
-            rows.push(
-                row.note(tr("Told by the provider", "Reportado por el proveedor"))
-                    .quota(Some(left)),
-            );
+            rows.push(row);
         }
         if let Some(pace) = &usage.pace {
             let mut title = if is_es() {
@@ -1770,7 +1790,7 @@ fn usage_rows(known: Option<&[AgentUsage]>, view: &WorkspaceView, now: At) -> Ve
                 } else {
                     format!("{} risk of running out", risk.label())
                 };
-                row = row.side(side);
+                row = row.status(side);
             }
             rows.push(row);
             if let Some((points, minutes)) = pace.sudden {
@@ -1806,10 +1826,7 @@ fn usage_rows(known: Option<&[AgentUsage]>, view: &WorkspaceView, now: At) -> Ve
             let title = view.session(pane).map(|s| s.display_title().to_owned());
             let title =
                 title.unwrap_or_else(|| tr("A closed session", "Una sesión cerrada").into());
-            let row = Row::item(Tone::Secondary, title).note(tr(
-                "Counted in its transcript",
-                "Contados en su transcripción",
-            ));
+            let row = Row::item(Tone::Secondary, title);
             let side = if is_es() {
                 format!("{} tokens en la última hora", tokens(*count))
             } else {
@@ -1987,9 +2004,12 @@ fn context_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
                 },
             ),
         };
-        let row = Row::item(mark, agent.display_name())
-            .side(label)
-            .quota(left);
+        let row = Row::item(mark, agent.display_name()).quota(left);
+        let row = if left == Some(0.0) {
+            row.status(label)
+        } else {
+            row.side(label)
+        };
         rows.push(row.button(Button::new(tr("Continue", "Continuar"), Do::HandOff(agent))));
     }
     if !choices.is_empty() {
@@ -2149,14 +2169,7 @@ fn check_rows(panel: &Panel, now: At) -> Vec<Row> {
                 "Todas las verificaciones pasaron con los archivos actuales.",
             ),
         ),
-        Some(Level::Failed) => (
-            Tone::Bad,
-            tr("Checks failed", "Pruebas fallidas"),
-            tr(
-                "Something did not pass, whatever the agent says.",
-                "Algo no pasó, diga lo que diga el agente.",
-            ),
-        ),
+        Some(Level::Failed) => (Tone::Bad, tr("Checks failed", "Pruebas fallidas"), ""),
         Some(Level::Outdated) => (
             Tone::Warn,
             tr("Outdated", "Desactualizado"),
@@ -2258,22 +2271,23 @@ fn check_rows(panel: &Panel, now: At) -> Vec<Row> {
                     tr("Failed", "Falló")
                 };
                 let mut note = if is_es() {
-                    format!("{how}  ·  {}  ·  ejecutado por {who}", ago(proof.at, now))
+                    format!("{how} {}, ejecutado por {who}", ago(proof.at, now))
                 } else {
-                    format!("{how}  ·  {}  ·  run by {who}", ago(proof.at, now))
+                    format!("{how} {}, run by {who}", ago(proof.at, now))
                 };
-                if proof.partial {
-                    if is_es() {
-                        note.push_str(&format!("  ·  solo una parte: {}", proof.command));
-                    } else {
-                        note.push_str(&format!("  ·  only a part: {}", proof.command));
-                    }
-                }
                 if proof.outdated {
                     note.push_str(tr(
-                        "  ·  files changed since",
-                        "  ·  archivos modificados después",
+                        ". Files changed since",
+                        ". Archivos modificados después",
                     ));
+                }
+                // The command goes last, because it is what may not fit.
+                if proof.partial {
+                    if is_es() {
+                        note.push_str(&format!(". Solo una parte: {}", proof.command));
+                    } else {
+                        note.push_str(&format!(". Only a part: {}", proof.command));
+                    }
                 }
                 let tone = match proof {
                     p if !p.passed => Tone::Bad,
@@ -2283,7 +2297,7 @@ fn check_rows(panel: &Panel, now: At) -> Vec<Row> {
                 (tone, note)
             }
         };
-        let title = format!("{}  ·  {command}", proves_label(checked.check.proves));
+        let title = format!("{}: {command}", proves_label(checked.check.proves));
         let mut row = Row::item(tone, title).note(note);
         if found.running.is_none() {
             row = row.button(Button::new(
@@ -2436,7 +2450,7 @@ fn checkpoint_rows(pane_id: &str, known: &Known, now: At) -> Vec<Row> {
             id: c.id,
             path: None,
         };
-        let row = Row::item(tone, checkpoint_title(c)).note(note.join("  ·  "));
+        let row = Row::item(tone, checkpoint_title(c)).note(note.join(", "));
         rows.push(
             row.button(Button::new(label, Do::ShowFiles(c.id)))
                 .button(Button::new(
@@ -2468,7 +2482,7 @@ fn checkpoint_rows(pane_id: &str, known: &Known, now: At) -> Vec<Row> {
             Some(files) => {
                 for file in files.iter().take(CHANGES_SHOWN) {
                     let (tone, label) = match (file.new, file.deleted) {
-                        (true, _) => (Tone::Good, tr("Remove File", "Eliminar archivo")),
+                        (true, _) => (Tone::Secondary, tr("Remove File", "Eliminar archivo")),
                         (_, true) => (Tone::Bad, tr("Bring Back", "Recuperar")),
                         _ => (Tone::Secondary, tr("Restore File", "Restaurar archivo")),
                     };
@@ -2673,7 +2687,7 @@ fn conflict_rows(view: &WorkspaceView, now: At) -> Vec<Row> {
         };
         rows.push(Row::Text(why, Tone::Secondary));
         for s in &who {
-            let title = format!("{}  ·  {}", s.agent.display_name(), s.display_title());
+            let title = format!("{}: {}", s.agent.display_name(), s.display_title());
             let working = s.status == AgentStatus::Working;
             let tone = if working { Tone::Busy } else { Tone::Muted };
             let compare = Do::Run(Command::ReviewSession(s.pane_id.clone()));
@@ -2687,10 +2701,17 @@ fn conflict_rows(view: &WorkspaceView, now: At) -> Vec<Row> {
                     compare,
                 )),
             };
-            rows.push(row.button(Button::new(tr("Go", "Ir"), go)));
+            rows.push(row.button(Button::new(tr("Go to Session", "Ir a la sesión"), go)));
         }
-        let mut row = Row::item(Tone::Secondary, tr("What now?", "¿Qué hacer ahora?"))
-            .side(ago(conflict.at, now));
+        let when = ago(conflict.at, now);
+        let mut row = Row::item(
+            Tone::Secondary,
+            if is_es() {
+                format!("Detectado {when}")
+            } else {
+                format!("Detected {when}")
+            },
+        );
         let same_place = !matches!(
             conflict.what,
             What::SamePort { .. } | What::WorktreesOverlap { .. }
@@ -2700,7 +2721,7 @@ fn conflict_rows(view: &WorkspaceView, now: At) -> Vec<Row> {
             row = row.button(Button::new(tr("Create Worktree", "Crear worktree"), tree));
         }
         rows.push(row.button(Button::new(
-            tr("Continue", "Continuar"),
+            tr("Dismiss", "Descartar"),
             Do::DismissConflict(conflict.id),
         )));
     }
@@ -2712,7 +2733,6 @@ fn process_row(p: &ProcessInfo) -> Row {
         _ if p.growing => Tone::Warn,
         ProcessKind::Shell | ProcessKind::Helper => Tone::Muted,
         ProcessKind::Agent => Tone::Primary,
-        ProcessKind::Server => Tone::Good,
         _ => Tone::Secondary,
     };
     let mut note = vec![process_kind_label(p.kind).to_owned()];
@@ -2738,9 +2758,9 @@ fn process_row(p: &ProcessInfo) -> Row {
     note.push(p.command.chars().take(160).collect());
     let mut side = bytes(p.rss_bytes);
     if p.cpu_percent > 0 {
-        side = format!("{}%  ·  {side}", p.cpu_percent);
+        side = format!("{}% CPU, {side}", p.cpu_percent);
     }
-    let row = Row::item(mark, &p.name).note(note.join("  ·  ")).side(side);
+    let row = Row::item(mark, &p.name).note(note.join(", ")).side(side);
     if !p.may_close() {
         return row;
     }
@@ -2748,7 +2768,7 @@ fn process_row(p: &ProcessInfo) -> Row {
         pid: p.pid,
         started: p.started.clone(),
     };
-    row.button(Button::danger(tr("Close", "Cerrar"), act))
+    row.button(Button::danger(tr("End Process", "Terminar proceso"), act))
 }
 
 fn process_rows(processes: Option<&Processes>, view: &WorkspaceView) -> Vec<Row> {
@@ -2790,19 +2810,19 @@ fn process_rows(processes: Option<&Processes>, view: &WorkspaceView) -> Vec<Row>
         for left in &found.left_behind {
             let whose = if left.session_open {
                 if is_es() {
-                    format!("desvinculado de {}", left.project)
+                    format!("Desvinculado de {}", left.project)
                 } else {
-                    format!("detached from {}", left.project)
+                    format!("Detached from {}", left.project)
                 }
             } else if is_es() {
-                format!("su sesión en {} se cerró", left.project)
+                format!("Su sesión en {} se cerró", left.project)
             } else {
-                format!("its session in {} was closed", left.project)
+                format!("Its session in {} was closed", left.project)
             };
             let Row::Item { note, .. } = process_row(&left.process) else {
                 continue;
             };
-            rows.push(process_row(&left.process).note(format!("{whose}  ·  {note}")));
+            rows.push(process_row(&left.process).note(format!("{whose}. {note}")));
         }
     }
     if !found.repeated.is_empty() {
@@ -2840,7 +2860,7 @@ fn process_rows(processes: Option<&Processes>, view: &WorkspaceView) -> Vec<Row>
         .collect();
     sessions.sort_by_key(|(_, _, rss)| std::cmp::Reverse(*rss));
     for (s, processes, rss) in sessions {
-        let title = format!("{}  ·  {}  ·  {}", s.project, s.display_title(), bytes(rss));
+        let title = format!("{}: {}, {}", s.project, s.display_title(), bytes(rss));
         rows.push(Row::Heading(title));
         rows.extend(
             processes
@@ -3128,7 +3148,7 @@ pub(crate) mod tests {
         for text in [
             "Tasks wait until you start them",
             "Waiting for quota of Claude Code, resets in 2h 5m",
-            "Any agent  ·  gateway-api  ·  Ready",
+            "Any agent in gateway-api. Ready",
             "Its session was closed",
             "Start Anyway",
         ] {
@@ -3246,9 +3266,9 @@ pub(crate) mod tests {
         panel.rebuild(&view, 5000);
         let shown = format!("{:?}", panel.rows);
         for text in [
-            "Told by the provider",
+            "The percentages are the provider's own",
             "Estimated from the last hour",
-            "Counted in its transcript",
+            "counted in the transcripts",
             "lasts 2h 50m",
             "18 points went in 12 minutes",
             "Codex has 80% left",
@@ -3446,7 +3466,7 @@ pub(crate) mod tests {
             })
             .collect();
         assert!(
-            notes[1].contains("only a part: cargo test -p auth"),
+            notes[1].contains("Only a part: cargo test -p auth"),
             "{notes:?}"
         );
         assert!(
@@ -3503,11 +3523,17 @@ pub(crate) mod tests {
         assert_eq!(titles(&rows)[0], "# 2 agents edited session.rs");
         let buttons = rows.iter().flat_map(|r| r.buttons());
         let labels: Vec<_> = buttons.map(|b| &*b.label).collect();
-        let both = ["Compare Changes", "Go"];
+        let both = ["Compare Changes", "Go to Session"];
         assert_eq!(labels[..4], [both, both].concat());
         assert_eq!(
             labels[4..],
-            ["Create Worktree", "Continue", "Go", "Go", "Continue"]
+            [
+                "Create Worktree",
+                "Dismiss",
+                "Go to Session",
+                "Go to Session",
+                "Dismiss"
+            ]
         );
         // A session of a conflict may have closed already.
         view.sessions.clear();
@@ -3530,6 +3556,101 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(closable, ["next-server", "context7-mcp", "vite"]);
         assert_eq!(titles(&rows)[0], "This computer is low on memory");
+    }
+
+    /// Everything the pages can show at once.
+    pub(crate) fn known() -> Known {
+        Known {
+            journal: Some(("p1".into(), Some(Box::new(journal())))),
+            processes: Some(processes()),
+            checkpoints: Some(kept()),
+            usage: Some(usage()),
+            tasks: Some(queue()),
+            shown_task: Some(1),
+            agents: Some((agents(), String::new())),
+            context: Some(told()),
+            checks: Some(("p1".into(), "/Users/dev/gateway-api".into(), verification())),
+            files: Some((3, Some(changed()))),
+            ..Known::default()
+        }
+    }
+
+    fn every_page() -> Vec<(Page, Vec<Row>)> {
+        let mut view = crate::test_workspace::sample_view();
+        view.conflicts = conflicts();
+        let rows = |page| {
+            let mut panel = Panel::new(page, "p1".into());
+            panel.known = known();
+            panel.rebuild(&view, 5000);
+            panel.rows
+        };
+        Page::ALL.into_iter().map(|p| (p, rows(p))).collect()
+    }
+
+    #[test]
+    fn no_page_chains_its_facts_with_dots() {
+        for (page, rows) in every_page() {
+            for row in &rows {
+                let shown = format!("{row:?}");
+                assert!(!shown.contains('·'), "{page:?}: {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_action_has_the_same_name_on_every_page() {
+        let mut seen = Vec::new();
+        for (page, rows) in every_page() {
+            for button in rows.iter().flat_map(|r| r.buttons()) {
+                let want = match &button.act {
+                    Do::Run(Command::FocusSession(_)) => "Go to Session",
+                    Do::DismissConflict(_) => "Dismiss",
+                    Do::CloseProcess { .. } => "End Process",
+                    Do::ShowTask(1) => "Hide",
+                    _ => continue,
+                };
+                assert_eq!(button.label, want, "{page:?}");
+                seen.push(want);
+            }
+        }
+        for want in ["Go to Session", "Dismiss", "End Process", "Hide"] {
+            assert!(seen.contains(&want), "{want} is on no page");
+        }
+    }
+
+    #[test]
+    fn a_new_file_or_a_server_is_not_marked_as_a_success() {
+        for (page, rows) in every_page() {
+            for row in &rows {
+                let Row::Item { mark, title, .. } = row else {
+                    continue;
+                };
+                if ["src/auth/tokens.rs", "tests/refresh.rs", "next-server"]
+                    .contains(&title.as_str())
+                {
+                    assert_ne!(*mark, Some(Tone::Good), "{page:?}: {title}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rows_do_not_repeat_the_footnote_or_their_own_title() {
+        for (page, rows) in every_page() {
+            let shown = format!("{rows:?}");
+            for text in [
+                "Told by the provider",
+                "Counted in its transcript",
+                "Something did not pass",
+            ] {
+                assert!(!shown.contains(text), "{page:?}: {text}");
+            }
+            if page == Page::Usage {
+                // The footnote is the only place left that says it.
+                assert!(shown.contains("The percentages are the provider's own"));
+                assert!(shown.contains("counted in the transcripts"));
+            }
+        }
     }
 
     #[test]

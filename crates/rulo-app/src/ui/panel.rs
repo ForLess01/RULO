@@ -8,6 +8,8 @@ const HEADING_H: f32 = 38.0;
 const LINE_H: f32 = 17.0;
 const PAD: f32 = 20.0;
 const INDENT: f32 = 14.0;
+/// Room for the mark of a row. Its text starts after it, whatever the mark is.
+const MARK_W: f32 = 26.0;
 
 fn row_height(atlas: &mut GlyphAtlas, row: &Row, width: f32) -> f32 {
     match row {
@@ -476,7 +478,7 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
         let used = tag(dl, atlas, theme, bounds, status, ink(theme, tone), bar);
         if bounds.w > used + 80.0 {
             dl.agent_icon(icons, after + 8.0, cy, 16.0, s.agent, 1.0, Some(bar));
-            let about = format!("{}  ·  {}", s.project, s.display_title());
+            let about = format!("{}: {}", s.project, s.display_title());
             dl.text_vcentered_truncated(
                 atlas,
                 after + 23.0,
@@ -537,7 +539,7 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
                 let mut x = rect.x + PAD;
                 if let Row::AgentHeading(agent, _) = row {
                     dl.agent_icon(icons, x + 9.0, cy, 18.0, *agent, 1.0, Some(body));
-                    x += 26.0;
+                    x += MARK_W;
                 }
                 let start = x + atlas.measure_text(face, text) + 12.0;
                 let mut end = rect.x + rect.w - PAD;
@@ -641,6 +643,7 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
                 title,
                 note,
                 side,
+                alert,
                 indent,
                 buttons,
             } => {
@@ -695,9 +698,12 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
                 let first = if note.is_empty() { mid } else { mid - 8.5 };
                 let small = FontFace::UiTiny;
                 let mut x = rect.x + PAD + f32::from(*indent) * INDENT;
+                let mark_x = x + 9.0;
+                if mark.is_some() {
+                    x += MARK_W;
+                }
                 if let Some(Do::HandOff(agent)) = action {
-                    dl.agent_icon(icons, x + 10.0, mid, 20.0, *agent, 1.0, Some(body));
-                    x += 30.0;
+                    dl.agent_icon(icons, mark_x, mid, 18.0, *agent, 1.0, Some(body));
                 } else if reminder
                     || summary
                     || matches!(tone, Tone::Good | Tone::Warn | Tone::Busy | Tone::Bad)
@@ -709,14 +715,13 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
                     };
                     dl.icon_tinted(
                         icons,
-                        x + 8.0,
+                        mark_x,
                         if reminder { mid } else { first },
                         16.0,
                         IconId::Line(icon),
                         if summary { accent } else { color },
                         Some(body),
                     );
-                    x += 24.0;
                 } else if let Some(Do::KeepPoint { keep, .. }) = buttons.last().map(|b| &b.act) {
                     let (icon, tint) = if *keep {
                         (LineIcon::XCircle, theme.text_dim)
@@ -725,22 +730,32 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
                     };
                     dl.icon_tinted(
                         icons,
-                        x + 7.0,
+                        mark_x,
                         first,
                         14.0,
                         IconId::Line(icon),
                         tint,
                         Some(body),
                     );
-                    x += 21.0;
                 } else if mark.is_some() {
-                    dl.circle(x + 3.0, first, 2.0, color, Some(body));
-                    x += 14.0;
+                    dl.circle(mark_x, first, 2.0, color, Some(body));
                 }
                 if !side.is_empty() {
                     let bounds = Rect::new(x + 60.0, rect.y, right - x - 60.0, h);
-                    let used = tag(dl, atlas, theme, bounds, side, color, body);
-                    if handoff {
+                    let used = if *alert {
+                        tag(dl, atlas, theme, bounds, side, color, body)
+                    } else {
+                        let w = atlas.measure_text(small, side);
+                        if w <= bounds.w {
+                            let ink = theme.text_secondary;
+                            dl.text_vcentered(atlas, right - w, mid, side, small, ink, Some(body));
+                            w
+                        } else {
+                            0.0
+                        }
+                    };
+                    // The meters of a list end on the same line.
+                    if handoff || quota.is_some() {
                         right -= used.max(70.0) + 14.0;
                     } else if used > 0.0 {
                         right -= used + 12.0;
@@ -1300,6 +1315,22 @@ pub(super) fn draw_button(
     clip: Rect,
     (mx, my): (f32, f32),
 ) -> Rect {
+    if let Some(on) = button.switch {
+        let rect =
+            super::settings::draw_switch(dl, theme, right, row.y + row.h * 0.5, on, clip, (mx, my));
+        if focused {
+            let ring = Rect::new(rect.x - 2.5, rect.y - 2.5, rect.w + 5.0, rect.h + 5.0);
+            dl.rounded_rect(
+                ring,
+                13.5,
+                Rgba::TRANSPARENT,
+                accent(theme),
+                1.5,
+                Some(clip),
+            );
+        }
+        return rect;
+    }
     let label = if armed {
         rulo_core::tr("Click Again to Confirm", "Confirmar con otro clic")
     } else {
