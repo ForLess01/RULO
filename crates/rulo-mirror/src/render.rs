@@ -471,10 +471,19 @@ fn append_pane_cells_inner(
     let mut style: Option<(u32, u32, u8)> = None;
     let mut link: Option<&str> = None;
     if r < s.rows && start_col < s.cols {
-        let row_start = r * s.cols;
-        let row_end = (r + 1) * s.cols;
-        let links: Vec<_> = s.hyperlinks.iter().filter(|h| h.row == r).collect();
-        for (col, cell) in (start_col..).zip(&s.cells[row_start + start_col..row_end]) {
+        let row_start = r.saturating_mul(s.cols);
+        let slice_start = row_start.saturating_add(start_col);
+        let row_end = (r + 1).saturating_mul(s.cols).min(s.cells.len());
+        let Some(row_cells) = s.cells.get(slice_start..row_end) else {
+            return 0;
+        };
+        let has_links = !s.hyperlinks.is_empty();
+        let links: Vec<_> = if has_links {
+            s.hyperlinks.iter().filter(|h| h.row == r).collect()
+        } else {
+            Vec::new()
+        };
+        for (col, cell) in (start_col..).zip(row_cells) {
             if width >= max_width {
                 break;
             }
@@ -488,10 +497,14 @@ fn append_pane_cells_inner(
             } else {
                 (printable(cell.0, cell_width), cell_width)
             };
-            let here = links
-                .iter()
-                .find(|h| (h.col_start..=h.col_end).contains(&col))
-                .map(|h| h.uri.as_str());
+            let here = if links.is_empty() {
+                None
+            } else {
+                links
+                    .iter()
+                    .find(|h| (h.col_start..=h.col_end).contains(&col))
+                    .map(|h| h.uri.as_str())
+            };
             if here != link {
                 match here.and_then(osc::link_open) {
                     Some(open) => line.push_str(&open),

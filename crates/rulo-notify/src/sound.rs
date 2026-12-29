@@ -82,16 +82,11 @@ impl ActiveSound {
         }
     }
 
-    fn kill(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            if c.try_wait().ok().flatten().is_none() {
-                let _ = c.kill();
-                let _ = c.wait();
-            }
-        }
+    fn take_child_and_deactivate(&mut self) -> Option<Child> {
         #[cfg(target_os = "windows")]
         stop_windows_wav();
         self.active = false;
+        self.child.take()
     }
 }
 
@@ -460,14 +455,15 @@ pub fn play_sound_configured(
     }
     let count = repeat.clamp(1, 5);
     let severity = severity_for(transition);
-    let my_gen = {
+    let (my_gen, prev_child) = {
         let mut guard = active_sound().lock();
+        let mut prev_child = None;
         if let Some(prev) = guard.as_mut() {
             let playing = prev.is_playing().then_some(prev.severity);
             if !should_interrupt(playing, severity) {
                 return;
             }
-            prev.kill();
+            prev_child = prev.take_child_and_deactivate();
         }
         let new_gen = SOUND_GEN.fetch_add(1, Ordering::SeqCst) + 1;
         *guard = Some(ActiveSound {
@@ -475,8 +471,10 @@ pub fn play_sound_configured(
             child: None,
             active: true,
         });
-        new_gen
+        (new_gen, prev_child)
     };
+    #[cfg(target_os = "windows")]
+    let _ = prev_child;
 
     #[cfg(target_os = "windows")]
     {
@@ -523,6 +521,12 @@ pub fn play_sound_configured(
         let spawned = thread::Builder::new()
             .name("rulo-sound-play".to_string())
             .spawn(move || {
+                if let Some(mut c) = prev_child {
+                    if c.try_wait().ok().flatten().is_none() {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                    }
+                }
                 'repeat: for i in 0..count {
                     if SOUND_GEN.load(Ordering::SeqCst) != my_gen {
                         break;
@@ -531,21 +535,22 @@ pub fn play_sound_configured(
                         tracing::warn!("failed to play sound {:?}", path);
                         break;
                     };
-                    {
+                    let superseded = {
                         // Store the child so a newer alert can cancel it; the generation check
                         // under the lock closes the race with that alert.
                         let mut guard = active_sound().lock();
                         match guard.as_mut() {
                             Some(a) if SOUND_GEN.load(Ordering::SeqCst) == my_gen => {
                                 a.child = Some(child);
+                                None
                             }
-                            _ => {
-                                let mut child = child;
-                                let _ = child.kill();
-                                let _ = child.wait();
-                                break;
-                            }
+                            _ => Some(child),
                         }
+                    };
+                    if let Some(mut child) = superseded {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break;
                     }
                     loop {
                         thread::sleep(Duration::from_millis(40));

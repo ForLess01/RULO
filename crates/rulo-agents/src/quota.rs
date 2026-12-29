@@ -205,6 +205,14 @@ impl QuotaTracker {
         if !agent.is_ai_agent() {
             return;
         }
+        // Parse terminal bar outside `self.quotas.lock()` so background poller / snapshot readers
+        // never wait on regex scanning.
+        let parsed_bar = if status != AgentStatus::RateLimited {
+            parse_terminal_quota_bar(agent, screen_text)
+        } else {
+            None
+        };
+
         let mut map = self.quotas.lock();
         let entry = map.entry(agent).or_default();
 
@@ -228,7 +236,7 @@ impl QuotaTracker {
             }
         }
 
-        if let Some((used_pct, reset, window)) = parse_terminal_quota_bar(agent, screen_text) {
+        if let Some((used_pct, reset, window)) = parsed_bar {
             entry.used_percent = Some(used_pct);
             if reset.is_some() {
                 entry.resets_in = reset;
@@ -249,7 +257,10 @@ impl QuotaTracker {
                 Some(WindowSlot::Weekly) => entry.weekly = Some(win),
                 None => {}
             }
-        } else if status == AgentStatus::Working && entry.rate_limited {
+        } else if status == AgentStatus::Working
+            && entry.rate_limited
+            && !self.limit_seen.contains_key(&agent)
+        {
             entry.rate_limited = false;
         }
     }
@@ -313,15 +324,45 @@ fn spawn_codexbar_poller(
     let enriched_path = format!(
         "/opt/homebrew/bin:/usr/local/bin:{home}/.local/bin:{home}/.opencode/bin:{existing_path}:/usr/bin:/bin"
     );
-    let run = move |provider: &str| {
+    let run = move |provider: &str| -> String {
         // codexbar may exit with status 1 and still print valid JSON, so the status is ignored.
-        Command::new(&bin)
+        // Bound execution time so a stalled keychain prompt or network hang never blocks the
+        // quota poller thread permanently.
+        let Ok(mut child) = Command::new(&bin)
             .args(["usage", "--provider", provider, "--json-only"])
             .env("PATH", &enriched_path)
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .output()
-            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .spawn()
+        else {
+            return String::new();
+        };
+        let stdout = child.stdout.take();
+        let reader = stdout.map(|mut out| {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = std::io::Read::read_to_end(&mut out, &mut buf);
+                buf
+            })
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return String::new();
+                }
+            }
+        }
+        reader
+            .and_then(|h| h.join().ok())
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default()
     };
 
@@ -331,7 +372,18 @@ fn spawn_codexbar_poller(
             loop {
                 for agent in wanted() {
                     let found = poll_providers(&[agent], &run);
-                    quotas.lock().extend(found);
+                    if !found.is_empty() {
+                        let mut map = quotas.lock();
+                        for (kind, mut incoming) in found {
+                            if let Some(prev) = map.get(&kind)
+                                && prev.rate_limited
+                                && incoming.used_percent.is_none()
+                            {
+                                incoming.rate_limited = true;
+                            }
+                            map.insert(kind, incoming);
+                        }
+                    }
                 }
                 thread::sleep(Duration::from_secs(45));
             }
@@ -341,13 +393,13 @@ fn spawn_codexbar_poller(
 
 /// Parses `codexbar usage --json-only` JSON array for Antigravity, Claude, Codex, OpenCode, Gemini.
 pub fn parse_codexbar_json(raw: &str, now: Instant) -> Vec<(AgentKind, AgentQuota)> {
-    // Strip any non-JSON preamble before the opening '['
-    let json_slice = match raw.find('[') {
-        Some(idx) => &raw[idx..],
-        None => return Vec::new(),
-    };
-
-    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json_slice) else {
+    // Strip any non-JSON preamble (even log lines containing `[WARN]`) before the JSON array.
+    let Some(items) = raw.match_indices('[').find_map(|(idx, _)| {
+        match serde_json::from_str::<Value>(&raw[idx..]).ok()? {
+            Value::Array(arr) => Some(arr),
+            _ => None,
+        }
+    }) else {
         return Vec::new();
     };
 
@@ -1101,5 +1153,27 @@ mod tests {
         assert_eq!(q.weekly.unwrap().used_percent, 15.0);
         assert!(q.five_hour.is_none());
         assert_eq!(q.used_percent, Some(15.0));
+    }
+
+    #[test]
+    fn codexbar_json_ignores_bracketed_log_preamble_and_multi_pane_limit_persists() {
+        let raw = "[WARN] keychain slow\n[{\"provider\":\"claude\",\"usage\":{\"primary\":{\"usedPercent\":42}}}]";
+        let parsed = parse_codexbar_json(raw, Instant::now());
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].0, AgentKind::Claude);
+        assert_eq!(parsed[0].1.used_percent, Some(42.0));
+
+        let mut t = QuotaTracker::new();
+        let start = Instant::now();
+        t.observe_pane(AgentKind::Claude, AgentStatus::RateLimited, "", start);
+        // A second Claude pane still Working within LIMIT_MEMORY must not wipe rate_limited.
+        t.observe_pane(
+            AgentKind::Claude,
+            AgentStatus::Working,
+            "",
+            start + Duration::from_secs(3),
+        );
+        assert!(t.get(AgentKind::Claude).rate_limited);
+        assert_eq!(t.get(AgentKind::Claude).remaining_percent(), Some(0.0));
     }
 }

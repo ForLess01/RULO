@@ -398,9 +398,9 @@ impl RuloNotifier {
             self.request_dock_attention();
         }
 
-        if !self.bundled {
+        if !self.bundled || self.auth_status().blocks_banners() {
             tracing::info!(
-                "notification [unbundled] agent={} pane={} title={:?} subtitle={:?} body={:?}",
+                "notification [skipped/unbundled] agent={} pane={} title={:?} subtitle={:?} body={:?}",
                 event.agent.id(),
                 event.pane_id,
                 event.title,
@@ -445,14 +445,16 @@ impl RuloNotifier {
         // Attach the agent's official logo PNG as a native UNNotificationAttachment thumbnail
         // (works on all macOS bundles without restricted Communication Notification entitlements,
         // and never overwrites `content.title` with just the sender name).
-        if let Some(attachment) = create_agent_icon_attachment(event.agent, seq) {
+        let mut staged_tmp_path: Option<std::path::PathBuf> = None;
+        if let Some((attachment, tmp_path)) = create_agent_icon_attachment(event.agent, seq) {
             let atts = NSArray::from_slice(&[&*attachment]);
             content.setAttachments(&atts);
+            staged_tmp_path = Some(tmp_path);
         }
         let final_content: Retained<UNNotificationContent> = Retained::into_super(content);
 
         // Unique per-notification ID so multiple alerts stack & group cleanly by agent.
-        // Evict overflow IDs from Notification Center as well so they never linger orphaned.
+        // Evict overflow IDs from Notification Center and `plans_by_request` so they never linger.
         let evicted: Vec<String> = {
             let mut map = shared_state().delivered_ids_by_pane.lock();
             let entry = map.entry(event.pane_id.clone()).or_default();
@@ -465,6 +467,12 @@ impl RuloNotifier {
             }
         };
         if !evicted.is_empty() {
+            {
+                let mut plans = shared_state().plans_by_request.lock();
+                for id in &evicted {
+                    plans.remove(id);
+                }
+            }
             let ns_ids: Vec<Retained<NSString>> =
                 evicted.iter().map(|s| NSString::from_str(s)).collect();
             let refs: Vec<&NSString> = ns_ids.iter().map(|s| &**s).collect();
@@ -479,7 +487,10 @@ impl RuloNotifier {
             None,
         );
 
-        let add_block = RcBlock::new(|err: *mut NSError| {
+        let add_block = RcBlock::new(move |err: *mut NSError| {
+            if let Some(ref p) = staged_tmp_path {
+                let _ = std::fs::remove_file(p);
+            }
             if !err.is_null() {
                 let err_ref = unsafe { &*err };
                 tracing::warn!("failed to deliver native notification: {:?}", err_ref);
@@ -554,6 +565,9 @@ impl RuloNotifier {
 
         let in_use = shared_state().plans_by_request.lock().category_ids();
         let mut cats = self.categories.lock();
+        if cats.by_id.contains_key(&cat_id) {
+            return Some(cat_id);
+        }
         cats.order.push(cat_id.clone());
         cats.by_id.insert(cat_id.clone(), category);
         for gone in prune_categories(&mut cats.order, &in_use, &cat_id, MAX_CATEGORIES) {
@@ -638,7 +652,7 @@ fn agent_icon_png_bytes(agent: AgentKind) -> Option<Arc<[u8]>> {
 fn create_agent_icon_attachment(
     agent: AgentKind,
     seq: u64,
-) -> Option<Retained<UNNotificationAttachment>> {
+) -> Option<(Retained<UNNotificationAttachment>, std::path::PathBuf)> {
     let png_bytes = agent_icon_png_bytes(agent)?;
     // UNNotificationAttachment moves the source file into Notification Center's managed
     // attachment store, so stage a fresh copy per request in the OS temp directory.
@@ -661,7 +675,7 @@ fn create_agent_icon_attachment(
     match unsafe {
         UNNotificationAttachment::attachmentWithIdentifier_URL_options_error(&id, &url, None)
     } {
-        Ok(att) => Some(att),
+        Ok(att) => Some((att, tmp_path)),
         Err(err) => {
             let _ = std::fs::remove_file(&tmp_path);
             tracing::warn!(

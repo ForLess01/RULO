@@ -140,7 +140,7 @@ impl ScreenLayout {
             rows: pane_rows,
             left: 0,
             panes,
-            dividers: vec![None; cols * pane_rows],
+            dividers: Vec::new(),
             is_split_active: false,
             has_splits,
         }
@@ -152,7 +152,7 @@ impl ScreenLayout {
             rows,
             left: 0,
             panes: Vec::new(),
-            dividers: vec![None; cols * rows],
+            dividers: Vec::new(),
             is_split_active: false,
             has_splits: false,
         }
@@ -177,9 +177,12 @@ impl ScreenLayout {
 
     #[inline]
     pub fn divider_at(&self, col: usize, row: usize) -> Option<(char, bool)> {
+        if self.dividers.is_empty() {
+            return None;
+        }
         let col = col.checked_sub(self.left)?;
         if col < self.cols && row < self.rows {
-            self.dividers[row * self.cols + col]
+            self.dividers.get(row * self.cols + col).copied().flatten()
         } else {
             None
         }

@@ -88,10 +88,11 @@ pub fn usage_limit(screen: &str) -> Option<UsageLimit> {
         Some(end) => text[..end].to_owned(),
         None => recent[at].trim().to_owned(),
     };
+    let raw_recent = crate::detector::last_n_lines(screen, RECENT_LINES);
     Some(UsageLimit {
         notice,
         resets,
-        handled_by_agent: agent_continues_re().is_match(screen),
+        handled_by_agent: raw_recent.iter().any(|l| agent_continues_re().is_match(l)),
     })
 }
 

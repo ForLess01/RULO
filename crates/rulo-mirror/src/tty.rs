@@ -126,18 +126,20 @@ impl WakePipe {
     pub fn install_signals(&self) -> SignalGuard {
         TERMINATE_REQUESTED.store(false, Ordering::Release);
         WINCH_PIPE_FD.store(self.write_fd, Ordering::Release);
-        let install = |sig: libc::c_int, handler: extern "C" fn(libc::c_int)| {
+        let install = |sig: libc::c_int, handler: extern "C" fn(libc::c_int), restart: bool| {
             let mut sa: libc::sigaction = unsafe { std::mem::zeroed() };
             sa.sa_sigaction = handler as *const () as usize;
-            sa.sa_flags = libc::SA_RESTART;
+            sa.sa_flags = if restart { libc::SA_RESTART } else { 0 };
             unsafe {
                 libc::sigemptyset(&mut sa.sa_mask);
                 libc::sigaction(sig, &sa, std::ptr::null_mut());
             }
         };
-        install(libc::SIGWINCH, handle_sigwinch);
-        install(libc::SIGTERM, handle_terminate);
-        install(libc::SIGHUP, handle_terminate);
+        install(libc::SIGWINCH, handle_sigwinch, true);
+        // Do not set SA_RESTART on SIGTERM/SIGHUP so a blocked stdout write on a stalled SSH
+        // session returns EINTR instead of hanging forever until SIGKILL.
+        install(libc::SIGTERM, handle_terminate, false);
+        install(libc::SIGHUP, handle_terminate, false);
         SignalGuard
     }
 }
@@ -225,10 +227,23 @@ pub fn poll_events(wake: &WakePipe, timeout_ms: i32) -> io::Result<bool> {
 
 /// Reads what is available on stdin; `Ok(0)` means the terminal went away.
 pub fn read_stdin(buf: &mut [u8]) -> io::Result<usize> {
-    let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len()) };
-    if n < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(n as usize)
+    loop {
+        let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len()) };
+        if n >= 0 {
+            return Ok(n as usize);
+        }
+        let err = io::Error::last_os_error();
+        match err.kind() {
+            io::ErrorKind::Interrupted => {
+                if terminate_requested() {
+                    return Ok(0);
+                }
+                continue;
+            }
+            io::ErrorKind::WouldBlock => return Ok(0),
+            // Linux PTYs often report EIO after the peer hangs up.
+            _ if err.raw_os_error() == Some(libc::EIO) => return Ok(0),
+            _ => return Err(err),
+        }
     }
 }

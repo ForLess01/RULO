@@ -303,15 +303,26 @@ pub fn detect_agent_kind(process_cmdline: &str, title: &str, screen_text: &str) 
 }
 
 pub fn last_n_lines(text: &str, n: usize) -> Vec<&str> {
-    let mut lines: Vec<&str> = text.lines().collect();
-    while lines.last().map(|l| l.trim().is_empty()).unwrap_or(false) {
-        lines.pop();
+    if n == 0 {
+        return Vec::new();
     }
-    if lines.len() <= n {
-        lines
-    } else {
-        lines[lines.len() - n..].to_vec()
+    let mut rev: Vec<&str> = Vec::with_capacity(n.min(64));
+    let mut skipping = true;
+    for raw in text.rsplit('\n') {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        if skipping {
+            if line.trim().is_empty() {
+                continue;
+            }
+            skipping = false;
+        }
+        rev.push(line);
+        if rev.len() >= n {
+            break;
+        }
     }
+    rev.reverse();
+    rev
 }
 
 fn is_opencode_spinner_glyph(c: char) -> bool {
@@ -1902,7 +1913,10 @@ pub fn pending_prompt(text: &str) -> Option<PendingPrompt> {
                 detail,
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    if options.is_empty() {
+        return None;
+    }
     let mut lines = sheet.lines;
     let extra = lines.len().saturating_sub(MAX_LINES);
     lines.drain(..extra);

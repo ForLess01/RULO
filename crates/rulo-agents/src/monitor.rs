@@ -234,6 +234,23 @@ impl AgentMonitor {
             }
         }
 
+        // Direct transition into Failed from Idle / Done (e.g. a fast failure within one poll
+        // tick or an OSC 7501 `state=error` from Idle): settle briefly then notify.
+        if snap.status == AgentStatus::Failed
+            && matches!(old_status, AgentStatus::Idle | AgentStatus::Done)
+        {
+            self.pending_completions.insert(
+                pane_id.clone(),
+                PendingCompletion {
+                    next_check: now + ALERT_SETTLE_DELAY,
+                    started_at: now,
+                    entered_settle_at: now,
+                    worked_secs: 0.0,
+                    agent: snap.agent,
+                },
+            );
+        }
+
         // Transition into Blocked or RateLimited -> debounce briefly before firing so
         // 1-tick TUI redraw flickers never ring.
         if matches!(snap.status, AgentStatus::Blocked | AgentStatus::RateLimited)

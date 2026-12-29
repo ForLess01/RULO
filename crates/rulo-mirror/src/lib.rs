@@ -308,16 +308,24 @@ mod platform {
         let client = DaemonClient::connect_or_spawn_remote(cwd, device, on_message)?;
         let raw = tty::RawMode::enable()
             .map_err(|e| format!("cannot switch the terminal to raw mode: {e}"))?;
+        struct ScreenGuard;
+        impl Drop for ScreenGuard {
+            fn drop(&mut self) {
+                let mut out = io::stdout();
+                let _ = out.write_all(LEAVE_SEQUENCE.as_bytes());
+                let _ = out.flush();
+            }
+        }
         let mut out = io::stdout().lock();
         let _ = out.write_all(ENTER_SEQUENCE.as_bytes());
         let _ = out.flush();
+        let screen_guard = ScreenGuard;
 
         let result = event_loop(&client, &reader, &wake, &mut out, opts);
 
-        let _ = out.write_all(LEAVE_SEQUENCE.as_bytes());
-        let _ = out.flush();
-        drop(raw);
         drop(out);
+        drop(screen_guard);
+        drop(raw);
         drop(client);
         match result? {
             Exit::Detached => println!("[detached from RULO; sessions keep running]"),

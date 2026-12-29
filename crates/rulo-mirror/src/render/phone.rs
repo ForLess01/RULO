@@ -183,7 +183,7 @@ pub(super) fn session_bar(
     let (all, waiting, ..) = view.map(|v| v.counts()).unwrap_or_default();
     // The session in front shows its own state.
     let here = session.is_some_and(|s| !s.archived && s.status.is_waiting());
-    let waiting = waiting - usize::from(here);
+    let waiting = waiting.saturating_sub(usize::from(here));
 
     let back = Button::new(
         "‹ Sessions",

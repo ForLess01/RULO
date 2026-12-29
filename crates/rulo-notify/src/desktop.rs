@@ -136,14 +136,9 @@ impl RuloNotifier {
 
         let summary = crate::join_summary(&event.title, &event.subtitle);
         let body = event.body.clone();
-        let urgency = match event.transition {
-            NotificationTransition::Failed
-            | NotificationTransition::RateLimited
-            | NotificationTransition::Blocked => Urgency::Critical,
-            NotificationTransition::Complete
-            | NotificationTransition::Stalled
-            | NotificationTransition::Test => Urgency::Normal,
-        };
+        // Use Normal urgency so Freedesktop servers (GNOME/KDE/dunst/mako) honor timeouts
+        // instead of pinning `wait_for_action` OS threads forever until manual dismissal.
+        let urgency = Urgency::Normal;
         let timeout = match event.transition {
             // Bounded: wait_for_action blocks its thread until the notification closes, and
             // `Timeout::Never` would pin that thread forever.
@@ -161,6 +156,13 @@ impl RuloNotifier {
             .map(|(idx, act)| (format!("act_{idx}"), act.clone()))
             .collect();
 
+        let prev_waiters = self.active_waiters.fetch_add(1, Ordering::AcqRel);
+        if prev_waiters >= MAX_ACTIVE_WAITERS {
+            self.active_waiters.fetch_sub(1, Ordering::AcqRel);
+            tracing::debug!("skipping notification waiter thread: cap reached");
+            return;
+        }
+
         let my_gen = {
             let mut g = self.next_gen.lock();
             let id = *g;
@@ -175,12 +177,6 @@ impl RuloNotifier {
         let active_waiters = Arc::clone(&self.active_waiters);
         #[cfg(target_os = "linux")]
         let focus_label = self.focus_label.lock().clone();
-        let prev_waiters = active_waiters.fetch_add(1, Ordering::AcqRel);
-        if prev_waiters >= MAX_ACTIVE_WAITERS {
-            active_waiters.fetch_sub(1, Ordering::AcqRel);
-            tracing::debug!("skipping notification waiter thread: cap reached");
-            return;
-        }
 
         let spawn_res = thread::Builder::new()
             .name("rulo-notify-dispatch".to_string())
