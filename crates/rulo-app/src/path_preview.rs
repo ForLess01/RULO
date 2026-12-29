@@ -257,10 +257,21 @@ impl PathPreviewCache {
         end_line: Option<usize>,
         data: FilePreviewData,
     ) {
+        const MAX_PREVIEW_CACHE_ENTRIES: usize = 16;
         let now = Instant::now();
-        if self.preview_cache.len() > 64 {
-            self.preview_cache
-                .retain(|_, (_, ts)| now.saturating_duration_since(*ts) < PREVIEW_TTL);
+        // Always purge expired previews so decoded RGBA image/PDF thumbnails cannot accumulate.
+        self.preview_cache
+            .retain(|_, (_, ts)| now.saturating_duration_since(*ts) < PREVIEW_TTL);
+        while self.preview_cache.len() >= MAX_PREVIEW_CACHE_ENTRIES {
+            let Some(oldest_key) = self
+                .preview_cache
+                .iter()
+                .min_by_key(|(_, (_, ts))| *ts)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.preview_cache.remove(&oldest_key);
         }
         self.preview_cache
             .insert((path, line_number, end_line), (data, now));

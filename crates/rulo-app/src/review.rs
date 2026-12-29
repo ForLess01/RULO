@@ -1,9 +1,12 @@
 //! State of the panel that shows the uncommitted changes of a session's repository.
 
+use crate::syntax::{SyntaxLang, SyntaxToken, highlight_lines};
+use parking_lot::Mutex;
 use rulo_agents::AgentKind;
 use rulo_core::review::{FileChange, Review};
 use rulo_core::workspace::Rect;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const FILE_ROW_H: f32 = 30.0;
 const HEADER_H: f32 = 48.0;
@@ -36,6 +39,9 @@ pub struct ReviewState {
     pub fixed: bool,
     /// Part of a line or a column scrolled so far.
     wheel: (f32, f32),
+    /// Cached full-file syntax highlight tokens keyed by `(selected_index, path, line_count)` so
+    /// scrolling/hovering never re-highlights every frame and multi-line comments stay accurate.
+    highlight_cache: Arc<Mutex<Option<(usize, String, usize, Arc<Vec<Vec<SyntaxToken>>>)>>>,
 }
 
 /// Where everything goes in a window of a given size.
@@ -103,7 +109,27 @@ impl ReviewState {
             request: 0,
             fixed: false,
             wheel: (0.0, 0.0),
+            highlight_cache: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn highlighted_lines(&self, file: &FileChange) -> Arc<Vec<Vec<SyntaxToken>>> {
+        let len = file.lines.len();
+        if let Some((idx, ref path, cached_len, ref tokens)) = *self.highlight_cache.lock()
+            && idx == self.selected
+            && cached_len == len
+            && path == &file.path
+        {
+            return Arc::clone(tokens);
+        }
+        let texts: Vec<&str> = file.lines.iter().map(|l| l.text.as_str()).collect();
+        let computed = Arc::new(highlight_lines(
+            SyntaxLang::from_path(file.path.as_ref()),
+            &texts,
+        ));
+        *self.highlight_cache.lock() =
+            Some((self.selected, file.path.clone(), len, Arc::clone(&computed)));
+        computed
     }
 
     pub fn review(&self) -> Option<&Review> {
@@ -122,6 +148,7 @@ impl ReviewState {
         let before = self.file().map(|f| f.path.clone());
         match result {
             Ok(review) => {
+                *self.highlight_cache.lock() = None;
                 let same =
                     before.and_then(|path| review.files.iter().position(|file| file.path == path));
                 self.content = ReviewContent::Ready(review);

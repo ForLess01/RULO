@@ -1,7 +1,7 @@
 use super::*;
 use crate::icons::LineIcon;
 use crate::review::{FILE_ROW_H, ReviewContent, ReviewLayout, ReviewState};
-use crate::syntax::{SyntaxLang, highlight_lines, token_style};
+use crate::syntax::token_style;
 use rulo_core::review::{ChangeKind, DiffLine, FileChange, LineKind};
 
 pub(crate) fn review_line_height(atlas: &GlyphAtlas) -> f32 {
@@ -331,9 +331,10 @@ fn draw_code(
     let total = file.lines.len();
     let last = total.saturating_sub(layout.rows);
     let first = state.line.min(last);
-    let shown = &file.lines[first..(first + layout.rows).min(total)];
-    let texts: Vec<&str> = shown.iter().map(|l| l.text.as_str()).collect();
-    let tokens = highlight_lines(SyntaxLang::from_path(file.path.as_ref()), &texts);
+    let end = (first + layout.rows).min(total);
+    let shown = &file.lines[first..end];
+    let all_tokens = state.highlighted_lines(file);
+    let tokens = &all_tokens[first..end];
 
     let widest = file.lines.iter().rev().find_map(|l| l.new.max(l.old));
     let digits = widest.unwrap_or(1).to_string();
@@ -343,7 +344,7 @@ fn draw_code(
     let max_x = area.x + area.w - 12.0;
 
     let mut y = area.y + 4.0;
-    for (line, tokens) in shown.iter().zip(&tokens) {
+    for (line, tokens) in shown.iter().zip(tokens) {
         let row = Rect::new(area.x, y, area.w, line_h);
         let cy = y + line_h * 0.5;
         y += line_h;

@@ -582,7 +582,8 @@ fn draw_sidebar_sessions(f: &mut Frame<'_>, st: &mut ExpandedState) {
     // Scrollable Sidebar Body: one repository-grouped session list (AI agents and shells).
     // A project header selects its Space (tabs in the top bar); rows focus/archive/drag sessions.
     let projects = view.projects();
-    let project_groups = view.grouped_by_project(
+    let project_groups = view.grouped_by_project_from(
+        &projects,
         chrome.filter,
         &chrome.search_query,
         chrome.archived_expanded,

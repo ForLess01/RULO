@@ -1012,17 +1012,23 @@ fn first_line(text: &str) -> &str {
         .trim()
 }
 
-/// `path` as seen from the folder of the session.
-fn short(path: &Path, cwd: &Path) -> String {
-    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let home = rulo_core::home_dir();
-    if let Ok(inside) = path.strip_prefix(&cwd) {
+/// `path` as seen from the folder of the session (canonicalized `cwd` passed in so callers in
+/// loops do not run `realpath` on every item).
+fn short_with_canonical(path: &Path, canonical_cwd: &Path, home: &Path) -> String {
+    if let Ok(inside) = path.strip_prefix(canonical_cwd) {
         return inside.display().to_string();
     }
     match path.strip_prefix(home) {
         Ok(inside) => format!("~/{}", inside.display()),
         Err(_) => path.display().to_string(),
     }
+}
+
+/// `path` as seen from the folder of the session.
+fn short(path: &Path, cwd: &Path) -> String {
+    let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let home = rulo_core::home_dir();
+    short_with_canonical(path, &cwd, &home)
 }
 
 /// What the agent is doing, in the words the evidence allows.
@@ -1165,6 +1171,8 @@ fn session_rows(pane_id: &str, known: &Known, view: &WorkspaceView, now: At) -> 
         }));
         let mut files: Vec<_> = journal.files.iter().collect();
         files.sort_by_key(|(_, f)| std::cmp::Reverse(f.last));
+        let canonical_cwd = std::fs::canonicalize(&s.cwd).unwrap_or_else(|_| s.cwd.clone());
+        let home = rulo_core::home_dir();
         for (path, f) in files.iter().take(FILES_SHOWN) {
             let mark = if f.created {
                 Tone::Good
@@ -1181,7 +1189,9 @@ fn session_rows(pane_id: &str, known: &Known, view: &WorkspaceView, now: At) -> 
                 counted_tr(f.edits as usize, "edit", "edición", "ediciones"),
                 ago(f.last, now)
             );
-            rows.push(Row::item(mark, short(path, &s.cwd)).side(side));
+            rows.push(
+                Row::item(mark, short_with_canonical(path, &canonical_cwd, &home)).side(side),
+            );
         }
         if files.len() > FILES_SHOWN {
             let more = if is_es() {

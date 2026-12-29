@@ -743,10 +743,14 @@ pub(super) fn draw_balloon(f: &mut Frame<'_>) {
     controls.append(&mut f.controls);
     f.controls = controls;
 
-    if f.inp.reduce_motion {
-        f.filter_anim_interval_ms = Some(f.filter_anim_interval_ms.map_or(500, |ms| ms.min(500)));
-    } else {
-        f.needs_smooth_anim = true;
+    let paused = balloon.touched && card.contains(mx, my);
+    if !paused {
+        if f.inp.reduce_motion {
+            f.filter_anim_interval_ms =
+                Some(f.filter_anim_interval_ms.map_or(500, |ms| ms.min(500)));
+        } else {
+            f.needs_smooth_anim = true;
+        }
     }
 }
 

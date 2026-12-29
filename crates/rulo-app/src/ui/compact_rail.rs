@@ -152,7 +152,8 @@ fn draw_rail_list(f: &mut Frame<'_>, list: Rect) {
     let chrome = f.inp.chrome;
     let theme = f.inp.theme;
     let projects = view.projects();
-    let mut groups = view.grouped_by_project(
+    let mut groups = view.grouped_by_project_from(
+        &projects,
         chrome.filter,
         &chrome.search_query,
         chrome.archived_expanded,

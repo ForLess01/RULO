@@ -12,10 +12,10 @@ const CLOSE_GRACE: Duration = Duration::from_millis(800);
 impl RuloApp {
     pub(crate) fn repo_place<'a>(&self, pane_id: &'a str) -> Option<RepoPlace<'a>> {
         let cwd = &self.view.session(pane_id)?.cwd;
-        resolve_git_repo_root(cwd)?;
+        let (root, git_dir) = resolve_git_repo_root(cwd)?;
         Some(RepoPlace {
             pane_id,
-            worktree: worktree::managed_root(cwd),
+            worktree: worktree::managed_root_from(&root, &git_dir),
         })
     }
 
@@ -79,13 +79,6 @@ impl RuloApp {
         sessions.filter(|s| inside(&s.cwd)).collect()
     }
 
-    /// An agent that is in the middle of something keeps its folder.
-    fn busy_in(&self, root: &Path) -> bool {
-        self.sessions_in(root)
-            .iter()
-            .any(|s| matches!(s.status, AgentStatus::Working | AgentStatus::Blocked))
-    }
-
     pub(crate) fn remove_worktree(&mut self, root: PathBuf) {
         self.in_background(move || AppEvent::WorktreeChecked {
             result: worktree::check_removable(&root),
@@ -102,15 +95,21 @@ impl RuloApp {
             });
             return;
         }
-        if self.busy_in(&root) {
+        let inside = self.sessions_in(&root);
+        let busy = inside
+            .iter()
+            .any(|s| matches!(s.status, AgentStatus::Working | AgentStatus::Blocked));
+        if busy {
             self.show_toast(rulo_core::tr(
                 "Not removed: something is still running in it",
                 "No se eliminó: aún hay algo ejecutándose ahí",
             ));
             return;
         }
+        let closing_all = inside.len() == self.view.sessions.len();
+        let panes: Vec<String> = inside.iter().map(|s| s.pane_id.clone()).collect();
         // RULO quits with its last tab, before the folder is gone.
-        if self.sessions_in(&root).len() == self.view.sessions.len() {
+        if closing_all {
             self.client.send(ClientRequest::SpawnTab {
                 cwd: worktree::main_folder(&root),
                 agent: None,
@@ -119,11 +118,6 @@ impl RuloApp {
                 setup: None,
             });
         }
-        let panes: Vec<String> = self
-            .sessions_in(&root)
-            .iter()
-            .map(|s| s.pane_id.clone())
-            .collect();
         for pane_id in panes {
             self.notifier.dismiss_pane(&pane_id);
             self.client.send(ClientRequest::ClosePane { pane_id });

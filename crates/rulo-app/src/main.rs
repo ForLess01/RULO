@@ -165,6 +165,8 @@ struct ActivePathPreview {
     show_after: Instant,
     /// Monotonic id matching the in-flight worker load.
     request_id: u64,
+    /// Whether the background `build_file_preview` task has been spawned (deferred until dwell).
+    load_started: bool,
     left_at: Option<Instant>,
 }
 
@@ -208,6 +210,7 @@ struct RuloApp {
     smooth_anim: bool,
     settings_move: bool,
     traffic_lights_alpha: f32,
+    last_tl_tick: Instant,
     main_rect: Rect,
     pane_rects: Vec<(String, Rect)>,
     pane_output_layouts: Vec<(String, Rect, f32)>,
@@ -307,6 +310,7 @@ impl RuloApp {
             smooth_anim: false,
             settings_move: false,
             traffic_lights_alpha: 0.0,
+            last_tl_tick: Instant::now(),
             main_rect: Rect::new(260.0, 38.0, 1100.0, 800.0),
             pane_rects: Vec::new(),
             pane_output_layouts: Vec::new(),

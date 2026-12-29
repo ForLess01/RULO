@@ -221,7 +221,9 @@ impl RuloApp {
             }
         }
 
-        if let Some(ref preview) = self.active_preview {
+        let mut spawn_preview: Option<(u64, std::path::PathBuf, Option<usize>, Option<usize>)> =
+            None;
+        if let Some(ref mut preview) = self.active_preview {
             if let Some(left_at) = preview.left_at {
                 let close_at = left_at + Duration::from_millis(220);
                 if now >= close_at {
@@ -233,9 +235,19 @@ impl RuloApp {
                         None => close_at,
                     });
                 }
-            } else if preview.popover_rect.is_none() && preview.data.is_some() {
+            } else if preview.popover_rect.is_none() {
                 if now >= preview.show_after {
-                    need_redraw = true;
+                    if preview.data.is_some() {
+                        need_redraw = true;
+                    } else if !preview.load_started {
+                        preview.load_started = true;
+                        spawn_preview = Some((
+                            preview.request_id,
+                            preview.detected.resolved_path.clone(),
+                            preview.detected.line_number,
+                            preview.detected.end_line,
+                        ));
+                    }
                 } else {
                     next_wakeup = Some(match next_wakeup {
                         Some(cur) => cur.min(preview.show_after),
@@ -244,26 +256,46 @@ impl RuloApp {
                 }
             }
         }
+        if let Some((request_id, path, line_number, end_line)) = spawn_preview {
+            let proxy = self.proxy.clone();
+            let lang = self.config.language;
+            thread::spawn(move || {
+                rulo_core::i18n::set_lang(lang);
+                let data = build_file_preview(&path, line_number, end_line);
+                let _ = proxy.send_event(AppEvent::PathPreviewLoaded {
+                    request_id,
+                    path,
+                    line_number,
+                    end_line,
+                    data,
+                });
+            });
+        }
 
         if let Some(at) = self.scroll_at_selection_edge(now) {
             next_wakeup = Some(next_wakeup.map_or(at, |cur| cur.min(at)));
         }
 
-        let dt = self.frame_pacer.dt_secs(now);
-
         // Smoothly fade native macOS traffic lights in on top-left corner hover, and back out at rest.
         // Skip the AppKit FFI hit-test completely when traffic lights are already hidden and the
-        // cursor is outside the topbar zone.
+        // cursor is outside the topbar zone. Native NSWindowButtons are composited by AppKit,
+        // so animating their alpha never needs a GPU `request_redraw()`.
         let mut animate_traffic_lights = false;
         if cfg!(target_os = "macos")
             && !self.window_occluded
+            && self.window_focused
             && (self.traffic_lights_alpha > 0.01 || self.mouse_pos.1 <= ui::TOPBAR_H + 14.0)
             && let Some(ref w) = self.window
         {
+            let tl_dt = now
+                .saturating_duration_since(self.last_tl_tick)
+                .as_secs_f32()
+                .clamp(0.001, 0.05);
+            self.last_tl_tick = now;
             let in_zone =
                 !self.modal_open() && platform::is_pointer_in_traffic_lights_zone(w, ui::TOPBAR_H);
             let target_tl = if in_zone { 1.0f32 } else { 0.0f32 };
-            let k = (dt * 20.0).min(1.0);
+            let k = (tl_dt * 20.0).min(1.0);
             let diff = target_tl - self.traffic_lights_alpha;
             if diff.abs() <= 0.01 {
                 if (self.traffic_lights_alpha - target_tl).abs() > f32::EPSILON {
@@ -283,14 +315,23 @@ impl RuloApp {
                     None => check_at,
                 });
             }
+        } else {
+            self.last_tl_tick = now;
+        }
+        if animate_traffic_lights {
+            let tl_wake = now + Duration::from_millis(16);
+            next_wakeup = Some(match next_wakeup {
+                Some(cur) => cur.min(tl_wake),
+                None => tl_wake,
+            });
         }
 
-        // Finite interactive transitions (traffic-light fade, orbital
-        // arc easing) run at display Hz; continuous ambient indicators (loading borders,
-        // sidebar spinners) use the interval the frame asked for, 20 Hz at most.
+        // Finite interactive transitions (orbital arc easing, attention countdown) run at
+        // display Hz; continuous ambient indicators (loading borders, sidebar spinners) use
+        // the interval the frame asked for, 20 Hz at most.
         let smooth_ui_anim =
             !self.window_occluded && self.window_focused && !self.modal_open() && self.smooth_anim;
-        if animate_traffic_lights || smooth_ui_anim {
+        if smooth_ui_anim {
             let (due, wake_at) = self.frame_pacer.pace(now, None);
             if due {
                 self.request_redraw();
@@ -318,7 +359,9 @@ impl RuloApp {
         }
 
         // Low-frequency (3s) native GUI + Metal GPU telemetry sampling (zero wakeups when occluded/unfocused)
-        if !self.window_occluded && self.window_focused && self.chrome.sidebar_expanded {
+        // Always poll when focused & visible because the telemetry pill lives in the top titlebar
+        // and remains visible when the sidebar is collapsed or Focus mode is active.
+        if !self.window_occluded && self.window_focused {
             let metrics_interval = Duration::from_secs(3);
             let next_sample = self.last_metrics_sample + metrics_interval;
             if now >= next_sample {

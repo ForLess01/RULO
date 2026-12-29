@@ -1765,27 +1765,24 @@ impl RuloApp {
             return;
         }
         if self.settings_open {
-            if matches!(
+            let (win_h, scale) = self
+                .window
+                .as_ref()
+                .map(|w| {
+                    let s = w.scale_factor() as f32;
+                    (w.inner_size().height as f32 / s, s)
+                })
+                .unwrap_or((840.0, 1.0));
+            let max = crate::ui::settings_max_scroll(
                 self.settings_tab,
-                SettingsTab::Shortcuts
-                    | SettingsTab::Appearance
-                    | SettingsTab::Notifications
-                    | SettingsTab::Panes
-            ) {
+                win_h,
+                self.notifier.auth_status(),
+            );
+            if max > 0.0 {
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y * 28.0,
-                    MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32),
+                    MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32) / scale,
                 };
-                let win_h = self
-                    .window
-                    .as_ref()
-                    .map(|w| w.inner_size().height as f32 / w.scale_factor() as f32)
-                    .unwrap_or(840.0);
-                let max = crate::ui::settings_max_scroll(
-                    self.settings_tab,
-                    win_h,
-                    self.notifier.auth_status(),
-                );
                 self.settings_scroll = (self.settings_scroll + dy).clamp(0.0, max);
                 self.request_redraw();
             }

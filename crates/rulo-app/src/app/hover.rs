@@ -221,6 +221,7 @@ impl RuloApp {
                                     scroll_offset,
                                     show_after,
                                     request_id: self.preview_request_seq,
+                                    load_started: true,
                                     left_at: None,
                                 });
                             } else {
@@ -229,7 +230,10 @@ impl RuloApp {
                                 let path = detected.resolved_path.clone();
                                 let line_number = detected.line_number;
                                 let end_line = detected.end_line;
-                                let proxy = self.proxy.clone();
+                                // Only spawn immediately when switching between already-open cards;
+                                // otherwise defer until the hover dwell elapses in `on_about_to_wait`
+                                // so sweeping the mouse over terminal output never causes thread storms.
+                                let spawn_now = card_already_open;
                                 self.active_preview = Some(ActivePathPreview {
                                     detected,
                                     anchor_rect,
@@ -238,20 +242,24 @@ impl RuloApp {
                                     scroll_offset: 0,
                                     show_after,
                                     request_id,
+                                    load_started: spawn_now,
                                     left_at: None,
                                 });
-                                let lang = self.config.language;
-                                thread::spawn(move || {
-                                    rulo_core::i18n::set_lang(lang);
-                                    let data = build_file_preview(&path, line_number, end_line);
-                                    let _ = proxy.send_event(AppEvent::PathPreviewLoaded {
-                                        request_id,
-                                        path,
-                                        line_number,
-                                        end_line,
-                                        data,
+                                if spawn_now {
+                                    let proxy = self.proxy.clone();
+                                    let lang = self.config.language;
+                                    thread::spawn(move || {
+                                        rulo_core::i18n::set_lang(lang);
+                                        let data = build_file_preview(&path, line_number, end_line);
+                                        let _ = proxy.send_event(AppEvent::PathPreviewLoaded {
+                                            request_id,
+                                            path,
+                                            line_number,
+                                            end_line,
+                                            data,
+                                        });
                                     });
-                                });
+                                }
                             }
                             return true;
                         }

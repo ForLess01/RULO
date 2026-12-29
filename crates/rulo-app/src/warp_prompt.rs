@@ -873,8 +873,9 @@ impl WarpPromptState {
 
         let before = &self.text[..self.cursor];
         let token_start = before
-            .rfind(|c: char| c.is_whitespace())
-            .map(|i| i + 1)
+            .char_indices()
+            .rfind(|&(_, c)| c.is_whitespace())
+            .map(|(i, c)| i + c.len_utf8())
             .unwrap_or(0);
         let token = &before[token_start..];
         let is_first_word = token_start == 0;
@@ -1938,6 +1939,32 @@ fn cached_path_commands() -> &'static HashSet<String> {
     })
 }
 
+fn cached_path_exists(path: &Path) -> bool {
+    use parking_lot::Mutex;
+    use std::time::{Duration, Instant};
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (bool, Instant)>>> = OnceLock::new();
+    const TTL: Duration = Duration::from_secs(2);
+    const MAX_ENTRIES: usize = 128;
+
+    let now = Instant::now();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(&(exists, ts)) = cache.lock().get(path)
+        && now.saturating_duration_since(ts) < TTL
+    {
+        return exists;
+    }
+    let exists = path.exists();
+    let mut map = cache.lock();
+    if map.len() >= MAX_ENTRIES {
+        map.retain(|_, (_, ts)| now.saturating_duration_since(*ts) < TTL);
+        if map.len() >= MAX_ENTRIES {
+            map.clear();
+        }
+    }
+    map.insert(path.to_path_buf(), (exists, now));
+    exists
+}
+
 fn is_known_command(word: &str, cwd: &Path, history: &CommandHistory) -> bool {
     if word.is_empty() {
         return true;
@@ -1949,7 +1976,7 @@ fn is_known_command(word: &str, cwd: &Path, history: &CommandHistory) -> bool {
         } else {
             cwd.join(expanded)
         };
-        return p.exists();
+        return cached_path_exists(&p);
     }
     history.is_known_head(word) || cached_path_commands().contains(word)
 }
@@ -2912,5 +2939,21 @@ mod tests {
         assert_eq!(st.cursor, "日a".len());
         st.set_cursor_from_visual_pos(40, 0, 7);
         assert_eq!(st.cursor, "日a\t".len());
+    }
+
+    #[test]
+    fn tab_completion_after_multibyte_whitespace_never_panics() {
+        let mut st = WarpPromptState::default();
+        // NBSP (\u{00A0}) and CJK space (\u{3000}) are multi-byte char::is_whitespace() chars.
+        st.insert_str("git\u{00A0}st");
+        let cwd = std::env::current_dir().unwrap();
+        let hist = CommandHistory::default();
+        st.complete_tab(&cwd, &hist, false);
+        assert!(st.text.is_char_boundary(st.cursor));
+
+        let mut st2 = WarpPromptState::default();
+        st2.insert_str("ls\u{3000}Cargo.");
+        st2.complete_tab(&cwd, &hist, false);
+        assert!(st2.text.is_char_boundary(st2.cursor));
     }
 }

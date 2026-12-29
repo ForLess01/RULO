@@ -190,7 +190,11 @@ pub fn extract_rows_text(
     let last_r = row_end.min(compact.rows - 1);
     let mut out = String::new();
     for r in row_start..=last_r {
-        let slice = &compact.cells[r * cols..(r + 1) * cols];
+        let start = r.saturating_mul(cols);
+        let end = (r + 1).saturating_mul(cols).min(compact.cells.len());
+        let Some(slice) = compact.cells.get(start..end) else {
+            break;
+        };
         let wrapped_next = slice
             .last()
             .map(|c| (c.3 & CELL_FLAG_WRAPLINE) != 0)
@@ -260,21 +264,26 @@ pub fn trailing_idle_prompt_start(
     if blocks.last().is_some_and(|b| b.running) {
         return None;
     }
-    let lines: Vec<String> = (0..compact.rows).map(|r| row_text(compact, r)).collect();
-    let last_non_empty = lines.iter().rposition(|l| !l.trim().is_empty())?;
-
-    // Never hide rows that belong to a completed execution block.
+    // Scan backward from the bottom row without allocating a `Vec<String>` for the entire screen.
     let min_allowed = blocks.last().map(|b| b.row_end + 1).unwrap_or(0);
-    if last_non_empty < min_allowed {
-        return None;
+    let mut last_non_empty = None;
+    let mut last_line = String::new();
+    for r in (min_allowed..compact.rows).rev() {
+        let text = row_text(compact, r);
+        if !text.trim().is_empty() {
+            last_non_empty = Some(r);
+            last_line = text;
+            break;
+        }
     }
+    let last_non_empty = last_non_empty?;
 
     // The bottom-most non-empty row must be an empty/idle prompt line with nothing typed after it.
-    let is_idle_prompt_line = match parse_prompt_command_line(&lines[last_non_empty]) {
+    let is_idle_prompt_line = match parse_prompt_command_line(&last_line) {
         Some(cmd) => cmd.is_empty(),
         None => {
             // Also recognize bare trailing `>` / `▶` / `▸` only when the live cursor sits on it.
-            let t = lines[last_non_empty].trim();
+            let t = last_line.trim();
             compact.cursor_row == last_non_empty && matches!(t, ">" | "▶" | "▸" | "$" | "%" | "#")
         }
     };
@@ -290,7 +299,8 @@ pub fn trailing_idle_prompt_start(
             break;
         }
         let prev = start - 1;
-        let prev_trimmed = lines[prev].trim();
+        let prev_text = row_text(compact, prev);
+        let prev_trimmed = prev_text.trim();
         if prev_trimmed.is_empty() {
             break;
         }
