@@ -6,8 +6,12 @@ The release workflow publishes the section of each version as its release notes.
 
 - `⇧⌘T` (`Ctrl+Shift+Z` on Linux and Windows) reopens the pane, tab or project closed last, in its place and
   each agent in its chat. It goes back 20 times, also after closing the last tab or a restart.
-- The outline of a pane whose agent works has five animations: Aurora (the new default), Liquid, Pixels, Pulse
-  and Comet, the one there was. Settings › Panes shows them moving, and turns them off.
+- Working agent panes now offer twenty GPU animations across multiple presentation forms: border outlines
+  (Aurora default, Liquid fluid waves with water caustics, Mercury molten chrome with RGB dispersion, Prism,
+  Electric, Pixels, Pulse, Comet, Dither), minimal HUD corner reticles (Brackets), atmospheric edge glow
+  (Horizon), corner energy presence (Orb), and full-pane backdrops drawn behind terminal text (Silk, Neuro,
+  Rays, Contour, Mesh, Threads, Scanner, Ripple). Settings › Panes shows all twenty moving in a live 5×4 grid
+  with live Position, Intensity, Speed, and Scale controls.
 - Selected text stays selected while it scrolls, and copying takes that text. A selection can be longer than
   the screen: scroll while dragging, or drag past an edge.
 - With the command bar, an agent that closes a menu or a panel no longer leaves the top of its pane empty: the

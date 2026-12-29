@@ -50,7 +50,7 @@ notifications in one native binary.
 | --- | --- | --- |
 | **Session sidebar** | Groups sessions by repository with live status lines, elapsed time, token count, filters (`All`, `Waiting`, `Working`), and search. | `⌘F` search · `⌘B` compact rail |
 | **Direct status protocol** | Claude Code, Codex, OpenCode, and Antigravity report `Working`, `Waiting`, `Done`, `Failed`, and `Rate limited` via OSC 7501; others are parsed from screen output. | Automatic |
-| **Working pane animations** | Five GPU shader outlines for active agent panes — *Aurora* (default), *Liquid* (rippling wetting film, coalescing droplets, capillary pinch-off & 3D specular optics), *Pixels*, *Pulse*, and *Comet* — with live previews in *Settings › Panes* (respects Reduced Motion). | `working-animation-style = aurora` |
+| **Working pane animations** | Twenty GPU shader styles for active agent panes — border outlines (*Aurora*, *Liquid*, *Mercury*, *Prism*, *Electric*, *Pixels*, *Pulse*, *Comet*, *Dither*), minimal HUD corners (*Brackets*), atmospheric edge glow (*Horizon*), corner presence (*Orb*), and full-pane backdrops behind text (*Silk*, *Neuro*, *Rays*, *Contour*, *Mesh*, *Threads*, *Scanner*, *Ripple*) — with live **Position**, **Intensity**, **Speed**, and **Scale** controls in *Settings › Panes* (respects Reduced Motion). | `working-animation-style = aurora` |
 | **Stall detection** | Watches transcript tokens, file writes, CPU, running commands (3× grace window), and reconnections—never the spinner—before surfacing *No visible progress* with *Keep Waiting* / *Interrupt*. | `stall-minutes = 8` (`0` disables) |
 | **Sidebar answer balloons** | When a background agent asks a numbered prompt, a countdown balloon appears next to its row with clickable options. Expires without answering; pauses on hover. | `answer-balloon-seconds = 12` · `⇧⌘O` recall |
 | **Interactive banners** | Approve prompts, select numbered options, or type quick replies from macOS Notification Center. Per-agent custom sounds. | Enabled by default |
@@ -158,8 +158,8 @@ Tab*** to isolate an agent on its own branch and folder ([worktree hooks](#workt
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/settings-panes.png" alt="Panes settings tab showing the Animate Working Agents live picker with Aurora, Liquid, Pixels, Pulse, and Comet styles">
-      <p align="center"><sub><b>Working-Agent Animations</b> — Live previews for Aurora, Liquid, Pixels, Pulse, and Comet in <i>Settings › Panes</i>.</sub></p>
+      <img src="docs/screenshots/settings-panes.png" alt="Panes settings tab showing the Animate Working Agents live 5x4 picker with 20 GPU shader styles">
+      <p align="center"><sub><b>Working-Agent Animations</b> — Live 5×4 gallery of 20 border, corner, horizon, orb, and full-pane GPU shaders in <i>Settings › Panes</i>.</sub></p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/settings.png" alt="Notifications settings tab with answer balloons and per-agent sound selectors">
@@ -202,9 +202,10 @@ Tab*** to isolate an agent on its own branch and folder ([worktree hooks](#workt
 - **Clean agent environment:** Strips inherited `NO_COLOR` and stale proxy variables when RULO is
   launched from another tool so agent TUIs keep full color.
 - **GPU rendering, shaders & themes:** CoreText glyph atlas + Metal on macOS (optional native Liquid
-  Glass on macOS 26+), wgpu elsewhere. Five live working-agent border shaders (*Aurora*, *Liquid*,
-  *Pixels*, *Pulse*, *Comet*), 12 built-in themes, custom accent/tint, 9 macOS Dock/bundle icons,
-  binary split trees with zoom, and hover file/image previews.
+  Glass on macOS 26+), wgpu elsewhere. Twenty live working-agent GPU shaders across borders, HUD
+  corners, horizon glow, corner orb, and full-pane backdrops behind text, 12 built-in themes, custom
+  accent/tint, 9 macOS Dock/bundle icons, binary split trees with zoom, and hover file/image
+  previews.
 - **Phone & SSH mirror (`rulo mirror`):** Connects any terminal or mobile SSH client (Moshi, Blink,
   Termius) to the live daemon with a phone home screen, tappable action bar, session picker, quick
   agent launcher, Split View, and optional Moshi push alerts (`rulo push setup`). See
@@ -378,8 +379,12 @@ checkpoint-days = 7
 checkpoint-megabytes = 500
 check-for-updates = true
 
-working-animation = true           # outline of a pane whose agent works
-working-animation-style = aurora   # aurora | liquid | pixels | pulse | comet
+working-animation = true           # GPU animation for panes whose agent is working
+working-animation-style = aurora   # aurora | liquid | pixels | pulse | comet | mercury | silk | neuro | rays | contour | prism | electric | brackets | horizon | dither | orb | mesh | threads | scanner | ripple
+working-animation-position = bottom # bottom | top | left | right | center
+working-animation-intensity = 1.00 # 0.30..1.60
+working-animation-speed = 1.00     # 0.40..2.40
+working-animation-scale = 1.00     # 0.50..1.60
 right-click-action = menu          # menu | paste | select
 macos-option-as-alt = left         # false | left | right | true
 
