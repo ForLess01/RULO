@@ -105,17 +105,16 @@ fn turn_hue(c: vec3<f32>, a: f32) -> vec3<f32> {
 }
 
 fn cell_noise(cell: vec2<f32>) -> f32 {
-    return fract(sin(dot(cell, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+    var p = fract(cell * vec2<f32>(0.1031, 0.1030));
+    p += dot(p, p.yx + 33.33);
+    return fract((p.x + p.y) * p.x);
 }
 
-// Procedural 3D gradient noise (inspired by Apple Intelligence / AuroraGlow wave carving).
+// Fast sin-free 3D hash for procedural gradient noise (eliminates 72-120 sin()/px).
 fn hash33(p: vec3<f32>) -> vec3<f32> {
-    let q = vec3<f32>(
-        dot(p, vec3<f32>(127.1, 311.7, 74.7)),
-        dot(p, vec3<f32>(269.5, 183.3, 246.1)),
-        dot(p, vec3<f32>(113.5, 271.9, 124.6)),
-    );
-    return vec3<f32>(-1.0, -1.0, -1.0) + 2.0 * fract(sin(q) * 43758.5453123);
+    var q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
+    q += dot(q, q.yxz + 33.33);
+    return vec3<f32>(-1.0, -1.0, -1.0) + 2.0 * fract((q.xxy + q.yxx) * q.zyx);
 }
 
 fn grad_noise3d(p: vec3<f32>) -> f32 {

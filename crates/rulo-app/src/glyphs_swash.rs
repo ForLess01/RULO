@@ -9,11 +9,20 @@ use super::{
 use fontdb::{Database, Family, ID, Query, Style, Weight};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use swash::FontRef;
 use swash::scale::image::Content;
 use swash::scale::{Render, ScaleContext, Source, StrikeWith};
 use swash::zeno::Format;
+
+fn system_font_db() -> Arc<Database> {
+    static DB: OnceLock<Arc<Database>> = OnceLock::new();
+    Arc::clone(DB.get_or_init(|| {
+        let mut db = Database::new();
+        db.load_system_fonts();
+        Arc::new(db)
+    }))
+}
 
 #[derive(Clone)]
 struct LoadedFont {
@@ -29,7 +38,7 @@ impl LoadedFont {
 }
 
 pub struct GlyphAtlas {
-    db: Database,
+    db: Arc<Database>,
     face_cache: HashMap<ID, (Arc<Vec<u8>>, u32)>,
     fonts: [LoadedFont; FONT_FACE_COUNT],
     cap_heights: [f32; FONT_FACE_COUNT],
@@ -46,6 +55,7 @@ pub struct GlyphAtlas {
     pending_color_uploads: Vec<PendingGlyphUpload>,
     needs_clear_color: bool,
     color_packer: ShelfPacker,
+    consecutive_overflows: u8,
     generation: u64,
     pub scale: f32,
     pub term_metrics: CellMetrics,
@@ -56,8 +66,7 @@ impl GlyphAtlas {
         let scale = scale.max(1.0);
         let term_px = font_size.clamp(10.0, 22.0) * scale;
 
-        let mut db = Database::new();
-        db.load_system_fonts();
+        let db = system_font_db();
 
         let bundled_nf_bytes = load_bundled_nerd_font_bytes();
         let mut face_cache: HashMap<ID, (Arc<Vec<u8>>, u32)> = HashMap::new();
@@ -329,6 +338,7 @@ impl GlyphAtlas {
             pending_color_uploads: Vec::new(),
             needs_clear_color: true,
             color_packer: ShelfPacker::new(COLOR_ATLAS_SIZE),
+            consecutive_overflows: 0,
             generation: next_atlas_generation(),
             scale,
             term_metrics: CellMetrics {
@@ -378,22 +388,31 @@ impl GlyphAtlas {
     }
 
     /// Call once per frame after the frame's uploads were drained and drawn. If an atlas
-    /// overflowed during the frame, evicts everything so the next frame re-rasterizes into
-    /// empty atlases; returns true when the caller must request a redraw.
+    /// overflowed during the frame, evicts only the overflowing atlas(es) so the next frame
+    /// re-rasterizes cleanly; guards against infinite 60/120Hz redraw storms.
     pub fn finish_frame(&mut self) -> bool {
-        if !(self.packer.overflowed() || self.color_packer.overflowed()) {
+        let mono_full = self.packer.overflowed();
+        let color_full = self.color_packer.overflowed();
+        if !(mono_full || color_full) {
+            self.consecutive_overflows = 0;
             return false;
         }
-        self.packer.reset();
-        self.color_packer.reset();
-        self.pending_uploads.clear();
-        self.pending_color_uploads.clear();
-        self.ascii_cache = [[None; 128]; FONT_FACE_COUNT];
-        self.cache.clear();
-        self.needs_clear = true;
-        self.needs_clear_color = true;
+        self.consecutive_overflows = self.consecutive_overflows.saturating_add(1);
+        if mono_full {
+            self.packer.reset();
+            self.pending_uploads.clear();
+            self.ascii_cache = [[None; 128]; FONT_FACE_COUNT];
+            self.cache.retain(|_, g| g.is_color);
+            self.needs_clear = true;
+        }
+        if color_full {
+            self.color_packer.reset();
+            self.pending_color_uploads.clear();
+            self.cache.retain(|_, g| !g.is_color);
+            self.needs_clear_color = true;
+        }
         self.generation = next_atlas_generation();
-        true
+        self.consecutive_overflows == 1
     }
 
     pub fn atlas_overflowed(&self) -> bool {
@@ -424,8 +443,7 @@ impl GlyphAtlas {
                 return g;
             }
             let glyph = self.rasterize_glyph(face, ch);
-            // Never cache a placeholder produced by an overflowing atlas: it is retried after the reset.
-            if !self.atlas_overflowed() {
+            if !self.packer.overflowed() {
                 self.ascii_cache[f_idx][c_idx] = Some(glyph);
             }
             return glyph;
@@ -437,7 +455,12 @@ impl GlyphAtlas {
         }
 
         let glyph = self.rasterize_glyph(face, ch);
-        if !self.atlas_overflowed() {
+        let overflowed = if glyph.is_color {
+            self.color_packer.overflowed()
+        } else {
+            self.packer.overflowed()
+        };
+        if !overflowed {
             self.cache.insert(key, glyph);
         }
         glyph
@@ -539,15 +562,15 @@ impl GlyphAtlas {
             return CachedGlyph::blank(advance_pt.max(3.5));
         };
 
-        let bmp_w = (img.placement.width as usize).min(256);
-        let bmp_h = (img.placement.height as usize).min(256);
-        if bmp_w == 0 || bmp_h == 0 {
+        let src_w = img.placement.width as usize;
+        let src_h = img.placement.height as usize;
+        if src_w == 0 || src_h == 0 {
             return CachedGlyph::blank(advance_pt.max(3.5));
         }
 
         // Colour bitmaps / colour outlines come back as RGBA (`Content::Color`) and go to the
         // colour atlas untinted; everything else is a coverage mask for the R8 atlas.
-        let is_color = img.content == Content::Color && img.data.len() >= bmp_w * bmp_h * 4;
+        let is_color = img.content == Content::Color && img.data.len() >= src_w * src_h * 4;
         let full = if is_color {
             self.color_packer.overflowed()
         } else {
@@ -558,26 +581,97 @@ impl GlyphAtlas {
             return CachedGlyph::blank(advance_pt);
         }
 
-        let pixels: Vec<u8> = if is_color {
-            // Straight alpha -> premultiplied, which the colour pipeline expects.
-            img.data[..bmp_w * bmp_h * 4]
-                .chunks_exact(4)
-                .flat_map(|px| {
-                    let a = px[3] as u32;
-                    [
-                        ((px[0] as u32 * a + 127) / 255) as u8,
-                        ((px[1] as u32 * a + 127) / 255) as u8,
-                        ((px[2] as u32 * a + 127) / 255) as u8,
-                        px[3],
-                    ]
-                })
-                .collect()
-        } else if img.data.len() == bmp_w * bmp_h * 4 {
-            img.data.chunks_exact(4).map(|px| px[3]).collect()
-        } else if img.data.len() >= bmp_w * bmp_h {
-            img.data[..bmp_w * bmp_h].to_vec()
+        // Embedded color bitmap strikes (e.g. 128x128 Noto Color Emoji, 160x160 Apple sbix) are
+        // returned at native strike size; downscale them to `font.size_px` using the true source
+        // row stride (`src_w`) so emoji render at font size and never shear or overflow the atlas.
+        let target_max = (font.size_px.ceil() as usize).clamp(8, 256);
+        let (bmp_w, bmp_h, pixels, bearing_x_px, bearing_y_px) = if is_color {
+            let downscale = src_w.max(src_h) > target_max;
+            let (dst_w, dst_h, ratio) = if downscale {
+                let r = target_max as f32 / src_w.max(src_h) as f32;
+                (
+                    ((src_w as f32 * r).round() as usize).clamp(1, 256),
+                    ((src_h as f32 * r).round() as usize).clamp(1, 256),
+                    r,
+                )
+            } else {
+                (src_w.min(256), src_h.min(256), 1.0)
+            };
+            let mut out = vec![0u8; dst_w * dst_h * 4];
+            if downscale {
+                for dy in 0..dst_h {
+                    let sy0 = (dy * src_h) / dst_h;
+                    let sy1 = (((dy + 1) * src_h) / dst_h).max(sy0 + 1).min(src_h);
+                    for dx in 0..dst_w {
+                        let sx0 = (dx * src_w) / dst_w;
+                        let sx1 = (((dx + 1) * src_w) / dst_w).max(sx0 + 1).min(src_w);
+                        let (mut r_acc, mut g_acc, mut b_acc, mut a_acc, mut cnt) =
+                            (0u32, 0u32, 0u32, 0u32, 0u32);
+                        for sy in sy0..sy1 {
+                            let row_off = sy * src_w * 4;
+                            for sx in sx0..sx1 {
+                                let off = row_off + sx * 4;
+                                let a = img.data[off + 3] as u32;
+                                r_acc += (img.data[off] as u32 * a + 127) / 255;
+                                g_acc += (img.data[off + 1] as u32 * a + 127) / 255;
+                                b_acc += (img.data[off + 2] as u32 * a + 127) / 255;
+                                a_acc += a;
+                                cnt += 1;
+                            }
+                        }
+                        let dst_off = (dy * dst_w + dx) * 4;
+                        out[dst_off] = (r_acc / cnt) as u8;
+                        out[dst_off + 1] = (g_acc / cnt) as u8;
+                        out[dst_off + 2] = (b_acc / cnt) as u8;
+                        out[dst_off + 3] = (a_acc / cnt) as u8;
+                    }
+                }
+            } else {
+                for dy in 0..dst_h {
+                    let src_row = dy * src_w * 4;
+                    let dst_row = dy * dst_w * 4;
+                    for dx in 0..dst_w {
+                        let so = src_row + dx * 4;
+                        let doff = dst_row + dx * 4;
+                        let a = img.data[so + 3] as u32;
+                        out[doff] = ((img.data[so] as u32 * a + 127) / 255) as u8;
+                        out[doff + 1] = ((img.data[so + 1] as u32 * a + 127) / 255) as u8;
+                        out[doff + 2] = ((img.data[so + 2] as u32 * a + 127) / 255) as u8;
+                        out[doff + 3] = img.data[so + 3];
+                    }
+                }
+            }
+            (
+                dst_w,
+                dst_h,
+                out,
+                img.placement.left as f32 * ratio,
+                img.placement.top as f32 * ratio,
+            )
         } else {
-            vec![0u8; bmp_w * bmp_h]
+            let dst_w = src_w.min(256);
+            let dst_h = src_h.min(256);
+            let mut out = vec![0u8; dst_w * dst_h];
+            if img.data.len() == src_w * src_h * 4 {
+                for dy in 0..dst_h {
+                    for dx in 0..dst_w {
+                        out[dy * dst_w + dx] = img.data[(dy * src_w + dx) * 4 + 3];
+                    }
+                }
+            } else if img.data.len() >= src_w * src_h {
+                for dy in 0..dst_h {
+                    let src_off = dy * src_w;
+                    out[dy * dst_w..(dy + 1) * dst_w]
+                        .copy_from_slice(&img.data[src_off..src_off + dst_w]);
+                }
+            }
+            (
+                dst_w,
+                dst_h,
+                out,
+                img.placement.left as f32,
+                img.placement.top as f32,
+            )
         };
 
         let atlas_size = if is_color {
@@ -614,8 +708,8 @@ impl GlyphAtlas {
             uv_h: bmp_h as f32 * inv,
             width: bmp_w as f32 / self.scale,
             height: bmp_h as f32 / self.scale,
-            bearing_x: img.placement.left as f32 / self.scale,
-            bearing_y: img.placement.top as f32 / self.scale,
+            bearing_x: bearing_x_px / self.scale,
+            bearing_y: bearing_y_px / self.scale,
             advance: advance_pt,
             is_color,
         }

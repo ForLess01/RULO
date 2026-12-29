@@ -258,8 +258,8 @@ pub struct PendingGlyphUpload {
 }
 
 pub const ATLAS_SIZE: usize = 2048;
-/// RGBA colour-glyph atlas edge (emoji are few; 512^2 * 4 = 1 MB, saving 3 MB VRAM).
-pub const COLOR_ATLAS_SIZE: usize = 512;
+/// RGBA colour-glyph atlas edge (1024^2 * 4 = 4 MB, holds ~400 Retina emoji without eviction).
+pub const COLOR_ATLAS_SIZE: usize = 1024;
 pub(crate) const FONT_FACE_COUNT: usize = 8;
 
 static NEXT_ATLAS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -358,6 +358,7 @@ mod coretext_atlas_impl {
         pending_color_uploads: Vec<PendingGlyphUpload>,
         needs_clear_color: bool,
         color_packer: ShelfPacker,
+        consecutive_overflows: u8,
         generation: u64,
         pub scale: f32,
         pub term_metrics: CellMetrics,
@@ -469,6 +470,7 @@ mod coretext_atlas_impl {
                 pending_color_uploads: Vec::new(),
                 needs_clear_color: true,
                 color_packer: ShelfPacker::new(COLOR_ATLAS_SIZE),
+                consecutive_overflows: 0,
                 generation: next_atlas_generation(),
                 scale,
                 term_metrics: CellMetrics {
@@ -516,22 +518,34 @@ mod coretext_atlas_impl {
         }
 
         /// Call once per frame after the frame's uploads were drained and drawn. If an atlas
-        /// overflowed during the frame, evicts everything so the next frame re-rasterizes into
-        /// empty atlases; returns true when the caller must request a redraw.
+        /// overflowed during the frame, evicts only the overflowing atlas(es) so the next frame
+        /// re-rasterizes cleanly; guards against infinite 60/120Hz redraw storms when a single
+        /// frame contains more unique glyphs than an atlas can hold.
         pub fn finish_frame(&mut self) -> bool {
-            if !(self.packer.overflowed() || self.color_packer.overflowed()) {
+            let mono_full = self.packer.overflowed();
+            let color_full = self.color_packer.overflowed();
+            if !(mono_full || color_full) {
+                self.consecutive_overflows = 0;
                 return false;
             }
-            self.packer.reset();
-            self.color_packer.reset();
-            self.pending_uploads.clear();
-            self.pending_color_uploads.clear();
-            self.ascii_cache = [[None; 128]; FONT_FACE_COUNT];
-            self.cache.clear();
-            self.needs_clear = true;
-            self.needs_clear_color = true;
+            self.consecutive_overflows = self.consecutive_overflows.saturating_add(1);
+            if mono_full {
+                self.packer.reset();
+                self.pending_uploads.clear();
+                self.ascii_cache = [[None; 128]; FONT_FACE_COUNT];
+                self.cache.retain(|_, g| g.is_color);
+                self.needs_clear = true;
+            }
+            if color_full {
+                self.color_packer.reset();
+                self.pending_color_uploads.clear();
+                self.cache.retain(|_, g| !g.is_color);
+                self.needs_clear_color = true;
+            }
             self.generation = next_atlas_generation();
-            true
+            // Request an immediate retry redraw only on the first overflow; if the very next
+            // frame overflows again, stop looping to prevent a 120Hz full-atlas thrash storm.
+            self.consecutive_overflows == 1
         }
 
         pub fn atlas_overflowed(&self) -> bool {
@@ -562,8 +576,8 @@ mod coretext_atlas_impl {
                     return g;
                 }
                 let glyph = self.rasterize_glyph(face, ch);
-                // Never cache a placeholder produced by an overflowing atlas: it is retried after the reset.
-                if !self.atlas_overflowed() {
+                // Never cache a placeholder produced by an overflowing mono atlas.
+                if !self.packer.overflowed() {
                     self.ascii_cache[f_idx][c_idx] = Some(glyph);
                 }
                 return glyph;
@@ -575,7 +589,12 @@ mod coretext_atlas_impl {
             }
 
             let glyph = self.rasterize_glyph(face, ch);
-            if !self.atlas_overflowed() {
+            let overflowed = if glyph.is_color {
+                self.color_packer.overflowed()
+            } else {
+                self.packer.overflowed()
+            };
+            if !overflowed {
                 self.cache.insert(key, glyph);
             }
             glyph

@@ -720,17 +720,26 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                             dl.extend_color_glyphs(&entry.color_glyphs);
                         }
                     } else {
-                        let glyphs_start = dl.glyphs.len();
-                        let color_start = dl.color_glyphs.len();
+                        // Build mono and colour glyphs into separated buffers first so:
+                        // 1) `DrawList` emits at most 2 batched draw calls (never interleaving
+                        //    pipeline switches per emoji on cache miss), and
+                        // 2) we move the vectors straight into `CachedPaneGeometry` with zero
+                        //    second copy back out of `DrawList`.
+                        let (prev_glyphs_cap, prev_color_cap) = previous
+                            .as_ref()
+                            .map(|old| (old.glyphs.len(), old.color_glyphs.len()))
+                            .unwrap_or((visible_row_limit * snap_cols / 2, 0));
+                        let mut next_glyphs = Vec::with_capacity(prev_glyphs_cap);
+                        let mut next_color_glyphs = Vec::with_capacity(prev_color_cap);
                         for r in 0..visible_row_limit {
                             if let Some(old) = previous.as_ref().filter(|_| reusable[r]) {
                                 let (from, to) = old.row(r);
-                                dl.extend_glyphs(&old.glyphs[from.glyphs..to.glyphs]);
-                                dl.extend_color_glyphs(
+                                next_glyphs.extend_from_slice(&old.glyphs[from.glyphs..to.glyphs]);
+                                next_color_glyphs.extend_from_slice(
                                     &old.color_glyphs[from.color_glyphs..to.color_glyphs],
                                 );
-                                row_ends[r].glyphs = dl.glyphs.len() - glyphs_start;
-                                row_ends[r].color_glyphs = dl.color_glyphs.len() - color_start;
+                                row_ends[r].glyphs = next_glyphs.len();
+                                row_ends[r].color_glyphs = next_color_glyphs.len();
                                 continue;
                             }
                             let cy = origin_y + r as f32 * cell_h;
@@ -753,29 +762,38 @@ pub(super) fn draw_panes(f: &mut Frame<'_>) {
                                         theme,
                                     )
                                 };
-                                dl.cell_char(atlas, cx, cy, ch, face, fg, output_rect);
+                                if let Some((is_color, inst)) = DrawList::cell_glyph_instance(
+                                    atlas,
+                                    cx,
+                                    cy,
+                                    ch,
+                                    face,
+                                    fg,
+                                    output_rect,
+                                ) {
+                                    if is_color {
+                                        next_color_glyphs.push(inst);
+                                    } else {
+                                        next_glyphs.push(inst);
+                                    }
+                                }
                             }
-                            row_ends[r].glyphs = dl.glyphs.len() - glyphs_start;
-                            row_ends[r].color_glyphs = dl.color_glyphs.len() - color_start;
+                            row_ends[r].glyphs = next_glyphs.len();
+                            row_ends[r].color_glyphs = next_color_glyphs.len();
                         }
+                        dl.extend_glyphs(&next_glyphs);
+                        dl.extend_color_glyphs(&next_color_glyphs);
                         if !atlas.atlas_overflowed() {
-                            // Refill the previous buffers instead of allocating new ones.
-                            let (mut bg_quads, mut glyphs, mut color_glyphs) = previous
-                                .map(|old| (old.bg_quads, old.glyphs, old.color_glyphs))
-                                .unwrap_or_default();
+                            let mut bg_quads = previous.map(|old| old.bg_quads).unwrap_or_default();
                             bg_quads.clear();
                             bg_quads.extend_from_slice(&dl.quads[bg_start..bg_end]);
-                            glyphs.clear();
-                            glyphs.extend_from_slice(&dl.glyphs[glyphs_start..]);
-                            color_glyphs.clear();
-                            color_glyphs.extend_from_slice(&dl.color_glyphs[color_start..]);
                             pane_cell_cache.entries.insert(
                                 pane_id.clone(),
                                 CachedPaneGeometry {
                                     key: cache_key,
                                     bg_quads,
-                                    glyphs,
-                                    color_glyphs,
+                                    glyphs: next_glyphs,
+                                    color_glyphs: next_color_glyphs,
                                     rows: row_ends,
                                     cells: None,
                                 },

@@ -158,6 +158,10 @@ impl GlassHost {
         }
     }
 
+    pub(crate) fn has_slots(&self) -> bool {
+        !self.slots.is_empty()
+    }
+
     /// Adds, moves and removes the glass views so they match `panels`.
     pub(crate) fn place(&mut self, panels: &[GlassPanel], scale: f32) {
         for gone in self.slots.drain(panels.len().min(self.slots.len())..) {

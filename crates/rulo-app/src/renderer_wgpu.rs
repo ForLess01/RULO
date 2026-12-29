@@ -6,7 +6,7 @@
 
 use crate::glyphs::{ATLAS_SIZE, COLOR_ATLAS_SIZE, GlyphAtlas};
 use crate::icons::{ICON_ATLAS_SIZE, IconAtlas};
-use crate::renderer::{DrawBatchKind, DrawList, GlyphInstance, QuadInstance, ViewportUniform};
+use crate::renderer::{DrawBatchKind, DrawList, ViewportUniform};
 use rulo_core::Rgba;
 use std::sync::Arc;
 use winit::window::Window;
@@ -77,7 +77,7 @@ impl WgpuRenderer {
             .map_err(|e| format!("failed to create wgpu surface: {e}"))?;
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference: wgpu::PowerPreference::LowPower,
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
             apply_limit_buckets: false,
@@ -430,16 +430,22 @@ impl WgpuRenderer {
 
     pub fn resize(&mut self, phys_w: u32, phys_h: u32, scale: f32) {
         let scale = scale.max(1.0);
-        if (scale - self.scale).abs() > 0.05 {
+        let scale_changed = (scale - self.scale).abs() > 0.05;
+        if scale_changed {
             self.scale = scale;
             self.atlas = GlyphAtlas::new(scale, &self.font_family, self.font_size);
         }
-        let w = phys_w.max(1);
-        let h = phys_h.max(1);
-        self.logical_size = (w as f32 / self.scale, h as f32 / self.scale);
-        self.surface_config.width = w;
-        self.surface_config.height = h;
-        self.surface.configure(&self.device, &self.surface_config);
+        if phys_w == 0 || phys_h == 0 {
+            return;
+        }
+        let size_changed =
+            phys_w != self.surface_config.width || phys_h != self.surface_config.height;
+        self.logical_size = (phys_w as f32 / self.scale, phys_h as f32 / self.scale);
+        if size_changed || scale_changed {
+            self.surface_config.width = phys_w;
+            self.surface_config.height = phys_h;
+            self.surface.configure(&self.device, &self.surface_config);
+        }
     }
 
     pub fn set_high_refresh(&mut self, high_refresh: bool) {
@@ -662,11 +668,16 @@ impl WgpuRenderer {
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.surface_config);
+                self.window.request_redraw();
                 return false;
             }
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => return false,
+            wgpu::CurrentSurfaceTexture::Timeout => {
+                self.window.request_redraw();
+                return false;
+            }
+            wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Validation => {
+                return false;
+            }
         };
 
         let vp = ViewportUniform {

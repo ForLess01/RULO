@@ -763,7 +763,8 @@ impl DrawList {
         );
     }
 
-    /// Draws optically vertically-centered text with ellipsis truncation to fit `max_width`.
+    /// Draws optically vertically-centered text with ellipsis truncation to fit `max_width`,
+    /// avoiding double `measure_text` passes and heap `String` allocation when truncating.
     pub fn text_vcentered_truncated(
         &mut self,
         atlas: &mut GlyphAtlas,
@@ -775,21 +776,116 @@ impl DrawList {
         color: Rgba,
         clip: Option<Rect>,
     ) {
-        if max_width <= 6.0 {
+        if max_width <= 6.0 || text.is_empty() {
             return;
         }
-        let full_w = atlas.measure_text(face, text);
-        // Allow tiny f32 rounding slack so text sized to its own measured width
-        // never gets falsely truncated after add/subtract layout arithmetic.
-        if full_w <= max_width + 0.05 {
+        let scale = atlas.scale;
+        let baseline = (center_y + atlas.cap_height(face) * 0.5).round();
+        let mut cursor = x;
+        let limit = x + max_width + 0.05;
+        let mut overflowed = false;
+        let mut fit_prefix_bytes = 0usize;
+
+        for (idx, ch) in text.char_indices() {
+            let g = atlas.get_or_rasterize(face, ch);
+            if cursor + g.advance > limit {
+                overflowed = true;
+                break;
+            }
+            cursor += g.advance;
+            fit_prefix_bytes = idx + ch.len_utf8();
+        }
+
+        if !overflowed {
             self.text_vcentered(atlas, x, center_y, text, face, color, clip);
             return;
         }
-        let acc = truncated_text(atlas, face, text, max_width);
-        self.text_vcentered(atlas, x, center_y, &acc, face, color, clip);
+
+        // Only when truncated: compute prefix that fits before '…' and emit directly without
+        // allocating a heap String.
+        let ellipsis_g = atlas.get_or_rasterize(face, '…');
+        let avail = (max_width - ellipsis_g.advance).max(0.0);
+        let clip_rect = clip
+            .map(|c| [c.x, c.y, c.w, c.h])
+            .unwrap_or([0.0, 0.0, 1e6, 1e6]);
+        let col_arr = color.to_array();
+        let mut pen = x;
+        for ch in text[..fit_prefix_bytes].chars() {
+            let g = atlas.get_or_rasterize(face, ch);
+            if pen - x + g.advance > avail {
+                break;
+            }
+            if g.width > 0.0 && g.height > 0.0 {
+                let gx = ((pen + g.bearing_x) * scale).round() / scale;
+                let gy = ((baseline - g.bearing_y) * scale).round() / scale;
+                self.push_text_glyph(
+                    g.is_color,
+                    GlyphInstance {
+                        rect: [gx, gy, g.width, g.height],
+                        uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
+                        color: col_arr,
+                        clip_rect,
+                    },
+                );
+            }
+            pen += g.advance;
+        }
+        if ellipsis_g.width > 0.0 && ellipsis_g.height > 0.0 {
+            let gx = ((pen + ellipsis_g.bearing_x) * scale).round() / scale;
+            let gy = ((baseline - ellipsis_g.bearing_y) * scale).round() / scale;
+            self.push_text_glyph(
+                ellipsis_g.is_color,
+                GlyphInstance {
+                    rect: [gx, gy, ellipsis_g.width, ellipsis_g.height],
+                    uv: [
+                        ellipsis_g.uv_x,
+                        ellipsis_g.uv_y,
+                        ellipsis_g.uv_w,
+                        ellipsis_g.uv_h,
+                    ],
+                    color: col_arr,
+                    clip_rect,
+                },
+            );
+        }
+    }
+
+    /// Builds a single snapped terminal cell glyph instance without pushing it to `self`, so
+    /// `PaneCellCache` misses can batch mono and colour glyphs into 2 draw calls instead of
+    /// interleaving pipeline switches per emoji.
+    pub fn cell_glyph_instance(
+        atlas: &mut GlyphAtlas,
+        cell_x: f32,
+        cell_y: f32,
+        ch: char,
+        face: FontFace,
+        color: Rgba,
+        clip: Rect,
+    ) -> Option<(bool, GlyphInstance)> {
+        if ch == ' ' || ch == '\0' {
+            return None;
+        }
+        let g = atlas.get_or_rasterize(face, ch);
+        if g.width <= 0.0 || g.height <= 0.0 {
+            return None;
+        }
+        let scale = atlas.scale;
+        let baseline = cell_y + atlas.term_metrics.ascent + 1.0;
+        let gx = ((cell_x + g.bearing_x) * scale).round() / scale;
+        let gy = ((baseline - g.bearing_y) * scale).round() / scale;
+        Some((
+            g.is_color,
+            GlyphInstance {
+                rect: [gx, gy, g.width, g.height],
+                uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
+                color: color.to_array(),
+                clip_rect: [clip.x, clip.y, clip.w, clip.h],
+            },
+        ))
     }
 
     /// Fast terminal cell glyph drawing snapped to exact Retina sub-points.
+    #[allow(dead_code)]
     pub fn cell_char(
         &mut self,
         atlas: &mut GlyphAtlas,
@@ -800,26 +896,11 @@ impl DrawList {
         color: Rgba,
         clip: Rect,
     ) {
-        if ch == ' ' || ch == '\0' {
-            return;
+        if let Some((is_color, inst)) =
+            Self::cell_glyph_instance(atlas, cell_x, cell_y, ch, face, color, clip)
+        {
+            self.push_text_glyph(is_color, inst);
         }
-        let g = atlas.get_or_rasterize(face, ch);
-        if g.width <= 0.0 || g.height <= 0.0 {
-            return;
-        }
-        let scale = atlas.scale;
-        let baseline = cell_y + atlas.term_metrics.ascent + 1.0;
-        let gx = ((cell_x + g.bearing_x) * scale).round() / scale;
-        let gy = ((baseline - g.bearing_y) * scale).round() / scale;
-        self.push_text_glyph(
-            g.is_color,
-            GlyphInstance {
-                rect: [gx, gy, g.width, g.height],
-                uv: [g.uv_x, g.uv_y, g.uv_w, g.uv_h],
-                color: color.to_array(),
-                clip_rect: [clip.x, clip.y, clip.w, clip.h],
-            },
-        );
     }
 }
 
@@ -1323,14 +1404,8 @@ impl MetalRenderer {
             }
         }
 
-        let Some(drawable) = self.layer.nextDrawable() else {
-            return false;
-        };
-        let Some(cmd_buf) = self.queue.commandBuffer() else {
-            return false;
-        };
-
-        // Upload all Quads, Glyphs, and Icons in at most 3 contiguous memcpys into the ring buffer
+        // Upload all Quads, Glyphs, and Icons in at most 5 contiguous memcpys into the ring buffer
+        // BEFORE acquiring `nextDrawable()` so the drawable is held for the shortest possible window.
         let align16 = |n: usize| (n + 15) & !15;
         let quads_bytes = std::mem::size_of_val(draw_list.quads.as_slice());
         let glyphs_bytes = std::mem::size_of_val(draw_list.glyphs.as_slice());
@@ -1428,40 +1503,51 @@ impl MetalRenderer {
             (self.logical_size.1 * self.scale) as f64,
         );
         if let Some(mut glass) = self.glass.take() {
-            CATransaction::begin();
-            CATransaction::setDisableActions(true);
-            glass.place(&draw_list.panels, self.scale);
-            for i in 0..draw_list.panels.len() {
-                let contents = glass::contents_hash(draw_list, i, self.preview_texture_key);
-                let Some((layer, viewport)) = glass.target(i, contents, window_px) else {
-                    continue;
-                };
-                let (Some(panel_drawable), Some(panel_cmd)) =
-                    (layer.nextDrawable(), self.queue.commandBuffer())
-                else {
-                    continue;
-                };
-                let ops = draw_list.panel_ops(i).iter();
-                let target = panel_drawable.texture();
-                let veil = glass::veil(&draw_list.panels[i], self.glass_config);
-                if self.encode(
-                    &panel_cmd,
-                    &target,
-                    Some(viewport),
-                    veil,
-                    ops,
-                    &buf,
-                    &offsets,
-                ) {
-                    panel_cmd.commit();
-                    panel_cmd.waitUntilScheduled();
-                    panel_drawable.present();
-                    glass.mark_drawn(i, contents);
+            if !draw_list.panels.is_empty() || glass.has_slots() {
+                CATransaction::begin();
+                CATransaction::setDisableActions(true);
+                glass.place(&draw_list.panels, self.scale);
+                for i in 0..draw_list.panels.len() {
+                    let contents = glass::contents_hash(draw_list, i, self.preview_texture_key);
+                    let Some((layer, viewport)) = glass.target(i, contents, window_px) else {
+                        continue;
+                    };
+                    let (Some(panel_drawable), Some(panel_cmd)) =
+                        (layer.nextDrawable(), self.queue.commandBuffer())
+                    else {
+                        continue;
+                    };
+                    let ops = draw_list.panel_ops(i).iter();
+                    let target = panel_drawable.texture();
+                    let veil = glass::veil(&draw_list.panels[i], self.glass_config);
+                    if self.encode(
+                        &panel_cmd,
+                        &target,
+                        Some(viewport),
+                        veil,
+                        ops,
+                        &buf,
+                        &offsets,
+                    ) {
+                        panel_cmd.commit();
+                        panel_cmd.waitUntilScheduled();
+                        panel_drawable.present();
+                        glass.mark_drawn(i, contents);
+                    }
                 }
+                CATransaction::commit();
             }
-            CATransaction::commit();
             self.glass = Some(glass);
         }
+
+        let Some(drawable) = self.layer.nextDrawable() else {
+            self.window.request_redraw();
+            return false;
+        };
+        let Some(cmd_buf) = self.queue.commandBuffer() else {
+            self.window.request_redraw();
+            return false;
+        };
 
         let target = drawable.texture();
         let drawn = if self.glass.is_some() {

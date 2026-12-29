@@ -87,6 +87,7 @@ impl FramePacer {
 
     /// Clamped elapsed seconds since the previous rendered frame for smooth frame-rate-independent
     /// easing from 20 Hz up to 240+ Hz.
+    #[allow(dead_code)]
     pub fn dt_secs(&self, now: Instant) -> f32 {
         now.saturating_duration_since(self.last_frame)
             .as_secs_f32()
