@@ -95,8 +95,14 @@ impl Worktree {
 /// The folder of the worktree `cwd` is in, when RULO created it.
 pub fn managed_root(cwd: &Path) -> Option<PathBuf> {
     let (root, git_dir) = resolve_git_repo_root(cwd)?;
-    let source = main_folder(&root)?;
-    (root != source && git_dir.join(MARK).is_file()).then_some(root)
+    managed_root_from(&root, &git_dir)
+}
+
+/// Same as `managed_root`, reusing an already-resolved `(root, git_dir)` pair without walking
+/// the filesystem again.
+pub fn managed_root_from(root: &Path, git_dir: &Path) -> Option<PathBuf> {
+    let source = main_folder_from_git_dir(git_dir)?;
+    (root != source && git_dir.join(MARK).is_file()).then(|| root.to_path_buf())
 }
 
 /// Whether the worktree can be removed without losing work, and git will agree to do it.
@@ -185,6 +191,10 @@ pub fn remove(root: &Path) -> Result<(), String> {
 pub fn main_folder(root: &Path) -> Option<PathBuf> {
     // `<main>/.git/worktrees/<name>`
     let (_, git_dir) = resolve_git_repo_root(root)?;
+    main_folder_from_git_dir(&git_dir)
+}
+
+fn main_folder_from_git_dir(git_dir: &Path) -> Option<PathBuf> {
     let worktrees = git_dir.parent()?;
     let dot_git = worktrees.parent()?;
     let linked = worktrees.file_name()? == "worktrees" && dot_git.file_name()? == ".git";

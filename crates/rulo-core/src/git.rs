@@ -23,6 +23,7 @@ struct CacheEntry {
     stats: GitRepoStats,
     pending: bool,
     watched: bool,
+    diff_loaded: bool,
 }
 
 enum WorkerMsg {
@@ -37,7 +38,7 @@ enum WorkerMsg {
 ///   immediately whenever `(branch, added, deleted)` changes so the daemon broadcasts right away.
 pub struct GitStatsCache {
     entries: Arc<Mutex<HashMap<PathBuf, CacheEntry>>>,
-    cwd_to_root: HashMap<PathBuf, Option<PathBuf>>,
+    cwd_to_root: HashMap<PathBuf, Option<(PathBuf, PathBuf)>>,
     watched_roots: HashSet<PathBuf>,
     #[cfg(target_os = "macos")]
     watchers: HashMap<PathBuf, macos_fsevents::RepoWatcher>,
@@ -142,19 +143,17 @@ impl GitStatsCache {
                         let updated_at = Instant::now();
                         let changed = {
                             let mut map = worker_entries.lock();
-                            let prev = map.get(&repo_root).map(|e| e.stats.clone());
-                            let watched = map.get(&repo_root).map(|e| e.watched).unwrap_or(false);
-                            let changed = prev.as_ref() != Some(&stats);
-                            map.insert(
-                                repo_root,
-                                CacheEntry {
-                                    updated_at,
-                                    stats,
-                                    pending: false,
-                                    watched,
-                                },
-                            );
-                            changed
+                            if let Some(entry) = map.get_mut(&repo_root) {
+                                let changed = entry.stats != stats;
+                                entry.updated_at = updated_at;
+                                entry.stats = stats;
+                                entry.pending = false;
+                                entry.diff_loaded = true;
+                                changed
+                            } else {
+                                // Evicted by `retain_cwds` while the worker was running.
+                                false
+                            }
                         };
                         if changed {
                             if let Some(ref notify_cb) = on_update {
@@ -179,7 +178,7 @@ impl GitStatsCache {
     /// Pure in-memory lookup (zero syscalls, zero subprocesses) for syncing fresh background
     /// worker results into session state right before a daemon broadcast.
     pub fn peek_for_cwd(&self, cwd: &Path) -> Option<GitRepoStats> {
-        let root = self.cwd_to_root.get(cwd)?.as_ref()?;
+        let (root, _) = self.cwd_to_root.get(cwd)?.as_ref()?;
         let map = self.entries.lock();
         map.get(root).map(|e| e.stats.clone())
     }
@@ -188,17 +187,30 @@ impl GitStatsCache {
     /// Attaches an OS filesystem watcher on the canonical repo root on first visit so subsequent
     /// changes refresh automatically in real time with zero polling.
     pub fn get_for_cwd(&mut self, cwd: &Path, now: Instant, refresh_diff: bool) -> GitRepoStats {
-        let Some((repo_root, git_dir)) = resolve_git_repo_root(cwd) else {
-            self.cwd_to_root.insert(cwd.to_path_buf(), None);
+        let resolved = if let Some(cached) = self.cwd_to_root.get(cwd) {
+            cached.clone()
+        } else {
+            let found = resolve_git_repo_root(cwd);
+            self.cwd_to_root.insert(cwd.to_path_buf(), found.clone());
+            found
+        };
+        let Some((repo_root, git_dir)) = resolved else {
             return GitRepoStats::default();
         };
-        self.cwd_to_root
-            .insert(cwd.to_path_buf(), Some(repo_root.clone()));
 
         {
             let mut map = self.entries.lock();
             if let Some(entry) = map.get_mut(&repo_root) {
                 if entry.watched {
+                    if !entry.diff_loaded && !entry.pending && refresh_diff {
+                        entry.pending = true;
+                        if let Some(ref tx) = self.tx {
+                            let _ = tx.send(WorkerMsg::Refresh {
+                                repo_root: repo_root.clone(),
+                                immediate: true,
+                            });
+                        }
+                    }
                     return entry.stats.clone();
                 }
                 let fresh = now.saturating_duration_since(entry.updated_at) < FALLBACK_TTL;
@@ -250,6 +262,7 @@ impl GitStatsCache {
                 stats: initial.clone(),
                 pending: queued,
                 watched,
+                diff_loaded: false,
             },
         );
         initial
@@ -262,7 +275,7 @@ impl GitStatsCache {
         let active_roots: HashSet<PathBuf> = self
             .cwd_to_root
             .values()
-            .filter_map(|opt| opt.clone())
+            .filter_map(|opt| opt.as_ref().map(|(root, _)| root.clone()))
             .collect();
         self.watched_roots
             .retain(|root| active_roots.contains(root));

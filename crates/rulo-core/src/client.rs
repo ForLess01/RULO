@@ -82,7 +82,10 @@ fn reattach(
     let mut backoff = Duration::from_millis(50);
     while !closed.load(Ordering::Acquire) && Instant::now() < deadline {
         if let Ok(mut stream) = IpcStream::connect(socket_path)
-            && attach(&mut stream, initial_cwd, identity, true).is_ok()
+            && {
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+                attach(&mut stream, initial_cwd, identity, true).is_ok()
+            }
         {
             return Some(stream);
         }
@@ -178,6 +181,7 @@ impl DaemonClient {
             }
         };
 
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
         let mut reader = stream
             .try_clone()
             .map_err(|e| format!("failed to clone daemon stream: {e}"))?;
@@ -233,8 +237,8 @@ impl DaemonClient {
                                 // turn this into a busy reconnect loop.
                                 if let Some(prev) = last_reattach {
                                     let min_gap = Duration::from_secs(1);
-                                    if prev.elapsed() < min_gap {
-                                        thread::sleep(min_gap - prev.elapsed());
+                                    if let Some(rest) = min_gap.checked_sub(prev.elapsed()) {
+                                        thread::sleep(rest);
                                     }
                                 }
                                 tracing::warn!("lost connection to RULO daemon; re-attaching");

@@ -719,6 +719,7 @@ impl Supervisor {
     ) -> HashMap<String, Verdict> {
         let version = all.version();
         self.judged.retain(|pane, _| journals.contains_key(pane));
+        let mut newest_by_folder: HashMap<PathBuf, Newest> = HashMap::new();
         for fact in facts {
             let Some(journal) = journals.get(&fact.pane_id) else {
                 continue;
@@ -738,7 +739,11 @@ impl Supervisor {
                 (None, None)
             } else {
                 let folder = checks::project_folder(&fact.cwd);
-                let found = verification(all, &folder, journal, Newest::of(&folder));
+                let newest = newest_by_folder
+                    .entry(folder.clone())
+                    .or_insert_with(|| Newest::of(&folder))
+                    .clone();
+                let found = verification(all, &folder, journal, newest);
                 (found.level, found.running)
             };
             let judged = Judged {

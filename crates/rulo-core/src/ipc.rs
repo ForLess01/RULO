@@ -1177,8 +1177,20 @@ impl WorkspaceView {
         search_query: &str,
         archived_expanded: bool,
     ) -> Vec<ProjectChatGroup> {
-        let query = search_query.trim().to_ascii_lowercase();
         let projects = self.projects();
+        self.grouped_by_project_from(&projects, filter, search_query, archived_expanded)
+    }
+
+    /// Same as `grouped_by_project`, reusing an already-computed `projects` slice so sidebar
+    /// renderers do not rebuild `self.projects()` twice on every redraw frame.
+    pub fn grouped_by_project_from(
+        &self,
+        projects: &[ProjectSummary],
+        filter: SessionFilter,
+        search_query: &str,
+        archived_expanded: bool,
+    ) -> Vec<ProjectChatGroup> {
+        let query = search_query.trim().to_ascii_lowercase();
         let mut tab_to_group: HashMap<&str, usize> = HashMap::new();
         for (gi, p) in projects.iter().enumerate() {
             for &ti in &p.tab_indices {
@@ -1210,15 +1222,24 @@ impl WorkspaceView {
                 }
             }
             if !query.is_empty() {
-                let hay = format!(
-                    "{} {} {} {}",
-                    s.project,
-                    s.title,
-                    s.agent.display_name(),
-                    s.status_detail
-                )
-                .to_ascii_lowercase();
-                if !hay.contains(&query) {
+                let matches_field = |field: &str| {
+                    field.len() >= query.len() && (field.to_ascii_lowercase().contains(&query))
+                };
+                let matched = matches_field(&s.project)
+                    || matches_field(&s.title)
+                    || matches_field(s.agent.display_name())
+                    || matches_field(&s.status_detail)
+                    || (query.contains(' ')
+                        && format!(
+                            "{} {} {} {}",
+                            s.project,
+                            s.title,
+                            s.agent.display_name(),
+                            s.status_detail
+                        )
+                        .to_ascii_lowercase()
+                        .contains(&query));
+                if !matched {
                     continue;
                 }
             }
@@ -1568,6 +1589,12 @@ const MAX_FRAME_LEN: usize = 32 * 1024 * 1024;
 pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, msg: &T) -> io::Result<()> {
     let payload = serde_json::to_vec(msg)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    if payload.len() > MAX_FRAME_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("IPC frame too large: {} bytes", payload.len()),
+        ));
+    }
     let len = payload.len() as u32;
     writer.write_all(&len.to_le_bytes())?;
     writer.write_all(&payload)?;

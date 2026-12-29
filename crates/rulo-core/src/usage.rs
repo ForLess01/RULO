@@ -127,10 +127,11 @@ pub struct Usage {
     fresh: Vec<Entry>,
     /// Tokens by session for the last hour, in memory only.
     sessions: Vec<(At, AgentKind, String, u64)>,
-    /// What each chat had used when it was last looked at.
-    seen: HashMap<String, BTreeMap<String, u64>>,
+    /// What each chat had used when it was last looked at, with last-seen timestamp for eviction.
+    seen: HashMap<String, (At, BTreeMap<String, u64>)>,
     opened: At,
     flushed: At,
+    compacted: At,
 }
 
 /// The tokens of a chat, as its transcript counts them.
@@ -164,6 +165,7 @@ impl Usage {
             seen: HashMap::new(),
             opened: now,
             flushed: now,
+            compacted: now,
         };
         if usage.entries.len() < before {
             usage.rewrite();
@@ -181,7 +183,7 @@ impl Usage {
     ) {
         for (slot, window) in [(Slot::FiveHour, five_hour), (Slot::Weekly, weekly)] {
             let Some(window) = window else { continue };
-            let last = self.quotas(agent, slot).last();
+            let last = self.quotas(agent, slot).next_back();
             let same = last.is_some_and(|q| {
                 (q.used - window.used_percent).abs() < 0.05 && now < q.at + HEARTBEAT
             });
@@ -201,7 +203,7 @@ impl Usage {
     /// Notes down what a chat used since the last time.
     pub fn tokens(&mut self, chat: &ChatTokens<'_>, now: At) {
         let before = match self.seen.get(chat.chat) {
-            Some(before) => before.clone(),
+            Some((_, before)) => before.clone(),
             // All of a chat that began under our eyes counts; of an older one, what comes.
             None if chat.began >= self.opened => BTreeMap::new(),
             None => chat.models.clone(),
@@ -221,8 +223,17 @@ impl Usage {
                 count,
             });
         }
-        if self.seen.get(chat.chat) != Some(chat.models) {
-            self.seen.insert(chat.chat.to_owned(), chat.models.clone());
+        match self.seen.get_mut(chat.chat) {
+            Some((last_at, prev_models)) => {
+                *last_at = now;
+                if prev_models != chat.models {
+                    *prev_models = chat.models.clone();
+                }
+            }
+            None => {
+                self.seen
+                    .insert(chat.chat.to_owned(), (now, chat.models.clone()));
+            }
         }
         self.sessions.retain(|(at, ..)| at + HOUR >= now);
         self.flush(now);
@@ -281,6 +292,11 @@ impl Usage {
         let old = self.entries.iter().take_while(|e| e.at() + KEPT < now);
         let old = old.count();
         self.entries.drain(..old);
+        self.seen.retain(|_, (last_at, _)| *last_at + DAY >= now);
+        if old > 0 && now >= self.compacted + DAY {
+            self.compacted = now;
+            self.rewrite();
+        }
     }
 
     fn rewrite(&self) {
@@ -313,10 +329,13 @@ impl Usage {
     pub fn pace(&self, agent: AgentKind, now: At) -> Option<Pace> {
         let slots = [Slot::FiveHour, Slot::Weekly];
         slots.into_iter().find_map(|slot| {
+            // Check freshness from the tail in O(1) before allocating a history Vec.
+            let latest = self.quotas(agent, slot).next_back()?;
+            if latest.at + HEARTBEAT * 2 < now {
+                return None;
+            }
             let known: Vec<Quota> = self.quotas(agent, slot).collect();
-            // A reading from hours ago says nothing about now.
-            let fresh = known.last().is_some_and(|q| q.at + HEARTBEAT * 2 >= now);
-            fresh.then(|| pace(&known, now)).flatten()
+            pace(&known, now)
         })
     }
 

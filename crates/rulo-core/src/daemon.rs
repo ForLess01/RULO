@@ -168,11 +168,18 @@ struct ClientWriter {
     knows_stalled: AtomicBool,
     /// Nobody can see its window, so it is sent no screens.
     hidden: AtomicBool,
+    /// Handshake completed (`ClientRequest::Attach` accepted). Prevents pre-attach broadcasts
+    /// with default flags (`semantic_colors = false`) or out-of-order initial state overwrites.
+    attached: AtomicBool,
 }
 
 impl ClientWriter {
     fn is_hidden(&self) -> bool {
         self.hidden.load(Ordering::Acquire)
+    }
+
+    fn is_attached(&self) -> bool {
+        self.attached.load(Ordering::Acquire)
     }
 }
 
@@ -1073,7 +1080,12 @@ impl DaemonState {
     /// Queues `msg` for every connected client. Never touches a socket: the caller drains
     /// `take_pending` and calls `flush_pending` after releasing the `DaemonState` lock.
     fn queue_broadcast(&mut self, msg: DaemonMessage) {
-        let mut clients = self.clients.clone();
+        let mut clients: Vec<Arc<ClientWriter>> = self
+            .clients
+            .iter()
+            .filter(|c| c.is_attached())
+            .cloned()
+            .collect();
         // An older client cannot read this one, and would connect again each time.
         if matches!(&msg, DaemonMessage::Notify(e) if e.transition == NotificationTransition::Stalled)
         {
@@ -1198,7 +1210,13 @@ impl DaemonState {
     /// Builds per-client delta `DaemonMessage::State` frames under the lock so all socket
     /// writes can execute completely outside the `DaemonState` mutex.
     fn prepare_state_broadcast(&mut self) -> Vec<StateDelivery> {
-        if self.clients.is_empty() {
+        let attached: Vec<Arc<ClientWriter>> = self
+            .clients
+            .iter()
+            .filter(|c| c.is_attached())
+            .cloned()
+            .collect();
+        if attached.is_empty() {
             return Vec::new();
         }
         self.state_seq += 1;
@@ -1210,8 +1228,7 @@ impl DaemonState {
         // Snapshot only visible panes that at least one client does not yet have at the current gen!
         let mut fresh_snaps: HashMap<String, CompactPaneSnapshot> = HashMap::new();
         for (pid, &pane_gen) in &base_view.pane_gens {
-            let needed = self
-                .clients
+            let needed = attached
                 .iter()
                 .filter(|c| !c.is_hidden())
                 .any(|c| c.last_sent_gens.lock().get(pid).copied() != Some(pane_gen));
@@ -1223,8 +1240,8 @@ impl DaemonState {
         }
 
         // Fast path for the common single-GUI-client case: move base_view & snapshots with ZERO cloning!
-        if self.clients.len() == 1 {
-            let client = Arc::clone(&self.clients[0]);
+        if attached.len() == 1 {
+            let client = attached.into_iter().next().unwrap();
             let wants_semantic = client.semantic_colors.load(Ordering::Acquire);
             let mut view = base_view;
             let sent_gens = client.last_sent_gens.lock();
@@ -1252,8 +1269,8 @@ impl DaemonState {
             }];
         }
 
-        let mut deliveries = Vec::with_capacity(self.clients.len());
-        for client in &self.clients {
+        let mut deliveries = Vec::with_capacity(attached.len());
+        for client in &attached {
             let wants_semantic = client.semantic_colors.load(Ordering::Acquire);
             let mut view = base_view.clone();
             let hidden = client.is_hidden();
@@ -1901,6 +1918,7 @@ pub fn run_daemon_at(
                         knows_stalled: AtomicBool::new(false),
                         hidden: AtomicBool::new(false),
                         semantic_colors: AtomicBool::new(false),
+                        attached: AtomicBool::new(false),
                     }));
                     id
                 };
@@ -1987,6 +2005,7 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
         let mut need_broadcast = true;
         let mut stop_after = false;
         let mut direct_reply: Option<DaemonMessage> = None;
+        let mut direct_state: Option<StateDelivery> = None;
         let mut wake_after_reply: Option<Arc<WakeSignal>> = None;
         let mut deferred_pty_write: Option<(PtyInput, Vec<u8>)> = None;
         let mut deferred_report: Option<(Arc<ClientWriter>, Box<dyn FnOnce() -> Report + Send>)> =
@@ -2043,18 +2062,24 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
                         // The newest client imposes its size (its ResizePane requests follow).
                         st.mark_client_active(client_id);
                     }
-                    if let Some(client) = st.clients.iter().find(|c| c.id == client_id) {
+                    if let Some(client) = st.clients.iter().find(|c| c.id == client_id).cloned() {
                         client
                             .semantic_colors
                             .store(semantic_colors, Ordering::Release);
                         client.knows_stalled.store(knows_stalled, Ordering::Release);
+                        client.attached.store(true, Ordering::Release);
+                        st.state_seq += 1;
+                        let seq = st.state_seq;
+                        let full_view = st.build_full_view(semantic_colors);
+                        let next_gens = full_view.pane_gens.clone();
+                        st.last_broadcast_fingerprint = st.visual_fingerprint();
+                        direct_state = Some(StateDelivery {
+                            client,
+                            msg: DaemonMessage::State(full_view),
+                            next_gens,
+                            seq,
+                        });
                     }
-                    let full_view = st.build_full_view(semantic_colors);
-                    if let Some(client) = st.clients.iter().find(|c| c.id == client_id) {
-                        *client.last_sent_gens.lock() = full_view.pane_gens.clone();
-                    }
-                    st.last_broadcast_fingerprint = st.visual_fingerprint();
-                    direct_reply = Some(DaemonMessage::State(full_view));
                     need_broadcast = false;
                     if remote && st.clients.len() > 1 {
                         // Wake other attached clients (e.g. desktop GUI) right after the new
@@ -2463,9 +2488,13 @@ fn handle_client_connection(client_id: u64, mut reader: IpcStream, state: Arc<Mu
         // so the broadcaster & monitor threads are never stalled by I/O backpressure.
         drop(st);
 
+        if let Some(delivery) = direct_state {
+            if write_state_frame(&delivery).is_err() {
+                break;
+            }
+        }
         if let (Some(reply), Some(client)) = (direct_reply, reply_target) {
-            let mut stream = client.stream.lock();
-            if write_frame(&mut *stream, &reply).is_err() {
+            if write_or_disconnect(&client, &reply).is_err() {
                 break;
             }
         }
@@ -2591,6 +2620,7 @@ mod tests {
             knows_stalled: AtomicBool::new(false),
             hidden: AtomicBool::new(false),
             semantic_colors: AtomicBool::new(true),
+            attached: AtomicBool::new(true),
         };
         // The GUI never reads, so a large frame fills the socket buffer and times out.
         let big = DaemonMessage::Selection {
@@ -2689,6 +2719,7 @@ mod tests {
             knows_stalled: AtomicBool::new(false),
             hidden: AtomicBool::new(false),
             semantic_colors: AtomicBool::new(true),
+            attached: AtomicBool::new(true),
         });
         (client, gui_side)
     }

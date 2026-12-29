@@ -331,6 +331,7 @@ impl EventListener for TermEventProxy {
 
 struct AiOverlayState {
     saved_shell: Term<TermEventProxy>,
+    saved_blocks: CommandBlockTracker,
     child_seen: bool,
     started_at: Instant,
 }
@@ -351,6 +352,7 @@ const PASTE_MODE_OFF: &[u8] = b"\x1b[?2004l";
 /// Puts the shell screen aside and gives the AI TUI an empty one.
 fn start_ai_overlay(
     term: &mut Term<TermEventProxy>,
+    blocks: &mut CommandBlockTracker,
     overlay: &Mutex<Option<AiOverlayState>>,
     proxy: &TermEventProxy,
 ) {
@@ -361,8 +363,10 @@ fn start_ai_overlay(
         rows: term.grid().screen_lines(),
     };
     let fresh = Term::new(config, &dims, proxy.clone());
+    let fresh_blocks = CommandBlockTracker::new(std::path::Path::new(&blocks.current_cwd));
     *overlay.lock() = Some(AiOverlayState {
         saved_shell: std::mem::replace(term, fresh),
+        saved_blocks: std::mem::replace(blocks, fresh_blocks),
         child_seen: false,
         started_at: Instant::now(),
     });
@@ -1057,6 +1061,7 @@ impl TerminalPane {
 
                                 {
                                     let mut guard = term.lock();
+                                    let mut tracker = blocks.lock();
                                     if restore_now {
                                         if let Some(ov) = ai_overlay.lock().take() {
                                             restore_shell_term(
@@ -1065,11 +1070,11 @@ impl TerminalPane {
                                                 *size.lock(),
                                                 Some(chunk),
                                             );
+                                            *tracker = ov.saved_blocks;
                                             parser = ansi::Processor::new();
                                             reached_screen = true;
                                         }
                                     }
-                                    let mut tracker = blocks.lock();
                                     let mut feed =
                                         |tracker: &mut CommandBlockTracker,
                                          term: &mut Term<TermEventProxy>,
@@ -1078,9 +1083,10 @@ impl TerminalPane {
                                                 *overlay_start.lock()
                                                     == Some(OverlayStart::PasteModeEnds)
                                             };
-                                            let start = |term: &mut Term<TermEventProxy>| {
+                                            let start = |term: &mut Term<TermEventProxy>,
+                                                         tracker: &mut CommandBlockTracker| {
                                                 *overlay_start.lock() = None;
-                                                start_ai_overlay(term, &ai_overlay, &proxy);
+                                                start_ai_overlay(term, tracker, &ai_overlay, &proxy);
                                             };
                                             if waits()
                                                 && let Some(at) = slice
@@ -1090,7 +1096,7 @@ impl TerminalPane {
                                                 let (head, rest) =
                                                     slice.split_at(at + PASTE_MODE_OFF.len());
                                                 tracker.advance_slice(term, &mut parser, head);
-                                                start(term);
+                                                start(term, tracker);
                                                 slice = rest;
                                             }
                                             tracker.advance_slice(term, &mut parser, slice);
@@ -1098,7 +1104,7 @@ impl TerminalPane {
                                             if waits()
                                                 && !term.mode().contains(TermMode::BRACKETED_PASTE)
                                             {
-                                                start(term);
+                                                start(term, tracker);
                                             }
                                         };
                                     let mut pos = 0usize;
@@ -1135,6 +1141,7 @@ impl TerminalPane {
                                                             *start = None;
                                                             start_ai_overlay(
                                                                 &mut guard,
+                                                                &mut tracker,
                                                                 &ai_overlay,
                                                                 &proxy,
                                                             );
@@ -1547,7 +1554,8 @@ impl TerminalPane {
         if start.is_some() {
             return true;
         }
-        start_ai_overlay(&mut term, &self.ai_overlay, &self.proxy);
+        let mut blocks = self.blocks.lock();
+        start_ai_overlay(&mut term, &mut blocks, &self.ai_overlay, &self.proxy);
         self.dirty_gen.fetch_add(1, Ordering::Release);
         true
     }
@@ -1572,8 +1580,10 @@ impl TerminalPane {
             return false;
         }
         let mut term = self.term.lock();
+        let mut blocks = self.blocks.lock();
         if let Some(ov) = self.ai_overlay.lock().take() {
             restore_shell_term(&mut *term, ov.saved_shell, *self.size.lock(), None);
+            *blocks = ov.saved_blocks;
             self.dirty_gen.fetch_add(1, Ordering::Release);
             return true;
         }
@@ -2446,18 +2456,34 @@ fn pty_poll_fd(master: &(dyn MasterPty + Send)) -> Option<i32> {
     }
 }
 
-/// Waits up to `wait` for PTY output (or its end). Errors count as readable so the caller's
-/// `read` reports them.
+/// Waits up to `wait` for PTY output (or its end). Non-`EINTR` errors count as readable so
+/// the caller's `read` reports them; `EINTR` retries until the deadline elapses.
 fn pty_readable(fd: i32, wait: Duration) -> bool {
     #[cfg(unix)]
     {
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ms = wait.as_micros().div_ceil(1000).min(1000) as i32;
-        unsafe { libc::poll(&mut pfd, 1, ms) != 0 }
+        let deadline = Instant::now() + wait;
+        loop {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            let ms = rem.as_micros().div_ceil(1000).min(1000) as i32;
+            let mut pfd = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ret = unsafe { libc::poll(&mut pfd, 1, ms) };
+            if ret > 0 {
+                return true;
+            }
+            if ret == 0 {
+                return false;
+            }
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+        }
     }
     #[cfg(not(unix))]
     {
@@ -3363,28 +3389,67 @@ mod tests {
         assert!(pane.ai_overlay.lock().is_some());
     }
 
-    #[cfg(unix)]
+    fn unescape_printf(script: &str) -> Vec<u8> {
+        let mut out = Vec::with_capacity(script.len());
+        let bytes = script.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                match bytes[i + 1] {
+                    b'r' => {
+                        out.push(b'\r');
+                        i += 2;
+                        continue;
+                    }
+                    b'n' => {
+                        out.push(b'\n');
+                        i += 2;
+                        continue;
+                    }
+                    b'0' if bytes.get(i + 2..i + 4) == Some(b"33") => {
+                        out.push(0x1b);
+                        i += 4;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+        out
+    }
+
     fn spare_rows_after(script: &str) -> Vec<String> {
-        let pane = TerminalPane::spawn_service(
-            std::env::temp_dir(),
-            &format!("stty -echo; printf '{script}\\033]0;ready\\007'; sleep 5"),
-            20,
-            6,
-            Arc::new(|| {}),
-        )
-        .expect("spawn service pane");
-        assert!(wait_for(|| pane.title() == "ready"));
-        let snap = pane.snapshot_compact_with_spare_rows();
-        assert!(snap.is_consistent());
-        assert!(pane.snapshot_compact_semantic().spare_rows.is_empty());
+        let cols = 20;
+        let rows = 6;
+        let mut config = TermConfig::default();
+        config.scrolling_history = SCROLLING_HISTORY_LIMIT;
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let proxy = TermEventProxy {
+            title: Arc::new(Mutex::new(String::new())),
+            copied: Arc::new(Mutex::new(None)),
+            pty_writer: PtyInput {
+                tx,
+                queued: Arc::new(AtomicUsize::new(0)),
+            },
+            wake: Arc::new(|| {}),
+            exited: Arc::new(AtomicBool::new(false)),
+            dirty_gen: Arc::new(AtomicU64::new(0)),
+        };
+        let mut term = Term::new(config, &TermDimensions { cols, rows }, proxy);
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        let bytes = unescape_printf(script);
+        parser.advance(&mut term, &bytes);
+        let (spare_rows, _) = rows_for_the_gap(&term);
+        assert_eq!(spare_rows.len() % cols, 0);
         let line = |cells: &[crate::ipc::CompactCell]| {
             let text: String = cells.iter().map(|c| c.0).collect();
             text.trim_end().to_owned()
         };
-        snap.spare_rows.chunks(snap.cols).map(line).collect()
+        spare_rows.chunks(cols).map(line).collect()
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_closed_panel_leaves_room_for_the_lines_it_pushed_out() {
         let text = "one\\r\\ntwo\\r\\nthree\\r\\nfour\\r\\n";
@@ -3398,7 +3463,6 @@ mod tests {
         assert!(spare_rows_after("one\\r\\n> ").is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn lines_that_a_program_draws_again_are_not_shown_twice() {
         let frame = "Claude Code\\r\\nv1\\r\\n> /";
