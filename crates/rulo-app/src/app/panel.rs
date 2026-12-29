@@ -23,7 +23,10 @@ impl RuloApp {
     pub(crate) fn open_panel(&mut self, page: Page, pane_id: String) {
         if self.view.supervision == 0 {
             // It would hang up on a request it does not know.
-            self.show_toast("Restart the RULO daemon to use the Supervisor");
+            self.show_toast(rulo_core::tr(
+                "Restart the RULO daemon to use the Supervisor",
+                "Reinicia el daemon de RULO para usar el Supervisor",
+            ));
             return;
         }
         self.settings_open = false;
@@ -157,7 +160,10 @@ impl RuloApp {
                 }
             }
             Report::Sample { text } => {
-                let toast = "Copied the screen. Read it before you share it";
+                let toast = rulo_core::tr(
+                    "Copied the screen. Read it before you share it",
+                    "Pantalla copiada. Revísala antes de compartirla",
+                );
                 self.dispatch(Command::CopyText { text, toast });
             }
             Report::Usage { agents } => {
@@ -197,7 +203,7 @@ impl RuloApp {
             }
             Report::CheckpointDiff { pane_id, diff, .. } => self.review_diff(&pane_id, &diff),
             Report::Outcome { text, .. } => {
-                self.show_toast(text);
+                self.show_toast(panel::translate_outcome(&text));
                 self.load_panel();
                 self.load_checkpoint_files();
             }
@@ -272,7 +278,7 @@ impl RuloApp {
             }
             Do::DismissConflict(id) => Supervise::DismissConflict { id },
             Do::CloseProcess { pid, started } => {
-                self.show_toast("Closing it…");
+                self.show_toast(rulo_core::tr("Closing it…", "Cerrando…"));
                 Supervise::CloseProcess { pid, started }
             }
             Do::ShowPoint(id) => {
@@ -286,7 +292,7 @@ impl RuloApp {
             Do::CopyContext => {
                 let text = panel.known.context.as_ref().map(|t| t.handoff.clone());
                 if let Some(text) = text {
-                    let toast = "Copied the context";
+                    let toast = rulo_core::tr("Copied the context", "Contexto copiado");
                     self.dispatch(Command::CopyText { text, toast });
                 }
                 return;
@@ -296,7 +302,13 @@ impl RuloApp {
                     return;
                 };
                 let objective = told.context.points.iter().find(|p| !p.left_out);
-                let title = objective.map(|p| format!("Go on: {}", p.text));
+                let title = objective.map(|p| {
+                    if rulo_core::is_es() {
+                        format!("Continuar: {}", p.text)
+                    } else {
+                        format!("Go on: {}", p.text)
+                    }
+                });
                 let text = told.handoff.clone();
                 let agent = self.view.session(&pane_id).map(|s| s.agent);
                 panel.open_page(Page::Tasks);
@@ -336,7 +348,7 @@ impl RuloApp {
             Do::CopyDiagnostics => {
                 let text = panel.known.agents.as_ref().map(|(_, text)| text.clone());
                 if let Some(text) = text {
-                    let toast = "Copied the diagnostics";
+                    let toast = rulo_core::tr("Copied the diagnostics", "Diagnóstico copiado");
                     self.dispatch(Command::CopyText { text, toast });
                 }
                 return;
@@ -347,12 +359,18 @@ impl RuloApp {
                 let session = self.view.session(&pane_id);
                 if session.is_some_and(|s| s.status == AgentStatus::Blocked) {
                     // It would answer the question instead.
-                    self.show_toast("Answer its question first");
+                    self.show_toast(rulo_core::tr(
+                        "Answer its question first",
+                        "Responde primero a su pregunta",
+                    ));
                 } else if let Some(text) = text {
                     self.chrome.panel = None;
                     self.dispatch(Command::FocusSession(pane_id.clone()));
                     self.client.send(ClientRequest::PasteText { pane_id, text });
-                    self.show_toast("Press Enter to send it");
+                    self.show_toast(rulo_core::tr(
+                        "Press Enter to send it",
+                        "Pulsa Enter para enviarlo",
+                    ));
                 }
                 return;
             }

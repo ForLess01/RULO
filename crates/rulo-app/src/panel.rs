@@ -6,17 +6,17 @@ use crate::orbital::format_remaining;
 use rulo_agents::AgentKind;
 use rulo_agents::{AgentStatus, HealthState};
 use rulo_core::checkpoints::{Changed, Checkpoint, Kind};
-use rulo_core::checks::{Level, Verification};
-use rulo_core::compat::{AgentCompat, Standing};
+use rulo_core::checks::{Level, Proves, Verification};
+use rulo_core::compat::{Ability, AgentCompat, Standing};
 use rulo_core::conflicts::{Conflict, What};
-use rulo_core::context::Context;
+use rulo_core::context::{Context, Section};
 use rulo_core::journal::{At, Journal, Outcome};
 use rulo_core::process_table::{Pressure, ProcessInfo, ProcessKind};
 use rulo_core::supervise::Processes;
 use rulo_core::tasks::{Change, Priority, Stage, Task, TaskView};
 use rulo_core::usage::{AgentUsage, Risk};
 use rulo_core::workspace::Rect;
-use rulo_core::{SessionView, WorkspaceView};
+use rulo_core::{SessionView, WorkspaceView, is_es, tr, translate_status_text};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -57,15 +57,15 @@ impl Page {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Session => "Session",
-            Self::Checks => "Checks",
-            Self::Context => "Context",
-            Self::Checkpoints => "Checkpoints",
-            Self::Conflicts => "Conflicts",
-            Self::Processes => "Processes",
-            Self::Usage => "Usage",
-            Self::Agents => "Agents",
-            Self::Tasks => "Tasks",
+            Self::Session => tr("Session", "Sesión"),
+            Self::Checks => tr("Checks", "Verificaciones"),
+            Self::Context => tr("Context", "Contexto"),
+            Self::Checkpoints => tr("Checkpoints", "Puntos de control"),
+            Self::Conflicts => tr("Conflicts", "Conflictos"),
+            Self::Processes => tr("Processes", "Procesos"),
+            Self::Usage => tr("Usage", "Uso"),
+            Self::Agents => tr("Agents", "Agentes"),
+            Self::Tasks => tr("Tasks", "Tareas"),
         }
     }
 
@@ -322,7 +322,19 @@ pub struct TourStep {
     /// Page to display while this step is active, or `None` to return to the page the user opened.
     pub page: Option<Page>,
     pub title: &'static str,
+    pub title_es: &'static str,
     pub body: &'static str,
+    pub body_es: &'static str,
+}
+
+impl TourStep {
+    pub fn title_text(self) -> &'static str {
+        tr(self.title, self.title_es)
+    }
+
+    pub fn body_text(self) -> &'static str {
+        tr(self.body, self.body_es)
+    }
 }
 
 pub const TOUR_STEPS: &[TourStep] = &[
@@ -330,37 +342,49 @@ pub const TOUR_STEPS: &[TourStep] = &[
         target: TourTarget::SessionTools,
         page: Some(Page::Session),
         title: "One agent at a time",
+        title_es: "Un agente a la vez",
         body: "These four pages inspect a single session: what the agent did, its context, project checks, and file checkpoints. Pick any open session below to switch.",
+        body_es: "Estas cuatro páginas inspeccionan una sola sesión: lo que hizo el agente, su contexto, las verificaciones del proyecto y los puntos de control de archivos. Elige cualquier sesión abierta abajo para cambiar.",
     },
     TourStep {
         target: TourTarget::Body,
         page: Some(Page::Session),
         title: "What the agent actually did",
+        title_es: "Lo que realmente hizo el agente",
         body: "Read the objective, failing commands, edited files, and context usage straight from the transcript. Action buttons sit on the right of each row.",
+        body_es: "Consulta el objetivo, los comandos fallidos, los archivos editados y el uso del contexto directamente desde la transcripción. Los botones de acción están a la derecha de cada fila.",
     },
     TourStep {
         target: TourTarget::ContextPage,
         page: Some(Page::Context),
         title: "Keep or hand off context",
+        title_es: "Conservar o transferir el contexto",
         body: "When an agent compacts or hits a quota limit, choose which points to keep, remind it, copy as Markdown, or continue the work in another agent.",
+        body_es: "Cuando un agente compacta o alcanza un límite de cuota, elige qué puntos conservar, recuérdaselos, cópialos como Markdown o continúa el trabajo en otro agente.",
     },
     TourStep {
         target: TourTarget::ChecksAndCheckpoints,
         page: Some(Page::Checks),
         title: "Verify and roll back safely",
+        title_es: "Verificar y revertir con seguridad",
         body: "Checks runs your tests to prove edits passed. Checkpoints saves snapshots before and after each turn so you can compare or restore files anytime.",
+        body_es: "Verificaciones ejecuta tus pruebas para confirmar que los cambios pasaron. Puntos de control guarda instantáneas antes y después de cada turno para comparar o restaurar archivos cuando quieras.",
     },
     TourStep {
         target: TourTarget::WorkspaceTools,
         page: Some(Page::Conflicts),
         title: "Watch the whole workspace",
+        title_es: "Supervisar todo el espacio de trabajo",
         body: "Catch file or port conflicts, close leftover processes, track quota pace, queue tasks, and inspect installed agents.",
+        body_es: "Detecta conflictos de archivos o puertos, cierra procesos residuales, sigue el ritmo de cuota, pon tareas en cola e inspecciona los agentes instalados.",
     },
     TourStep {
         target: TourTarget::GuideButton,
         page: None,
         title: "Replay this guide anytime",
+        title_es: "Vuelve a ver esta guía cuando quieras",
         body: "Use ← → to switch pages, ↑ ↓ and Enter for actions, or Esc to close. Click Guide here or press ? whenever you want to see these tips again.",
+        body_es: "Usa ← → para cambiar de página, ↑ ↓ y Enter para acciones, o Esc para cerrar. Haz clic en Guía aquí o pulsa ? siempre que quieras volver a ver estos consejos.",
     },
 ];
 
@@ -638,11 +662,20 @@ pub fn now() -> At {
 
 /// `just now`, `4m ago`, `3h ago`, `2d ago`.
 pub fn ago(at: At, now: At) -> String {
-    match now.saturating_sub(at) {
-        0..60 => "just now".into(),
-        s @ 60..3600 => format!("{}m ago", s / 60),
-        s @ 3600..86_400 => format!("{}h ago", s / 3600),
-        s => format!("{}d ago", s / 86_400),
+    if is_es() {
+        match now.saturating_sub(at) {
+            0..60 => "ahora mismo".into(),
+            s @ 60..3600 => format!("hace {}m", s / 60),
+            s @ 3600..86_400 => format!("hace {}h", s / 3600),
+            s => format!("hace {}d", s / 86_400),
+        }
+    } else {
+        match now.saturating_sub(at) {
+            0..60 => "just now".into(),
+            s @ 60..3600 => format!("{}m ago", s / 60),
+            s @ 3600..86_400 => format!("{}h ago", s / 3600),
+            s => format!("{}d ago", s / 86_400),
+        }
     }
 }
 
@@ -672,6 +705,306 @@ pub fn counted(n: usize, one: &str) -> String {
     format!("{n} {one}{plural}")
 }
 
+fn counted_tr(n: usize, one_en: &str, one_es: &str, many_es: &str) -> String {
+    if is_es() {
+        let word = if n == 1 { one_es } else { many_es };
+        format!("{n} {word}")
+    } else {
+        counted(n, one_en)
+    }
+}
+
+fn ability_label(ability: Ability) -> &'static str {
+    match ability {
+        Ability::Status => tr("Status", "Estado"),
+        Ability::Questions => tr("Questions", "Preguntas"),
+        Ability::Quota => tr("Quota", "Cuota"),
+        Ability::Activity => tr("What it did", "Qué hizo"),
+        Ability::Reopen => tr("Reopening its conversation", "Reabrir su conversación"),
+        Ability::Unknown => tr("Something else", "Otra función"),
+    }
+}
+
+fn standing_label(standing: Standing) -> &'static str {
+    match standing {
+        Standing::Works => tr("Works", "Funciona"),
+        Standing::Partly => tr("Partly", "Parcial"),
+        Standing::NotSeen => tr("Not seen yet", "Aún no visto"),
+        Standing::Missing => tr("Not offered", "No disponible"),
+        Standing::Unknown => "",
+    }
+}
+
+fn section_label(section: Section) -> &'static str {
+    match section {
+        Section::Objective => tr("Objective", "Objetivo"),
+        Section::Rules => tr("Instructions and limits", "Instrucciones y límites"),
+        Section::Decisions => tr("Decisions", "Decisiones"),
+        Section::Requests => tr("Latest requests", "Últimas peticiones"),
+        Section::Done => tr("Done", "Completado"),
+        Section::Next => tr("Next steps", "Próximos pasos"),
+        Section::Files => tr("Changed files", "Archivos modificados"),
+        Section::Checks => tr("Checks that were run", "Verificaciones ejecutadas"),
+        Section::Failing => tr("Commands that still fail", "Comandos que siguen fallando"),
+        Section::Status => tr("Where the agent left it", "Dónde lo dejó el agente"),
+        Section::Screen => tr("Last lines of its screen", "Últimas líneas de su pantalla"),
+        Section::Unknown => tr("Other", "Otros"),
+    }
+}
+
+fn proves_label(proves: Proves) -> &'static str {
+    match proves {
+        Proves::Tests => tr("Tests", "Pruebas"),
+        Proves::Types => tr("Types", "Tipos"),
+        Proves::Lint => tr("Lint", "Lint"),
+        Proves::Format => tr("Format", "Formato"),
+        Proves::Build => tr("Build", "Compilación"),
+        Proves::Other => tr("Check", "Verificación"),
+    }
+}
+
+fn process_kind_label(kind: ProcessKind) -> &'static str {
+    match kind {
+        ProcessKind::Shell => tr("Shell", "Terminal"),
+        ProcessKind::Agent => tr("Agent", "Agente"),
+        ProcessKind::Mcp => tr("MCP server", "Servidor MCP"),
+        ProcessKind::Server => tr("Development server", "Servidor de desarrollo"),
+        ProcessKind::Build => tr("Build or tests", "Compilación o pruebas"),
+        ProcessKind::Helper => tr("Helper", "Auxiliar"),
+        ProcessKind::Other => tr("Process", "Proceso"),
+    }
+}
+
+fn translate_compat_how(text: &str) -> String {
+    if !is_es() {
+        return text.to_owned();
+    }
+    match text {
+        "It shows once a session uses it" => "Se muestra en cuanto una sesión lo usa".into(),
+        "It tells its state, but not always the right one. RULO checks it against the screen" => {
+            "Informa su estado, pero no siempre el correcto. RULO lo comprueba con la pantalla"
+                .into()
+        }
+        "It tells RULO its own state" => "Informa su propio estado a RULO".into(),
+        "It does not tell it. RULO reads it from the screen" => {
+            "No lo informa. RULO lo lee de la pantalla".into()
+        }
+        "You can answer them from RULO" => "Puedes responderlas desde RULO".into(),
+        "You can answer most from RULO and some only in the session" => {
+            "Puedes responder la mayoría desde RULO y algunas solo en la sesión".into()
+        }
+        "RULO sees them, but you answer in the session" => {
+            "RULO las detecta, pero respondes en la sesión".into()
+        }
+        "Told by its provider or by the agent" => {
+            "Informada por su proveedor o por el agente".into()
+        }
+        "RULO cannot read its record of the conversation, so it uses Git and the screen" => {
+            "RULO no puede leer su registro de conversación, así que usa Git y la pantalla".into()
+        }
+        "Read from its record of the conversation" => {
+            "Leído desde su registro de conversación".into()
+        }
+        "It does not tell which conversation is open" => {
+            "No indica qué conversación está abierta".into()
+        }
+        "Its conversation comes back after a restart" => {
+            "Su conversación vuelve tras un reinicio".into()
+        }
+        _ => {
+            if let Some(ver) = text.strip_prefix("It worked in ") {
+                return format!("Funcionó en {ver}");
+            }
+            if let Some(rest) = text.strip_prefix("It told its state in ")
+                && let Some(ver) =
+                    rest.strip_suffix(" and no longer does. RULO reads it from the screen")
+            {
+                return format!(
+                    "Informaba su estado en {ver} y ya no lo hace. RULO lo lee de la pantalla"
+                );
+            }
+            if let Some(ver) = text.strip_prefix("Not told since the update from ") {
+                return format!("No se informa desde la actualización desde {ver}");
+            }
+            if let Some(rest) = text.strip_prefix("Its record could be read in ")
+                && let Some(ver) = rest.strip_suffix(" and not since. RULO uses Git and the screen")
+            {
+                return format!(
+                    "Su registro se podía leer en {ver} y desde entonces no. RULO usa Git y la pantalla"
+                );
+            }
+            if let Some(rest) = text.strip_prefix("Which conversation is open was known in ")
+                && let Some(ver) = rest.strip_suffix(" and not since")
+            {
+                return format!(
+                    "En {ver} se sabía qué conversación estaba abierta y desde entonces no"
+                );
+            }
+            text.to_owned()
+        }
+    }
+}
+
+fn translate_task_note(text: &str) -> String {
+    if !is_es() {
+        return text.to_owned();
+    }
+    match text {
+        "RULO was closed while it ran" => "RULO se cerró mientras se ejecutaba".into(),
+        "Its session was closed" => "Su sesión se cerró".into(),
+        "Its agent was closed" => "Su agente se cerró".into(),
+        "It was interrupted" => "Se interrumpió".into(),
+        "It ended with an error" => "Terminó con un error".into(),
+        "Its folder is gone" => "Su carpeta ya no existe".into(),
+        "Waiting for quota of any agent" => "Esperando cuota de algún agente".into(),
+        "Waiting for free memory" => "Esperando memoria libre".into(),
+        "Waiting for another task to finish" => "Esperando a que termine otra tarea".into(),
+        _ => {
+            if let Some(name) = text.strip_suffix(" is not installed") {
+                return format!("{name} no está instalado");
+            }
+            if let Some(rest) = text.strip_prefix("Waiting for quota of ") {
+                if let Some((name, resets)) = rest.split_once(", resets in ") {
+                    return format!("Esperando cuota de {name}, se restablece en {resets}");
+                }
+                return format!("Esperando cuota de {rest}");
+            }
+            if let Some(rest) = text.strip_prefix("The checks failed after “")
+                && let Some(title) = rest.strip_suffix('”')
+            {
+                return format!("Las verificaciones fallaron tras «{title}»");
+            }
+            if let Some(rest) = text.strip_prefix('“')
+                && let Some(title) = rest.strip_suffix("” did not finish")
+            {
+                return format!("«{title}» no terminó");
+            }
+            if let Some(rest) = text.strip_prefix("Waiting for “")
+                && let Some(title) = rest.strip_suffix('”')
+            {
+                return format!("Esperando a «{title}»");
+            }
+            if let Some(who) = text.strip_suffix(" is working in the same folder") {
+                return format!("{who} está trabajando en la misma carpeta");
+            }
+            if let Some(rest) = text.strip_prefix('“')
+                && let Some(title) = rest.strip_suffix("” runs in the same folder")
+            {
+                return format!("«{title}» se ejecuta en la misma carpeta");
+            }
+            translate_status_text(text).into_owned()
+        }
+    }
+}
+
+fn translate_context_unknown(text: &str) -> String {
+    if !is_es() {
+        return text.to_owned();
+    }
+    match text {
+        "This agent keeps no transcript that RULO can read: the objective, the instructions and the decisions are not known" => {
+            "Este agente no guarda una transcripción que RULO pueda leer: no se conocen el objetivo, las instrucciones ni las decisiones"
+                .into()
+        }
+        "Parts of the oldest conversation were left out" => {
+            "Se omitieron partes de la conversación más antigua".into()
+        }
+        "The conversation was compacted, so the agent may have lost details" => {
+            "La conversación se compactó, por lo que el agente pudo haber perdido detalles".into()
+        }
+        "The agent kept no list of steps, so what is left is not certain" => {
+            "El agente no llevó una lista de pasos, así que no es seguro qué queda pendiente".into()
+        }
+        "One changed file that may hold secrets is not listed" => {
+            "No se lista un archivo modificado que podría contener secretos".into()
+        }
+        _ => {
+            if let Some(n) = text.strip_suffix(" changed files that may hold secrets are not listed")
+            {
+                return format!(
+                    "No se listan {n} archivos modificados que podrían contener secretos"
+                );
+            }
+            text.to_owned()
+        }
+    }
+}
+
+pub(crate) fn translate_outcome(text: &str) -> String {
+    if !is_es() {
+        return text.to_owned();
+    }
+    match text {
+        "Checkpoint saved" => "Punto de control guardado".into(),
+        "Nothing changed since the last checkpoint" => {
+            "No hubo cambios desde el último punto de control".into()
+        }
+        "Everything was as in the checkpoint already" => {
+            "Todo ya estaba igual que en el punto de control".into()
+        }
+        "Restored 1 file" => "Se restauró 1 archivo".into(),
+        "The session was closed" => "La sesión se cerró".into(),
+        "The task says nothing" => "La tarea está vacía".into(),
+        "The task is too long" => "La tarea es demasiado larga".into(),
+        "There are too many tasks. Remove some first" => {
+            "Hay demasiadas tareas. Elimina algunas primero".into()
+        }
+        "This task is gone" => "Esta tarea ya no existe".into(),
+        "It is running already" => "Ya está en ejecución".into(),
+        "They would wait for each other" => "Se esperarían mutuamente".into(),
+        "That is not the name of a model" => "Ese no es el nombre de un modelo".into(),
+        "Git has discarded a part of this checkpoint, so nothing was changed" => {
+            "Git descartó parte de este punto de control, así que no se modificó nada".into()
+        }
+        _ => {
+            if let Some(name) = text.strip_prefix("Created the branch ") {
+                return format!("Se creó la rama {name}");
+            }
+            if let Some(name) = text.strip_prefix("Closed ") {
+                return format!("Se cerró {name}");
+            }
+            if let Some(err) = text.strip_prefix("Not closed: ") {
+                return format!("No se cerró: {err}");
+            }
+            if let Some(agent) =
+                text.strip_suffix(" is working in this repository. Stop it before going back")
+            {
+                return format!(
+                    "{agent} está trabajando en este repositorio. Detenlo antes de volver atrás"
+                );
+            }
+            if let Some(rest) = text.strip_prefix("There is a branch named ")
+                && let Some(name) = rest.strip_suffix(" already")
+            {
+                return format!("Ya existe una rama llamada {name}");
+            }
+            if let Some(rest) = text.strip_prefix("Restored ") {
+                if let Some((head, tail)) = rest.split_once(". Left alone: ") {
+                    let count_es = if head == "1 file" {
+                        "Se restauró 1 archivo".to_owned()
+                    } else if let Some(n) = head.strip_suffix(" files") {
+                        format!("Se restauraron {n} archivos")
+                    } else {
+                        format!("Se restauró {head}")
+                    };
+                    let tail_es = if let Some((first, more)) = tail.split_once(" and ")
+                        && let Some(n) = more.strip_suffix(" more")
+                    {
+                        format!("{first} y {n} más")
+                    } else {
+                        tail.to_owned()
+                    };
+                    return format!("{count_es}. Sin cambios: {tail_es}");
+                }
+                if let Some(n) = rest.strip_suffix(" files") {
+                    return format!("Se restauraron {n} archivos");
+                }
+            }
+            translate_task_note(text)
+        }
+    }
+}
+
 fn first_line(text: &str) -> &str {
     text.lines()
         .find(|l| !l.trim().is_empty())
@@ -695,79 +1028,126 @@ fn short(path: &Path, cwd: &Path) -> String {
 /// What the agent is doing, in the words the evidence allows.
 pub(crate) fn session_status(s: &SessionView) -> (Tone, &'static str) {
     match (s.status, s.health.map(|h| h.state)) {
-        (AgentStatus::Working, Some(HealthState::Quiet)) => (Tone::Warn, "Possibly stalled"),
-        (AgentStatus::Working, Some(HealthState::Retrying)) => (Tone::Warn, "Reconnecting"),
-        (AgentStatus::Working, Some(HealthState::Thinking)) => (Tone::Busy, "Thinking"),
-        (AgentStatus::Working, _) => (Tone::Busy, "Working"),
-        (AgentStatus::Blocked, _) => (Tone::Warn, "Waiting for you"),
-        (AgentStatus::Failed, _) => (Tone::Bad, "Failed"),
-        (AgentStatus::RateLimited, _) => (Tone::Warn, "Stopped at its limit"),
-        (AgentStatus::Done, _) => (Tone::Good, "Done"),
-        (AgentStatus::Idle, _) => (Tone::Muted, "Idle"),
+        (AgentStatus::Working, Some(HealthState::Quiet)) => {
+            (Tone::Warn, tr("Possibly stalled", "Posiblemente detenido"))
+        }
+        (AgentStatus::Working, Some(HealthState::Retrying)) => {
+            (Tone::Warn, tr("Reconnecting", "Reconectando"))
+        }
+        (AgentStatus::Working, Some(HealthState::Thinking)) => {
+            (Tone::Busy, tr("Thinking", "Pensando"))
+        }
+        (AgentStatus::Working, _) => (Tone::Busy, tr("Working", "Trabajando")),
+        (AgentStatus::Blocked, _) => (Tone::Warn, tr("Waiting for you", "Esperándote")),
+        (AgentStatus::Failed, _) => (Tone::Bad, tr("Failed", "Falló")),
+        (AgentStatus::RateLimited, _) => (
+            Tone::Warn,
+            tr("Stopped at its limit", "Detenido en su límite"),
+        ),
+        (AgentStatus::Done, _) => (Tone::Good, tr("Done", "Listo")),
+        (AgentStatus::Idle, _) => (Tone::Muted, tr("Idle", "Inactivo")),
     }
 }
 
 fn state_row(s: &SessionView) -> Row {
     let (tone, title) = session_status(s);
-    let mut note = s.display_status_detail().to_owned();
+    let mut note = translate_status_text(s.display_status_detail()).into_owned();
     if let Some(h) = s.health.filter(|h| h.state != HealthState::Active) {
         if h.command {
-            note.push_str("  ·  a command is running");
+            note.push_str(tr(
+                "  ·  a command is running",
+                "  ·  hay un comando en ejecución",
+            ));
         }
         if h.retries > 0 {
             note.push_str(&format!(
                 "  ·  {}",
-                counted(h.retries as usize, "reconnection")
+                counted_tr(
+                    h.retries as usize,
+                    "reconnection",
+                    "reconexión",
+                    "reconexiones"
+                )
             ));
         }
     }
     let row = Row::item(tone, title).note(note);
     let go = Do::Run(Command::FocusSession(s.pane_id.clone()));
-    row.button(Button::new("Go to Session", go))
+    row.button(Button::new(tr("Go to Session", "Ir a la sesión"), go))
 }
 
 fn session_rows(pane_id: &str, known: &Known, view: &WorkspaceView, now: At) -> Vec<Row> {
     let Some(s) = view.session(pane_id) else {
-        return vec![Row::Text("This session was closed".into(), Tone::Muted)];
+        return vec![Row::Text(
+            tr("This session was closed", "Esta sesión se cerró").into(),
+            Tone::Muted,
+        )];
     };
-    let mut rows = vec![Row::Heading("Now".into()), state_row(s)];
+    let mut rows = vec![Row::Heading(tr("Now", "Ahora").into()), state_row(s)];
     if s.git_added + s.git_deleted > 0 {
-        let title = format!("+{} -{} uncommitted lines", s.git_added, s.git_deleted);
+        let title = if is_es() {
+            format!("+{} -{} líneas sin confirmar", s.git_added, s.git_deleted)
+        } else {
+            format!("+{} -{} uncommitted lines", s.git_added, s.git_deleted)
+        };
         let review = Do::Run(Command::ReviewSession(s.pane_id.clone()));
-        rows.push(Row::item(Tone::Secondary, title).button(Button::new("Review Changes", review)));
+        rows.push(
+            Row::item(Tone::Secondary, title)
+                .button(Button::new(tr("Review Changes", "Revisar cambios"), review)),
+        );
     }
     let journal = match &known.journal {
         Some((of, journal)) if of == pane_id => journal.as_deref(),
         _ if s.agent.is_ai_agent() => {
-            rows.push(Row::Text("Reading what it did…".into(), Tone::Muted));
+            rows.push(Row::Text(
+                tr("Reading what it did…", "Leyendo lo que hizo…").into(),
+                Tone::Muted,
+            ));
             return rows;
         }
         _ => None,
     };
     let Some(journal) = journal else {
         let why = if s.agent.is_ai_agent() {
-            format!(
-                "{} keeps no transcript that RULO can read, so only its screen and Git tell what it does.",
-                s.agent.display_name()
-            )
+            if is_es() {
+                format!(
+                    "{} no guarda una transcripción que RULO pueda leer, así que solo su pantalla y Git muestran lo que hace.",
+                    s.agent.display_name()
+                )
+            } else {
+                format!(
+                    "{} keeps no transcript that RULO can read, so only its screen and Git tell what it does.",
+                    s.agent.display_name()
+                )
+            }
         } else {
-            "There is no agent in this session.".into()
+            tr(
+                "There is no agent in this session.",
+                "No hay ningún agente en esta sesión.",
+            )
+            .into()
         };
         rows.push(Row::Text(why, Tone::Muted));
         return rows;
     };
     if let Some(objective) = journal.objective() {
-        rows.push(Row::Heading("Objective".into()));
+        rows.push(Row::Heading(tr("Objective", "Objetivo").into()));
         let text: String = objective.chars().take(700).collect();
         rows.push(Row::Text(text, Tone::Primary));
         if let Some(last) = journal.asks.last().filter(|_| journal.asks.len() > 1) {
-            let title = format!("Last asked: {}", first_line(&last.text));
+            let title = if is_es() {
+                format!("Última petición: {}", first_line(&last.text))
+            } else {
+                format!("Last asked: {}", first_line(&last.text))
+            };
             rows.push(Row::item(Tone::Secondary, title).side(ago(last.at, now)));
         }
     }
     let failing = journal.failing();
     if !failing.is_empty() {
-        rows.push(Row::Heading("Commands that still fail".into()));
+        rows.push(Row::Heading(
+            tr("Commands that still fail", "Comandos que siguen fallando").into(),
+        ));
         for run in failing.iter().rev().take(6) {
             let why = run.error.lines().rev().find(|l| !l.trim().is_empty());
             let row = Row::item(Tone::Bad, first_line(&run.command));
@@ -778,10 +1158,11 @@ fn session_rows(pane_id: &str, known: &Known, view: &WorkspaceView, now: At) -> 
         }
     }
     if !journal.files.is_empty() {
-        rows.push(Row::Heading(format!(
-            "Files it edited ({})",
-            journal.files.len()
-        )));
+        rows.push(Row::Heading(if is_es() {
+            format!("Archivos editados ({})", journal.files.len())
+        } else {
+            format!("Files it edited ({})", journal.files.len())
+        }));
         let mut files: Vec<_> = journal.files.iter().collect();
         files.sort_by_key(|(_, f)| std::cmp::Reverse(f.last));
         for (path, f) in files.iter().take(FILES_SHOWN) {
@@ -790,41 +1171,80 @@ fn session_rows(pane_id: &str, known: &Known, view: &WorkspaceView, now: At) -> 
             } else {
                 Tone::Secondary
             };
-            let note = if f.created { "new  ·  " } else { "" };
+            let note = if f.created {
+                tr("new  ·  ", "nuevo  ·  ")
+            } else {
+                ""
+            };
             let side = format!(
                 "{note}{}  ·  {}",
-                counted(f.edits as usize, "edit"),
+                counted_tr(f.edits as usize, "edit", "edición", "ediciones"),
                 ago(f.last, now)
             );
             rows.push(Row::item(mark, short(path, &s.cwd)).side(side));
         }
         if files.len() > FILES_SHOWN {
-            let more = format!("and {} more", files.len() - FILES_SHOWN);
+            let more = if is_es() {
+                format!("y {} más", files.len() - FILES_SHOWN)
+            } else {
+                format!("and {} more", files.len() - FILES_SHOWN)
+            };
             rows.push(Row::Text(more, Tone::Muted));
         }
     }
-    rows.push(Row::Heading("Conversation".into()));
+    rows.push(Row::Heading(tr("Conversation", "Conversación").into()));
     let ended = |o| journal.commands.iter().filter(|c| c.outcome == o).count();
-    let mut facts = vec![format!(
-        "{}, {} failed",
-        counted(journal.commands.len(), "command"),
-        ended(Outcome::Failed)
-    )];
+    let failed = ended(Outcome::Failed);
+    let mut facts = vec![if is_es() {
+        let failed_word = if failed == 1 { "fallido" } else { "fallidos" };
+        format!(
+            "{}, {} {failed_word}",
+            counted_tr(journal.commands.len(), "command", "comando", "comandos"),
+            failed
+        )
+    } else {
+        format!(
+            "{}, {} failed",
+            counted(journal.commands.len(), "command"),
+            failed
+        )
+    }];
     if journal.tokens.context > 0 {
         facts.push(match journal.tokens.window {
             Some(window) => {
                 let used = journal.tokens.context * 100 / window.max(1);
-                format!("{used}% of its context in use")
+                if is_es() {
+                    format!("{used}% de su contexto en uso")
+                } else {
+                    format!("{used}% of its context in use")
+                }
             }
-            None => format!("{} tokens in its context", tokens(journal.tokens.context)),
+            None => {
+                if is_es() {
+                    format!("{} tokens en su contexto", tokens(journal.tokens.context))
+                } else {
+                    format!("{} tokens in its context", tokens(journal.tokens.context))
+                }
+            }
         });
     }
     if let Some(last) = journal.compactions.last() {
-        let times = counted(journal.compactions.len(), "time");
-        facts.push(format!("compacted {times}, {}", ago(*last, now)));
+        let times = counted_tr(journal.compactions.len(), "time", "vez", "veces");
+        let when = ago(*last, now);
+        facts.push(if is_es() {
+            format!("compactado {times}, {when}")
+        } else {
+            format!("compacted {times}, {when}")
+        });
     }
     if journal.partial {
-        facts.push("some of the oldest parts are left out".into());
+        facts.push(
+            tr(
+                "some of the oldest parts are left out",
+                "se omiten algunas de las partes más antiguas",
+            )
+            .into(),
+        );
     }
     rows.push(Row::Text(facts.join("  ·  "), Tone::Secondary));
     let mut outputs: Vec<_> = journal.outputs.iter().filter(|(_, n)| **n > 0).collect();
@@ -834,7 +1254,14 @@ fn session_rows(pane_id: &str, known: &Known, view: &WorkspaceView, now: At) -> 
         let largest: Vec<_> = largest
             .map(|(t, n)| format!("{t} {}", bytes(**n)))
             .collect();
-        let text = format!("Tools that wrote most into it: {}", largest.join(", "));
+        let text = if is_es() {
+            format!(
+                "Herramientas que más escribieron en él: {}",
+                largest.join(", ")
+            )
+        } else {
+            format!("Tools that wrote most into it: {}", largest.join(", "))
+        };
         rows.push(Row::Text(text, Tone::Secondary));
     }
     rows
@@ -855,38 +1282,76 @@ fn remaining(view: &WorkspaceView, agent: AgentKind) -> Option<f32> {
 
 fn task_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
     let Some(queue) = &panel.known.tasks else {
-        return vec![Row::Text("Looking at the tasks…".into(), Tone::Muted)];
+        return vec![Row::Text(
+            tr("Looking at the tasks…", "Revisando las tareas…").into(),
+            Tone::Muted,
+        )];
     };
     let mut rows = Vec::new();
     let (mark, title, note, button) = if queue.alone {
-        let stop = Button::new("Stop That", Do::StartAlone(false));
-        let note = "When their agent has quota and nothing is in their way";
-        (Tone::Good, "Tasks start by themselves", note, stop)
+        let stop = Button::new(tr("Stop That", "Detener"), Do::StartAlone(false));
+        let note = tr(
+            "When their agent has quota and nothing is in their way",
+            "Cuando su agente tiene cuota y nada se lo impide",
+        );
+        (
+            Tone::Good,
+            tr(
+                "Tasks start by themselves",
+                "Las tareas inician automáticamente",
+            ),
+            note,
+            stop,
+        )
     } else {
-        let start = Button::danger("Let Them Start", Do::StartAlone(true));
-        let note = "It spends quota and lets agents change files without you";
-        (Tone::Muted, "Tasks wait until you start them", note, start)
+        let start = Button::danger(
+            tr("Let Them Start", "Permitir inicio automático"),
+            Do::StartAlone(true),
+        );
+        let note = tr(
+            "It spends quota and lets agents change files without you",
+            "Consume cuota y permite a los agentes modificar archivos sin ti",
+        );
+        (
+            Tone::Muted,
+            tr(
+                "Tasks wait until you start them",
+                "Las tareas esperan hasta que las inicies",
+            ),
+            note,
+            start,
+        )
     };
     rows.push(Row::item(mark, title).note(note).button(button));
     rows.push(Row::Field {
         value: panel.draft.clone(),
-        placeholder: "Write a task and press Enter",
+        placeholder: tr(
+            "Write a task and press Enter",
+            "Escribe una tarea y pulsa Enter",
+        ),
         typing: panel.typing,
     });
     if let Some(s) = view.session(&panel.pane_id) {
-        let about = format!(
-            "New tasks are for {}, the project of this session.",
-            s.project
-        );
+        let about = if is_es() {
+            format!(
+                "Las tareas nuevas son para {}, el proyecto de esta sesión.",
+                s.project
+            )
+        } else {
+            format!(
+                "New tasks are for {}, the project of this session.",
+                s.project
+            )
+        };
         rows.push(Row::Text(about, Tone::Muted));
     }
     let mut group = "";
     for one in &queue.tasks {
         let task = &one.task;
         let name = match task.stage {
-            Stage::Running { .. } => "Running",
-            Stage::Done { .. } => "Done",
-            _ => "Waiting",
+            Stage::Running { .. } => tr("Running", "En ejecución"),
+            Stage::Done { .. } => tr("Done", "Finalizadas"),
+            _ => tr("Waiting", "En espera"),
         };
         if name != group {
             group = name;
@@ -903,8 +1368,12 @@ fn task_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
         }
     }
     if queue.tasks.is_empty() {
-        let none = "There are none. A task waits here for an agent with quota, for another task \
-                    or for its folder to be free, without a session of its own.";
+        let none = tr(
+            "There are none. A task waits here for an agent with quota, for another task \
+             or for its folder to be free, without a session of its own.",
+            "No hay tareas. Una tarea espera aquí a un agente con cuota, a otra tarea \
+             o a que su carpeta quede libre, sin abrir una sesión propia.",
+        );
         rows.push(Row::Text(none.into(), Tone::Secondary));
     }
     rows
@@ -915,7 +1384,11 @@ fn task_row(one: &TaskView, open: bool, view: &WorkspaceView, now: At) -> Row {
     let id = task.id;
     let mut about = Vec::new();
     let agent = task.taken_by.filter(|_| !task.is_waiting()).or(task.agent);
-    about.push(agent.map_or("Any agent", |a| a.display_name()).to_owned());
+    about.push(
+        agent
+            .map_or(tr("Any agent", "Cualquier agente"), |a| a.display_name())
+            .to_owned(),
+    );
     about.extend(
         task.folder
             .file_name()
@@ -924,17 +1397,25 @@ fn task_row(one: &TaskView, open: bool, view: &WorkspaceView, now: At) -> Row {
     let session = task.pane().and_then(|pane| view.session(pane));
     let mark = match (&task.stage, session) {
         (Stage::Running { .. }, Some(s)) if s.status.is_waiting() => {
-            about.push(s.status_detail.clone());
+            about.push(translate_status_text(&s.status_detail).into_owned());
             Tone::Warn
         }
         (Stage::Running { .. }, _) => {
-            about.push(format!("Started {}", ago(task.changed, now)));
+            about.push(if is_es() {
+                format!("Iniciada {}", ago(task.changed, now))
+            } else {
+                format!("Started {}", ago(task.changed, now))
+            });
             Tone::Busy
         }
         (Stage::Done { checks_failed }, _) => {
-            about.push(format!("Ended {}", ago(task.changed, now)));
+            about.push(if is_es() {
+                format!("Finalizada {}", ago(task.changed, now))
+            } else {
+                format!("Ended {}", ago(task.changed, now))
+            });
             if *checks_failed {
-                about.push("Checks failed".into());
+                about.push(tr("Checks failed", "Pruebas fallidas").into());
             }
             if *checks_failed {
                 Tone::Warn
@@ -943,48 +1424,57 @@ fn task_row(one: &TaskView, open: bool, view: &WorkspaceView, now: At) -> Row {
             }
         }
         (Stage::Stopped { why }, _) => {
-            about.push(why.clone());
+            about.push(translate_task_note(why));
             Tone::Bad
         }
         _ => {
-            let hold = one.hold.clone();
+            let hold = one.hold.as_deref().map(translate_task_note);
             let ready = hold.is_none() && !task.held;
-            let held = task.held.then(|| "Only when you start it".to_owned());
-            about.push(held.or(hold).unwrap_or_else(|| "Ready".into()));
+            let held = task
+                .held
+                .then(|| tr("Only when you start it", "Solo cuando la inicies").to_owned());
+            about.push(held.or(hold).unwrap_or_else(|| tr("Ready", "Lista").into()));
             if ready { Tone::Good } else { Tone::Secondary }
         }
     };
     let mut row = Row::item(mark, task.title.clone()).note(about.join("  ·  "));
     row = match task.priority {
-        Priority::High => row.side("High"),
-        Priority::Low => row.side("Low"),
+        Priority::High => row.side(tr("High", "Alta")),
+        Priority::Low => row.side(tr("Low", "Baja")),
         Priority::Normal => row,
     };
     let edit = |change| Do::EditTask { id, change };
     match &task.stage {
         Stage::Running { pane_id, .. } => {
             let go = Do::Run(Command::FocusSession(pane_id.clone()));
-            row = row.button(Button::new("Go There", go));
+            row = row.button(Button::new(tr("Go There", "Ir allí"), go));
         }
         Stage::Done { .. } => {
-            row = row.button(Button::new("Remove", edit(Change::Remove)));
+            row = row.button(Button::new(tr("Remove", "Eliminar"), edit(Change::Remove)));
         }
         Stage::Stopped { .. } => {
             let again = edit(Change::Done { done: false });
-            row = row.button(Button::new("Wait Again", again));
-            row = row.button(Button::new("It Is Done", edit(Change::Done { done: true })));
+            row = row.button(Button::new(tr("Wait Again", "Volver a esperar"), again));
+            row = row.button(Button::new(
+                tr("It Is Done", "Marcar lista"),
+                edit(Change::Done { done: true }),
+            ));
         }
         _ => {
             let label = if one.hold.is_some() {
-                "Start Anyway"
+                tr("Start Anyway", "Iniciar de todos modos")
             } else {
-                "Start"
+                tr("Start", "Iniciar")
             };
             row = row.button(Button::new(label, Do::StartTask(id)));
         }
     }
     if matches!(task.stage, Stage::Waiting | Stage::Stopped { .. }) {
-        let label = if open { "Close" } else { "Change" };
+        let label = if open {
+            tr("Close", "Cerrar")
+        } else {
+            tr("Change", "Cambiar")
+        };
         row = row.button(Button::new(label, Do::ShowTask(id)));
     }
     row
@@ -1008,9 +1498,15 @@ fn task_choices(task: &Task, queue: &Queue, view: &WorkspaceView) -> Vec<Row> {
     let there = rulo_core::compat::AGENTS.into_iter();
     let there = there.filter(|a| !view.missing_agents.contains(a));
     let agents: Vec<_> = std::iter::once(None).chain(there.map(Some)).collect();
-    let name = task.agent.map_or("Any agent", |a| a.display_name());
+    let name = task
+        .agent
+        .map_or(tr("Any agent", "Cualquier agente"), |a| a.display_name());
     let agent = following(&agents, &task.agent);
-    rows.push(choice("Agent", name.into(), Change::Agent { agent }));
+    rows.push(choice(
+        tr("Agent", "Agente"),
+        name.into(),
+        Change::Agent { agent },
+    ));
 
     let used = queue.models.iter().filter(|(a, _)| Some(*a) == task.agent);
     let mut models: Vec<_> = used.map(|(_, name)| Some(name.clone())).collect();
@@ -1019,20 +1515,32 @@ fn task_choices(task: &Task, queue: &Queue, view: &WorkspaceView) -> Vec<Row> {
         let name = task
             .model
             .clone()
-            .unwrap_or_else(|| "The one it has set".into());
+            .unwrap_or_else(|| tr("The one it has set", "El configurado por defecto").into());
         let model = following(&models, &task.model);
-        rows.push(choice("Model", name, Change::Model { model }));
+        rows.push(choice(tr("Model", "Modelo"), name, Change::Model { model }));
     }
 
     let all = [Priority::Normal, Priority::High, Priority::Low];
     let priority = following(&all, &task.priority);
-    let name = format!("{:?}", task.priority);
-    rows.push(choice("Priority", name, Change::Priority { priority }));
+    let name = match task.priority {
+        Priority::High => tr("High", "Alta"),
+        Priority::Normal => tr("Normal", "Normal"),
+        Priority::Low => tr("Low", "Baja"),
+    };
+    rows.push(choice(
+        tr("Priority", "Prioridad"),
+        name.into(),
+        Change::Priority { priority },
+    ));
 
     let held = !task.held;
-    let name = if task.held { "No" } else { "Yes" };
+    let name = if task.held {
+        tr("No", "No")
+    } else {
+        tr("Yes", "Sí")
+    };
     rows.push(choice(
-        "May start by itself",
+        tr("May start by itself", "Puede iniciar automáticamente"),
         name.into(),
         Change::Held { held },
     ));
@@ -1043,15 +1551,23 @@ fn task_choices(task: &Task, queue: &Queue, view: &WorkspaceView) -> Vec<Row> {
         others.filter(|t| task.after.contains(&t.id) || !matches!(t.stage, Stage::Done { .. }));
     for other in others.take(OTHERS_SHOWN) {
         let wait = !task.after.contains(&other.id);
-        let name = if wait { "No" } else { "Yes" };
-        let title = format!("Waits for “{}”", other.title);
+        let name = if wait {
+            tr("No", "No")
+        } else {
+            tr("Yes", "Sí")
+        };
+        let title = if is_es() {
+            format!("Espera a «{}»", other.title)
+        } else {
+            format!("Waits for “{}”", other.title)
+        };
         let change = Change::After { id: other.id, wait };
         rows.push(choice(&title, name.into(), change));
     }
     let change = Change::Remove;
-    let remove = Button::danger("Remove", Do::EditTask { id, change });
+    let remove = Button::danger(tr("Remove", "Eliminar"), Do::EditTask { id, change });
     rows.push(
-        Row::item(Tone::Muted, "This task")
+        Row::item(Tone::Muted, tr("This task", "Esta tarea"))
             .indented(1)
             .button(remove),
     );
@@ -1060,7 +1576,10 @@ fn task_choices(task: &Task, queue: &Queue, view: &WorkspaceView) -> Vec<Row> {
 
 fn agent_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
     let Some((agents, _)) = &panel.known.agents else {
-        let wait = "Asking each agent for its version…";
+        let wait = tr(
+            "Asking each agent for its version…",
+            "Consultando la versión de cada agente…",
+        );
         return vec![Row::Text(wait.into(), Tone::Muted)];
     };
     let mut rows = Vec::new();
@@ -1075,12 +1594,23 @@ fn agent_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
             },
         ));
         if let Some((before, at)) = &one.changed {
-            let title = format!("It was {before} until {}", ago(*at, now));
+            let title = if is_es() {
+                format!("Era {before} hasta {}", ago(*at, now))
+            } else {
+                format!("It was {before} until {}", ago(*at, now))
+            };
             rows.push(Row::item(Tone::Secondary, title));
         }
         if !one.still_running.is_empty() {
-            let title = format!("A session still runs {}", one.still_running.join(", "));
-            let note = "It takes the new version when you start it again";
+            let title = if is_es() {
+                format!("Una sesión aún ejecuta {}", one.still_running.join(", "))
+            } else {
+                format!("A session still runs {}", one.still_running.join(", "))
+            };
+            let note = tr(
+                "It takes the new version when you start it again",
+                "Usará la versión nueva cuando la inicies de nuevo",
+            );
             rows.push(Row::item(Tone::Secondary, title).note(note));
         }
         for finding in &one.findings {
@@ -1089,20 +1619,33 @@ fn agent_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
                 Standing::Partly => Tone::Warn,
                 _ => Tone::Muted,
             };
-            let row = Row::item(mark, finding.ability.label()).note(finding.how.clone());
-            rows.push(row.side(finding.standing.label()));
+            let row = Row::item(mark, ability_label(finding.ability))
+                .note(translate_compat_how(&finding.how));
+            rows.push(row.side(standing_label(finding.standing)));
         }
     }
     if !gone.is_empty() {
         let names: Vec<_> = gone.iter().map(|a| a.agent.display_name()).collect();
-        let text = format!("Not installed: {}", names.join(", "));
+        let text = if is_es() {
+            format!("No instalados: {}", names.join(", "))
+        } else {
+            format!("Not installed: {}", names.join(", "))
+        };
         rows.push(Row::Text(text, Tone::Muted));
     }
-    rows.push(Row::Heading("Something does not work?".into()));
-    let copy = Button::new("Copy Diagnostics", Do::CopyDiagnostics);
-    let about = "Versions and what works, for a report about the problem";
+    rows.push(Row::Heading(
+        tr("Something does not work?", "¿Algo no funciona?").into(),
+    ));
+    let copy = Button::new(
+        tr("Copy Diagnostics", "Copiar diagnóstico"),
+        Do::CopyDiagnostics,
+    );
+    let about = tr(
+        "Versions and what works, for a report about the problem",
+        "Versiones y qué funciona, para un informe del problema",
+    );
     rows.push(
-        Row::item(Tone::Secondary, "Diagnostics")
+        Row::item(Tone::Secondary, tr("Diagnostics", "Diagnóstico"))
             .note(about)
             .button(copy),
     );
@@ -1110,31 +1653,49 @@ fn agent_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
         .session(&panel.pane_id)
         .filter(|s| s.agent.is_ai_agent())
     {
-        let copy = Button::new("Copy Screen", Do::CopyScreen);
-        let about = format!("What “{}” shows now, when RULO misreads it", s.title);
+        let copy = Button::new(tr("Copy Screen", "Copiar pantalla"), Do::CopyScreen);
+        let about = if is_es() {
+            format!(
+                "Lo que muestra «{}» ahora, si RULO lo interpreta mal",
+                s.title
+            )
+        } else {
+            format!("What “{}” shows now, when RULO misreads it", s.title)
+        };
         rows.push(
-            Row::item(Tone::Secondary, "Screen")
+            Row::item(Tone::Secondary, tr("Screen", "Pantalla"))
                 .note(about)
                 .button(copy),
         );
     }
-    let about = "Your name, folders, addresses and the usual shapes of secrets are taken out. \
-                 RULO cannot know everything that is private in a screen, so read it before you \
-                 share it. Nothing is sent anywhere.";
+    let about = tr(
+        "Your name, folders, addresses and the usual shapes of secrets are taken out. \
+         RULO cannot know everything that is private in a screen, so read it before you \
+         share it. Nothing is sent anywhere.",
+        "Se eliminan tu nombre, carpetas, direcciones y los formatos habituales de secretos. \
+         RULO no puede saber todo lo que es privado en una pantalla, así que revísala antes de \
+         compartirla. No se envía nada a ningún sitio.",
+    );
     rows.push(Row::Text(about.into(), Tone::Muted));
     rows
 }
 
 fn usage_rows(known: Option<&[AgentUsage]>, view: &WorkspaceView, now: At) -> Vec<Row> {
     let Some(known) = known else {
-        return vec![Row::Text("Adding up…".into(), Tone::Muted)];
+        return vec![Row::Text(
+            tr("Adding up…", "Calculando…").into(),
+            Tone::Muted,
+        )];
     };
     let mut rows = Vec::new();
     for usage in known {
         let agent = usage.agent;
         rows.push(Row::AgentHeading(agent, agent.display_name().into()));
         let quota = view.quota(agent);
-        for (name, window) in [("5-hour", &quota.five_hour), ("Weekly", &quota.weekly)] {
+        for (name, window) in [
+            (tr("5-hour quota", "Cuota de 5 horas"), &quota.five_hour),
+            (tr("Weekly quota", "Cuota semanal"), &quota.weekly),
+        ] {
             let Some(window) = window else { continue };
             let left = (100.0 - window.used_percent).clamp(0.0, 100.0);
             let mark = match left {
@@ -1142,32 +1703,76 @@ fn usage_rows(known: Option<&[AgentUsage]>, view: &WorkspaceView, now: At) -> Ve
                 l if l < 30.0 => Tone::Warn,
                 _ => Tone::Good,
             };
-            let mut row = Row::item(mark, format!("{name} quota  ·  {left:.0}% left"));
+            let title = if is_es() {
+                format!("{name}  ·  {left:.0}% restante")
+            } else {
+                format!("{name}  ·  {left:.0}% left")
+            };
+            let mut row = Row::item(mark, title);
             if let Some(at) = window.resets_at.filter(|at| *at > now) {
-                row = row.side(format!("resets in {}", format_remaining(at - now)));
+                row = row.side(if is_es() {
+                    format!("se restablece en {}", format_remaining(at - now))
+                } else {
+                    format!("resets in {}", format_remaining(at - now))
+                });
             } else if let Some(text) = &window.resets_in {
-                row = row.side(format!("resets in {text}"));
+                row = row.side(if is_es() {
+                    format!("se restablece en {text}")
+                } else {
+                    format!("resets in {text}")
+                });
             }
-            rows.push(row.note("Told by the provider").quota(Some(left)));
+            rows.push(
+                row.note(tr("Told by the provider", "Reportado por el proveedor"))
+                    .quota(Some(left)),
+            );
         }
         if let Some(pace) = &usage.pace {
-            let mut title = format!("About {:.0} points an hour", pace.per_hour);
+            let mut title = if is_es() {
+                format!("Aproximadamente {:.0} puntos por hora", pace.per_hour)
+            } else {
+                format!("About {:.0} points an hour", pace.per_hour)
+            };
             if let Some(left) = pace.left {
-                title.push_str(&format!(", lasts {}", format_remaining(left)));
+                if is_es() {
+                    title.push_str(&format!(", dura {}", format_remaining(left)));
+                } else {
+                    title.push_str(&format!(", lasts {}", format_remaining(left)));
+                }
             }
             let mark = match pace.risk {
                 Some(Risk::High) => Tone::Bad,
                 Some(Risk::Medium) => Tone::Warn,
                 _ => Tone::Secondary,
             };
-            let mut row = Row::item(mark, title).note("Estimated from the last hour");
+            let mut row = Row::item(mark, title).note(tr(
+                "Estimated from the last hour",
+                "Estimado a partir de la última hora",
+            ));
             if let Some(risk) = pace.risk {
-                row = row.side(format!("{} risk of running out", risk.label()));
+                let side = if is_es() {
+                    let label = match risk {
+                        Risk::Low => "Riesgo bajo",
+                        Risk::Medium => "Riesgo medio",
+                        Risk::High => "Riesgo alto",
+                    };
+                    format!("{label} de agotarse")
+                } else {
+                    format!("{} risk of running out", risk.label())
+                };
+                row = row.side(side);
             }
             rows.push(row);
             if let Some((points, minutes)) = pace.sudden {
-                let title = format!("Unusual: {points} points went in {minutes} minutes");
-                let note = "Several times what usually goes in that long";
+                let title = if is_es() {
+                    format!("Inusual: se consumieron {points} puntos en {minutes} minutos")
+                } else {
+                    format!("Unusual: {points} points went in {minutes} minutes")
+                };
+                let note = tr(
+                    "Several times what usually goes in that long",
+                    "Varias veces más de lo habitual en ese tiempo",
+                );
                 rows.push(Row::item(Tone::Warn, title).note(note));
             }
             if pace.risk == Some(Risk::High) {
@@ -1175,40 +1780,67 @@ fn usage_rows(known: Option<&[AgentUsage]>, view: &WorkspaceView, now: At) -> Ve
                 let others = others.filter_map(|a| Some((a, remaining(view, a)?)));
                 let best = others.max_by(|a, b| a.1.total_cmp(&b.1));
                 if let Some((other, left)) = best.filter(|(_, left)| *left >= 30.0) {
-                    let title = format!("{} has {left:.0}% left", other.display_name());
-                    rows.push(Row::item(Tone::Good, title).note("You could continue there"));
+                    let title = if is_es() {
+                        format!("{} tiene {left:.0}% restante", other.display_name())
+                    } else {
+                        format!("{} has {left:.0}% left", other.display_name())
+                    };
+                    rows.push(
+                        Row::item(Tone::Good, title)
+                            .note(tr("You could continue there", "Podrías continuar allí")),
+                    );
                 }
             }
         }
         for (pane, count) in usage.sessions.iter().take(5) {
             let title = view.session(pane).map(|s| s.display_title().to_owned());
-            let title = title.unwrap_or_else(|| "A closed session".into());
-            let row = Row::item(Tone::Secondary, title).note("Counted in its transcript");
-            rows.push(row.side(format!("{} tokens in the last hour", tokens(*count))));
+            let title =
+                title.unwrap_or_else(|| tr("A closed session", "Una sesión cerrada").into());
+            let row = Row::item(Tone::Secondary, title).note(tr(
+                "Counted in its transcript",
+                "Contados en su transcripción",
+            ));
+            let side = if is_es() {
+                format!("{} tokens en la última hora", tokens(*count))
+            } else {
+                format!("{} tokens in the last hour", tokens(*count))
+            };
+            rows.push(row.side(side));
         }
         let mut spans = Vec::new();
         for span in &usage.spans {
             let mut told = Vec::new();
             if let Some(points) = span.week_points.filter(|p| *p > 0.0) {
-                told.push(format!("{points:.0} points of the weekly quota"));
+                told.push(if is_es() {
+                    format!("{points:.0} puntos de la cuota semanal")
+                } else {
+                    format!("{points:.0} points of the weekly quota")
+                });
             }
             if span.tokens > 0 {
                 told.push(format!("{} tokens", tokens(span.tokens)));
             }
             if !told.is_empty() {
                 let name = match span.hours {
-                    24 => "Last day",
-                    168 => "Last week",
-                    _ => "Last month",
+                    24 => tr("Last day", "Último día"),
+                    168 => tr("Last week", "Última semana"),
+                    _ => tr("Last month", "Último mes"),
                 };
                 spans.push(format!("{name}: {}", told.join(", ")));
             }
         }
-        for (name, list) in [("By project", &usage.projects), ("By model", &usage.models)] {
+        for (name, list) in [
+            (tr("By project", "Por proyecto"), &usage.projects),
+            (tr("By model", "Por modelo"), &usage.models),
+        ] {
             let list = list.iter().filter(|(n, _)| !n.is_empty()).take(5);
             let list: Vec<_> = list.map(|(n, c)| format!("{n} {}", tokens(*c))).collect();
             if !list.is_empty() {
-                spans.push(format!("{name}, last week: {}", list.join(", ")));
+                spans.push(if is_es() {
+                    format!("{name}, última semana: {}", list.join(", "))
+                } else {
+                    format!("{name}, last week: {}", list.join(", "))
+                });
             }
         }
         if !spans.is_empty() {
@@ -1217,16 +1849,31 @@ fn usage_rows(known: Option<&[AgentUsage]>, view: &WorkspaceView, now: At) -> Ve
     }
     let since = known.iter().map(|u| u.since).min();
     let about = match since {
-        None => "Nothing is known yet. The quotas come from the providers, and the tokens from \
-                 the transcripts of Claude Code and Codex."
-            .to_owned(),
-        Some(since) => format!(
-            "The percentages are the provider's own, the tokens are counted in the transcripts of \
-             Claude Code and Codex on this computer without those read from a cache, and the \
-             rates are estimates. How tokens turn into quota is not public, so they are not \
-             converted. Records since {}.",
-            ago(since, now)
-        ),
+        None => tr(
+            "Nothing is known yet. The quotas come from the providers, and the tokens from \
+             the transcripts of Claude Code and Codex.",
+            "Todavía no hay datos. Las cuotas provienen de los proveedores y los tokens de \
+             las transcripciones de Claude Code y Codex.",
+        )
+        .to_owned(),
+        Some(since) => {
+            if is_es() {
+                format!(
+                    "Los porcentajes son del propio proveedor, los tokens se cuentan en las transcripciones de \
+                     Claude Code y Codex en este equipo sin los leídos de caché, y los ritmos son estimaciones. \
+                     Cómo se convierten los tokens en cuota no es público, así que no se convierten. Registros desde {}.",
+                    ago(since, now)
+                )
+            } else {
+                format!(
+                    "The percentages are the provider's own, the tokens are counted in the transcripts of \
+                     Claude Code and Codex on this computer without those read from a cache, and the \
+                     rates are estimates. How tokens turn into quota is not public, so they are not \
+                     converted. Records since {}.",
+                    ago(since, now)
+                )
+            }
+        }
     };
     rows.push(Row::Text(about, Tone::Muted));
     rows
@@ -1258,70 +1905,144 @@ pub fn can_hand_off(view: &WorkspaceView, agent: AgentKind) -> bool {
 
 fn context_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
     let Some(s) = view.session(&panel.pane_id) else {
-        return vec![Row::Text("This session was closed".into(), Tone::Muted)];
+        return vec![Row::Text(
+            tr("This session was closed", "Esta sesión se cerró").into(),
+            Tone::Muted,
+        )];
     };
     if !s.agent.is_ai_agent() {
-        let none = "There is no agent in this session.";
+        let none = tr(
+            "There is no agent in this session.",
+            "No hay ningún agente en esta sesión.",
+        );
         return vec![Row::Text(none.into(), Tone::Muted)];
     }
     let told = panel.known.context.as_ref();
     let Some(told) = told.filter(|t| t.pane_id == panel.pane_id) else {
-        let wait = "Gathering what it was told and did…";
+        let wait = tr(
+            "Gathering what it was told and did…",
+            "Recopilando lo que se le indicó y lo que hizo…",
+        );
         return vec![Row::Text(wait.into(), Tone::Muted)];
     };
     let context = &told.context;
     let mut rows = Vec::new();
     if let Some(at) = context.compacted {
-        let title = format!("Context compacted {}", ago(at, now));
-        let note = "Add a reminder to the prompt. Press Enter to send.";
-        let button = Button::new("Remind agent", Do::Remind);
+        let title = if is_es() {
+            format!("Contexto compactado {}", ago(at, now))
+        } else {
+            format!("Context compacted {}", ago(at, now))
+        };
+        let note = tr(
+            "Add a reminder to the prompt. Press Enter to send.",
+            "Añade un recordatorio al prompt. Pulsa Enter para enviar.",
+        );
+        let button = Button::new(tr("Remind agent", "Recordar al agente"), Do::Remind);
         rows.push(Row::item(Tone::Warn, title).note(note).button(button));
     }
     let choices = successors(view, s.agent);
     if choices.is_empty() {
         rows.push(Row::Text(
-            "No other agents installed. Copy the context below to share it.".into(),
+            tr(
+                "No other agents installed. Copy the context below to share it.",
+                "No hay otros agentes instalados. Copia el contexto de abajo para compartirlo.",
+            )
+            .into(),
             Tone::Secondary,
         ));
     } else {
-        rows.push(Row::Heading("Continue with another agent".into()));
+        rows.push(Row::Heading(
+            tr("Continue with another agent", "Continuar con otro agente").into(),
+        ));
     }
     for &(agent, left) in &choices {
         let (mark, label) = match left {
-            None => (Tone::Secondary, "Unknown".to_owned()),
-            Some(0.0) => (Tone::Bad, "At limit".to_owned()),
-            Some(left) if left < 1.0 => (Tone::Warn, "<1% left".to_owned()),
-            Some(left) if left < 20.0 => (Tone::Warn, format!("{left:.0}% left")),
-            Some(left) => (Tone::Good, format!("{left:.0}% left")),
+            None => (Tone::Secondary, tr("Unknown", "Desconocida").to_owned()),
+            Some(0.0) => (Tone::Bad, tr("At limit", "En el límite").to_owned()),
+            Some(left) if left < 1.0 => (Tone::Warn, tr("<1% left", "<1% restante").to_owned()),
+            Some(left) if left < 20.0 => (
+                Tone::Warn,
+                if is_es() {
+                    format!("{left:.0}% restante")
+                } else {
+                    format!("{left:.0}% left")
+                },
+            ),
+            Some(left) => (
+                Tone::Good,
+                if is_es() {
+                    format!("{left:.0}% restante")
+                } else {
+                    format!("{left:.0}% left")
+                },
+            ),
         };
         let row = Row::item(mark, agent.display_name())
             .side(label)
             .quota(left);
-        rows.push(row.button(Button::new("Continue", Do::HandOff(agent))));
+        rows.push(row.button(Button::new(tr("Continue", "Continuar"), Do::HandOff(agent))));
     }
     if !choices.is_empty() {
         rows.push(Row::Text(
-            "Opens in the same folder. Review the prompt and press Enter to send.".into(),
+            tr(
+                "Opens in the same folder. Review the prompt and press Enter to send.",
+                "Se abre en la misma carpeta. Revisa el prompt y pulsa Enter para enviar.",
+            )
+            .into(),
             Tone::Muted,
         ));
     }
     if context.hidden > 0 {
         rows.push(Row::Text(
-            format!(
-                "{} hidden. Check for anything the filter missed.",
-                counted(context.hidden, "possible secret"),
-            ),
+            if is_es() {
+                let count = counted_tr(
+                    context.hidden,
+                    "possible secret",
+                    "posible secreto",
+                    "posibles secretos",
+                );
+                let hidden_word = if context.hidden == 1 {
+                    "oculto"
+                } else {
+                    "ocultos"
+                };
+                format!("{count} {hidden_word}. Revisa si el filtro pasó algo por alto.")
+            } else {
+                format!(
+                    "{} hidden. Check for anything the filter missed.",
+                    counted(context.hidden, "possible secret"),
+                )
+            },
             Tone::Warn,
         ));
     }
-    let copy = Button::new("Copy as Markdown", Do::CopyContext);
+    let copy = Button::new(
+        tr("Copy as Markdown", "Copiar como Markdown"),
+        Do::CopyContext,
+    );
     let out = context.points.iter().filter(|p| p.left_out).count();
-    let going = counted(context.points.len() - out, "point");
-    let later = Button::new("Add to Tasks", Do::QueueContext);
-    let all = Row::item(Tone::Primary, format!("{going} selected"));
+    let kept = context.points.len() - out;
+    let going = counted_tr(kept, "point", "punto", "puntos");
+    let later = Button::new(tr("Add to Tasks", "Añadir a tareas"), Do::QueueContext);
+    let selected_title = if is_es() {
+        let word = if kept == 1 {
+            "seleccionado"
+        } else {
+            "seleccionados"
+        };
+        format!("{going} {word}")
+    } else {
+        format!("{going} selected")
+    };
+    let all = Row::item(Tone::Primary, selected_title);
     let mut all = all.button(later).button(copy);
     if out > 0 {
-        all = all.side(format!("{out} left out"));
+        all = all.side(if is_es() {
+            let word = if out == 1 { "omitido" } else { "omitidos" };
+            format!("{out} {word}")
+        } else {
+            format!("{out} left out")
+        });
     }
     rows.push(all);
 
@@ -1329,7 +2050,7 @@ fn context_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
     for point in &context.points {
         if section != Some(point.section) {
             section = Some(point.section);
-            rows.push(Row::Heading(point.section.label().into()));
+            rows.push(Row::Heading(section_label(point.section).into()));
         }
         let first = first_line(&point.text);
         let whole = first.trim() == point.text.trim() && first.chars().count() <= LONG_POINT;
@@ -1341,12 +2062,16 @@ fn context_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
         };
         let mut row = Row::item(mark, first);
         if point.left_out {
-            row = row.note("Left out");
+            row = row.note(tr("Left out", "Omitido"));
         } else if point.own {
-            row = row.note("You added it");
+            row = row.note(tr("You added it", "Añadido por ti"));
         }
         if !whole {
-            let label = if shown { "Hide" } else { "Show" };
+            let label = if shown {
+                tr("Hide", "Ocultar")
+            } else {
+                tr("Show", "Mostrar")
+            };
             row = row.button(Button::new(label, Do::ShowPoint(point.id)));
         }
         let keep = Do::KeepPoint {
@@ -1354,9 +2079,9 @@ fn context_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
             keep: point.left_out,
         };
         let label = match (point.left_out, point.own) {
-            (true, _) => "Put Back",
-            (_, true) => "Remove",
-            _ => "Leave Out",
+            (true, _) => tr("Put Back", "Incluir"),
+            (_, true) => tr("Remove", "Eliminar"),
+            _ => tr("Leave Out", "Omitir"),
         };
         rows.push(row.button(Button::new(label, keep)));
         if shown && !whole {
@@ -1365,12 +2090,22 @@ fn context_rows(panel: &Panel, view: &WorkspaceView, now: At) -> Vec<Row> {
     }
     rows.push(Row::Field {
         value: panel.draft.clone(),
-        placeholder: "Add an instruction it must not lose",
+        placeholder: tr(
+            "Add an instruction it must not lose",
+            "Añade una instrucción que no debe perder",
+        ),
         typing: panel.typing,
     });
     if !context.unknown.is_empty() {
-        rows.push(Row::Heading("What is not known".into()));
-        rows.push(Row::Text(context.unknown.join("\n"), Tone::Muted));
+        rows.push(Row::Heading(
+            tr("What is not known", "Lo que no se sabe").into(),
+        ));
+        let unknown: Vec<String> = context
+            .unknown
+            .iter()
+            .map(|u| translate_context_unknown(u))
+            .collect();
+        rows.push(Row::Text(unknown.join("\n"), Tone::Muted));
     }
     rows
 }
@@ -1379,60 +2114,110 @@ fn check_rows(panel: &Panel, now: At) -> Vec<Row> {
     let known = panel.known.checks.as_ref();
     let Some((_, folder, found)) = known.filter(|(pane, _, _)| *pane == panel.pane_id) else {
         return vec![Row::Text(
-            "Looking for the checks of the project…".into(),
+            tr(
+                "Looking for the checks of the project…",
+                "Buscando las verificaciones del proyecto…",
+            )
+            .into(),
             Tone::Muted,
         )];
     };
     let (tone, title, why) = match found.level {
         None => (
             Tone::Muted,
-            "Nothing to verify",
-            "The agent edited no files lately.",
+            tr("Nothing to verify", "Nada que verificar"),
+            tr(
+                "The agent edited no files lately.",
+                "El agente no editó archivos recientemente.",
+            ),
         ),
         Some(Level::Verified) => (
             Tone::Good,
-            "Verified",
-            "Every check passed over the files as they are now.",
+            tr("Verified", "Verificado"),
+            tr(
+                "Every check passed over the files as they are now.",
+                "Todas las verificaciones pasaron con los archivos actuales.",
+            ),
         ),
         Some(Level::Failed) => (
             Tone::Bad,
-            "Checks failed",
-            "Something did not pass, whatever the agent says.",
+            tr("Checks failed", "Pruebas fallidas"),
+            tr(
+                "Something did not pass, whatever the agent says.",
+                "Algo no pasó, diga lo que diga el agente.",
+            ),
         ),
         Some(Level::Outdated) => (
             Tone::Warn,
-            "Outdated",
-            "The checks passed, and files changed after them.",
+            tr("Outdated", "Desactualizado"),
+            tr(
+                "The checks passed, and files changed after them.",
+                "Las verificaciones pasaron, pero hubo cambios después.",
+            ),
         ),
         Some(Level::ReviewNeeded) if found.rewrote.is_some() => (
             Tone::Warn,
-            "Review needed",
-            "The checks passed, but the agent edited a file that decides what they do.",
+            tr("Review needed", "Requiere revisión"),
+            tr(
+                "The checks passed, but the agent edited a file that decides what they do.",
+                "Las verificaciones pasaron, pero el agente editó un archivo que define qué hacen.",
+            ),
         ),
         Some(Level::ReviewNeeded) => (
             Tone::Warn,
-            "Review needed",
-            "This project has no checks that RULO knows.",
+            tr("Review needed", "Requiere revisión"),
+            tr(
+                "This project has no checks that RULO knows.",
+                "Este proyecto no tiene verificaciones que RULO reconozca.",
+            ),
         ),
-        Some(_) => (Tone::Warn, "Unverified", "Not every check has passed yet."),
+        Some(_) => (
+            Tone::Warn,
+            tr("Unverified", "Sin verificar"),
+            tr(
+                "Not every check has passed yet.",
+                "Aún no han pasado todas las verificaciones.",
+            ),
+        ),
     };
     let mut status = Row::item(tone, title).note(why);
     if found.files > 0 {
-        status = status.side(format!("{} edited", counted(found.files as usize, "file")));
+        status = status.side(if is_es() {
+            let files = counted_tr(found.files as usize, "file", "archivo", "archivos");
+            let word = if found.files == 1 {
+                "editado"
+            } else {
+                "editados"
+            };
+            format!("{files} {word}")
+        } else {
+            format!("{} edited", counted(found.files as usize, "file"))
+        });
     }
     if found.running.is_some() {
-        status = status.button(Button::new("Stop", Do::StopChecks));
+        status = status.button(Button::new(tr("Stop", "Detener"), Do::StopChecks));
     } else if !found.checks.is_empty() {
-        status = status.button(Button::new("Run All", Do::RunChecks(None)));
+        status = status.button(Button::new(
+            tr("Run All", "Ejecutar todas"),
+            Do::RunChecks(None),
+        ));
     }
     let mut rows = vec![status];
     if let Some(path) = &found.rewrote {
         rows.push(Row::item(
             Tone::Warn,
-            format!("It edited {}", short(path, folder)),
+            if is_es() {
+                format!("Editó {}", short(path, folder))
+            } else {
+                format!("It edited {}", short(path, folder))
+            },
         ));
     }
-    rows.push(Row::Heading(format!("Checks of {}", short_home(folder))));
+    rows.push(Row::Heading(if is_es() {
+        format!("Verificaciones de {}", short_home(folder))
+    } else {
+        format!("Checks of {}", short_home(folder))
+    }));
     let commands: Vec<String> = found
         .checks
         .iter()
@@ -1442,17 +2227,43 @@ fn check_rows(panel: &Panel, now: At) -> Vec<Row> {
         let command = &checked.check.command;
         let running = found.running.as_ref() == Some(command);
         let (tone, note) = match &checked.proof {
-            _ if running => (Tone::Busy, "Running…".to_owned()),
-            None => (Tone::Muted, "Not run since the agent began".to_owned()),
+            _ if running => (Tone::Busy, tr("Running…", "Ejecutando…").to_owned()),
+            None => (
+                Tone::Muted,
+                tr(
+                    "Not run since the agent began",
+                    "Sin ejecutar desde que empezó el agente",
+                )
+                .to_owned(),
+            ),
             Some(proof) => {
-                let who = if proof.by_agent { "the agent" } else { "you" };
-                let how = if proof.passed { "Passed" } else { "Failed" };
-                let mut note = format!("{how}  ·  {}  ·  run by {who}", ago(proof.at, now));
+                let who = if proof.by_agent {
+                    tr("the agent", "el agente")
+                } else {
+                    tr("you", "ti")
+                };
+                let how = if proof.passed {
+                    tr("Passed", "Pasó")
+                } else {
+                    tr("Failed", "Falló")
+                };
+                let mut note = if is_es() {
+                    format!("{how}  ·  {}  ·  ejecutado por {who}", ago(proof.at, now))
+                } else {
+                    format!("{how}  ·  {}  ·  run by {who}", ago(proof.at, now))
+                };
                 if proof.partial {
-                    note.push_str(&format!("  ·  only a part: {}", proof.command));
+                    if is_es() {
+                        note.push_str(&format!("  ·  solo una parte: {}", proof.command));
+                    } else {
+                        note.push_str(&format!("  ·  only a part: {}", proof.command));
+                    }
                 }
                 if proof.outdated {
-                    note.push_str("  ·  files changed since");
+                    note.push_str(tr(
+                        "  ·  files changed since",
+                        "  ·  archivos modificados después",
+                    ));
                 }
                 let tone = match proof {
                     p if !p.passed => Tone::Bad,
@@ -1462,14 +2273,20 @@ fn check_rows(panel: &Panel, now: At) -> Vec<Row> {
                 (tone, note)
             }
         };
-        let title = format!("{}  ·  {command}", checked.check.proves.label());
+        let title = format!("{}  ·  {command}", proves_label(checked.check.proves));
         let mut row = Row::item(tone, title).note(note);
         if found.running.is_none() {
-            row = row.button(Button::new("Run", Do::RunChecks(Some(command.clone()))));
+            row = row.button(Button::new(
+                tr("Run", "Ejecutar"),
+                Do::RunChecks(Some(command.clone())),
+            ));
         }
         let mut others = commands.clone();
         others.remove(at);
-        rows.push(row.button(Button::new("Remove", Do::ChooseChecks(Some(others)))));
+        rows.push(row.button(Button::new(
+            tr("Remove", "Eliminar"),
+            Do::ChooseChecks(Some(others)),
+        )));
         if let Some(proof) = checked.proof.as_ref().filter(|p| !p.passed && !running) {
             let lines: Vec<&str> = proof.output.lines().collect();
             let end = lines[lines.len().saturating_sub(OUTPUT_SHOWN)..].join("\n");
@@ -1478,17 +2295,34 @@ fn check_rows(panel: &Panel, now: At) -> Vec<Row> {
     }
     rows.push(Row::Field {
         value: panel.draft.clone(),
-        placeholder: "Add a command that checks this project",
+        placeholder: tr(
+            "Add a command that checks this project",
+            "Añade un comando para verificar este proyecto",
+        ),
         typing: panel.typing,
     });
     if found.chosen {
-        let row = Row::item(Tone::Muted, "These are your own checks");
+        let row = Row::item(
+            Tone::Muted,
+            tr(
+                "These are your own checks",
+                "Estas son tus propias verificaciones",
+            ),
+        );
         let act = Do::ChooseChecks(None);
-        rows.push(row.button(Button::new("Use the Detected Ones", act)));
+        rows.push(row.button(Button::new(
+            tr("Use the Detected Ones", "Usar las detectadas"),
+            act,
+        )));
     }
-    let limits = "A check only tells what it looks at. That the task was understood, or that a \
-                  screen looks right, is still for you to see. RULO runs a check only when you \
-                  ask, with your shell, in the folder of the project.";
+    let limits = tr(
+        "A check only tells what it looks at. That the task was understood, or that a \
+         screen looks right, is still for you to see. RULO runs a check only when you \
+         ask, with your shell, in the folder of the project.",
+        "Una verificación solo comprueba aquello que inspecciona. Comprobar que la tarea \
+         se entendió o que una pantalla se ve bien sigue dependiendo de ti. RULO ejecuta \
+         una verificación solo cuando lo pides, con tu shell, en la carpeta del proyecto.",
+    );
     rows.push(Row::Text(limits.into(), Tone::Muted));
     rows
 }
@@ -1502,26 +2336,59 @@ fn short_home(path: &Path) -> String {
 
 fn checkpoint_title(c: &Checkpoint) -> String {
     match c.kind {
-        Kind::Before => format!("Before {} began to work", c.agent),
-        Kind::After if c.label.is_empty() => format!("After {}", c.agent),
+        Kind::Before => {
+            if is_es() {
+                format!("Antes de que {} empezara", c.agent)
+            } else {
+                format!("Before {} began to work", c.agent)
+            }
+        }
+        Kind::After if c.label.is_empty() => {
+            if is_es() {
+                format!("Después de {}", c.agent)
+            } else {
+                format!("After {}", c.agent)
+            }
+        }
         Kind::After => c.label.clone(),
-        _ if c.label.is_empty() => "Checkpoint".into(),
+        _ if c.label.is_empty() => tr("Checkpoint", "Punto de control").into(),
+        _ if is_es() && c.label == "Checkpoint" => "Punto de control".into(),
+        _ if is_es() => {
+            if let Some(rest) = c.label.strip_prefix("Before going back to “")
+                && let Some(ask) = rest.strip_suffix('”')
+            {
+                format!("Antes de volver a «{ask}»")
+            } else {
+                c.label.clone()
+            }
+        }
         _ => c.label.clone(),
     }
 }
 
 fn checkpoint_rows(pane_id: &str, known: &Known, now: At) -> Vec<Row> {
     let Some(kept) = known.checkpoints.as_ref().filter(|k| k.pane_id == pane_id) else {
-        return vec![Row::Text("Looking for checkpoints…".into(), Tone::Muted)];
+        return vec![Row::Text(
+            tr("Looking for checkpoints…", "Buscando puntos de control…").into(),
+            Tone::Muted,
+        )];
     };
     if let Some(problem) = &kept.problem {
-        return vec![Row::Text(problem.clone(), Tone::Muted)];
+        return vec![Row::Text(translate_outcome(problem), Tone::Muted)];
     }
-    let about = "Copies of this repository from before and after each turn of an agent. They are \
-                 kept apart from your Git history, without files that hold secrets or are over 5 MB. \
-                 Going back keeps what there is now as one more checkpoint.";
-    let now_row = Row::item(Tone::Secondary, "Now");
-    let take = Button::new("Save Checkpoint", Do::TakeCheckpoint);
+    let about = tr(
+        "Copies of this repository from before and after each turn of an agent. They are \
+         kept apart from your Git history, without files that hold secrets or are over 5 MB. \
+         Going back keeps what there is now as one more checkpoint.",
+        "Copias de este repositorio antes y después de cada turno de un agente. Se guardan \
+         aparte del historial de Git, sin archivos que contengan secretos o superen los 5 MB. \
+         Al volver atrás, el estado actual se guarda como un punto de control adicional.",
+    );
+    let now_row = Row::item(Tone::Secondary, tr("Now", "Ahora"));
+    let take = Button::new(
+        tr("Save Checkpoint", "Guardar punto de control"),
+        Do::TakeCheckpoint,
+    );
     let mut rows = vec![Row::Text(about.into(), Tone::Muted), now_row.button(take)];
     for c in &kept.list {
         let tone = match c.kind {
@@ -1533,17 +2400,27 @@ fn checkpoint_rows(pane_id: &str, known: &Known, now: At) -> Vec<Row> {
         note.extend((c.kind == Kind::After).then(|| c.agent.clone()));
         note.extend(c.branch.clone());
         if c.files > 0 {
-            let files = counted(c.files as usize, "file");
+            let files = counted_tr(c.files as usize, "file", "archivo", "archivos");
             note.push(format!("{files} +{} -{}", c.added, c.removed));
         }
         if c.left_out > 0 {
-            note.push(format!("{} left out", counted(c.left_out as usize, "file")));
+            note.push(if is_es() {
+                let files = counted_tr(c.left_out as usize, "file", "archivo", "archivos");
+                let word = if c.left_out == 1 {
+                    "omitido"
+                } else {
+                    "omitidos"
+                };
+                format!("{files} {word}")
+            } else {
+                format!("{} left out", counted(c.left_out as usize, "file"))
+            });
         }
         let open = known.files.as_ref().filter(|(id, _)| *id == c.id);
         let label = if open.is_some() {
-            "Hide Files"
+            tr("Hide Files", "Ocultar archivos")
         } else {
-            "Files"
+            tr("Files", "Archivos")
         };
         let all = Do::Restore {
             id: c.id,
@@ -1552,22 +2429,38 @@ fn checkpoint_rows(pane_id: &str, known: &Known, now: At) -> Vec<Row> {
         let row = Row::item(tone, checkpoint_title(c)).note(note.join("  ·  "));
         rows.push(
             row.button(Button::new(label, Do::ShowFiles(c.id)))
-                .button(Button::new("Compare", Do::CompareCheckpoint(c.id)))
-                .button(Button::new("New Branch", Do::BranchFrom(c.id)))
-                .button(Button::danger("Restore All", all)),
+                .button(Button::new(
+                    tr("Compare", "Comparar"),
+                    Do::CompareCheckpoint(c.id),
+                ))
+                .button(Button::new(
+                    tr("New Branch", "Nueva rama"),
+                    Do::BranchFrom(c.id),
+                ))
+                .button(Button::danger(tr("Restore All", "Restaurar todo"), all)),
         );
         let Some((_, files)) = open else { continue };
         match files {
-            None => rows.push(Row::Text("Comparing it with now…".into(), Tone::Muted)),
+            None => rows.push(Row::Text(
+                tr("Comparing it with now…", "Comparando con el estado actual…").into(),
+                Tone::Muted,
+            )),
             Some(files) if files.is_empty() => {
-                rows.push(Row::Text("Nothing changed since then".into(), Tone::Muted));
+                rows.push(Row::Text(
+                    tr(
+                        "Nothing changed since then",
+                        "No cambió nada desde entonces",
+                    )
+                    .into(),
+                    Tone::Muted,
+                ));
             }
             Some(files) => {
                 for file in files.iter().take(CHANGES_SHOWN) {
                     let (tone, label) = match (file.new, file.deleted) {
-                        (true, _) => (Tone::Good, "Remove File"),
-                        (_, true) => (Tone::Bad, "Bring Back"),
-                        _ => (Tone::Secondary, "Restore File"),
+                        (true, _) => (Tone::Good, tr("Remove File", "Eliminar archivo")),
+                        (_, true) => (Tone::Bad, tr("Bring Back", "Recuperar")),
+                        _ => (Tone::Secondary, tr("Restore File", "Restaurar archivo")),
                     };
                     let act = Do::Restore {
                         id: c.id,
@@ -1578,14 +2471,21 @@ fn checkpoint_rows(pane_id: &str, known: &Known, now: At) -> Vec<Row> {
                     rows.push(row.button(Button::danger(label, act)));
                 }
                 if files.len() > CHANGES_SHOWN {
-                    let more = format!("and {} more", files.len() - CHANGES_SHOWN);
+                    let more = if is_es() {
+                        format!("y {} más", files.len() - CHANGES_SHOWN)
+                    } else {
+                        format!("and {} more", files.len() - CHANGES_SHOWN)
+                    };
                     rows.push(Row::Text(more, Tone::Muted));
                 }
             }
         }
     }
     if kept.list.is_empty() {
-        let none = "There are none yet. The next turn of an agent in this repository makes one.";
+        let none = tr(
+            "There are none yet. The next turn of an agent in this repository makes one.",
+            "Todavía no hay ninguno. El próximo turno de un agente en este repositorio creará uno.",
+        );
         rows.push(Row::Text(none.into(), Tone::Secondary));
     }
     rows
@@ -1599,31 +2499,87 @@ pub fn conflict_title(conflict: &Conflict) -> String {
     };
     match &conflict.what {
         What::SameFile { path } => {
-            format!("{} agents edited {}", conflict.panes.len(), name(path))
+            if is_es() {
+                format!("{} agentes editaron {}", conflict.panes.len(), name(path))
+            } else {
+                format!("{} agents edited {}", conflict.panes.len(), name(path))
+            }
         }
-        What::EditedOutside { path } => format!("{} changed outside its agent", name(path)),
-        What::BranchChanged { to, .. } => format!("The branch changed to {to}"),
-        What::SamePort { port } => format!("Port {port} is taken by another session"),
+        What::EditedOutside { path } => {
+            if is_es() {
+                format!("{} cambió fuera de su agente", name(path))
+            } else {
+                format!("{} changed outside its agent", name(path))
+            }
+        }
+        What::BranchChanged { to, .. } => {
+            if is_es() {
+                format!("La rama cambió a {to}")
+            } else {
+                format!("The branch changed to {to}")
+            }
+        }
+        What::SamePort { port } => {
+            if is_es() {
+                format!("El puerto {port} está ocupado por otra sesión")
+            } else {
+                format!("Port {port} is taken by another session")
+            }
+        }
         What::SameFolder { root } => {
-            format!("{} agents work in {}", conflict.panes.len(), name(root))
+            if is_es() {
+                format!(
+                    "{} agentes trabajan en {}",
+                    conflict.panes.len(),
+                    name(root)
+                )
+            } else {
+                format!("{} agents work in {}", conflict.panes.len(), name(root))
+            }
         }
         What::PendingChanges { files, .. } => {
-            let files = counted(*files as usize, "file");
-            format!("Another agent left {files} without committing")
+            if is_es() {
+                let files = counted_tr(*files as usize, "file", "archivo", "archivos");
+                format!("Otro agente dejó {files} sin confirmar")
+            } else {
+                let files = counted(*files as usize, "file");
+                format!("Another agent left {files} without committing")
+            }
         }
         What::WorktreesOverlap { path, files } => match files {
-            0 | 1 => format!("Two worktrees edit {}", name(path)),
-            n => format!("Two worktrees edit {} and {} more", name(path), n - 1),
+            0 | 1 => {
+                if is_es() {
+                    format!("Dos worktrees editan {}", name(path))
+                } else {
+                    format!("Two worktrees edit {}", name(path))
+                }
+            }
+            n => {
+                if is_es() {
+                    format!("Dos worktrees editan {} y {} más", name(path), n - 1)
+                } else {
+                    format!("Two worktrees edit {} and {} more", name(path), n - 1)
+                }
+            }
         },
-        What::Unknown => "Something this version cannot describe".into(),
+        What::Unknown => tr(
+            "Something this version cannot describe",
+            "Algo que esta versión no puede describir",
+        )
+        .into(),
     }
 }
 
 fn conflict_rows(view: &WorkspaceView, now: At) -> Vec<Row> {
     if view.conflicts.is_empty() {
-        let nothing = "No agent is in the way of another. RULO tells you when two of them edit \
-                       the same file, when the branch changes under one, or when they want the \
-                       same port.";
+        let nothing = tr(
+            "No agent is in the way of another. RULO tells you when two of them edit \
+             the same file, when the branch changes under one, or when they want the \
+             same port.",
+            "Ningún agente interfiere con otro. RULO te avisa cuando dos editan el mismo \
+             archivo, cuando cambia la rama bajo uno de ellos o cuando quieren usar el \
+             mismo puerto.",
+        );
         return vec![Row::Text(nothing.into(), Tone::Muted)];
     }
     let mut rows = Vec::new();
@@ -1633,33 +2589,77 @@ fn conflict_rows(view: &WorkspaceView, now: At) -> Vec<Row> {
         rows.push(Row::Heading(conflict_title(conflict)));
         let why = match &conflict.what {
             What::SameFile { path } => {
-                format!(
-                    "{}: one agent may undo what the other wrote.",
-                    path.display()
-                )
+                if is_es() {
+                    format!(
+                        "{}: un agente podría deshacer lo que escribió el otro.",
+                        path.display()
+                    )
+                } else {
+                    format!(
+                        "{}: one agent may undo what the other wrote.",
+                        path.display()
+                    )
+                }
             }
-            What::EditedOutside { path } => format!(
-                "{} was changed after the agent's last edit, by something no transcript names: an \
-                 editor, a script or another program.",
-                path.display()
-            ),
+            What::EditedOutside { path } => {
+                if is_es() {
+                    format!(
+                        "{} se modificó después de la última edición del agente por algo que no \
+                         aparece en ninguna transcripción: un editor, un script u otro programa.",
+                        path.display()
+                    )
+                } else {
+                    format!(
+                        "{} was changed after the agent's last edit, by something no transcript names: an \
+                         editor, a script or another program.",
+                        path.display()
+                    )
+                }
+            }
             What::BranchChanged { from, .. } => {
-                format!("The agent began its work on {from} and did not change the branch itself.")
+                if is_es() {
+                    format!(
+                        "El agente empezó su trabajo en {from} y no cambió la rama por sí mismo."
+                    )
+                } else {
+                    format!(
+                        "The agent began its work on {from} and did not change the branch itself."
+                    )
+                }
             }
-            What::SamePort { .. } => "Its command failed because the port was in use.".into(),
-            What::SameFolder { root } => format!(
-                "They share {}. That is fine while they touch different files.",
-                root.display()
-            ),
-            What::PendingChanges { .. } => {
-                "Commit or review them first, so the work of both does not end in one change."
-                    .into()
+            What::SamePort { .. } => tr(
+                "Its command failed because the port was in use.",
+                "Su comando falló porque el puerto estaba en uso.",
+            )
+            .into(),
+            What::SameFolder { root } => {
+                if is_es() {
+                    format!(
+                        "Comparten {}. No hay problema mientras toquen archivos distintos.",
+                        root.display()
+                    )
+                } else {
+                    format!(
+                        "They share {}. That is fine while they touch different files.",
+                        root.display()
+                    )
+                }
             }
-            What::WorktreesOverlap { .. } => {
-                "Nothing is lost now, but the changes will meet when the branches are merged."
-                    .into()
-            }
-            What::Unknown => "Update RULO to know more.".into(),
+            What::PendingChanges { .. } => tr(
+                "Commit or review them first, so the work of both does not end in one change.",
+                "Confírmalos o revísalos primero para que el trabajo de ambos no se mezcle en un solo cambio.",
+            )
+            .into(),
+            What::WorktreesOverlap { .. } => tr(
+                "Nothing is lost now, but the changes will meet when the branches are merged.",
+                "No se pierde nada ahora, pero los cambios chocarán al fusionar las ramas.",
+            )
+            .into(),
+            What::Unknown => tr(
+                "Update RULO to know more.",
+                "Actualiza RULO para ver más detalles.",
+            )
+            .into(),
         };
         rows.push(Row::Text(why, Tone::Secondary));
         for s in &who {
@@ -1668,24 +2668,31 @@ fn conflict_rows(view: &WorkspaceView, now: At) -> Vec<Row> {
             let tone = if working { Tone::Busy } else { Tone::Muted };
             let compare = Do::Run(Command::ReviewSession(s.pane_id.clone()));
             let go = Do::Run(Command::FocusSession(s.pane_id.clone()));
-            let row = Row::item(tone, title).note(s.display_status_detail());
+            let row = Row::item(tone, title).note(translate_status_text(s.display_status_detail()));
             // Their files have nothing to do with a port.
             let row = match conflict.what {
                 What::SamePort { .. } => row,
-                _ => row.button(Button::new("Compare Changes", compare)),
+                _ => row.button(Button::new(
+                    tr("Compare Changes", "Comparar cambios"),
+                    compare,
+                )),
             };
-            rows.push(row.button(Button::new("Go", go)));
+            rows.push(row.button(Button::new(tr("Go", "Ir"), go)));
         }
-        let mut row = Row::item(Tone::Secondary, "What now?").side(ago(conflict.at, now));
+        let mut row = Row::item(Tone::Secondary, tr("What now?", "¿Qué hacer ahora?"))
+            .side(ago(conflict.at, now));
         let same_place = !matches!(
             conflict.what,
             What::SamePort { .. } | What::WorktreesOverlap { .. }
         );
         if let Some(s) = who.last().filter(|_| same_place) {
             let tree = Do::Run(Command::NewWorktree(s.pane_id.clone()));
-            row = row.button(Button::new("Create Worktree", tree));
+            row = row.button(Button::new(tr("Create Worktree", "Crear worktree"), tree));
         }
-        rows.push(row.button(Button::new("Continue", Do::DismissConflict(conflict.id))));
+        rows.push(row.button(Button::new(
+            tr("Continue", "Continuar"),
+            Do::DismissConflict(conflict.id),
+        )));
     }
     rows
 }
@@ -1698,15 +2705,25 @@ fn process_row(p: &ProcessInfo) -> Row {
         ProcessKind::Server => Tone::Good,
         _ => Tone::Secondary,
     };
-    let mut note = vec![p.kind.label().to_owned()];
+    let mut note = vec![process_kind_label(p.kind).to_owned()];
     for port in &p.ports {
-        note.push(format!("port {port}"));
+        note.push(if is_es() {
+            format!("puerto {port}")
+        } else {
+            format!("port {port}")
+        });
     }
     if p.growing {
-        note.push("its memory keeps growing".into());
+        note.push(tr("its memory keeps growing", "su memoria sigue creciendo").into());
     }
     if p.shared {
-        note.push("shared, so RULO leaves it alone".into());
+        note.push(
+            tr(
+                "shared, so RULO leaves it alone",
+                "compartido, así que RULO no lo toca",
+            )
+            .into(),
+        );
     }
     note.push(p.command.chars().take(160).collect());
     let mut side = bytes(p.rss_bytes);
@@ -1721,31 +2738,54 @@ fn process_row(p: &ProcessInfo) -> Row {
         pid: p.pid,
         started: p.started.clone(),
     };
-    row.button(Button::danger("Close", act))
+    row.button(Button::danger(tr("Close", "Cerrar"), act))
 }
 
 fn process_rows(processes: Option<&Processes>, view: &WorkspaceView) -> Vec<Row> {
     let Some(found) = processes else {
-        return vec![Row::Text("Looking at the processes…".into(), Tone::Muted)];
+        return vec![Row::Text(
+            tr("Looking at the processes…", "Revisando los procesos…").into(),
+            Tone::Muted,
+        )];
     };
     let mut rows = Vec::new();
     match found.pressure {
         Pressure::Normal => {}
-        Pressure::High => rows.push(Row::item(Tone::Warn, "This computer is low on memory")),
+        Pressure::High => rows.push(Row::item(
+            Tone::Warn,
+            tr(
+                "This computer is low on memory",
+                "Este equipo tiene poca memoria",
+            ),
+        )),
         Pressure::Critical => {
             rows.push(Row::item(
                 Tone::Bad,
-                "This computer is almost out of memory",
+                tr(
+                    "This computer is almost out of memory",
+                    "Este equipo está casi sin memoria",
+                ),
             ));
         }
     }
     if !found.left_behind.is_empty() {
-        rows.push(Row::Heading("Left behind".into()));
-        let why = "They were started in a session of RULO and run on without it.";
+        rows.push(Row::Heading(
+            tr("Left behind", "Procesos residuales").into(),
+        ));
+        let why = tr(
+            "They were started in a session of RULO and run on without it.",
+            "Se iniciaron en una sesión de RULO y siguen ejecutándose sin ella.",
+        );
         rows.push(Row::Text(why.into(), Tone::Muted));
         for left in &found.left_behind {
             let whose = if left.session_open {
-                format!("detached from {}", left.project)
+                if is_es() {
+                    format!("desvinculado de {}", left.project)
+                } else {
+                    format!("detached from {}", left.project)
+                }
+            } else if is_es() {
+                format!("su sesión en {} se cerró", left.project)
             } else {
                 format!("its session in {} was closed", left.project)
             };
@@ -1756,7 +2796,9 @@ fn process_rows(processes: Option<&Processes>, view: &WorkspaceView) -> Vec<Row>
         }
     }
     if !found.repeated.is_empty() {
-        rows.push(Row::Heading("Repeated MCP servers".into()));
+        rows.push(Row::Heading(
+            tr("Repeated MCP servers", "Servidores MCP repetidos").into(),
+        ));
         for r in &found.repeated {
             let mark = if r.same_session {
                 Tone::Warn
@@ -1764,9 +2806,15 @@ fn process_rows(processes: Option<&Processes>, view: &WorkspaceView) -> Vec<Row>
                 Tone::Secondary
             };
             let note = if r.same_session {
-                "One session runs it more than once. Its agent may have it configured twice."
+                tr(
+                    "One session runs it more than once. Its agent may have it configured twice.",
+                    "Una sesión lo ejecuta más de una vez. Puede que su agente lo tenga configurado dos veces.",
+                )
             } else {
-                "Each agent starts its own copy."
+                tr(
+                    "Each agent starts its own copy.",
+                    "Cada agente inicia su propia copia.",
+                )
             };
             let row = Row::item(mark, format!("{} ×{}", r.name, r.copies)).note(note);
             rows.push(row.side(bytes(r.rss_bytes)));
@@ -1791,7 +2839,10 @@ fn process_rows(processes: Option<&Processes>, view: &WorkspaceView) -> Vec<Row>
         );
     }
     if rows.is_empty() {
-        rows.push(Row::Text("No processes to show".into(), Tone::Muted));
+        rows.push(Row::Text(
+            tr("No processes to show", "No hay procesos para mostrar").into(),
+            Tone::Muted,
+        ));
     }
     rows
 }

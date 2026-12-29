@@ -290,8 +290,8 @@ fn navigation(
     };
     for page in Page::ALL {
         let group = match page {
-            Page::Session => Some("Session tools"),
-            Page::Conflicts => Some("Workspace"),
+            Page::Session => Some(rulo_core::tr("Session tools", "Herramientas de sesión")),
+            Page::Conflicts => Some(rulo_core::tr("Workspace", "Espacio de trabajo")),
             _ => None,
         };
         let count = (page == Page::Conflicts).then_some(view.conflicts.len());
@@ -328,7 +328,7 @@ fn navigation(
         }
     }
     if panel.page.is_about_a_session() {
-        let mut group = Some("Open sessions");
+        let mut group = Some(rulo_core::tr("Open sessions", "Sesiones abiertas"));
         for (at, s) in view
             .sessions
             .iter()
@@ -396,7 +396,7 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
         Some(bar),
     );
     hit(close, HitTarget::PanelClose);
-    let guide_label = "?  Guide";
+    let guide_label = rulo_core::tr("?  Guide", "?  Guía");
     let guide_w = atlas.measure_text(FontFace::UiTiny, guide_label) + 16.0;
     let guide = Rect::new(close.x - guide_w - 8.0, cy - 12.0, guide_w, 24.0);
     let guide_on = panel.tour.is_some();
@@ -426,7 +426,7 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
         Some(bar),
     );
     hit(guide, HitTarget::PanelTourOpen);
-    let title = "Supervisor";
+    let title = rulo_core::tr("Supervisor", "Supervisor");
     dl.icon_tinted(
         icons,
         bar.x + PAD + 9.0,
@@ -547,7 +547,7 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
                     .and_then(|r| r.buttons().first())
                     .is_some_and(|b| matches!(b.act, Do::HandOff(_)))
                 {
-                    let label = "Remaining quota";
+                    let label = rulo_core::tr("Remaining quota", "Cuota restante");
                     let w = atlas.measure_text(FontFace::UiTiny, label);
                     if end - start > w + 20.0 {
                         dl.text_vcentered(
@@ -819,26 +819,40 @@ pub(super) fn draw_panel(f: &mut Frame<'_>, (mx, my): (f32, f32)) {
 
     let bar = layout.footer;
     let mut x = bar.x + PAD;
-    let keys: &[(&str, &str)] = if let Some(tour) = panel.tour {
+    let keys: Vec<(&str, &str)> = if let Some(tour) = panel.tour {
         if tour.is_last() {
-            &[("← →", "Step"), ("Enter", "Done"), ("Esc", "Skip guide")]
+            vec![
+                ("← →", rulo_core::tr("Step", "Paso")),
+                ("Enter", rulo_core::tr("Done", "Listo")),
+                ("Esc", rulo_core::tr("Skip guide", "Omitir guía")),
+            ]
         } else {
-            &[("← →", "Step"), ("Enter", "Next"), ("Esc", "Skip guide")]
+            vec![
+                ("← →", rulo_core::tr("Step", "Paso")),
+                ("Enter", rulo_core::tr("Next", "Siguiente")),
+                ("Esc", rulo_core::tr("Skip guide", "Omitir guía")),
+            ]
         }
     } else if panel.typing {
-        &[("Enter", "Add"), ("Esc", "Stop editing")]
+        vec![
+            ("Enter", rulo_core::tr("Add", "Añadir")),
+            ("Esc", rulo_core::tr("Stop editing", "Dejar de editar")),
+        ]
     } else {
-        &[
-            ("← →", "Page"),
-            ("↑ ↓", "Action"),
-            ("Enter", "Select"),
-            ("Space", "Scroll"),
-            ("R", "Refresh"),
-            ("?", "Guide"),
-            ("Esc", "Close"),
+        vec![
+            ("← →", rulo_core::tr("Page", "Página")),
+            ("↑ ↓", rulo_core::tr("Action", "Acción")),
+            ("Enter", rulo_core::tr("Select", "Seleccionar")),
+            (
+                rulo_core::tr("Space", "Espacio"),
+                rulo_core::tr("Scroll", "Desplazar"),
+            ),
+            ("R", rulo_core::tr("Refresh", "Actualizar")),
+            ("?", rulo_core::tr("Guide", "Guía")),
+            ("Esc", rulo_core::tr("Close", "Cerrar")),
         ]
     };
-    for &(key, label) in keys {
+    for &(key, label) in &keys {
         let face = FontFace::UiTiny;
         let w = atlas.measure_text(face, key) + 14.0;
         let text = atlas.measure_text(face, label);
@@ -1018,7 +1032,7 @@ fn draw_tour(
     };
     let bw = 340.0_f32.min(max_w).max(240.0);
     let inner_w = bw - BALLOON_PAD * 2.0;
-    let lines = attention::wrap_text(atlas, FontFace::UiSmall, step.body, inner_w);
+    let lines = attention::wrap_text(atlas, FontFace::UiSmall, step.body_text(), inner_w);
     let bh = BALLOON_PAD
         + 24.0
         + 8.0
@@ -1106,7 +1120,11 @@ fn draw_tour(
     let left = balloon.x + BALLOON_PAD;
     let right = balloon.x + balloon.w - BALLOON_PAD;
     let mut y = balloon.y + BALLOON_PAD;
-    let badge_text = format!("Step {} of {}", tour.step + 1, TOUR_STEPS.len());
+    let badge_text = if rulo_core::is_es() {
+        format!("Paso {} de {}", tour.step + 1, TOUR_STEPS.len())
+    } else {
+        format!("Step {} of {}", tour.step + 1, TOUR_STEPS.len())
+    };
     let badge_w = atlas.measure_text(FontFace::UiTiny, &badge_text) + 14.0;
     let badge = Rect::new(left, y + 2.0, badge_w, 20.0);
     let badge_bg = pop.terminal_bg.mix(pop_accent, 0.14);
@@ -1153,7 +1171,7 @@ fn draw_tour(
         left,
         y + 10.0,
         inner_w,
-        step.title,
+        step.title_text(),
         FontFace::UiMedium,
         pop.text_primary,
         Some(balloon),
@@ -1178,7 +1196,11 @@ fn draw_tour(
     let bar_y = balloon.y + balloon.h - BALLOON_PAD - 28.0;
     let bar_cy = bar_y + 14.0;
 
-    let next_label = if tour.is_last() { "Done" } else { "Next" };
+    let next_label = if tour.is_last() {
+        rulo_core::tr("Done", "Listo")
+    } else {
+        rulo_core::tr("Next", "Siguiente")
+    };
     let next_w = (atlas.measure_text(FontFace::UiSmall, next_label) + 24.0).max(60.0);
     let next_rect = Rect::new(right - next_w, bar_y + 1.0, next_w, 26.0);
     let next_hover = next_rect.contains(mx, my);
@@ -1206,9 +1228,9 @@ fn draw_tour(
     hit(next_rect, HitTarget::PanelTourNext);
 
     let (sec_label, sec_target) = if tour.step > 0 {
-        ("Back", HitTarget::PanelTourBack)
+        (rulo_core::tr("Back", "Atrás"), HitTarget::PanelTourBack)
     } else {
-        ("Skip", HitTarget::PanelTourClose)
+        (rulo_core::tr("Skip", "Omitir"), HitTarget::PanelTourClose)
     };
     let sec_w = (atlas.measure_text(FontFace::UiSmall, sec_label) + 18.0).max(50.0);
     let sec_rect = Rect::new(next_rect.x - 8.0 - sec_w, bar_y + 1.0, sec_w, 26.0);
@@ -1279,7 +1301,7 @@ pub(super) fn draw_button(
     (mx, my): (f32, f32),
 ) -> Rect {
     let label = if armed {
-        "Click Again to Confirm"
+        rulo_core::tr("Click Again to Confirm", "Confirmar con otro clic")
     } else {
         &button.label
     };
